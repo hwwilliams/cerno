@@ -36,6 +36,37 @@ pub struct Thumbnail {
     pub jpeg: Vec<u8>,
 }
 
+impl Thumbnail {
+    /// The thumbnail's pixels, three bytes each, row by row from the top. A JPEG that doesn't
+    /// decode to the thumbnail's own size is an error, so a damaged one can't ask for a huge
+    /// picture.
+    pub fn rgb(&self) -> io::Result<Vec<u8>> {
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+        let mut d = Decompressor::new().map_err(invalid)?;
+        let header = d.read_header(&self.jpeg).map_err(invalid)?;
+        let (w, h) = (self.width as usize, self.height as usize);
+        if (header.width, header.height) != (w, h) || w.max(h) > THUMBNAIL_SIZE as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the thumbnail isn't the size it says",
+            ));
+        }
+        let mut pixels = vec![0u8; w * h * 3];
+        d.decompress(
+            &self.jpeg,
+            Image {
+                pixels: pixels.as_mut_slice(),
+                width: w,
+                pitch: w * 3,
+                height: h,
+                format: PixelFormat::RGB,
+            },
+        )
+        .map_err(invalid)?;
+        Ok(pixels)
+    }
+}
+
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
 /// are cut off, and the thumbnail is turned by the photo's EXIF orientation. A picture smaller
 /// than 512 px stays its own size.
@@ -303,6 +334,37 @@ mod tests {
         let small = photo(tmp.path(), &[("a.jpg", solid_jpeg(300, 200, [0; 3]))]);
         let t = make_thumbnail(&small).unwrap();
         assert_eq!((t.width, t.height), (300, 200));
+    }
+
+    #[test]
+    fn a_thumbnail_decodes_to_its_pixels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, [200, 0, 0]))]);
+        let t = make_thumbnail(&p).unwrap();
+        let rgb = t.rgb().unwrap();
+        assert_eq!(rgb.len(), 60 * 40 * 3);
+        assert!(
+            rgb.chunks(3)
+                .all(|px| px[0] > 185 && px[1] < 15 && px[2] < 15)
+        );
+
+        // A thumbnail whose JPEG is another size than it says, or isn't a JPEG.
+        let wrong = Thumbnail {
+            width: 40,
+            ..t.clone()
+        };
+        assert_eq!(wrong.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let big = Thumbnail {
+            jpeg: solid_jpeg(600, 400, [0; 3]),
+            width: 600,
+            height: 400,
+        };
+        assert_eq!(big.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let junk = Thumbnail {
+            jpeg: vec![1, 2, 3],
+            ..t
+        };
+        assert_eq!(junk.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

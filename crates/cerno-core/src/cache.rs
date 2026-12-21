@@ -3,6 +3,7 @@
 //! The database is only a cache (D-05). A damaged one, or one from another version of Cerno, is
 //! thrown away and built again.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,24 @@ use crate::thumb::{Thumbnail, make_thumbnail};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
+
+/// Where the cache lives: `thumbs.db` in the system's cache folder (D-95). That is
+/// `~/Library/Caches/cerno` on macOS, and on Linux `$XDG_CACHE_HOME/cerno`, or
+/// `~/.cache/cerno` when that isn't set. None when there is no home folder.
+pub fn default_path() -> Option<PathBuf> {
+    path_from(cfg!(target_os = "macos"), |name| std::env::var_os(name))
+}
+
+fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    // Only a full path counts, as the XDG spec says.
+    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let folder = if macos {
+        absolute("HOME")?.join("Library").join("Caches")
+    } else {
+        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
+    };
+    Some(folder.join("cerno").join("thumbs.db"))
+}
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
 const SCHEMA: i64 = 2;
@@ -452,6 +471,39 @@ mod tests {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
         fs::metadata(name).map_or(0, |m| m.len())
+    }
+
+    #[test]
+    fn the_cache_lives_in_the_systems_cache_folder() {
+        let vars = |set: &'static [(&str, &str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let home = vars(&[("HOME", "/home/u")]);
+        assert_eq!(
+            path_from(false, home),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(true, home),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+        );
+        let xdg = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/fast/cache")]);
+        assert_eq!(
+            path_from(false, xdg),
+            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+        );
+        // A relative XDG path is ignored, and so is a relative home.
+        let relative = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "cache")]);
+        assert_eq!(
+            path_from(false, relative),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
+        assert_eq!(path_from(false, vars(&[("HOME", "u")])), None);
+        assert_eq!(path_from(true, vars(&[])), None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ pub mod thumb;
 pub mod view;
 pub mod xmp;
 
-pub use cache::Cache;
+pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
 pub use pairing::{Kind, Photo, pair};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
