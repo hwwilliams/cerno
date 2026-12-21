@@ -48,12 +48,18 @@ body.full main{grid-template:"view" minmax(0,1fr)/minmax(0,1fr)}
 #tree{grid-area:tree;overflow:auto;background:var(--panel);border-right:1px solid var(--line);padding:8px 0}
 #tree ul{list-style:none;margin:0;padding:0}
 #filt{border-top:1px solid var(--line);margin-top:10px;padding:10px 10px 4px}
+.sh{margin:18px 0 8px;font-size:15px}
 #filt h3{margin:0 0 6px 4px;font-size:13px;font-weight:600;color:var(--dim)}
 .fl{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:5px 6px;min-height:32px;text-align:left}
 .fl .b{position:static;width:20px;height:20px}
 .fl .fx{flex:1;overflow:hidden;text-overflow:ellipsis}
 .fl.on{background:var(--raise);color:var(--ink);border-color:transparent;font-weight:600}
 .unsaved{margin-right:auto;align-self:center;color:var(--del);font-weight:600}
+.note{display:block;margin:2px 0 0;font-size:13px}
+.warn{color:var(--del);font-weight:600}
+#prog{display:flex;align-items:center;gap:8px}
+#prog progress{width:120px;accent-color:var(--acc)}
+.prow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr);gap:8px;margin-bottom:8px}
 .fltnote{color:var(--ink);background:var(--raise);border-radius:6px;padding:6px 10px;margin:8px 0 0}
 .row{display:flex;align-items:center;padding-right:12px}
 .row.sel{background:var(--raise)}
@@ -239,7 +245,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <div id="cropbar" hidden>
    <span>Aspect (R)</span>
    <button type="button" data-a="Free">Free</button><button type="button" data-a="3:2">3:2</button><button type="button" data-a="1:1">1:1</button><button type="button" data-a="4:5">4:5</button><button type="button" data-a="16:9">16:9</button>
-   <button type="button" id="cropClear">Remove</button><button type="button" id="cropCancel">Cancel</button><button type="button" id="cropSave" class="pri">Save</button>
+   <button type="button" id="cropClear" title="Delete the crop saved on this photo (Backspace)">Remove crop</button><button type="button" id="cropCancel" title="Leave crop mode without saving changes (Esc)">Cancel</button><button type="button" id="cropSave" class="pri">Save</button>
   </div>
  </section>
  <div id="thumbs"></div>
@@ -248,6 +254,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
  <div id="st"></div>
  <span class="sp"></span>
  <div class="mk" id="mk"></div>
+ <span id="prog" hidden><progress id="progBar" max="1" value="0"></progress> <span id="progT"></span></span>
  <span id="cnt" class="dim"></span>
  <span id="pos" class="dim"></span>
 </footer>
@@ -265,6 +272,8 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
  <div class="dh"><h2 id="hSet">Settings</h2><p>Move targets: a folder inside the shoot starts with ./, a fixed folder with ~/ or /.</p></div>
  <div class="db">
   <div id="setBody"></div>
+  <h3 class="sh">Export presets</h3><div class="prow dim"><span>Name</span><span>Long edge (px, 0 = full)</span><span>Quality</span></div><div id="setPresets"></div>
+  <div class="two"><div class="fld"><label for="defOut">Default output folder</label><input id="defOut"></div><div class="fld"><label for="defName">Default file names</label><input id="defName"></div></div>
   <label class="opt" for="auto"><input type="checkbox" id="auto"> Go to the next photo after marking</label>
   <div class="fld" style="margin-top:12px"><label for="dim">Darkness outside the crop: <span id="dimV"></span></label><input type="range" id="dim" min="0" max="100" step="5"><span class="dim">0% shows the whole photo. 100% shows only the crop.</span></div>
  </div>
@@ -272,23 +281,28 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
 </dialog>
 
 <dialog id="dExp" aria-labelledby="hExp">
- <div class="dh"><h2 id="hExp">Export</h2><p>GPS location is always removed. Camera, exposure and date details are kept.</p></div>
+ <div class="dh"><h2 id="hExp">Export</h2><p>GPS location is always removed. Files are saved as sRGB JPEGs.</p></div>
  <div class="db">
   <div class="fld"><label for="exWhich">Photos</label><select id="exWhich"></select></div>
-  <fieldset><legend>Size</legend>
-   <label class="opt"><input type="radio" name="exP" id="exP1" value="Share, 2048 px" checked> Share: 2048 px long edge, quality 85</label>
-   <label class="opt"><input type="radio" name="exP" id="exP2" value="Web, 1600 px"> Web: 1600 px long edge, quality 80</label>
-   <label class="opt"><input type="radio" name="exP" id="exP3" value="full size"> Full size: quality 92</label>
+  <fieldset><legend>Size</legend><div id="exPresets"></div>
+   <div class="two" id="exCustom" hidden>
+    <div class="fld"><label for="exEdge">Long edge (px)</label><input id="exEdge" type="number" min="200" max="7728" step="1" value="3000"></div>
+    <div class="fld"><label for="exQ">JPEG quality</label><input id="exQ" type="number" min="50" max="100" step="1" value="88"></div>
+   </div>
   </fieldset>
   <fieldset><legend>For a RAF+JPG pair, start from</legend>
-   <label class="opt"><input type="radio" name="exS" id="exS1" value="jpg" checked> The camera JPEG (keeps the film simulation)</label>
+   <label class="opt"><input type="radio" name="exS" id="exS1" value="jpg" checked> The camera JPEG, which keeps the film simulation</label>
    <label class="opt"><input type="radio" name="exS" id="exS2" value="raf"> The RAF, converted</label>
+   <p class="dim note">A photo with only a RAF is always converted. A photo with only a JPEG always uses it.</p>
   </fieldset>
   <label class="opt" for="exCrop"><input type="checkbox" id="exCrop" checked> Apply crops</label>
+  <label class="opt" for="exSerial"><input type="checkbox" id="exSerial" checked> Remove the camera's serial number</label>
   <div class="two" style="margin-top:12px">
-   <div class="fld"><label for="exOut">Output folder</label><input id="exOut" value="./export"></div>
-   <div class="fld"><label for="exName">File names</label><input id="exName" value="{name}_{preset}"></div>
+   <div class="fld"><label for="exOut">Output folder</label><input id="exOut" value="./export"><span class="dim note">./ means inside each photo's own folder.</span></div>
+   <div class="fld"><label for="exName">File names</label><input id="exName" value="{name}_{preset}"><span class="dim note">{name} {preset} {date} {n}</span></div>
   </div>
+  <div class="fld"><label for="exClash">If a file with that name exists</label><select id="exClash"><option value="num">Add a number: _2, _3…</option><option value="skip">Skip that photo</option><option value="replace">Replace the file</option></select></div>
+  <p id="exSum" class="fltnote"></p>
  </div>
  <div class="df"><button type="button" id="exCancel">Cancel</button><button type="button" id="exGo" class="pri">Export</button></div>
 </dialog>
@@ -378,7 +392,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={exOut:'./export',exName:'{name}_{preset}',dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio sets the largest box of that shape, and a drag moves it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
@@ -545,6 +559,7 @@ function renderCrop(){
  $('#cropbar').hidden=!ed;$('#crophint').hidden=!ed;
  if(ed){
   $$('#cropbar [data-a]').forEach(b=>b.classList.toggle('on',b.dataset.a===ed.a));
+  $('#cropClear').hidden=!f.crop;
   $('#crophint').textContent=!free?`${ed.a} crop · drag to move it · arrows show where it can go · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · arrows show where it can go':'Free crop: drag across the picture to draw a box · R crops to a ratio';
  }
  applyZoom();
@@ -660,21 +675,45 @@ function applyDim(){viewer.style.setProperty('--dim',S.dim/100)}
 $('#dim').addEventListener('input',()=>$('#dimV').textContent=$('#dim').value+'%');
 function openSettings(){
  $('#setBody').innerHTML=T.map((t,i)=>`<div class="trow"><span class="b m">${i+1}</span><input id="tn${i+1}" value="${esc(t.name)}" placeholder="Name" aria-label="Target ${i+1} name"><input id="td${i+1}" value="${esc(t.dir)}" placeholder="./folder or ~/path" aria-label="Target ${i+1} folder"></div>`).join('');
+ $('#setPresets').innerHTML=P.map((p,i)=>`<div class="prow"><input id="pn${i}" value="${esc(p.name)}" aria-label="Preset ${i+1} name"><input id="pe${i}" type="number" min="0" value="${p.edge}" aria-label="Preset ${i+1} long edge"><input id="pq${i}" type="number" min="50" max="100" value="${p.q}" aria-label="Preset ${i+1} quality"></div>`).join('');
+ $('#defOut').value=S.exOut;$('#defName').value=S.exName;
  $('#auto').checked=S.auto;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';$('#dSet').showModal();
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+const P=[{name:'Share',edge:2048,q:85},{name:'Web',edge:1600,q:80},{name:'Full size',edge:0,q:92}];
+const presetLabel=p=>`${esc(p.name)}: ${p.edge?p.edge+' px long edge':'full size'}, quality ${p.q}`;
+function expList(){const v=$('#exWhich').value;return v==='cur'?[cur()]:v==='sel'?ALL.filter(f=>S.sel.has(f)):v==='shown'?LIST:ALL}
+function expPreset(){const v=document.querySelector('input[name=exP]:checked').value;return v==='custom'?{name:'Custom',edge:+$('#exEdge').value||0,q:+$('#exQ').value||88}:P[+v]}
 function openExport(){
- const fs=frames(),f=cur();if(!f){toast('No photo to export.');return}
+ const f=cur();if(!f){toast('No photo to export.');return}
  const o=[`<option value="cur">This photo (${f.id})</option>`];
- T.forEach((t,i)=>{const n=fs.filter(x=>x.mark===i+1).length;if(n)o.push(`<option value="m${i+1}">Marked for ${esc(tName(i+1))} (${n})</option>`)});
- o.push(`<option value="all">Every photo in this folder (${fs.length})</option>`);
- $('#exWhich').innerHTML=o.join('');$('#dExp').showModal();
+ if(S.sel.size)o.push(`<option value="sel">Selected photos (${S.sel.size})</option>`);
+ if(S.flt!=='all')o.push(`<option value="shown">Photos shown by the filter (${LIST.length})</option>`);
+ o.push(`<option value="all">All photos in view (${ALL.length})</option>`);
+ $('#exWhich').innerHTML=o.join('');$('#exOut').value=S.exOut;$('#exName').value=S.exName;if(S.sel.size)$('#exWhich').value='sel';
+ $('#exPresets').innerHTML=P.map((p,i)=>`<label class="opt"><input type="radio" name="exP" id="exP${i}" value="${i}" ${i?'':'checked'}> ${presetLabel(p)}</label>`).join('')+'<label class="opt"><input type="radio" name="exP" id="exPc" value="custom"> Custom</label>';
+ drawExp();$('#dExp').showModal();
 }
+function drawExp(){
+ const l=expList(),p=expPreset(),src=$('#exS2').checked?'raf':'jpg';
+ $('#exCustom').hidden=document.querySelector('input[name=exP]:checked').value!=='custom';
+ const conv=l.filter(f=>f.kind==='raf'||(f.kind==='pair'&&src==='raf')).length,crops=$('#exCrop').checked?l.filter(f=>f.crop).length:0;
+ const pat=$('#exName').value||'{name}',tag=p.name.toLowerCase().replace(/\s+/g,'-');
+ const nm=(f,i)=>pat.replace(/\{name\}/g,f.id).replace(/\{preset\}/g,tag).replace(/\{date\}/g,f.id.slice(0,10)).replace(/\{n\}/g,String(i+1).padStart(3,'0'))+'.jpg';
+ const same=l.length>1&&!/\{name\}|\{n\}/.test(pat);
+ $('#exSum').innerHTML=l.length?`${l.length} ${l.length===1?'photo':'photos'} to <b>${esc($('#exOut').value||'./export')}</b>, ${p.edge?p.edge+' px':'full size'} at quality ${p.q}. `+
+  `${conv?`${conv} converted from RAF${conv===l.length?'':`, ${l.length-conv} from camera JPEGs`}. `:'All from camera JPEGs. '}${crops?`${crops} cropped. `:''}First file: <b>${esc(nm(l[0],0))}</b>`+
+  (same?`<br><span class="warn">Every file would get the same name. Add {name} or {n}.</span>`:''):'No photos to export.';
+ const go=$('#exGo');go.disabled=!l.length||same;go.textContent=l.length?`Export ${l.length} ${l.length===1?'photo':'photos'}`:'Export';
+}
+let exTimer=0;
 function exportGo(){
- const v=$('#exWhich').value,n=v==='cur'?1:v==='all'?frames().length:frames().filter(x=>x.mark===+v.slice(1)).length;
- const p=document.querySelector('input[name=exP]:checked').value;$('#dExp').close();
- toast(`Mockup: ${n} ${n===1?'photo':'photos'} would go to ${$('#exOut').value||'./export'} at ${p}, GPS removed.`);
+ const l=expList(),p=expPreset(),out=$('#exOut').value||'./export';$('#dExp').close();
+ clearInterval(exTimer);let done=0;const bar=$('#progBar'),txt=$('#progT');$('#prog').hidden=false;bar.max=l.length;
+ const tick=()=>{bar.value=done;txt.textContent=`Exporting ${done} of ${l.length}`;if(done>=l.length){clearInterval(exTimer);$('#prog').hidden=true;toast(`Mockup: exported ${l.length} ${l.length===1?'photo':'photos'} to ${out} (${p.name}). Nothing was written.`)}done++};
+ tick();exTimer=setInterval(tick,Math.max(40,Math.min(250,3000/l.length)));
 }
+$('#dExp').addEventListener('input',drawExp);$('#dExp').addEventListener('change',drawExp);
 function openKeys(){$('#keyTable').innerHTML=KEYS.map(([k,d])=>`<tr><td>${k.split('  ').map(x=>`<kbd>${esc(x)}</kbd>`).join(' ')}</td><td>${esc(d)}</td></tr>`).join('');$('#dKeys').showModal()}
 
 /* Events */
