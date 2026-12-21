@@ -49,7 +49,14 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runner has
+      # cmake already. On Apple Silicon it needs no nasm.
+      - run: sudo apt-get update && sudo apt-get install -y nasm
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
+      # Cerno's own crates. A release build from a tag always compiles from scratch.
+      - if: github.event_name == 'pull_request'
+        uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: packaging/linux/build-appimage.sh
         env:
@@ -67,6 +74,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
+      # Cerno's own crates. A release build from a tag always compiles from scratch.
+      - if: github.event_name == 'pull_request'
+        uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: packaging/macos/build-dmg.sh
         env:
