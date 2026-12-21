@@ -751,10 +751,13 @@ function endBorder(){S.bd=null;renderViewer()}
 // A normal line is BD_FONT tall at 1.55 line height. The recipe settings use a smaller, lighter line.
 const BD_FONT=22,BD_PAD=26,BD_LN=BD_FONT*1.55,BD_SM=BD_FONT*.85*1.5;
 const rcpPairs=r=>[['DR',r.dr],['Highlight',sg(r.hl)],['Shadow',sg(r.sh)],['Colour',sg(r.col)],['Sharpness',sg(r.shp)],['Clarity',sg(r.cla)],['NR',sg(r.nr)],['Grain',r.grain],['Colour chrome',r.cce],['FX blue',r.ccb],['WB',`${r.wb} R${sg(r.wr)} B${sg(r.wbb)}`]];
+// Text width in caption units, measured with the page font. Letter spacing is .02em.
+const MC=document.createElement('canvas').getContext('2d');
+function tw(t,em=1,wt=500){MC.font=`${wt} ${BD_FONT*em}px ${getComputedStyle(document.body).fontFamily}`;return MC.measureText(t).width+t.length*.02*BD_FONT*em}
 // Packs pieces into lines no wider than width, with a dot between pieces on a line.
 function pack(items,width,small){
- const cw=BD_FONT*(small?.85:1)*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
- for(const s of items){const iw=s.length*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(s)}
+ const em=small?.85:1,gap=1.8*BD_FONT*em+tw('·',em),lines=[];let cur=[],w=0;
+ for(const s of items){const iw=tw(s,em);if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(s)}
  if(cur.length)lines.push(cur);return lines;
 }
 const ln=(l,cls='')=>`<div class="l${cls}">${l.map(esc).join('<span>·</span>')}</div>`;
@@ -767,22 +770,27 @@ function rcpGrid(r){
  return `<div class="rgrid">${p.map(([a,v])=>`<span>${a}</span><i>${esc(v)}</i>`).join('')}<span>${wb[0]}</span><i class="wb">${esc(wb[1])}</i></div>`;
 }
 // Returns the caption's HTML and its height. Tiers stack the groups. Two columns put the recipe on the right
-// (landscape only; portrait falls back to tiers). Recipe card shows the settings as a label and value table.
-function bdCaption(f,tx,layout,width,wide){
+// (on a narrow photo the text shrinks to fit). Recipe card shows the settings as a label and value table.
+function bdCaption(f,tx,layout,width){
  const exp=tx.exp?['23mm',f.ap,f.ss+'s','ISO '+f.iso]:[],rn=tx.rname?recipeName(f):'',film=tx.film?f.film:'',r=rcp(f);
  const head=[rn,film].filter(Boolean),tail=[tx.date&&f.id.slice(0,10),tx.file&&f.id].filter(Boolean);
  const cam=tx.camera?'<div class="l"><b>FUJIFILM X100VI</b></div>':'';
  const headHtml=w=>pack(head,w,true).map(l=>`<div class="l s">${l.map((s,i)=>i===0&&rn?`<b class="rn">${esc(s)}</b>`:esc(s)).join('<span>·</span>')}</div>`);
- if(layout==='cols'&&wide){
+ if(layout==='cols'){
   // The left column is as wide as its longest line, so the exposure stays on one line. The recipe gets the rest.
-  const cw=BD_FONT*.6,need=a=>a.reduce((s,x)=>s+x.length*cw,0)+Math.max(0,a.length-1)*BD_FONT*2;
-  const lw=Math.min(width*.5,Math.max(tx.camera?15*cw*1.1:0,need(exp),need(tail))),rw=width-lw-BD_FONT*1.5;
+  // When the recipe doesn't fit beside it (a portrait photo), the left column narrows and the exposure
+  // wraps two pieces to a line. If that is still too wide, the whole caption is laid out wider and scaled down to fit.
+  const need=(a,em=1)=>a.reduce((s,x)=>s+tw(x,em),0)+Math.max(0,a.length-1)*(1.8*BD_FONT*em+tw('·',em)),gap=BD_FONT*1.5;
+  const camW=tx.camera?tw('FUJIFILM X100VI',1,700):0,minR=Math.max(tx.rset?23.6*BD_FONT:0,need(head,.85));
+  let lw=Math.min(width*.5,Math.max(camW,need(exp),need(tail,.85)));
+  if(width-lw-gap<minR)lw=Math.max(camW,need(exp.slice(0,2)),need(exp.slice(2)),...tail.map(x=>tw(x,.85)));
+  const W=Math.max(width,lw+gap+minR),sc=width/W,rw=W-lw-gap;
   const Lb=[...(cam?[cam]:[]),...pack(exp,lw).map(l=>ln(l))],Ls=pack(tail,lw,true).map(l=>ln(l,' s'));
   const L=[...Lb,...Ls];
   const Rh=headHtml(rw),Rs=tx.rset?rcpGrid(r):'';
   const hL=Lb.length*BD_LN+Ls.length*BD_SM,hR=Rh.length*BD_SM+(Rs?RG_H:0);
   if(!L.length&&!Rh.length&&!Rs)return{html:'',h:0};
-  return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs}</div></div>`,h:Math.max(hL,hR)};
+  return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs}</div></div>`,h:Math.max(hL,hR)*sc,scale:sc};
  }
  if(layout==='bar'){
   // One bar of fixed height: camera over date and file name on the left; exposure over recipe name and film
@@ -812,7 +820,7 @@ function renderBorder(){
  if(!on)return;
  // Units: the photo's long side is 1000. The crop, if any, is applied first.
  const f=cur(),c=f.crop&&f.crop.w?f.crop:{x:0,y:0,w:1,h:1},ar=imgAR(f)*c.w/c.h;
- const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,cap=bdCaption(f,b.tx,b.lay||'tiers',pw-2*BD_PAD,ar>=1),txt=cap.html,band=txt?Math.max(t,cap.h+2*BD_PAD):t;
+ const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,cap=bdCaption(f,b.tx,b.lay||'tiers',pw-2*BD_PAD),txt=cap.html,band=txt?Math.max(t,cap.h+2*BD_PAD):t;
  let W=pw+2*t,H=ph+t+band;
  if(b.shape!=='even'){const[a,d]=b.shape.split(':').map(Number),R=a/d;if(W/H<R)W=H*R;else H=W/R}
  const pwid=viewer.clientWidth,phei=viewer.clientHeight,bh=$('#bdbar').offsetHeight+24,k=Math.min((pwid-48)/W,(phei-bh-24)/H);
@@ -823,7 +831,7 @@ function renderBorder(){
  const FW=pw/c.w*k,FH=ph/c.h*k;img.src=url(f);img.style.filter=filt(f);
  Object.assign(img.style,{width:FW+'px',height:FH+'px',left:-c.x*FW+'px',top:-c.y*FH+'px'});
  tx.innerHTML=txt;tx.hidden=!txt;
- if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',left:(px+BD_PAD)*k+'px',width:(pw-2*BD_PAD)*k+'px',height:band*k+'px',fontSize:Math.max(5,BD_FONT*k)+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
+ if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',left:(px+BD_PAD)*k+'px',width:(pw-2*BD_PAD)*k+'px',height:band*k+'px',fontSize:Math.max(5,BD_FONT*k*(cap.scale||1))+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
  // The bottom bar keeps to one line on narrow photos: its text shrinks until both sides fit.
  const bar=txt&&tx.querySelector('.bar');
  if(bar){const sides=[...bar.children],px=v=>parseFloat(v)||0;
