@@ -109,6 +109,19 @@ The crop bar has three buttons:
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on.
 
+### Border
+
+B opens border mode (D-56). The picture shows the photo as it will be exported: cropped if it has a crop, inside the border. The options are still open (O-16).
+
+The border bar holds:
+- **Colour:** white or black.
+- **Width:** from 0% to 12% of the photo's long side. The default is 4%.
+- **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
+- **Text:** any of camera, exposure, film simulation, date and file name. The text sits in a band under the photo, which is at least as tall as the border.
+- **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
+
+A new border starts from the last one saved. A thumbnail with a border shows a small square badge.
+
 ### Dialogs
 
 A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog.
@@ -130,7 +143,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF is always converted. A photo with only a JPEG always uses the JPEG.
-- **Apply crops** is on by default.
+- **Apply crops** and **Add borders** are on by default.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
@@ -162,6 +175,7 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | 0 | Clear the mark |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
+| B | Border (see [Border](#border)) |
 | C | Crop. In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 (see [Crop](#crop)) |
 | S | Side by side |
 | Tab | Switch the active side in side by side |
@@ -183,4 +197,4 @@ Settings opens on the section used last. A list on the left switches between fiv
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, film simulation, and capture date and time. |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
-| Cache | Where the cache lives, its size limit, how much it holds now, and a button that empties it (D-05). What it holds and the default limit are still open (O-15). |
+| Cache | Where the cache lives, its size limit, how much it holds now, and a button that empties it (D-05). It holds thumbnails and shot details, with a 1 GB limit by default (D-55). |

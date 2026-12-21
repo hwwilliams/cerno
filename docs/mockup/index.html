@@ -82,6 +82,7 @@ body.grid #viewer{border-right:1px solid var(--line)}
 .lab{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:3px 10px;border-radius:5px;font-size:13px}
 #ov{position:absolute;left:0;right:0;bottom:0;padding:36px 20px 16px;background:linear-gradient(transparent,rgba(0,0,0,.78));display:none;gap:8px 16px;align-items:baseline;flex-wrap:wrap;pointer-events:none}
 body.full.info #ov{display:flex}
+#viewer.bordering #ov,#viewer.bordering #crop{display:none}
 #ov b{font-size:16px}
 #ov .pos{margin-left:auto;color:var(--dim)}
 .mc{padding:1px 9px;border-radius:999px;font-weight:600;color:#fff}
@@ -125,6 +126,19 @@ body.full #exitFull{display:block}
 .crop.saved{box-shadow:0 0 0 9999px rgba(0,0,0,.32);outline:1px dashed rgba(255,255,255,.7);pointer-events:none}
 #cropbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px);overflow-x:auto}
 #cropbar span{padding:0 4px;color:var(--dim)}
+#bdpv{position:absolute;inset:0;z-index:2;background:var(--view)}
+.bdfr{position:absolute;box-shadow:0 4px 24px rgba(0,0,0,.5);outline:1px solid #3a3a40}
+.bdwin{position:absolute;overflow:hidden}
+.bdwin img{position:absolute;max-width:none}
+.bdtx{position:absolute;left:0;right:0;display:flex;align-items:center;justify-content:center;gap:.9em;white-space:nowrap;overflow:hidden;font-weight:500;letter-spacing:.02em}
+.bdtx b{font-weight:700}
+#bdbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:6px;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px)}
+.bdrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.bdrow span,.bdrow label{padding:0 4px;color:var(--dim)}.bdrow .sp{flex:1}
+.bdrow input[type=range]{width:110px}.bdrow select{min-height:0;height:36px;width:auto}.bdv{min-width:3.5em}
+.bd{position:absolute;bottom:5px;right:34px;background:rgba(0,0,0,.72);border-radius:4px;height:20px;width:22px;display:grid;place-items:center}
+.bd i{width:11px;height:11px;border:2px solid #fff;border-radius:1px}
+body.grid .bd{bottom:30px;right:41px}
 
 #thumbs{grid-area:thumbs;position:relative;background:var(--bg)}
 body.strip #thumbs{display:flex;gap:6px;padding:10px 12px;overflow-x:auto;overflow-y:hidden;border-top:1px solid var(--line)}
@@ -235,6 +249,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <button id="bFull" type="button">Full view</button>
   <button id="bCmp" type="button">Side by side</button>
   <button id="bCrop" type="button">Crop</button>
+  <button id="bBord" type="button">Border</button>
   <button id="bExp" type="button">Export</button>
   <button id="bClear" type="button">Clear marks</button>
   <button id="bApply" type="button" class="pri">Apply marks<span id="applyN">0</span></button>
@@ -253,6 +268,14 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <span id="zl" hidden></span>
   <span id="flash"></span>
   <button id="exitFull" type="button">Exit full view</button>
+  <div id="bdpv" hidden><div class="bdfr"><div class="bdwin"><img id="bdImg" alt="" draggable="false"></div><div class="bdtx"></div></div></div>
+  <div id="bdbar" hidden>
+   <div class="bdrow"><span>Colour</span><button type="button" data-bc="white">White</button><button type="button" data-bc="black">Black</button>
+    <label for="bdW">Width</label><input type="range" id="bdW" min="0" max="12" step="0.5"><span id="bdWv" class="bdv"></span>
+    <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
+   <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
+    <span class="sp"></span><button type="button" id="bdClear" title="Take the saved border off this photo (Backspace)">Remove border</button><button type="button" id="bdCancel" title="Leave border mode without saving changes (Esc)">Cancel</button><button type="button" id="bdSave" class="pri">Save</button></div>
+  </div>
   <div id="cropbar" hidden>
    <span>Ratio (C)</span>
    <button type="button" data-a="Free">Free</button><button type="button" data-a="3:2">3:2</button><button type="button" data-a="1:1">1:1</button><button type="button" data-a="4:5">4:5</button><button type="button" data-a="3:4">3:4</button><button type="button" data-a="16:9">16:9</button>
@@ -346,6 +369,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
    <p class="dim note">A photo with only a RAF is always converted. A photo with only a JPEG always uses it.</p>
   </fieldset>
   <label class="opt" for="exCrop"><input type="checkbox" id="exCrop" checked> Apply crops</label>
+  <label class="opt" for="exBord"><input type="checkbox" id="exBord" checked> Add borders</label>
   <p id="exMeta" class="dim note"></p>
   <div class="two" style="margin-top:12px">
    <div class="fld"><label for="exOut">Output folder</label><input id="exOut" value="./export"><span class="dim note">./ means inside each photo's own folder.</span></div>
@@ -443,7 +467,7 @@ const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
 const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
-const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop. A free crop is drawn with a drag, then resized by its edges and corners. In crop mode, C steps through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
+const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['B','Border: colour, width, shape, and shot details in the border. It goes around the crop if there is one'],['C','Crop. A free crop is drawn with a drag, then resized by its edges and corners. In crop mode, C steps through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','3:4','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
 
@@ -481,7 +505,7 @@ function renderTree(){
  $('#ftree').innerHTML=`<ul>${kids(null).map(f=>row(f,0)).join('')}</ul>`;
 }
 function thumb(f,i){
- return `<button type="button" class="t${i===S.i?' on':''}${f.mark==='x'?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}" data-i="${i}" title="${f.id}"><span class="im"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}"></span>${f.mark?`<span class="b ${f.mark==='x'?'x':'m'}">${f.mark==='x'?'✕':f.mark}</span>`:''}${f.kind!=='pair'?`<span class="k">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="cr" title="Cropped">${CROPSVG}</span>`:''}<span class="nm">${f.id}</span></button>`;
+ return `<button type="button" class="t${i===S.i?' on':''}${f.mark==='x'?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}" data-i="${i}" title="${f.id}"><span class="im"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}"></span>${f.mark?`<span class="b ${f.mark==='x'?'x':'m'}">${f.mark==='x'?'✕':f.mark}</span>`:''}${f.kind!=='pair'?`<span class="k">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="cr" title="Cropped">${CROPSVG}</span>`:''}${f.border?`<span class="bd" title="Border"><i></i></span>`:''}<span class="nm">${f.id}</span></button>`;
 }
 function renderThumbs(){const fs=frames();thumbs.innerHTML=fs.length?fs.map(thumb).join(''):`<p class="none">${S.flt!=='all'&&ALL.length?'No photos match the filter.':'No photos in this folder.'}</p>`;scrollToCur()}
 function updThumb(i){const el=thumbs.children[i],f=frames()[i];if(el&&f)el.outerHTML=thumb(f,i)}
@@ -502,7 +526,7 @@ function renderViewer(){
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
  const ovs=S.ov,ex=[ovs.exp&&`${f.ss} · ${f.ap} · ISO ${f.iso}`,ovs.focal&&'23mm'].filter(Boolean).join(' · ');
  $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
- applyZoom();renderCrop();renderTools();
+ applyZoom();renderCrop();renderBorder();renderTools();
 }
 function renderStatus(){
  const f=cur(),fs=frames(),d=ALL.filter(x=>x.mark==='x').length,m=ALL.filter(x=>x.mark&&x.mark!=='x').length;renderFilter();
@@ -517,7 +541,7 @@ function renderStatus(){
 }
 function renderTools(){
  $('#bStrip').classList.toggle('on',S.layout==='strip');$('#bGrid').classList.toggle('on',S.layout==='grid');
- $('#bFull').classList.toggle('on',S.full);$('#bCmp').classList.toggle('on',!!S.cmp);$('#bCrop').classList.toggle('on',!!S.crop);
+ $('#bFull').classList.toggle('on',S.full);$('#bCmp').classList.toggle('on',!!S.cmp);$('#bCrop').classList.toggle('on',!!S.crop);$('#bBord').classList.toggle('on',!!S.bd);
 }
 function renderAll(){
  const c=document.body.classList;c.toggle('strip',S.layout==='strip');c.toggle('grid',S.layout==='grid');c.toggle('full',S.full);c.toggle('info',S.info);
@@ -622,7 +646,7 @@ function renderCrop(){
  box.querySelectorAll('.room').forEach(el=>el.classList.toggle('on',!!ed&&room[el.dataset.r]>.004));
 }
 function startCrop(){
- const f=cur();if(!f)return;if(S.crop){endCrop();return}
+ const f=cur();if(!f)return;if(S.crop){endCrop();return}S.bd=null;
  S.z={s:1,x:0,y:0};if(S.cmp){S.cmp=null;renderThumbs()}
  S.crop=f.crop?{...f.crop}:{a:'Free',x:0,y:0,w:0,h:0};renderViewer();
 }
@@ -633,6 +657,46 @@ function setAspect(a){
  say(a==='Free'?'Free crop':'Crop '+a);renderCrop();
 }
 function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
+/* Border */
+const BD0={c:'white',w:4,shape:'even',tx:{camera:true,exp:true,film:true,date:false,file:false}};
+let lastBd=BD0;
+const cloneBd=b=>({...b,tx:{...b.tx}});
+function startBorder(){
+ const f=cur();if(!f)return;if(S.bd){endBorder();return}
+ S.crop=null;S.z={s:1,x:0,y:0};if(S.cmp){S.cmp=null;renderThumbs()}
+ S.bd=cloneBd(f.border||lastBd);renderViewer();
+}
+function endBorder(){S.bd=null;renderViewer()}
+function bdText(f,tx){const o=[];if(tx.camera)o.push('<b>FUJIFILM X100VI</b>');if(tx.exp)o.push(`23mm&nbsp; ${f.ap}&nbsp; ${f.ss}s&nbsp; ISO ${f.iso}`);if(tx.film)o.push(esc(f.film));if(tx.date)o.push(f.id.slice(0,10));if(tx.file)o.push(esc(f.id));return o.join('<span>·</span>')}
+function renderBorder(){
+ const b=S.bd,on=!!b&&!!cur();viewer.classList.toggle('bordering',on);$('#bdpv').hidden=!on;$('#bdbar').hidden=!on;
+ if(!on)return;
+ // Units: the photo's long side is 1000. The crop, if any, is applied first.
+ const f=cur(),c=f.crop&&f.crop.w?f.crop:{x:0,y:0,w:1,h:1},ar=imgAR(f)*c.w/c.h;
+ const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,txt=bdText(f,b.tx),band=txt?Math.max(t,60):t;
+ let W=pw+2*t,H=ph+t+band;
+ if(b.shape!=='even'){const[a,d]=b.shape.split(':').map(Number),R=a/d;if(W/H<R)W=H*R;else H=W/R}
+ const pwid=paneA.clientWidth,phei=paneA.clientHeight,k=Math.min((pwid-48)/W,(phei-140)/H);
+ const fr=$('#bdpv .bdfr'),win=$('#bdpv .bdwin'),img=$('#bdImg'),tx=$('#bdpv .bdtx');
+ Object.assign(fr.style,{left:(pwid-W*k)/2+'px',top:Math.max(12,(phei-120-H*k)/2)+'px',width:W*k+'px',height:H*k+'px',background:b.c==='white'?'#f7f7f5':'#0d0d0e'});
+ const px=(W-pw)/2,py=t+(H-ph-band-t)/2;
+ Object.assign(win.style,{left:px*k+'px',top:py*k+'px',width:pw*k+'px',height:ph*k+'px'});
+ const FW=pw/c.w*k,FH=ph/c.h*k;img.src=url(f);img.style.filter=filt(f);
+ Object.assign(img.style,{width:FW+'px',height:FH+'px',left:-c.x*FW+'px',top:-c.y*FH+'px'});
+ tx.innerHTML=txt;tx.hidden=!txt;
+ if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',height:band*k+'px',fontSize:Math.max(8,22*k)+'px',color:b.c==='white'?'#2a2a2c':'#d8d8dc'});
+ $$('#bdbar [data-bc]').forEach(x=>x.classList.toggle('on',x.dataset.bc===b.c));
+ $$('#bdbar [data-bt]').forEach(x=>x.classList.toggle('on',!!b.tx[x.dataset.bt]));
+ $('#bdW').value=b.w;$('#bdWv').textContent=b.w+'%';$('#bdShape').value=b.shape;
+ $('#bdClear').hidden=!f.border;
+ const n=S.sel.size;$('#bdSave').textContent=n>1&&S.sel.has(f)?`Save to ${n} selected`:'Save';
+}
+function saveBorder(){
+ const f=cur(),b=cloneBd(S.bd),many=S.sel.size>1&&S.sel.has(f),list=many?[...S.sel]:[f];
+ for(const x of list)x.border=cloneBd(b);lastBd=b;endBorder();renderThumbs();
+ toast(`Border saved to ${list.length===1?'the sidecar':list.length+' sidecars'}. It applies at export, around the crop if there is one.`);
+}
+function clearBorder(){const f=cur(),had=!!f.border;f.border=null;endBorder();updThumb(S.i);if(had)toast('Border taken off.')}
 function clearCrop(){const f=cur();const had=!!f.crop;f.crop=null;updThumb(S.i);endCrop();if(had)toast('Crop removed.')}
 let cdrag=null,drag=null;
 const capture=e=>{try{viewer.setPointerCapture(e.pointerId)}catch(_){}};
@@ -763,12 +827,12 @@ function openExport(){
 function drawExp(){
  const l=expList(),p=expPreset(),src=$('#exS2').checked?'raf':'jpg';
  $('#exCustom').hidden=document.querySelector('input[name=exP]:checked').value!=='custom';
- const conv=l.filter(f=>f.kind==='raf'||(f.kind==='pair'&&src==='raf')).length,crops=$('#exCrop').checked?l.filter(f=>f.crop).length:0;
+ const conv=l.filter(f=>f.kind==='raf'||(f.kind==='pair'&&src==='raf')).length,crops=$('#exCrop').checked?l.filter(f=>f.crop).length:0,bords=$('#exBord').checked?l.filter(f=>f.border).length:0;
  const pat=$('#exName').value||'{name}',tag=p.name.toLowerCase().replace(/\s+/g,'-');
  const nm=(f,i)=>pat.replace(/\{name\}/g,f.id).replace(/\{preset\}/g,tag).replace(/\{date\}/g,f.id.slice(0,10)).replace(/\{n\}/g,String(i+1).padStart(3,'0'))+'.jpg';
  const names=l.map(nm),dup=names.length-new Set(names).size,same=dup&&!S.exNum;
  $('#exSum').innerHTML=l.length?`${l.length} ${l.length===1?'photo':'photos'} to <b>${esc($('#exOut').value||'./export')}</b>, ${dims(p)}, ${qual(p)}. `+
-  `${conv?`${conv} converted from RAF${conv===l.length?'':`, ${l.length-conv} from camera JPEGs`}. `:'All from camera JPEGs. '}${crops?`${crops} cropped. `:''}First file: <b>${esc(nm(l[0],0))}</b>`+
+  `${conv?`${conv} converted from RAF${conv===l.length?'':`, ${l.length-conv} from camera JPEGs`}. `:'All from camera JPEGs. '}${crops?`${crops} cropped. `:''}${bords?`${bords} with a border. `:''}First file: <b>${esc(nm(l[0],0))}</b>`+
   (dup?(S.exNum?`<br>${dup} ${dup===1?'file repeats':'files repeat'} a name, so a number is added to the end: _2, _3…`:`<br><span class="warn">${dup} ${dup===1?'file would repeat':'files would repeat'} a name. Add {name} or {n} to the pattern, or turn on numbering in Settings.</span>`):''):'No photos to export.';
  const go=$('#exGo');go.disabled=!l.length||same;go.textContent=l.length?`Export ${l.length} ${l.length===1?'photo':'photos'}`:'Export';
 }
@@ -811,6 +875,10 @@ $('#allF').addEventListener('change',drawPlan);
 thumbs.addEventListener('dblclick',e=>{const t=e.target.closest('.t');if(t){select(+t.dataset.i);if(!S.full)toggleFull()}});
 $('#mk').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const m=b.dataset.m;mark(m==='x'?'x':m==='0'?null:+m)});
 $('#cropbar').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)setAspect(b.dataset.a)});
+$('#bBord').onclick=startBorder;$('#bdSave').onclick=saveBorder;$('#bdCancel').onclick=endBorder;$('#bdClear').onclick=clearBorder;
+$('#bdbar').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!S.bd)return;if(b.dataset.bc){S.bd.c=b.dataset.bc;renderBorder()}else if(b.dataset.bt){S.bd.tx[b.dataset.bt]=!S.bd.tx[b.dataset.bt];renderBorder()}});
+$('#bdW').addEventListener('input',()=>{if(S.bd){S.bd.w=+$('#bdW').value;renderBorder()}});
+$('#bdShape').addEventListener('change',()=>{if(S.bd){S.bd.shape=$('#bdShape').value;renderBorder()}});
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
 $('#setCancel').onclick=()=>$('#dSet').close();$('#dSet .snav').onclick=e=>{const b=e.target.closest('[data-s]');if(b)setTab(b.dataset.s)};$('#tAdd').onclick=()=>{const n=$('#setBody .trow[hidden]');if(n){n.hidden=false;n.querySelector('input').focus()}drawAdd()};$('#cClear').onclick=()=>toast('Mockup: the cache would be emptied. Nothing was deleted.');$('#setDone').onclick=saveSettings;
@@ -846,13 +914,17 @@ viewer.addEventListener('pointermove',e=>{
 });
 const endDrag=()=>{drag=null;cdrag=null;viewer.classList.remove('grabbing')};
 viewer.addEventListener('pointerup',endDrag);viewer.addEventListener('pointercancel',endDrag);
-viewer.addEventListener('wheel',e=>{if(!cur())return;e.preventDefault();const m=paneXY(e);zoomAt(m.x,m.y,S.z.s*Math.exp(-e.deltaY*.0015))},{passive:false});
+viewer.addEventListener('wheel',e=>{if(!cur()||S.bd)return;e.preventDefault();const m=paneXY(e);zoomAt(m.x,m.y,S.z.s*Math.exp(-e.deltaY*.0015))},{passive:false});
 viewer.addEventListener('dblclick',e=>{if(S.crop||!e.target.closest('.pane'))return;const r=viewer.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width;if(!S.full||(fx>=.25&&fx<=.75))toggleFull()});
 
 addEventListener('keydown',e=>{
  if(document.querySelector('dialog[open]'))return;
  if(e.target.closest&&e.target.closest('input,select,textarea'))return;
  const k=e.key,mod=e.ctrlKey||e.metaKey;let h=true;
+ if(S.bd){
+  if(k==='Enter')saveBorder();else if(k==='Escape')endBorder();else if(k==='Backspace'||k==='Delete')clearBorder();else h=false;
+  if(h)e.preventDefault();return;
+ }
  if(S.crop){
   if(k==='Enter')saveCrop();else if(k==='Escape'){if(S.z.s>1)zoomAt(0,0,1);else endCrop()}else if(k==='Backspace'||k==='Delete')clearCrop();
   else if(k==='z'||k==='Z')toggleZoom();
@@ -877,6 +949,7 @@ addEventListener('keydown',e=>{
   case 'x':case 'X':mark('x');break;
   case '0':mark(null);break;
   case 'c':case 'C':startCrop();break;
+  case 'b':case 'B':startBorder();break;
   case 's':case 'S':toggleCompare();break;
   case 'e':case 'E':openExport();break;
   case ',':openSettings();break;
