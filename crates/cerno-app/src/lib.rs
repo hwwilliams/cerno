@@ -1,3 +1,4 @@
-//! Cerno's window.
+//! Cerno's window. The `cerno` binary starts it.
 
+pub mod app;
 pub mod list;
