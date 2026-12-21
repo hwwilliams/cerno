@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use cerno_core::{Cache, Folder, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
+use crate::browse::Current;
 use crate::list::{self, Row};
 use crate::thumbs::{Thumb, Thumbs};
 
@@ -30,10 +31,7 @@ pub struct App {
     /// The folder picked in the tree. The list shows it and its subfolders (D-31).
     selected: Option<PathBuf>,
     rows: Vec<Row>,
-    /// The photo picked in the list, by its row's key, so it stays picked as the list fills in.
-    current: Option<PathBuf>,
-    /// Where the picked photo sits in `rows`.
-    current_index: Option<usize>,
+    current: Current,
     /// The scan sent something the list doesn't show yet.
     stale: bool,
     /// Another folder was picked, so the list must be rebuilt at once.
@@ -61,8 +59,7 @@ impl App {
             root: None,
             selected: None,
             rows: Vec::new(),
-            current: None,
-            current_index: None,
+            current: Current::default(),
             stale: false,
             picked_folder: false,
             built_at: None,
@@ -85,8 +82,7 @@ impl App {
         self.selected = Some(folder.clone());
         self.root = Some(folder);
         self.rows.clear();
-        self.current = None;
-        self.current_index = None;
+        self.current.clear();
         self.stale = false;
         self.picked_folder = true;
         self.built_at = None;
@@ -115,10 +111,7 @@ impl App {
         if let Some(selected) = &self.selected {
             self.rows = list::rows(scan.scanned(), selected);
         }
-        self.current_index = self
-            .current
-            .as_ref()
-            .and_then(|key| self.rows.iter().position(|r| &r.key == key));
+        self.current.find(&self.rows);
         self.stale = false;
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
@@ -132,8 +125,7 @@ impl App {
     fn select_folder(&mut self, folder: PathBuf) {
         if self.selected.as_ref() != Some(&folder) {
             self.selected = Some(folder);
-            self.current = None;
-            self.current_index = None;
+            self.current.clear();
             self.picked_folder = true;
             self.picks += 1;
         }
@@ -151,7 +143,7 @@ impl App {
     }
 
     fn current_row(&self) -> Option<&Row> {
-        self.rows.get(self.current_index?)
+        self.rows.get(self.current.index()?)
     }
 
     fn title_bar(&mut self, ui: &mut egui::Ui) {
@@ -235,7 +227,7 @@ impl App {
         }
         let row_height = THUMB_BOX.y + 2.0 * ROW_MARGIN;
         let mut picked = None;
-        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current_index);
+        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current.index());
         egui::ScrollArea::vertical()
             .id_salt(("list", self.picks))
             .auto_shrink(false)
@@ -253,8 +245,7 @@ impl App {
                 }
             });
         if let Some(i) = picked {
-            self.current = Some(self.rows[i].key.clone());
-            self.current_index = Some(i);
+            self.current.pick(&self.rows, i);
         }
     }
 
@@ -509,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_subfolder_narrows_the_list_and_clears_the_photo() {
+    fn picking_a_subfolder_narrows_the_list_and_starts_at_its_first_photo() {
         let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
         let mut app = App::new(
             &egui::Context::default(),
@@ -517,12 +508,11 @@ mod tests {
             None,
         );
         settle(&mut app);
-        app.current = Some(app.rows[0].key.clone());
-        app.current_index = Some(0);
+        app.current.pick(&app.rows, 1);
         app.select_folder(tmp.path().join("x/y"));
         app.refresh();
         assert_eq!(names(&app), ["c"]);
-        assert!(app.current_row().is_none());
+        assert_eq!(app.current_row().unwrap().name, "c");
     }
 
     #[test]
@@ -535,7 +525,8 @@ mod tests {
         );
         settle(&mut app);
         let key = tmp.path().join("x/b.jpg");
-        app.current = Some(key.clone());
+        let index = app.rows.iter().position(|r| r.key == key).unwrap();
+        app.current.pick(&app.rows, index);
         // Reverse the rows, as new capture times can, so the photo moves.
         app.rows.reverse();
         app.picked_folder = true;
@@ -553,11 +544,12 @@ mod tests {
             None,
         );
         settle(&mut app);
-        app.current = Some(app.rows[0].key.clone());
+        app.current.pick(&app.rows, 0);
         app.open(second.path().to_path_buf());
+        assert!(app.current_row().is_none());
         settle(&mut app);
         assert_eq!(names(&app), ["b", "c"]);
-        assert!(app.current.is_none());
+        assert_eq!(app.current_row().unwrap().name, "b");
         assert_eq!(app.root.as_deref(), Some(second.path()));
     }
 
