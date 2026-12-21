@@ -8,15 +8,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use cerno_core::{Mark, Photo, read_mark};
 use eframe::egui;
 
 use crate::list::Row;
 
-/// How many marks the worker sends back at once, so a big folder doesn't wake the window for
-/// each photo.
-const BATCH: usize = 64;
+/// How long the worker reads before it sends back what it has, so a big folder wakes the window
+/// a few times a second rather than once for each photo.
+const BATCH: Duration = Duration::from_millis(50);
 
 /// The marks of the photos in view.
 pub struct Marks {
@@ -145,22 +146,26 @@ impl Drop for Marks {
 /// read counts as no mark.
 fn work(inbox: &mpsc::Receiver<Job>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     for Job { generation, photos } in inbox {
-        for batch in photos.chunks(BATCH) {
-            let marks = batch
-                .iter()
-                .map(|(key, photo)| (key.clone(), read_mark(photo).ok().flatten()))
-                .collect();
+        let mut marks = Vec::new();
+        let mut since = Instant::now();
+        let count = photos.len();
+        for (i, (key, photo)) in photos.into_iter().enumerate() {
+            marks.push((key, read_mark(&photo).ok().flatten()));
+            if i + 1 < count && since.elapsed() < BATCH {
+                continue;
+            }
+            let marks = std::mem::take(&mut marks);
             if send.send(Done { generation, marks }).is_err() {
                 return;
             }
             ctx.request_repaint();
+            since = Instant::now();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
     use cerno_core::write_mark;
 
