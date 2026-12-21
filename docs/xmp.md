@@ -12,22 +12,24 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming.
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. A duplicate (D-72) has no sidecar of its own, so it can't be marked (D-86).
 
 ## What it holds
 
-A photo has at most one mark: delete, or one move target. It can also have a crop and a border.
+A photo has at most one mark: delete, or one move target. It can also have a crop and a border. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).
 
 | What | Field | Value |
 |---|---|---|
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
+| Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
 | Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
 
-The `cerno:` namespace URI is still to be chosen.
+The `cerno:` namespace URI is `https://github.com/hwwilliams/cerno/xmp/1.0/` (D-83).
 
 A photo marked for target 1 with a crop:
 
@@ -35,8 +37,9 @@ A photo marked for target 1 with a crop:
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
-    xmlns:cerno="(to be chosen)"
+    xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/"
     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    cerno:Created="True"
     cerno:MoveTarget="./picks"
     crs:HasCrop="True" crs:CropLeft="0.10" crs:CropTop="0.05"
     crs:CropRight="0.80" crs:CropBottom="0.95" crs:CropAngle="0"/>
@@ -47,9 +50,11 @@ A photo marked for target 1 with a crop:
 ## When Cerno writes it
 
 - **On every change.** Cerno writes the sidecar as soon as a mark, crop or border changes, so closing the app or a crash loses nothing.
+- **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
 - **Only when needed.** A photo that never gets a mark, crop or border never gets a sidecar.
-- **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own.
-- **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
+- **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
+- **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84).
+- **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 
 ## What happens to it
 
