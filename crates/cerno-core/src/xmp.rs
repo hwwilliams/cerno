@@ -1,10 +1,11 @@
-//! Reads the marks in an XMP sidecar's text (D-16).
+//! Reads and edits the marks in an XMP sidecar's text (D-16). An edit changes only Cerno's own
+//! fields and `xmp:Rating`, and leaves every other byte as it was (D-85).
 
 use std::io;
 use std::ops::Range;
 
 use quick_xml::XmlVersion;
-use quick_xml::escape::unescape;
+use quick_xml::escape::{escape, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -69,10 +70,8 @@ struct Found {
     field: Field,
     value: String,
     /// The bytes that hold the value, still escaped.
-    #[expect(dead_code, reason = "edits use it, in the next step")]
     value_at: Range<usize>,
     /// The bytes to cut to remove the field, with the white space before it.
-    #[expect(dead_code, reason = "edits use it, in the next step")]
     whole: Range<usize>,
 }
 
@@ -324,6 +323,134 @@ fn text_until_end(reader: &mut Reader<&[u8]>) -> io::Result<(Range<usize>, usize
     }
 }
 
+/// A sidecar's text with `mark` in place of its old mark, or `None` when Cerno should delete
+/// the file. `xml` is the sidecar's text, or `None` when there's no sidecar yet.
+///
+/// A delete mark keeps another app's rating in `cerno:RatingBefore`, and clearing it puts the
+/// rating back (D-84). A sidecar Cerno creates carries `cerno:Created`, and is deleted once
+/// nothing else is left in it (D-42, D-88).
+pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<String>> {
+    let Some(xml) = xml else {
+        if mark.is_none() {
+            return Ok(None);
+        }
+        return with_mark_in(NEW_SIDECAR, true, mark).map(Some);
+    };
+    let created = parse(xml)?.get(Field::Created).is_some();
+    let new = with_mark_in(xml, created, mark)?;
+    if created && mark.is_none() {
+        let left = parse(&new)?;
+        if left.others == 0 && left.found.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(new))
+}
+
+/// The sidecar Cerno writes when a photo has none, before its fields go in.
+const NEW_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
+fn with_mark_in(xml: &str, created: bool, mark: Option<&Mark>) -> io::Result<String> {
+    let doc = parse(xml)?;
+    let rating = doc.get(Field::Rating).map(str::to_owned);
+    let before = doc.get(Field::RatingBefore).map(str::to_owned);
+    let rejected = rating.as_deref().map(str::trim) == Some("-1");
+    // The rating without a delete mark: the one kept from before it, or none.
+    let unmarked = if rejected {
+        before.clone()
+    } else {
+        rating.clone()
+    };
+    let (rating, before, target) = match mark {
+        None => (unmarked, None, None),
+        Some(Mark::Delete) if rejected => (rating, before, None),
+        Some(Mark::Delete) => (Some("-1".to_owned()), unmarked, None),
+        Some(Mark::Move(t)) => (unmarked, None, Some(t.clone())),
+    };
+    // `cerno:Created` stays only while the photo has a mark, like Cerno's other fields.
+    let mut values = [
+        (
+            Field::Created,
+            (created && mark.is_some()).then(|| "True".to_owned()),
+        ),
+        (Field::Rating, rating),
+        (Field::RatingBefore, before),
+        (Field::MoveTarget, target),
+    ];
+    // With no `cerno:` field left, the namespace declaration goes too.
+    let cerno_left = values
+        .iter()
+        .any(|(f, v)| f.ns() == CERNO_NS && v.is_some());
+    // A field written the same way stays untouched, so an edit changes as little as it can.
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    if !cerno_left {
+        edits.extend(
+            doc.cerno_declared
+                .iter()
+                .map(|at| (at.clone(), String::new())),
+        );
+    }
+    let mut inserts = String::new();
+    let mut declared: Vec<(String, String)> = doc.bindings.clone();
+    for (field, value) in &mut values {
+        let mut found = doc.found.iter().filter(|f| f.field == *field);
+        match (found.next(), value.take()) {
+            (Some(first), Some(v)) => {
+                if first.value != v {
+                    edits.push((first.value_at.clone(), escape(&v).into_owned()));
+                }
+            }
+            (Some(first), None) => edits.push((first.whole.clone(), String::new())),
+            (None, Some(v)) => {
+                let prefix = prefix_for(field.ns(), &mut declared, &mut inserts);
+                inserts.push_str(&format!(
+                    "\n   {prefix}:{}=\"{}\"",
+                    field.local(),
+                    escape(&v)
+                ));
+            }
+            (None, None) => {}
+        }
+        // Only the first copy of a field counts. Any others go.
+        edits.extend(found.map(|f| (f.whole.clone(), String::new())));
+    }
+    if !inserts.is_empty() {
+        edits.push((doc.insert_at..doc.insert_at, inserts));
+    }
+    edits.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
+    let mut out = xml.to_owned();
+    for (at, text) in edits {
+        out.replace_range(at, &text);
+    }
+    Ok(out)
+}
+
+/// The prefix bound to `ns` where new attributes go. Declares one when there's none, using the
+/// usual prefix unless something else holds it.
+fn prefix_for(ns: &str, declared: &mut Vec<(String, String)>, inserts: &mut String) -> String {
+    if let Some((p, _)) = declared
+        .iter()
+        .rev()
+        .find(|(p, uri)| uri == ns && !p.is_empty())
+    {
+        return p.clone();
+    }
+    let usual = if ns == XMP_NS { "xmp" } else { "cerno" };
+    let taken = |p: &str| declared.iter().any(|(q, _)| q == p);
+    let prefix = std::iter::once(usual.to_owned())
+        .chain((1..).map(|n| format!("{usual}{n}")))
+        .find(|p| !taken(p))
+        .expect("some prefix is free");
+    inserts.push_str(&format!("\n   xmlns:{prefix}=\"{ns}\""));
+    declared.push((prefix.clone(), ns.to_owned()));
+    prefix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +523,10 @@ mod tests {
         mark(xml).unwrap()
     }
 
+    fn set(xml: &str, m: Option<Mark>) -> Option<String> {
+        with_mark(Some(xml), m.as_ref()).unwrap()
+    }
+
     fn moved(target: &str) -> Option<Mark> {
         Some(Mark::Move(target.into()))
     }
@@ -445,5 +576,88 @@ mod tests {
             let err = mark(xml).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
         }
+    }
+
+    #[test]
+    fn no_mark_and_no_sidecar_makes_no_sidecar() {
+        assert_eq!(with_mark(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_sidecar_holds_the_mark_and_goes_once_it_is_cleared() {
+        for m in [Mark::Delete, Mark::Move("./picks".into())] {
+            let xml = with_mark(None, Some(&m)).unwrap().unwrap();
+            assert!(xml.contains(r#"cerno:Created="True""#), "{xml}");
+            assert_eq!(mark_of(&xml), Some(m));
+            assert_eq!(set(&xml, None), None);
+        }
+    }
+
+    #[test]
+    fn marking_then_clearing_gives_back_another_apps_bytes() {
+        for original in [BRIDGE.to_owned(), digikam("2")] {
+            for m in [Mark::Delete, Mark::Move("./picks".into())] {
+                let marked = set(&original, Some(m.clone())).unwrap();
+                assert_eq!(mark_of(&marked), Some(m));
+                assert!(!marked.contains("cerno:Created"), "{marked}");
+                assert_eq!(set(&marked, None).as_deref(), Some(original.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_delete_mark_keeps_the_old_rating_and_a_move_mark_puts_it_back() {
+        let deleted = set(BRIDGE, Some(Mark::Delete)).unwrap();
+        assert!(deleted.contains(r#"xmp:Rating="-1""#), "{deleted}");
+        assert!(deleted.contains(r#"cerno:RatingBefore="3""#), "{deleted}");
+        let moved_to = set(&deleted, moved("./picks")).unwrap();
+        assert!(moved_to.contains(r#"xmp:Rating="3""#), "{moved_to}");
+        assert!(!moved_to.contains("RatingBefore"), "{moved_to}");
+        assert_eq!(mark_of(&moved_to), moved("./picks"));
+    }
+
+    #[test]
+    fn clearing_another_apps_rejected_rating_keeps_its_sidecar() {
+        let rejected = digikam("-1");
+        let cleared = set(&rejected, None).unwrap();
+        assert!(!cleared.contains("xmp:Rating"), "{cleared}");
+        assert!(cleared.contains("Places/Harbour"), "{cleared}");
+        assert_eq!(mark_of(&cleared), None);
+    }
+
+    #[test]
+    fn a_sidecar_cerno_made_stays_once_another_app_adds_to_it() {
+        let ours = with_mark(None, moved("./picks").as_ref()).unwrap().unwrap();
+        let shared = ours.replace(
+            r#"rdf:about="""#,
+            r#"rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Urgency="1""#,
+        );
+        let cleared = set(&shared, None).unwrap();
+        assert!(cleared.contains(r#"photoshop:Urgency="1""#), "{cleared}");
+        assert!(!cleared.contains("cerno"), "{cleared}");
+    }
+
+    #[test]
+    fn values_are_escaped_and_read_back() {
+        let target = "./a & <b> \"c\"";
+        let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
+        assert_eq!(mark_of(&xml), moved(target));
+    }
+
+    #[test]
+    fn a_field_written_twice_keeps_one_copy() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/">
+  <rdf:Description rdf:about="" cerno:MoveTarget="./a"/>
+  <rdf:Description rdf:about="">
+   <cerno:MoveTarget>./b</cerno:MoveTarget>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert_eq!(mark_of(xml), moved("./a"));
+        let changed = set(xml, moved("./c")).unwrap();
+        assert_eq!(changed.matches("MoveTarget").count(), 1, "{changed}");
+        assert_eq!(mark_of(&changed), moved("./c"));
     }
 }
