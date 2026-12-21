@@ -1,0 +1,296 @@
+//! Groups the files in a folder into photos. A RAF and a JPEG with the same base name are one photo
+//! (D-01), and the XMP sidecar with that base name belongs to it (D-16).
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+/// Which files a photo has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    RafJpg,
+    Raf,
+    Jpg,
+}
+
+/// One photo: a RAF, a JPEG or both, and its sidecar if there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Photo {
+    base: OsString,
+    raf: Option<PathBuf>,
+    jpg: Option<PathBuf>,
+    sidecar: Option<PathBuf>,
+    duplicate: bool,
+}
+
+impl Photo {
+    /// The file name without its extension. The photo's files and its sidecar share it.
+    pub fn base(&self) -> &OsStr {
+        &self.base
+    }
+
+    pub fn raf(&self) -> Option<&Path> {
+        self.raf.as_deref()
+    }
+
+    pub fn jpg(&self) -> Option<&Path> {
+        self.jpg.as_deref()
+    }
+
+    /// The sidecar, when one exists already.
+    pub fn sidecar(&self) -> Option<&Path> {
+        self.sidecar.as_deref()
+    }
+
+    /// True for a file that shares its base name with another file of the same kind in its
+    /// folder, such as `x.JPG` next to `x.jpg`. The first in byte order pairs. The others are
+    /// photos of their own, without the sidecar, and the UI warns about them (D-72).
+    pub fn is_duplicate(&self) -> bool {
+        self.duplicate
+    }
+
+    pub fn kind(&self) -> Kind {
+        match (&self.raf, &self.jpg) {
+            (Some(_), Some(_)) => Kind::RafJpg,
+            (Some(_), None) => Kind::Raf,
+            (None, Some(_)) => Kind::Jpg,
+            (None, None) => unreachable!("a photo always has a RAF or a JPEG"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FileType {
+    Raf,
+    Jpg,
+    Xmp,
+}
+
+/// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70).
+fn file_type(path: &Path) -> Option<FileType> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "raf" => Some(FileType::Raf),
+        "jpg" | "jpeg" => Some(FileType::Jpg),
+        "xmp" => Some(FileType::Xmp),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    raf: Vec<PathBuf>,
+    jpg: Vec<PathBuf>,
+    xmp: Vec<PathBuf>,
+}
+
+/// Groups files into photos. Files pair when they are in the same folder and their base names
+/// match exactly, letter case included (D-71). Other files, and sidecars with no photo, are
+/// left out. Photos come back sorted by folder, then base name.
+pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
+    let mut files: Vec<(FileType, PathBuf)> = files
+        .into_iter()
+        .filter_map(|p| file_type(&p).map(|t| (t, p)))
+        .collect();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let mut groups: BTreeMap<(PathBuf, OsString), Group> = BTreeMap::new();
+    for (t, path) in files {
+        let (Some(stem), dir) = (path.file_stem(), path.parent().unwrap_or(Path::new(""))) else {
+            continue;
+        };
+        let g = groups
+            .entry((dir.to_path_buf(), stem.to_os_string()))
+            .or_default();
+        match t {
+            FileType::Raf => g.raf.push(path),
+            FileType::Jpg => g.jpg.push(path),
+            FileType::Xmp => g.xmp.push(path),
+        }
+    }
+
+    let mut photos = Vec::new();
+    for ((_, base), g) in groups {
+        let mut raf = g.raf.into_iter();
+        let mut jpg = g.jpg.into_iter();
+        let (first_raf, first_jpg) = (raf.next(), jpg.next());
+        if first_raf.is_none() && first_jpg.is_none() {
+            continue;
+        }
+        photos.push(Photo {
+            base: base.clone(),
+            raf: first_raf,
+            jpg: first_jpg,
+            sidecar: g.xmp.into_iter().next(),
+            duplicate: false,
+        });
+        let extra = |raf: Option<PathBuf>, jpg: Option<PathBuf>| Photo {
+            base: base.clone(),
+            raf,
+            jpg,
+            sidecar: None,
+            duplicate: true,
+        };
+        photos.extend(raf.map(|p| extra(Some(p), None)));
+        photos.extend(jpg.map(|p| extra(None, Some(p))));
+    }
+    photos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|n| PathBuf::from("/shoot").join(n))
+            .collect()
+    }
+
+    fn summary(photos: &[Photo]) -> Vec<(String, Kind, bool)> {
+        photos
+            .iter()
+            .map(|p| {
+                (
+                    p.base().to_string_lossy().into_owned(),
+                    p.kind(),
+                    p.is_duplicate(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn raf_and_jpg_with_one_base_name_are_one_photo() {
+        let photos = pair(paths(&["DSCF0001.RAF", "DSCF0001.JPG"]));
+        assert_eq!(summary(&photos), [("DSCF0001".into(), Kind::RafJpg, false)]);
+        assert_eq!(photos[0].raf(), Some(Path::new("/shoot/DSCF0001.RAF")));
+        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/DSCF0001.JPG")));
+    }
+
+    #[test]
+    fn a_raf_or_jpg_on_its_own_is_a_photo_of_its_own_kind() {
+        let photos = pair(paths(&["a.raf", "b.jpg"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("a".into(), Kind::Raf, false),
+                ("b".into(), Kind::Jpg, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn extensions_match_in_any_case_and_jpeg_counts() {
+        let photos = pair(paths(&["a.RAF", "a.jpg", "b.Raf", "b.JPEG", "c.jpeg"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("a".into(), Kind::RafJpg, false),
+                ("b".into(), Kind::RafJpg, false),
+                ("c".into(), Kind::Jpg, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn base_names_must_match_in_case() {
+        let photos = pair(paths(&["DSCF0001.RAF", "dscf0001.jpg"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("DSCF0001".into(), Kind::Raf, false),
+                ("dscf0001".into(), Kind::Jpg, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn other_files_are_left_out() {
+        let photos = pair(paths(&[
+            "a.jpg",
+            "a.mov",
+            "notes.txt",
+            "README",
+            ".jpg",
+            "b.tif",
+        ]));
+        assert_eq!(summary(&photos), [("a".into(), Kind::Jpg, false)]);
+    }
+
+    #[test]
+    fn the_sidecar_belongs_to_its_photo() {
+        let photos = pair(paths(&["a.raf", "a.jpg", "a.XMP", "b.jpg", "orphan.xmp"]));
+        assert_eq!(photos.len(), 2);
+        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/a.XMP")));
+        assert_eq!(photos[1].sidecar(), None);
+    }
+
+    #[test]
+    fn a_second_jpg_with_the_same_base_name_is_a_duplicate() {
+        // Byte order puts "x.JPG" before "x.jpg", so the upper-case one pairs.
+        let photos = pair(paths(&["x.raf", "x.jpg", "x.JPG", "x.xmp"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("x".into(), Kind::RafJpg, false),
+                ("x".into(), Kind::Jpg, true)
+            ]
+        );
+        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.JPG")));
+        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/x.xmp")));
+        assert_eq!(photos[1].jpg(), Some(Path::new("/shoot/x.jpg")));
+        assert_eq!(photos[1].sidecar(), None);
+    }
+
+    #[test]
+    fn jpg_and_jpeg_with_the_same_base_name_are_duplicates_too() {
+        let photos = pair(paths(&["x.jpeg", "x.jpg"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("x".into(), Kind::Jpg, false),
+                ("x".into(), Kind::Jpg, true)
+            ]
+        );
+        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.jpeg")));
+    }
+
+    #[test]
+    fn a_second_raf_with_the_same_base_name_is_a_duplicate() {
+        let photos = pair(paths(&["x.RAF", "x.raf", "x.jpg"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("x".into(), Kind::RafJpg, false),
+                ("x".into(), Kind::Raf, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn files_in_different_folders_never_pair() {
+        let photos = pair([PathBuf::from("/a/x.raf"), PathBuf::from("/b/x.jpg")]);
+        assert_eq!(
+            summary(&photos),
+            [
+                ("x".into(), Kind::Raf, false),
+                ("x".into(), Kind::Jpg, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_last_extension_is_dropped_from_the_base_name() {
+        let photos = pair(paths(&["a.b.raf", "a.b.jpg"]));
+        assert_eq!(summary(&photos), [("a.b".into(), Kind::RafJpg, false)]);
+    }
+
+    #[test]
+    fn photos_come_back_sorted_by_base_name() {
+        let photos = pair(paths(&["c.jpg", "a.jpg", "b.raf"]));
+        let bases: Vec<_> = summary(&photos).into_iter().map(|s| s.0).collect();
+        assert_eq!(bases, ["a", "b", "c"]);
+    }
+}

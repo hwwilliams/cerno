@@ -89,7 +89,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
 | D-70 | `.jpeg` counts as a JPEG extension, like `.jpg`. Extensions match in any case. |
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
-| D-72 | When two JPEGs in one folder have the same base name (`x.jpg` and `x.JPG`), the first in alphabetical order pairs with the RAF. The other shows as a photo of its own, with a warning in the status bar. |
+| D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. |
 
 ## Scope
 
