@@ -77,6 +77,8 @@ On each thumbnail, ✕ means marked for delete and a digit means marked for that
 └───────────────────────────────────────────────────────┘
 ```
 
+An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
+
 ### Side by side
 
 S shows two photos next to each other (D-26, D-29). If exactly two photos are selected with Ctrl/Cmd+click in the strip or grid, those two are shown. Otherwise it shows the current photo and the next one.

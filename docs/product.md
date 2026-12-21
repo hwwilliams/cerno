@@ -77,6 +77,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-59 | Border text has three layouts. Tiers is the default: each group gets its own line, and the recipe settings are smaller and lighter. Two columns puts the recipe on the right, and portrait photos use Tiers instead. Recipe card shows the recipe settings as a label and value table. Outside Two columns, the date and file name sit in the bottom corners. Two columns and Recipe card put the settings in a grid with a fixed slot per setting, so it keeps its shape from photo to photo. |
 | D-60 | In side by side, each side's label shows the file name, the mark, and the shutter, aperture and ISO. Values that differ between the two sides are underlined. |
 | D-61 | The key list (?) groups the keys: moving around, viewing, marking, crop and border, and other. |
+| D-62 | In full view, the "Exit full view" button and the pointer fade out after two seconds without mouse movement. Moving the mouse brings them back. |
 
 ## Scope
 
