@@ -2,6 +2,11 @@
 
 pub mod capture;
 pub mod pairing;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "thumbnails use it, in the next step")
+)]
+mod preview;
 pub mod scan;
 pub mod sidecar;
 pub mod stream;
