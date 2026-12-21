@@ -47,34 +47,34 @@ fn is_hidden(name: &OsStr) -> bool {
 }
 
 /// Lists a folder. Hidden folders (D-74) and links to folders (D-75) are left out. A link to a
-/// file counts as that file. An entry that disappears during the listing, or a link to nothing,
-/// is skipped. Any other error is returned.
+/// file counts as that file. An entry that can't be read, such as one that disappears during the
+/// listing or a link to nothing, is skipped. An error on the folder itself is returned.
 fn list(dir: &Path) -> io::Result<Listing> {
+    let entries = std::fs::read_dir(dir)?;
+    // Listing a folder needs read permission, but opening anything in it needs search
+    // permission. Looking up `.` inside it needs search permission too, so a folder that can be
+    // listed but not opened fails here instead of reading as files that can't be opened.
+    std::fs::metadata(dir.join("."))?;
     let mut listing = Listing {
         files: Vec::new(),
         dirs: Vec::new(),
     };
-    for entry in std::fs::read_dir(dir)? {
+    for entry in entries {
         let entry = entry?;
-        let path = entry.path();
         // `DirEntry::file_type` doesn't follow links, so a link to a folder is never a folder here.
-        let kind = match entry.file_type() {
-            Ok(k) => k,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+        let Ok(kind) = entry.file_type() else {
+            continue;
         };
+        let path = entry.path();
         if kind.is_dir() {
             if !is_hidden(&entry.file_name()) {
                 listing.dirs.push(path);
             }
-            continue;
-        }
-        // `fs::metadata` follows links, so a link to a file counts.
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => listing.files.push(path),
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        } else if kind.is_file()
+            // `fs::metadata` follows the link, so a link to a file counts.
+            || (kind.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
+        {
+            listing.files.push(path);
         }
     }
     listing.dirs.sort();
@@ -83,30 +83,39 @@ fn list(dir: &Path) -> io::Result<Listing> {
 
 /// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
 /// counts as that file. A file that disappears during the scan, or a link to nothing, is skipped.
-/// Any other error, such as a folder that can be listed but not opened, is returned.
+/// An error on the folder itself, such as one that can be listed but not opened, is returned.
 pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
     Ok(pair(list(dir)?.files))
 }
 
 /// Reads `root` and every folder under it (D-31). An error on `root` is returned. A subfolder that
-/// can't be read is kept in the tree with its error, and the rest of the tree is still read.
+/// can't be read is kept in the tree with its error, and the rest of the tree is still read. A
+/// subfolder removed during the scan is left out.
 pub fn scan_tree(root: &Path) -> io::Result<Folder> {
     let listing = list(root)?;
     Ok(Folder {
         path: root.to_path_buf(),
         photos: pair(listing.files),
-        children: listing.dirs.iter().map(|d| scan_subtree(d)).collect(),
+        children: listing
+            .dirs
+            .iter()
+            .filter_map(|d| scan_subtree(d))
+            .collect(),
         error: None,
     })
 }
 
-fn scan_subtree(dir: &Path) -> Folder {
-    scan_tree(dir).unwrap_or_else(|e| Folder {
-        path: dir.to_path_buf(),
-        photos: Vec::new(),
-        children: Vec::new(),
-        error: Some(e),
-    })
+fn scan_subtree(dir: &Path) -> Option<Folder> {
+    match scan_tree(dir) {
+        Ok(folder) => Some(folder),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => Some(Folder {
+            path: dir.to_path_buf(),
+            photos: Vec::new(),
+            children: Vec::new(),
+            error: Some(e),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +238,55 @@ mod tests {
         if !is_root() {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_be_listed_but_not_opened_fails_even_with_only_subfolders() {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o400)).unwrap();
+        let result = scan_tree(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_or_a_link_into_a_locked_folder_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path(), &["ok.jpg"]);
+        std::os::unix::fs::symlink("loop.jpg", tmp.path().join("loop.jpg")).unwrap();
+        let locked = tempfile::tempdir().unwrap();
+        touch(locked.path(), &["x.jpg"]);
+        std::os::unix::fs::symlink(locked.path().join("x.jpg"), tmp.path().join("x.jpg")).unwrap();
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_tree(tmp.path());
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let tree = result.unwrap();
+        let bases: Vec<_> = tree
+            .photos()
+            .iter()
+            .map(|p| p.base().to_string_lossy().into_owned())
+            .collect();
+        // Root can follow the link into the locked folder.
+        if is_root() {
+            assert_eq!(bases, ["ok", "x"]);
+        } else {
+            assert_eq!(bases, ["ok"]);
+        }
+    }
+
+    #[test]
+    fn a_subfolder_removed_during_the_scan_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_subtree(&tmp.path().join("gone")).is_none());
     }
 
     #[cfg(unix)]
