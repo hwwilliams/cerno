@@ -117,11 +117,14 @@ The border bar holds (D-57):
 - **Colour:** White, Black, or any colour from the colour picker. The text turns dark on a light border and light on a dark one.
 - **Width:** from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
-- **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name. The text sits centred under the photo.
-  - The camera name has the top line to itself, with no dots.
-  - The other pieces follow with a dot between them, including the focal length, aperture, shutter and ISO.
+- **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance.
+  - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
+- **Layout** (D-59): how the text is arranged. Tiers is the default.
+  - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, recipe settings, then date and file name. The recipe settings are smaller and lighter.
+  - **Two columns:** camera, exposure, date and file name on the left. Recipe name, film and settings on the right. The left column is as wide as its longest line. A portrait photo uses Tiers instead, since its border is too narrow for two columns.
+  - **Recipe card:** like Tiers, but the recipe settings sit in a small table of label and value, two pairs to a row.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A thumbnail with a border shows a small square badge.

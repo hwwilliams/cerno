@@ -131,7 +131,13 @@ body.full #exitFull{display:block}
 .bdwin{position:absolute;overflow:hidden}
 .bdwin img{position:absolute;max-width:none}
 .bdtx{position:absolute;left:0;right:0;display:flex;flex-direction:column;justify-content:center;white-space:nowrap;overflow:hidden;font-weight:500;letter-spacing:.02em}
-.bdtx div{display:flex;justify-content:center;gap:.9em}
+.bdtx .l{display:flex;justify-content:center;gap:.9em;line-height:1.55em}
+.bdtx .l.s{font-size:.85em;line-height:1.5em;opacity:.68}
+.bdtx .rn{font-weight:600}
+.bdtx .cols{display:flex;justify-content:space-between;align-items:center;gap:1.5em}
+.bdtx .cols .l{justify-content:flex-start}.bdtx .cols .r .l{justify-content:flex-end}
+.bdtx .card{display:grid;grid-template-columns:repeat(4,auto);justify-content:center;gap:0 1.1em;font-size:.85em;line-height:1.5em;margin-top:.45em}
+.bdtx .card span{opacity:.6}.bdtx .card i{font-style:normal;font-weight:600}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
 #bdbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:6px;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px)}
@@ -277,7 +283,8 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <div id="bdbar" hidden>
    <div class="bdrow"><span>Colour</span><button type="button" data-bc="#ffffff">White</button><button type="button" data-bc="#000000">Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour">
     <label for="bdW">Width</label><input type="range" id="bdW" min="0" max="12" step="0.5"><span id="bdWv" class="bdv"></span>
-    <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
+    <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select>
+    <label for="bdLay">Layout</label><select id="bdLay"><option value="tiers">Tiers</option><option value="cols">Two columns</option><option value="card">Recipe card</option></select></div>
    <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="rname">Recipe name</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="rset">Recipe settings</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
     <span class="sp"></span><button type="button" id="bdClear" title="Take the saved border off this photo (Backspace)">Remove border</button><button type="button" id="bdCancel" title="Leave border mode without saving changes (Esc)">Cancel</button><button type="button" id="bdSave" class="pri">Save</button></div>
   </div>
@@ -687,7 +694,7 @@ function setAspect(a){
 }
 function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
 /* Border */
-const BD0={c:'#ffffff',w:4,shape:'even',tx:{camera:true,exp:true,rname:true,film:true,rset:false,date:false,file:false}};
+const BD0={c:'#ffffff',w:4,shape:'even',lay:'tiers',tx:{camera:true,exp:true,rname:true,film:true,rset:false,date:false,file:false}};
 let lastBd=BD0;
 const cloneBd=b=>({...b,tx:{...b.tx}});
 function startBorder(){
@@ -697,21 +704,44 @@ function startBorder(){
 }
 function endBorder(){S.bd=null;renderViewer()}
 // Text fields in the border, packed into as many lines as they need. Units as in renderBorder.
-const BD_FONT=22,BD_LINE=34,BD_PAD=26;
-// The camera name gets the top line to itself. Every other piece follows, with a dot between pieces on a line.
-function bdLines(f,tx,width){
- const it=[];
- if(tx.exp)for(const s of ['23mm',f.ap,f.ss+'s','ISO '+f.iso])it.push(s);
- const rn=recipeName(f);if(tx.rname&&rn)it.push(rn);
- if(tx.film)it.push(f.film);
- if(tx.rset)it.push(...rcpPieces(rcp(f)));
- if(tx.date)it.push(f.id.slice(0,10));if(tx.file)it.push(f.id);
- const cw=BD_FONT*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
- for(const s of it){const iw=s.length*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(esc(s))}
- if(cur.length)lines.push(cur);
- const out=lines.map(l=>`<div>${l.join('<span>·</span>')}</div>`);
- if(tx.camera)out.unshift('<div><b>FUJIFILM X100VI</b></div>');
- return out;
+// Border caption. Units as in renderBorder: the photo's long side is 1000.
+// A normal line is BD_FONT tall at 1.55 line height. The recipe settings use a smaller, lighter line.
+const BD_FONT=22,BD_PAD=26,BD_LN=BD_FONT*1.55,BD_SM=BD_FONT*.85*1.5;
+const rcpPairs=r=>[['DR',r.dr],['Highlight',sg(r.hl)],['Shadow',sg(r.sh)],['Colour',sg(r.col)],['Sharpness',sg(r.shp)],['Clarity',sg(r.cla)],['NR',sg(r.nr)],['Grain',r.grain],['Colour chrome',r.cce],['FX blue',r.ccb],['WB',`${r.wb} R${sg(r.wr)} B${sg(r.wbb)}`]];
+// Packs pieces into lines no wider than width, with a dot between pieces on a line.
+function pack(items,width,small){
+ const cw=BD_FONT*(small?.85:1)*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
+ for(const s of items){const iw=s.length*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(s)}
+ if(cur.length)lines.push(cur);return lines;
+}
+const ln=(l,cls='')=>`<div class="l${cls}">${l.map(esc).join('<span>·</span>')}</div>`;
+// Returns the caption's HTML and its height. Tiers stack the groups. Two columns put the recipe on the right
+// (landscape only; portrait falls back to tiers). Recipe card shows the settings as a label and value table.
+function bdCaption(f,tx,layout,width,wide){
+ const exp=tx.exp?['23mm',f.ap,f.ss+'s','ISO '+f.iso]:[],rn=tx.rname?recipeName(f):'',film=tx.film?f.film:'',r=rcp(f);
+ const head=[rn,film].filter(Boolean),tail=[tx.date&&f.id.slice(0,10),tx.file&&f.id].filter(Boolean);
+ const cam=tx.camera?'<div class="l"><b>FUJIFILM X100VI</b></div>':'';
+ const headHtml=w=>pack(head,w).map(l=>`<div class="l">${l.map((s,i)=>i===0&&rn?`<b class="rn">${esc(s)}</b>`:esc(s)).join('<span>·</span>')}</div>`);
+ if(layout==='cols'&&wide){
+  // The left column is as wide as its longest line, so the exposure stays on one line. The recipe gets the rest.
+  const cw=BD_FONT*.6,need=a=>a.reduce((s,x)=>s+x.length*cw,0)+Math.max(0,a.length-1)*BD_FONT*2;
+  const lw=Math.min(width*.5,Math.max(tx.camera?15*cw*1.1:0,need(exp),need(tail))),rw=width-lw-BD_FONT*1.5;
+  const L=[...(cam?[cam]:[]),...pack(exp,lw).map(l=>ln(l)),...pack(tail,lw).map(l=>ln(l))];
+  const Rh=headHtml(rw),Rs=tx.rset?pack(rcpPieces(r),rw,true).map(l=>ln(l,' s')):[];
+  const hL=L.length*BD_LN,hR=Rh.length*BD_LN+Rs.length*BD_SM;
+  if(!L.length&&!Rh.length&&!Rs.length)return{html:'',h:0};
+  return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs.join('')}</div></div>`,h:Math.max(hL,hR)};
+ }
+ const parts=[],add=(html,h)=>{parts.push(html);return h};let h=0;
+ if(cam)h+=add(cam,BD_LN);
+ for(const l of pack(exp,width))h+=add(ln(l),BD_LN);
+ for(const l of headHtml(width))h+=add(l,BD_LN);
+ if(tx.rset){
+  if(layout==='card'){const p=rcpPairs(r),rows=Math.ceil(p.length/2);h+=add(`<div class="card">${p.map(([a,v])=>`<span>${a}</span><i>${esc(v)}</i>`).join('')}</div>`,rows*BD_SM+BD_FONT*.4)}
+  else for(const l of pack(rcpPieces(r),width,true))h+=add(ln(l,' s'),BD_SM);
+ }
+ for(const l of pack(tail,width))h+=add(ln(l),BD_LN);
+ return{html:parts.join(''),h};
 }
 const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16)+.587*(n>>8&255)+.114*(n&255))/255};
 function renderBorder(){
@@ -719,7 +749,7 @@ function renderBorder(){
  if(!on)return;
  // Units: the photo's long side is 1000. The crop, if any, is applied first.
  const f=cur(),c=f.crop&&f.crop.w?f.crop:{x:0,y:0,w:1,h:1},ar=imgAR(f)*c.w/c.h;
- const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,lines=bdLines(f,b.tx,pw-2*BD_PAD),txt=lines.join(''),band=lines.length?Math.max(t,lines.length*BD_LINE+2*BD_PAD):t;
+ const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,cap=bdCaption(f,b.tx,b.lay||'tiers',pw-2*BD_PAD,ar>=1),txt=cap.html,band=txt?Math.max(t,cap.h+2*BD_PAD):t;
  let W=pw+2*t,H=ph+t+band;
  if(b.shape!=='even'){const[a,d]=b.shape.split(':').map(Number),R=a/d;if(W/H<R)W=H*R;else H=W/R}
  const pwid=paneA.clientWidth,phei=paneA.clientHeight,k=Math.min((pwid-48)/W,(phei-140)/H);
@@ -730,7 +760,8 @@ function renderBorder(){
  const FW=pw/c.w*k,FH=ph/c.h*k;img.src=url(f);img.style.filter=filt(f);
  Object.assign(img.style,{width:FW+'px',height:FH+'px',left:-c.x*FW+'px',top:-c.y*FH+'px'});
  tx.innerHTML=txt;tx.hidden=!txt;
- if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',height:band*k+'px',fontSize:Math.max(7,BD_FONT*k)+'px',lineHeight:BD_LINE*k+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
+ if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',left:(px+BD_PAD)*k+'px',width:(pw-2*BD_PAD)*k+'px',height:band*k+'px',fontSize:Math.max(5,BD_FONT*k)+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
+ $('#bdLay').value=b.lay||'tiers';
  $$('#bdbar [data-bc]').forEach(x=>x.classList.toggle('on',x.dataset.bc===b.c));$('#bdC').value=b.c;
  $$('#bdbar [data-bt]').forEach(x=>x.classList.toggle('on',!!b.tx[x.dataset.bt]));
  $('#bdW').value=b.w;$('#bdWv').textContent=b.w+'%';$('#bdShape').value=b.shape;
@@ -934,6 +965,7 @@ $('#bBord').onclick=startBorder;$('#bdSave').onclick=saveBorder;$('#bdCancel').o
 $('#bdbar').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!S.bd)return;if(b.dataset.bc){S.bd.c=b.dataset.bc;renderBorder()}else if(b.dataset.bt){S.bd.tx[b.dataset.bt]=!S.bd.tx[b.dataset.bt];renderBorder()}});
 $('#bdC').addEventListener('input',()=>{if(S.bd){S.bd.c=$('#bdC').value;renderBorder()}});
 $('#bdW').addEventListener('input',()=>{if(S.bd){S.bd.w=+$('#bdW').value;renderBorder()}});
+$('#bdLay').addEventListener('change',()=>{if(S.bd){S.bd.lay=$('#bdLay').value;renderBorder()}});
 $('#bdShape').addEventListener('change',()=>{if(S.bd){S.bd.shape=$('#bdShape').value;renderBorder()}});
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
