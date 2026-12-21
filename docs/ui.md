@@ -4,6 +4,15 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ## Views
 
+### Folder tree
+
+Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
+
+- A folder's count in the tree includes its subfolders.
+- The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
+- The status bar names the subfolder of a photo that isn't directly in the selected folder.
+- Marking, applying and clearing all work on the photos in view.
+
 ### Browser view, strip layout
 
 ```
@@ -48,7 +57,7 @@ On each thumbnail, ✕ means marked for delete and a digit means marked for that
 
 ### Side by side
 
-S shows two photos next to each other (D-26). If exactly two photos are selected with Ctrl/Cmd+click in the strip or grid, those two are shown. Otherwise it shows the current photo and the next one.
+S shows two photos next to each other (D-26, D-29). If exactly two photos are selected with Ctrl/Cmd+click in the strip or grid, those two are shown. Otherwise it shows the current photo and the next one.
 
 - One side is active, with a colored outline. Tab or a click switches sides.
 - The arrow keys, A and D step the active side through the shoot. The other side stays put.
@@ -58,21 +67,32 @@ S shows two photos next to each other (D-26). If exactly two photos are selected
 
 ### Crop
 
-C starts crop mode (D-25). Dragging across the picture draws a new crop box in one motion. There are no edges to grab.
+C starts crop mode (D-25). Crop mode has two kinds of crop.
 
-- Space + drag moves the box.
-- R steps through the aspect ratios: Free, 3:2, 1:1, 4:5 and 16:9. The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
-- A new crop starts with the last aspect ratio used.
-- Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels.
-- A saved crop shows as a dashed outline when shot details are on.
+**Free** is the default, and the only kind you draw by hand.
+- A new free crop starts as a drag across the picture, which draws the box in one motion. Until the box is drawn, the picture is dimmed and a banner says to drag.
+- Once the box is drawn, its edges and corners have handles that resize it.
+- Dragging inside the box moves it. Dragging outside it draws a new box.
+
+**Ratios** crop automatically. R steps from Free through 3:2, 1:1, 4:5 and 16:9, then back to Free.
+- Each ratio crops to the largest centered box of that shape, and the view shows only the cropped photo as a preview.
+- Dragging does nothing in a ratio crop.
+- The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
+- Stepping back to Free keeps the last box, ready to adjust by hand.
+
+In both kinds, Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. A saved crop shows as a dashed outline when shot details are on.
 
 ### Apply marks (dialog)
 
 Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The plan groups photos by action: "Move to the trash", then one group per move target. Each group shows its photo and file counts and a thumbnail of every photo in it.
 
-- The plan covers the current folder. A checkbox adds the marks in other folders, and the groups then name their folder (D-21).
+- The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
 - The Apply button shows how many photos it will act on.
+
+### Clear marks (dialog)
+
+The Clear marks button in the title bar removes every mark from the photos in view, after a confirmation (D-30). A checkbox adds the marks in other folders. Crops stay. Ctrl/Cmd+Z brings the cleared marks back.
 
 ## Key map (draft)
 
@@ -94,6 +114,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
 | C | Crop (see [Crop](#crop) for the keys inside crop mode) |
+| R | In crop mode, step through Free, 3:2, 1:1, 4:5 and 16:9 |
 | S | Side by side |
 | Tab | Switch the active side in side by side |
 | E | Export |

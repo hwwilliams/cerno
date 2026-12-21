@@ -36,25 +36,29 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off. |
 | D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. |
 | D-20 | Sample files live in `test-photos/`, which git ignores. |
-| D-21 | Applying marks covers the current folder. A checkbox in the apply dialog adds the marks in other folders. |
+| D-21 | Applying marks covers the photos in view, which includes subfolders (D-31). A checkbox in the apply dialog adds the marks in other folders. |
 | D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno decodes the full raw in the background and swaps it in when it's ready. |
 | D-23 | Export from a RAF+JPEG pair starts from the camera JPEG by default. The camera JPEG keeps the film simulation. Converting the RAF is an option in the export dialog. |
 | D-24 | A and D also step to the previous and next photo. |
-| D-25 | Crop works by drawing. Dragging across the picture draws a new crop box, so the user sizes it in one motion. |
+| D-25 | Crop has two kinds. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 16:9) crop automatically to the largest centered box and show a preview. Enter saves either kind. |
 | D-26 | Side by side shows the two photos selected with Ctrl/Cmd+click in the strip or grid. With no such selection, it shows the current photo and the next. |
 | D-27 | The plan in the apply dialog can be edited before it runs. A whole group or a single photo can be left out, and Cerno neither deletes nor moves what's left out. |
+| D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
+| D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
+| D-30 | A Clear marks button removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
+| D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
 
 ## Scope
 
 | Tier | Feature |
 |---|---|
-| First build | Browser view in both layouts (strip and grid), with the folder tree |
+| First build | Browser view in both layouts (strip and grid), with a recursive folder tree (D-31) |
 | First build | Full view; next and previous with preloading; fit and 100% zoom |
 | First build | RAF and JPEG pairing (D-01) |
-| First build | Mark for delete or for a move target; review and edit the plan; apply in one step; trash |
+| First build | Mark for delete or for a move target; review and edit the plan; apply in one step; trash; clear marks |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; strip GPS |
-| Next | Crop drawn by dragging, with aspect-ratio presets, saved in XMP, applied at export |
+| Next | Crop, free or by ratio, saved in XMP, applied at export |
 | Next | Two photos side by side: the next one, or any two selected |
 | Later | Ratings and color labels; filter by mark |
 | Later | Card import |
@@ -65,7 +69,8 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-07 | Do photos left out of an apply keep their marks? | Yes. They stay marked for a later apply, and 0 clears a mark. The mockup works this way. |
+| O-08 | Sort order when a view spans several folders | By capture time from EXIF, with the file name as a tiebreak. The mockup sorts by file name, which matches capture time for the sample files. |
+| O-09 | A recursive view of a very large tree, such as all of `~/Pictures` | No hard limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 
 ## Findings from the sample files (X100VI)
 
