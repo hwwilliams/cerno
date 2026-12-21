@@ -90,6 +90,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-70 | `.jpeg` counts as a JPEG extension, like `.jpg`. Extensions match in any case. |
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
 | D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. |
+| D-73 | Files whose names start with a dot are hidden and never count as photos or sidecars. That leaves out the `._DSCF0001.JPG` files macOS writes on memory cards. |
 
 ## Scope
 
