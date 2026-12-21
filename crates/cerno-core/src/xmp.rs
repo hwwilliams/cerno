@@ -13,6 +13,7 @@ use quick_xml::reader::Reader;
 pub const CERNO_NS: &str = "https://github.com/hwwilliams/cerno/xmp/1.0/";
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const BOM: char = '\u{feff}';
 
 /// A photo's mark (D-16). A photo has at most one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,13 +70,14 @@ impl Field {
 struct Found {
     field: Field,
     value: String,
-    /// The bytes that hold the value, still escaped.
-    value_at: Range<usize>,
+    /// The bytes that hold the value, still escaped. An empty element has none.
+    value_at: Option<Range<usize>>,
+    in_attribute: bool,
     /// The bytes to cut to remove the field, with the white space before it.
     whole: Range<usize>,
 }
 
-/// What a sidecar holds, as far as Cerno cares.
+/// What a sidecar holds, as far as Cerno cares. Offsets count from after any byte order mark.
 #[derive(Debug)]
 struct Doc {
     found: Vec<Found>,
@@ -85,9 +87,13 @@ struct Doc {
     insert_at: usize,
     /// The prefixes bound where new attributes go, innermost last.
     bindings: Vec<(String, String)>,
-    /// `xmlns:` attributes on a top-level `rdf:Description` that bind the `cerno:` namespace,
-    /// with the white space before them.
-    cerno_declared: Vec<Range<usize>>,
+    /// `xmlns:` attributes on top-level descriptions, by namespace URI, with the white space
+    /// before them.
+    declared: Vec<(String, Range<usize>)>,
+    /// How many element and attribute names use each namespace, Cerno's fields included.
+    uses: Vec<(String, usize)>,
+    /// The line end new lines take: the file's own.
+    newline: &'static str,
 }
 
 impl Doc {
@@ -101,16 +107,42 @@ impl Doc {
     fn mark(&self) -> Option<Mark> {
         // A move mark wins over a stray rejected rating, since applying a move loses nothing
         // (D-87).
-        if let Some(target) = self.get(Field::MoveTarget) {
+        if let Some(target) = self.get(Field::MoveTarget).filter(|t| !t.trim().is_empty()) {
             return Some(Mark::Move(target.to_owned()));
         }
         (self.get(Field::Rating).map(str::trim) == Some("-1")).then_some(Mark::Delete)
+    }
+
+    fn count_use(&mut self, ns: &str) {
+        match self.uses.iter_mut().find(|(u, _)| u == ns) {
+            Some((_, n)) => *n += 1,
+            None => self.uses.push((ns.to_owned(), 1)),
+        }
+    }
+
+    /// Names in `ns` other than Cerno's fields.
+    fn other_uses(&self, ns: &str) -> usize {
+        let all = self
+            .uses
+            .iter()
+            .find(|(u, _)| u == ns)
+            .map_or(0, |(_, n)| *n);
+        all.saturating_sub(self.found.iter().filter(|f| f.field.ns() == ns).count())
+    }
+}
+
+/// Splits off a byte order mark. quick-xml skips one without counting it in its positions, so
+/// the text it reads must start after it.
+fn split_bom(xml: &str) -> (&str, &str) {
+    match xml.strip_prefix(BOM) {
+        Some(body) => (&xml[..BOM.len_utf8()], body),
+        None => ("", xml),
     }
 }
 
 /// The mark in a sidecar's text, if it has one.
 pub fn mark(xml: &str) -> io::Result<Option<Mark>> {
-    Ok(parse(xml)?.mark())
+    Ok(parse(split_bom(xml).1)?.mark())
 }
 
 fn invalid(what: impl std::fmt::Display) -> io::Error {
@@ -123,17 +155,16 @@ fn invalid(what: impl std::fmt::Display) -> io::Error {
 /// The byte range `part` takes up in `whole`. Events read from a string borrow from it, so
 /// their names and values are slices of it.
 fn range_in(whole: &str, part: &str) -> Range<usize> {
-    let start = (part.as_ptr() as usize).wrapping_sub(whole.as_ptr() as usize);
-    assert!(
-        start + part.len() <= whole.len(),
-        "the slice is outside the text"
-    );
+    let start = (part.as_ptr() as usize)
+        .checked_sub(whole.as_ptr() as usize)
+        .filter(|s| s.checked_add(part.len()).is_some_and(|e| e <= whole.len()))
+        .expect("the slice lies inside the text");
     start..start + part.len()
 }
 
-/// Steps back from `at` over white space.
+/// Steps back from `at` over XML white space.
 fn space_before(xml: &str, at: usize) -> usize {
-    at - (xml[..at].len() - xml[..at].trim_end().len())
+    xml[..at].trim_end_matches([' ', '\t', '\r', '\n']).len()
 }
 
 fn parse(xml: &str) -> io::Result<Doc> {
@@ -147,7 +178,9 @@ fn parse(xml: &str) -> io::Result<Doc> {
         others: 0,
         insert_at: 0,
         bindings: Vec::new(),
-        cerno_declared: Vec::new(),
+        declared: Vec::new(),
+        uses: Vec::new(),
+        newline: if xml.contains("\r\n") { "\r\n" } else { "\n" },
     };
     let mut seen_description = false;
     loop {
@@ -160,24 +193,30 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 scopes.push(declarations(tag)?);
                 let name = tag.name();
                 let (ns, local) = resolve(&scopes, name.as_ref(), true);
+                doc.count_use(&ns);
+                count_attribute_uses(&scopes, tag, &mut doc)?;
                 depth += 1;
                 if description.is_some_and(|d| depth == d + 1) {
                     // A property written as a child element.
                     match Field::find(&ns, local) {
-                        Some(field) if !empty => {
-                            let (value_at, end) = text_until_end(&mut reader)?;
-                            let value = unescape(&xml[value_at.clone()]).map_err(invalid)?;
+                        Some(field) => {
+                            let (value, value_at, end) = if empty {
+                                (String::new(), None, after)
+                            } else {
+                                let (value, at, end) = text_until_end(&mut reader, xml)?;
+                                (value, Some(at), end)
+                            };
                             doc.found.push(Found {
                                 field,
-                                value: value.into_owned(),
+                                value,
                                 value_at,
+                                in_attribute: false,
                                 whole: space_before(xml, before)..end,
                             });
                             scopes.pop();
                             depth -= 1;
                             continue;
                         }
-                        Some(_) => {}
                         None => doc.others += 1,
                     }
                 } else if description.is_none() && ns == RDF_NS && local == "Description" {
@@ -210,6 +249,9 @@ fn parse(xml: &str) -> io::Result<Doc> {
             _ => {}
         }
     }
+    if depth != 0 {
+        return Err(invalid("an element is never closed"));
+    }
     if !seen_description {
         return Err(invalid("it has no rdf:Description"));
     }
@@ -233,6 +275,25 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
         out.push((prefix.to_owned(), value(&attr)?));
     }
     Ok(out)
+}
+
+fn is_declaration(key: &str) -> bool {
+    key == "xmlns" || key.starts_with("xmlns:")
+}
+
+/// Counts the namespaces a tag's attributes use.
+fn count_attribute_uses(
+    scopes: &[Vec<(String, String)>],
+    tag: &BytesStart,
+    doc: &mut Doc,
+) -> io::Result<()> {
+    for attr in tag.attributes() {
+        let attr = attr.map_err(invalid)?;
+        if !is_declaration(attr.key.as_ref()) {
+            doc.count_use(&resolve(scopes, attr.key.as_ref(), false).0);
+        }
+    }
+    Ok(())
 }
 
 /// Splits a name into its namespace URI and local name. An attribute with no prefix has no
@@ -265,7 +326,8 @@ fn value(attr: &quick_xml::events::attributes::Attribute) -> io::Result<String> 
         .into_owned())
 }
 
-/// Reads the attributes of an `rdf:Description`: Cerno's fields, and how many belong to others.
+/// Reads the attributes of an `rdf:Description`: Cerno's fields, the namespaces it declares,
+/// and how many properties belong to others.
 fn read_attributes(
     xml: &str,
     scopes: &[Vec<(String, String)>],
@@ -275,12 +337,12 @@ fn read_attributes(
     for attr in tag.attributes() {
         let attr = attr.map_err(invalid)?;
         let key = attr.key.as_ref();
-        if key == "xmlns" || key.starts_with("xmlns:") {
-            if key.starts_with("xmlns:") && value(&attr)? == CERNO_NS {
-                let start = space_before(xml, range_in(xml, key).start);
-                doc.cerno_declared
-                    .push(start..range_in(xml, &attr.value).end + 1);
-            }
+        let start = space_before(xml, range_in(xml, key).start);
+        let value_at = range_in(xml, &attr.value);
+        // Past the closing quote.
+        let whole = start..value_at.end + 1;
+        if is_declaration(key) {
+            doc.declared.push((value(&attr)?, whole));
             continue;
         }
         let (ns, local) = resolve(scopes, key, false);
@@ -291,29 +353,38 @@ fn read_attributes(
             doc.others += 1;
             continue;
         };
-        let value_at = range_in(xml, &attr.value);
-        // Past the closing quote.
-        let end = value_at.end + 1;
-        let start = space_before(xml, range_in(xml, key).start);
         doc.found.push(Found {
             field,
             value: value(&attr)?,
-            value_at,
-            whole: start..end,
+            value_at: Some(value_at),
+            in_attribute: true,
+            whole,
         });
     }
     Ok(())
 }
 
-/// Reads a property element's text up to its end tag. Returns the text's bytes and where the
-/// end tag ends. Cerno's fields and `xmp:Rating` only ever hold text.
-fn text_until_end(reader: &mut Reader<&[u8]>) -> io::Result<(Range<usize>, usize)> {
+/// Reads a property element's content up to its end tag. Returns the text, the bytes that
+/// hold it, and where the end tag ends. Cerno's fields and `xmp:Rating` only ever hold text,
+/// which may come in CDATA sections and around comments.
+fn text_until_end(
+    reader: &mut Reader<&[u8]>,
+    xml: &str,
+) -> io::Result<(String, Range<usize>, usize)> {
     let start = reader.buffer_position() as usize;
+    let mut text = String::new();
     loop {
         let before = reader.buffer_position() as usize;
-        match reader.read_event().map_err(invalid)? {
-            Event::Text(_) | Event::GeneralRef(_) => {}
-            Event::End(_) => return Ok((start..before, reader.buffer_position() as usize)),
+        let event = reader.read_event().map_err(invalid)?;
+        let after = reader.buffer_position() as usize;
+        match event {
+            Event::Text(_) | Event::GeneralRef(_) => {
+                text.push_str(&unescape(&xml[before..after]).map_err(invalid)?);
+            }
+            // The section's text, inside `<![CDATA[` and `]]>`.
+            Event::CData(_) => text.push_str(&xml[before + 9..after - 3]),
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::End(_) => return Ok((text, start..before, after)),
             _ => {
                 return Err(invalid(format!(
                     "the field at byte {before} holds more than text"
@@ -321,6 +392,20 @@ fn text_until_end(reader: &mut Reader<&[u8]>) -> io::Result<(Range<usize>, usize
             }
         }
     }
+}
+
+/// Escapes a value for an attribute. Tabs and line ends are written as references, since a
+/// reader turns them into spaces in an attribute.
+fn escape_attribute(value: &str) -> String {
+    escape(value)
+        .replace('\t', "&#9;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+}
+
+/// Escapes a value for an element's text.
+fn escape_text(value: &str) -> String {
+    escape(value).replace('\r', "&#13;")
 }
 
 /// A sidecar's text with `mark` in place of its old mark, or `None` when Cerno should delete
@@ -334,17 +419,19 @@ pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<St
         if mark.is_none() {
             return Ok(None);
         }
-        return with_mark_in(NEW_SIDECAR, true, mark).map(Some);
+        return with_mark_in(NEW_SIDECAR, &parse(NEW_SIDECAR)?, true, mark).map(Some);
     };
-    let created = parse(xml)?.get(Field::Created).is_some();
-    let new = with_mark_in(xml, created, mark)?;
+    let (bom, body) = split_bom(xml);
+    let doc = parse(body)?;
+    let created = doc.get(Field::Created).map(str::trim) == Some("True");
+    let new = with_mark_in(body, &doc, created, mark)?;
     if created && mark.is_none() {
         let left = parse(&new)?;
         if left.others == 0 && left.found.is_empty() {
             return Ok(None);
         }
     }
-    Ok(Some(new))
+    Ok(Some(format!("{bom}{new}")))
 }
 
 /// The sidecar Cerno writes when a photo has none, before its fields go in.
@@ -355,9 +442,12 @@ const NEW_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "#;
 
-fn with_mark_in(xml: &str, created: bool, mark: Option<&Mark>) -> io::Result<String> {
-    let doc = parse(xml)?;
-    let rating = doc.get(Field::Rating).map(str::to_owned);
+fn with_mark_in(xml: &str, doc: &Doc, created: bool, mark: Option<&Mark>) -> io::Result<String> {
+    // An empty rating is no rating.
+    let rating = doc
+        .get(Field::Rating)
+        .filter(|r| !r.trim().is_empty())
+        .map(str::to_owned);
     let before = doc.get(Field::RatingBefore).map(str::to_owned);
     let rejected = rating.as_deref().map(str::trim) == Some("-1");
     // The rating without a delete mark: the one kept from before it, or none.
@@ -372,6 +462,7 @@ fn with_mark_in(xml: &str, created: bool, mark: Option<&Mark>) -> io::Result<Str
         Some(Mark::Delete) => (Some("-1".to_owned()), unmarked, None),
         Some(Mark::Move(t)) => (unmarked, None, Some(t.clone())),
     };
+    let rating_goes = doc.get(Field::Rating).is_some() && rating.is_none();
     // `cerno:Created` stays only while the photo has a mark, like Cerno's other fields.
     let mut values = [
         (
@@ -382,36 +473,53 @@ fn with_mark_in(xml: &str, created: bool, mark: Option<&Mark>) -> io::Result<Str
         (Field::RatingBefore, before),
         (Field::MoveTarget, target),
     ];
-    // With no `cerno:` field left, the namespace declaration goes too.
-    let cerno_left = values
-        .iter()
-        .any(|(f, v)| f.ns() == CERNO_NS && v.is_some());
-    // A field written the same way stays untouched, so an edit changes as little as it can.
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    if !cerno_left {
-        edits.extend(
-            doc.cerno_declared
-                .iter()
-                .map(|at| (at.clone(), String::new())),
-        );
+    // A namespace declaration goes when nothing is left that uses it: always for Cerno's, and
+    // for XMP's when Cerno removes the rating, which may be what it was declared for.
+    let used = |ns: &str| {
+        doc.other_uses(ns) > 0 || values.iter().any(|(f, v)| f.ns() == ns && v.is_some())
+    };
+    let cerno_goes = !used(CERNO_NS);
+    let xmp_goes = rating_goes && !used(XMP_NS);
+    for (uri, at) in &doc.declared {
+        if (uri == CERNO_NS && cerno_goes) || (uri == XMP_NS && xmp_goes) {
+            edits.push((at.clone(), String::new()));
+        }
     }
     let mut inserts = String::new();
     let mut declared: Vec<(String, String)> = doc.bindings.clone();
+    let mut insert = |text: String| {
+        inserts.push_str(doc.newline);
+        inserts.push_str("   ");
+        inserts.push_str(&text);
+    };
     for (field, value) in &mut values {
         let mut found = doc.found.iter().filter(|f| f.field == *field);
         match (found.next(), value.take()) {
-            (Some(first), Some(v)) => {
-                if first.value != v {
-                    edits.push((first.value_at.clone(), escape(&v).into_owned()));
+            // A field written the same way stays untouched, so an edit changes as little as
+            // it can.
+            (Some(first), Some(v)) if first.value == v => {}
+            (Some(first), Some(v)) => match &first.value_at {
+                Some(at) if first.in_attribute => edits.push((at.clone(), escape_attribute(&v))),
+                Some(at) => edits.push((at.clone(), escape_text(&v))),
+                // An empty element gives way to an attribute.
+                None => {
+                    edits.push((first.whole.clone(), String::new()));
+                    let prefix = prefix_for(field.ns(), &mut declared, &mut insert);
+                    insert(format!(
+                        "{prefix}:{}=\"{}\"",
+                        field.local(),
+                        escape_attribute(&v)
+                    ));
                 }
-            }
+            },
             (Some(first), None) => edits.push((first.whole.clone(), String::new())),
             (None, Some(v)) => {
-                let prefix = prefix_for(field.ns(), &mut declared, &mut inserts);
-                inserts.push_str(&format!(
-                    "\n   {prefix}:{}=\"{}\"",
+                let prefix = prefix_for(field.ns(), &mut declared, &mut insert);
+                insert(format!(
+                    "{prefix}:{}=\"{}\"",
                     field.local(),
-                    escape(&v)
+                    escape_attribute(&v)
                 ));
             }
             (None, None) => {}
@@ -432,13 +540,21 @@ fn with_mark_in(xml: &str, created: bool, mark: Option<&Mark>) -> io::Result<Str
 
 /// The prefix bound to `ns` where new attributes go. Declares one when there's none, using the
 /// usual prefix unless something else holds it.
-fn prefix_for(ns: &str, declared: &mut Vec<(String, String)>, inserts: &mut String) -> String {
-    if let Some((p, _)) = declared
-        .iter()
-        .rev()
-        .find(|(p, uri)| uri == ns && !p.is_empty())
-    {
-        return p.clone();
+fn prefix_for(
+    ns: &str,
+    declared: &mut Vec<(String, String)>,
+    insert: &mut impl FnMut(String),
+) -> String {
+    // Only a prefix's innermost binding counts.
+    let mut seen: Vec<&str> = Vec::new();
+    for (p, uri) in declared.iter().rev() {
+        if seen.contains(&p.as_str()) {
+            continue;
+        }
+        seen.push(p);
+        if uri == ns && !p.is_empty() {
+            return p.clone();
+        }
     }
     let usual = if ns == XMP_NS { "xmp" } else { "cerno" };
     let taken = |p: &str| declared.iter().any(|(q, _)| q == p);
@@ -446,7 +562,7 @@ fn prefix_for(ns: &str, declared: &mut Vec<(String, String)>, inserts: &mut Stri
         .chain((1..).map(|n| format!("{usual}{n}")))
         .find(|p| !taken(p))
         .expect("some prefix is free");
-    inserts.push_str(&format!("\n   xmlns:{prefix}=\"{ns}\""));
+    insert(format!("xmlns:{prefix}=\"{ns}\""));
     declared.push((prefix.clone(), ns.to_owned()));
     prefix
 }
@@ -519,6 +635,23 @@ mod tests {
         )
     }
 
+    /// Another app's sidecar that declares no `xmp:` namespace.
+    const NO_XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <dc:subject><rdf:Bag><rdf:li>harbour</rdf:li></rdf:Bag></dc:subject>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
+    /// A bare sidecar around one description's attributes and content.
+    fn wrap(attributes: &str, content: &str) -> String {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/" {attributes}>{content}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+        )
+    }
+
     fn mark_of(xml: &str) -> Option<Mark> {
         mark(xml).unwrap()
     }
@@ -572,7 +705,13 @@ mod tests {
 
     #[test]
     fn text_that_isnt_a_sidecar_is_an_error() {
-        for xml in ["<x:xmpmeta/>", "<rdf:Description", "not xml at all"] {
+        let unclosed = wrap("", "").replace("</rdf:Description></rdf:RDF></x:xmpmeta>", "");
+        for xml in [
+            "<x:xmpmeta/>",
+            "<rdf:Description",
+            "not xml at all",
+            &unclosed,
+        ] {
             let err = mark(xml).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
         }
@@ -595,7 +734,15 @@ mod tests {
 
     #[test]
     fn marking_then_clearing_gives_back_another_apps_bytes() {
-        for original in [BRIDGE.to_owned(), digikam("2")] {
+        let samples = [
+            BRIDGE.to_owned(),
+            digikam("2"),
+            digikam("\n  2\n"),
+            NO_XMP.to_owned(),
+            format!("\u{feff}{BRIDGE}"),
+            BRIDGE.replace('\n', "\r\n"),
+        ];
+        for original in samples {
             for m in [Mark::Delete, Mark::Move("./picks".into())] {
                 let marked = set(&original, Some(m.clone())).unwrap();
                 assert_eq!(mark_of(&marked), Some(m));
@@ -659,5 +806,81 @@ mod tests {
         let changed = set(xml, moved("./c")).unwrap();
         assert_eq!(changed.matches("MoveTarget").count(), 1, "{changed}");
         assert_eq!(mark_of(&changed), moved("./c"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_at_the_start_moves_nothing() {
+        let rejected = format!("\u{feff}{}", digikam("-1"));
+        assert_eq!(mark_of(&rejected), Some(Mark::Delete));
+        let accented = format!("\u{feff}{}", wrap(r#"xmp:Rating="2" xmp:Label="éa""#, ""));
+        let marked = set(&accented, Some(Mark::Delete)).unwrap();
+        assert!(marked.starts_with('\u{feff}'));
+        assert_eq!(mark_of(&marked), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn other_cerno_fields_keep_the_namespace() {
+        let xml = wrap(
+            r#"cerno:MoveTarget="./picks" cerno:BorderColour="white""#,
+            "",
+        );
+        let cleared = set(&xml, None).unwrap();
+        assert!(cleared.contains("xmlns:cerno"), "{cleared}");
+        assert!(cleared.contains("cerno:BorderColour"), "{cleared}");
+        assert_eq!(mark_of(&cleared), None);
+    }
+
+    #[test]
+    fn a_prefix_bound_again_inside_isnt_used() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://example.com/other/" xmp:Custom="1"/></rdf:RDF></x:xmpmeta>"#;
+        let marked = set(xml, Some(Mark::Delete)).unwrap();
+        assert_eq!(mark_of(&marked), Some(Mark::Delete), "{marked}");
+    }
+
+    #[test]
+    fn empty_field_elements_are_fields_too() {
+        let cleared = set(&wrap("", "<cerno:MoveTarget/>"), None).unwrap();
+        assert!(!cleared.contains("MoveTarget"), "{cleared}");
+        assert_eq!(mark_of(&cleared), None);
+        let rated = set(&wrap("", "<xmp:Rating/>"), Some(Mark::Delete)).unwrap();
+        assert_eq!(rated.matches("xmp:Rating").count(), 1, "{rated}");
+        assert!(!rated.contains("RatingBefore"), "{rated}");
+        assert_eq!(mark_of(&rated), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn fields_may_hold_cdata_and_comments() {
+        assert_eq!(
+            mark_of(&wrap("", "<xmp:Rating><![CDATA[-1]]></xmp:Rating>")),
+            Some(Mark::Delete)
+        );
+        assert_eq!(
+            mark_of(&wrap("", "<xmp:Rating><!-- r -->-1</xmp:Rating>")),
+            Some(Mark::Delete)
+        );
+        let target = wrap(
+            "",
+            "<cerno:MoveTarget><![CDATA[./a & b]]></cerno:MoveTarget>",
+        );
+        assert_eq!(mark_of(&target), moved("./a & b"));
+    }
+
+    #[test]
+    fn created_must_say_true() {
+        let xml = wrap(r#"cerno:Created="False" cerno:MoveTarget="./picks""#, "");
+        assert!(set(&xml, None).is_some());
+    }
+
+    #[test]
+    fn tabs_and_line_ends_in_a_value_read_back() {
+        let target = "./a\tb\nc";
+        let xml = with_mark(None, moved(target).as_ref()).unwrap().unwrap();
+        assert_eq!(mark_of(&xml), moved(target));
+    }
+
+    #[test]
+    fn new_lines_take_the_files_line_ends() {
+        let marked = set(&BRIDGE.replace('\n', "\r\n"), Some(Mark::Delete)).unwrap();
+        assert!(!marked.replace("\r\n", "").contains('\n'), "{marked}");
     }
 }
