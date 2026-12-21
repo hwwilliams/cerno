@@ -274,6 +274,9 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <div id="setBody"></div>
   <h3 class="sh">Export presets</h3><div class="prow dim"><span>Name</span><span>Long edge (px, 0 = full)</span><span>Quality</span></div><div id="setPresets"></div>
   <div class="two"><div class="fld"><label for="defOut">Default output folder</label><input id="defOut"></div><div class="fld"><label for="defName">Default file names</label><input id="defName"></div></div>
+  <div class="fld"><label class="opt" for="defNum"><input type="checkbox" id="defNum"> Add a number to the end when export file names repeat</label></div>
+  <h3 class="sh">Export metadata</h3><p class="dim note">GPS location is always removed. Remove these too:</p><div id="setMeta" class="two"></div>
+  <h3 class="sh">Viewing</h3>
   <label class="opt" for="auto"><input type="checkbox" id="auto"> Go to the next photo after marking</label>
   <div class="fld" style="margin-top:12px"><label for="dim">Darkness outside the crop: <span id="dimV"></span></label><input type="range" id="dim" min="0" max="100" step="5"><span class="dim">0% shows the whole photo. 100% shows only the crop.</span></div>
  </div>
@@ -281,7 +284,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
 </dialog>
 
 <dialog id="dExp" aria-labelledby="hExp">
- <div class="dh"><h2 id="hExp">Export</h2><p>GPS location is always removed. Files are saved as sRGB JPEGs.</p></div>
+ <div class="dh"><h2 id="hExp">Export</h2><p>Files are saved as sRGB JPEGs.</p></div>
  <div class="db">
   <div class="fld"><label for="exWhich">Photos</label><select id="exWhich"></select></div>
   <fieldset><legend>Size</legend><div id="exPresets"></div>
@@ -296,7 +299,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
    <p class="dim note">A photo with only a RAF is always converted. A photo with only a JPEG always uses it.</p>
   </fieldset>
   <label class="opt" for="exCrop"><input type="checkbox" id="exCrop" checked> Apply crops</label>
-  <label class="opt" for="exSerial"><input type="checkbox" id="exSerial" checked> Remove the camera's serial number</label>
+  <p id="exMeta" class="dim note"></p>
   <div class="two" style="margin-top:12px">
    <div class="fld"><label for="exOut">Output folder</label><input id="exOut" value="./export"><span class="dim note">./ means inside each photo's own folder.</span></div>
    <div class="fld"><label for="exName">File names</label><input id="exName" value="{name}_{preset}"><span class="dim note">{name} {preset} {date} {n}</span></div>
@@ -392,7 +395,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={exOut:'./export',exName:'{name}_{preset}',dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={exOut:'./export',exName:'{name}_{preset}',exNum:true,meta:{serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio sets the largest box of that shape, and a drag moves it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
@@ -676,21 +679,27 @@ $('#dim').addEventListener('input',()=>$('#dimV').textContent=$('#dim').value+'%
 function openSettings(){
  $('#setBody').innerHTML=T.map((t,i)=>`<div class="trow"><span class="b m">${i+1}</span><input id="tn${i+1}" value="${esc(t.name)}" placeholder="Name" aria-label="Target ${i+1} name"><input id="td${i+1}" value="${esc(t.dir)}" placeholder="./folder or ~/path" aria-label="Target ${i+1} folder"></div>`).join('');
  $('#setPresets').innerHTML=P.map((p,i)=>`<div class="prow"><input id="pn${i}" value="${esc(p.name)}" aria-label="Preset ${i+1} name"><input id="pe${i}" type="number" min="0" value="${p.edge}" aria-label="Preset ${i+1} long edge"><input id="pq${i}" type="number" min="50" max="100" value="${p.q}" aria-label="Preset ${i+1} quality"></div>`).join('');
- $('#defOut').value=S.exOut;$('#defName').value=S.exName;
+ $('#defOut').value=S.exOut;$('#defName').value=S.exName;$('#defNum').checked=S.exNum;
+ $('#setMeta').innerHTML=META.map(([k,l])=>`<label class="opt" for="m_${k}"><input type="checkbox" id="m_${k}" ${S.meta[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#auto').checked=S.auto;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';$('#dSet').showModal();
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
-const P=[{name:'Share',edge:2048,q:85},{name:'Web',edge:1600,q:80},{name:'Full size',edge:0,q:92}];
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+const P=[{name:'24 MP',edge:6000,q:90},{name:'Full size',edge:0,q:85},{name:'4K',edge:3840,q:90},{name:'Share',edge:2048,q:85},{name:'Instagram',edge:1440,q:90}];
+const META=[['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, including the film simulation']];
+const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>l.toLowerCase());return `Removed: GPS location${on.length?', '+on.join(', '):''}. Change this in Settings.`};
 const presetLabel=p=>`${esc(p.name)}: ${p.edge?p.edge+' px long edge':'full size'}, quality ${p.q}`;
-function expList(){const v=$('#exWhich').value;return v==='cur'?[cur()]:v==='sel'?ALL.filter(f=>S.sel.has(f)):v==='shown'?LIST:ALL}
+const fltKey=k=>k==='none'||k==='x'?k:+k;
+function expList(){const v=$('#exWhich').value;return v==='cur'?[cur()]:v==='sel'?ALL.filter(f=>S.sel.has(f)):v.startsWith('f:')?ALL.filter(f=>match(f,fltKey(v.slice(2)))):ALL}
 function expPreset(){const v=document.querySelector('input[name=exP]:checked').value;return v==='custom'?{name:'Custom',edge:+$('#exEdge').value||0,q:+$('#exQ').value||88}:P[+v]}
 function openExport(){
  const f=cur();if(!f){toast('No photo to export.');return}
  const o=[`<option value="cur">This photo (${f.id})</option>`];
  if(S.sel.size)o.push(`<option value="sel">Selected photos (${S.sel.size})</option>`);
- if(S.flt!=='all')o.push(`<option value="shown">Photos shown by the filter (${LIST.length})</option>`);
+ const groups=['none','x',...T.map((t,i)=>t.dir?i+1:0).filter(Boolean)].map(v=>[v,ALL.filter(x=>match(x,v)).length]).filter(([,n])=>n);
+ o.push(...groups.map(([v,n])=>`<option value="f:${v}">${esc(v==='none'?'Unmarked photos':fltName(v))} (${n})</option>`));
  o.push(`<option value="all">All photos in view (${ALL.length})</option>`);
- $('#exWhich').innerHTML=o.join('');$('#exOut').value=S.exOut;$('#exName').value=S.exName;if(S.sel.size)$('#exWhich').value='sel';
+ $('#exWhich').innerHTML=o.join('');$('#exOut').value=S.exOut;$('#exName').value=S.exName;$('#exMeta').textContent=metaLine();
+ if(S.sel.size)$('#exWhich').value='sel';else if(groups.some(([v])=>v===S.flt))$('#exWhich').value='f:'+S.flt;
  $('#exPresets').innerHTML=P.map((p,i)=>`<label class="opt"><input type="radio" name="exP" id="exP${i}" value="${i}" ${i?'':'checked'}> ${presetLabel(p)}</label>`).join('')+'<label class="opt"><input type="radio" name="exP" id="exPc" value="custom"> Custom</label>';
  drawExp();$('#dExp').showModal();
 }
@@ -700,10 +709,10 @@ function drawExp(){
  const conv=l.filter(f=>f.kind==='raf'||(f.kind==='pair'&&src==='raf')).length,crops=$('#exCrop').checked?l.filter(f=>f.crop).length:0;
  const pat=$('#exName').value||'{name}',tag=p.name.toLowerCase().replace(/\s+/g,'-');
  const nm=(f,i)=>pat.replace(/\{name\}/g,f.id).replace(/\{preset\}/g,tag).replace(/\{date\}/g,f.id.slice(0,10)).replace(/\{n\}/g,String(i+1).padStart(3,'0'))+'.jpg';
- const same=l.length>1&&!/\{name\}|\{n\}/.test(pat);
+ const names=l.map(nm),dup=names.length-new Set(names).size,same=dup&&!S.exNum;
  $('#exSum').innerHTML=l.length?`${l.length} ${l.length===1?'photo':'photos'} to <b>${esc($('#exOut').value||'./export')}</b>, ${p.edge?p.edge+' px':'full size'} at quality ${p.q}. `+
   `${conv?`${conv} converted from RAF${conv===l.length?'':`, ${l.length-conv} from camera JPEGs`}. `:'All from camera JPEGs. '}${crops?`${crops} cropped. `:''}First file: <b>${esc(nm(l[0],0))}</b>`+
-  (same?`<br><span class="warn">Every file would get the same name. Add {name} or {n}.</span>`:''):'No photos to export.';
+  (dup?(S.exNum?`<br>${dup} ${dup===1?'file repeats':'files repeat'} a name, so a number is added to the end: _2, _3…`:`<br><span class="warn">${dup} ${dup===1?'file would repeat':'files would repeat'} a name. Add {name} or {n} to the pattern, or turn on numbering in Settings.</span>`):''):'No photos to export.';
  const go=$('#exGo');go.disabled=!l.length||same;go.textContent=l.length?`Export ${l.length} ${l.length===1?'photo':'photos'}`:'Export';
 }
 let exTimer=0;

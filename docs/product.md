@@ -27,7 +27,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export always strips GPS location. Size, quality, output folder and file naming are set in Settings. |
+| D-12 | Export always strips GPS location. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
@@ -59,6 +59,10 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
 | D-43 | Stepping back to Free with R clears the box, so a free crop always starts with a drag. |
+| D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. |
+| D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. |
+| D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
+| D-47 | Export runs in the background with a progress bar, so culling can go on. |
 
 ## Scope
 
@@ -81,7 +85,8 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-13 | Export dialog | Use the dialog described in [Export](ui.md#export-dialog): presets plus Custom, `./` folders inside each photo's folder, name patterns, add a number when a file exists, serial number removed by default, sRGB output and a background export. |
+| O-13 | Export size presets | Start with 24 MP (6000 px long edge, quality 90), Full size (quality 85), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| O-14 | Export colour space | Always save sRGB. Display P3 and Adobe RGB show wrong colours wherever a site or app drops the colour profile. |
 
 ## Findings from the sample files (X100VI)
 
@@ -103,3 +108,10 @@ Measured on 2026-12-20 with command-line tools on the desktop (16 threads). Thes
 - **Orientation:** portrait shots are tagged "Rotate 270 CW". Cerno must apply the EXIF orientation tag to the picture, thumbnails and crops.
 - **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
 - **GPS:** none of the samples carry GPS. Testing the GPS strip needs a sample that has it.
+- **Colour space:** the camera JPEGs are sRGB.
+- **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
+  - Full size at quality 85: 2.7–9.1 MB.
+  - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
+  - 3840 px at quality 90: 1.4–4.2 MB.
+  - 2048 px at quality 85: 0.4–1.0 MB.
+  - 1080 px at quality 85: 0.1–0.3 MB.
