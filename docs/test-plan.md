@@ -66,7 +66,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and merge it to `main`.
+1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
 2. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
 3. The Release workflow runs the tests and builds both files. It attaches them to a draft release, with the install steps from `packaging/release-notes.md` (D-78).
 4. Install each file and run the checks by hand above, then publish the draft.

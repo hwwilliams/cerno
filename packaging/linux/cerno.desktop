@@ -5,5 +5,6 @@ GenericName=Photo culling
 Comment=Sort through JPEG and Fujifilm RAF shoots
 Exec=cerno %f
 Icon=cerno
+StartupWMClass=cerno
 Terminal=false
 Categories=Graphics;Photography;

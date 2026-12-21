@@ -11,14 +11,25 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
+if [[ $(uname -m) != x86_64 ]]; then
+    echo "This script builds the x86_64 AppImage, so it runs on an x86_64 machine." >&2
+    exit 1
+fi
+
 # appimagetool and the AppImage runtime it embeds, pinned and checked.
 tool_url=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
-version=${CERNO_VERSION:-$(cargo metadata --no-deps --format-version 1 |
-    jq -r '.packages[] | select(.name == "cerno-app") | .version')}
+metadata=$(cargo metadata --no-deps --format-version 1)
+version=${CERNO_VERSION:-$(jq -r '.packages[] | select(.name == "cerno-app") | .version' <<<"$metadata")}
+# The version goes into file names, so only a plain version with an optional suffix will do.
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "Not a version Cerno can use in a file name: '$version'" >&2
+    exit 1
+fi
+binary=$(jq -r .target_directory <<<"$metadata")/release/cerno
 out=target/dist/Cerno-$version-x86_64.AppImage
 tools=target/appimage-tools
 appdir=target/appimage/Cerno.AppDir
@@ -26,7 +37,7 @@ appdir=target/appimage/Cerno.AppDir
 fetch() {
     local url=$1 sha=$2 file=$3
     if [[ ! -f $file ]] || ! echo "$sha  $file" | sha256sum --check --status; then
-        curl --fail --silent --show-error --location --output "$file" "$url"
+        curl --proto =https --tlsv1.2 --fail --silent --show-error --location --output "$file" "$url"
         echo "$sha  $file" | sha256sum --check --quiet
     fi
 }
@@ -40,7 +51,7 @@ cargo build --release --locked -p cerno-app
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
     "$appdir/usr/share/icons/hicolor/512x512/apps"
-install -m 755 target/release/cerno "$appdir/usr/bin/cerno"
+install -m 755 "$binary" "$appdir/usr/bin/cerno"
 install -m 644 packaging/linux/cerno.desktop "$appdir/usr/share/applications/cerno.desktop"
 install -m 644 packaging/cerno.png "$appdir/usr/share/icons/hicolor/512x512/apps/cerno.png"
 # appimagetool wants the desktop entry and icon at the top, and AppRun as the entry point.
