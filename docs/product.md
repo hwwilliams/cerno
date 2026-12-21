@@ -95,10 +95,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-75 | The folder tree doesn't follow links to folders, so a link back up the tree can't make it loop. A link to a file still counts as that file. |
 | D-76 | A photo with no capture time in its EXIF sorts by the file's modified time instead (D-32). |
 | D-77 | An Open folder button picks the top folder of the tree with the system's folder picker. A folder given on the command line opens the same way. Cerno reopens the last top folder at start. |
-| D-78 | Release builds come from GitHub Actions when a version tag such as `v0.1.0` is pushed. The workflow attaches them to a GitHub Release. |
+| D-78 | Release builds come from GitHub Actions when a version tag such as `v0.1.0` is pushed. The workflow attaches them to a draft GitHub Release. The owner publishes it after trying the files. |
 | D-79 | The Linux build is an AppImage for x86_64. |
-| D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized. macOS blocks the first launch, and the user opens it with right-click, Open. |
+| D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
+| D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
 | D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
 
 ## Scope
@@ -123,6 +124,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
+| Later | A designed app icon (D-82) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
