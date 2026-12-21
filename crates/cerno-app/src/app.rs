@@ -272,6 +272,7 @@ impl eframe::App for App {
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(250.0)
+            .min_size(200.0)
             .max_size(500.0)
             .show(ui, |ui| self.tree(ui));
         egui::CentralPanel::default().show(ui, |ui| self.list(ui));
@@ -306,23 +307,50 @@ fn folder_row(
     selected: Option<&Path>,
     picked: &mut Option<PathBuf>,
 ) {
-    let row = |ui: &mut egui::Ui, picked: &mut Option<PathBuf>| {
-        let on = selected == Some(folder.path());
-        if ui
-            .selectable_label(on, display_name(folder.path()))
-            .clicked()
-        {
-            *picked = Some(folder.path().to_path_buf());
-        }
-        let count = folder.total_photos();
-        if count > 0 {
-            ui.weak(count.to_string());
-        }
-        if let Some(e) = folder.error() {
-            ui.colored_label(ui.visuals().warn_fg_color, "can't read")
-                .on_hover_text(e.to_string());
-        }
-    };
+    let row =
+        |ui: &mut egui::Ui, picked: &mut Option<PathBuf>| {
+            // The count and the read error are laid out first and keep their full width. The name
+            // gets the rest and is cut short to fit.
+            let extend = Some(egui::TextWrapMode::Extend);
+            let count = folder.total_photos();
+            let count =
+                (count > 0).then(|| {
+                    egui::WidgetText::from(egui::RichText::new(count.to_string()).weak())
+                        .into_galley(ui, extend, f32::INFINITY, egui::TextStyle::Body)
+                });
+            let error = folder.error().map(|e| {
+                let text = egui::RichText::new("can't read").color(ui.visuals().warn_fg_color);
+                let galley = egui::WidgetText::from(text).into_galley(
+                    ui,
+                    extend,
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                );
+                (galley, e.to_string())
+            });
+            let gap = ui.spacing().item_spacing.x;
+            let tail: f32 = count
+                .iter()
+                .chain(error.iter().map(|(g, _)| g))
+                .map(|g| g.size().x + gap)
+                .sum();
+            let on = selected == Some(folder.path());
+            let name = ui
+                .scope(|ui| {
+                    ui.set_max_width((ui.available_width() - tail).max(40.0));
+                    ui.selectable_label(on, display_name(folder.path()))
+                })
+                .inner;
+            if name.clicked() {
+                *picked = Some(folder.path().to_path_buf());
+            }
+            if let Some(count) = count {
+                ui.add(egui::Label::new(count));
+            }
+            if let Some((galley, why)) = error {
+                ui.add(egui::Label::new(galley)).on_hover_text(why);
+            }
+        };
     if folder.children().is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
