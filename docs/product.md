@@ -100,6 +100,12 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
 | D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
+| D-83 | The `cerno:` namespace URI in sidecars is `https://github.com/hwwilliams/cerno/xmp/1.0/`. |
+| D-84 | A delete mark on a photo that another app rated keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the rating back. |
+| D-85 | Cerno reads and edits sidecars with quick-xml. It changes only its own fields and leaves every other byte of the file as it was. |
+| D-86 | A duplicate (D-72) can't be marked, since it has no sidecar of its own. The UI says why. |
+| D-87 | When a sidecar holds both `xmp:Rating -1` and a move target, Cerno shows the move mark, since applying a move loses nothing. Setting a new mark clears both. |
+| D-88 | A sidecar that Cerno creates carries `cerno:Created="True"`. That field is how Cerno knows it may delete the file (D-42). |
 
 ## Scope
 
