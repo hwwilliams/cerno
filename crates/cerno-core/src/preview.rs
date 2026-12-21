@@ -1,0 +1,609 @@
+//! Finds the small preview a camera keeps inside its files, so a thumbnail needs only the start
+//! of the file (D-02).
+//!
+//! A Fujifilm JPEG keeps a 640 × 480 preview in FlashPix blocks near its start, in a stream
+//! named `/FUJIFILM/Preview`. A RAF keeps a full-size JPEG preview, which the header points at.
+
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use exif::{In, Reader, Tag};
+
+use crate::pairing::Photo;
+
+/// The most a FlashPix preview may hold. More is a damaged file.
+const MOST_PREVIEW_BYTES: usize = 16 << 20;
+
+/// The most a RAF's built-in preview may hold. The X100VI's is about 3 MB.
+const MOST_RAF_PREVIEW_BYTES: u32 = 64 << 20;
+
+/// The biggest JPEG read whole, when it has no preview of its own. A camera JPEG is about 25 MB.
+const MOST_JPEG_BYTES: u64 = 256 << 20;
+
+/// A JPEG to make a thumbnail from, with what's needed to show it as the photo looks.
+#[derive(Debug)]
+pub(crate) struct Preview {
+    pub jpeg: Vec<u8>,
+    /// The photo's own width and height, before rotation. A preview of another shape has black
+    /// bars to cut off. `None` when the preview is the photo itself.
+    pub shape: Option<(u32, u32)>,
+    /// The EXIF orientation, from 1 to 8. The preview is stored unrotated.
+    pub orientation: u16,
+}
+
+/// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
+/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview.
+pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
+    match (photo.jpg(), photo.raf()) {
+        (Some(jpg), _) => jpeg_preview(jpg),
+        (None, Some(raf)) => raf_preview(raf),
+        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+    }
+}
+
+fn jpeg_preview(path: &Path) -> io::Result<Preview> {
+    let headers = Headers::read(&mut BufReader::new(File::open(path)?))?;
+    let orientation = headers.orientation();
+    match headers.flashpix_preview() {
+        Some(jpeg) => Ok(Preview {
+            jpeg,
+            shape: headers.size,
+            orientation,
+        }),
+        None => Ok(Preview {
+            jpeg: read_jpeg(path)?,
+            shape: None,
+            orientation,
+        }),
+    }
+}
+
+/// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
+pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
+    let jpeg = read_jpeg(path)?;
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
+    Ok(Preview {
+        jpeg,
+        shape: None,
+        orientation,
+    })
+}
+
+/// The whole JPEG at `path`, if it's no bigger than `MOST_JPEG_BYTES`.
+fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    // Read through a limit, since the file may grow after its size is checked.
+    File::open(path)?
+        .take(MOST_JPEG_BYTES + 1)
+        .read_to_end(&mut jpeg)?;
+    if jpeg.len() as u64 > MOST_JPEG_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the JPEG is too big to read whole",
+        ));
+    }
+    Ok(jpeg)
+}
+
+/// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
+/// and 88, big-endian.
+fn raf_preview(path: &Path) -> io::Result<Preview> {
+    let mut file = File::open(path)?;
+    let mut head = [0u8; 92];
+    file.read_exact(&mut head)?;
+    if !head.starts_with(b"FUJIFILMCCD-RAW") {
+        return Err(invalid("the RAF doesn't start the way a RAF does"));
+    }
+    let at = |i: usize| u32::from_be_bytes(head[i..i + 4].try_into().expect("four bytes"));
+    let (offset, len) = (at(84), at(88));
+    let fits = u64::from(offset) + u64::from(len) <= file.metadata()?.len();
+    if len == 0 || len > MOST_RAF_PREVIEW_BYTES || !fits {
+        return Err(invalid("the RAF's preview isn't where its header says"));
+    }
+    file.seek(SeekFrom::Start(offset.into()))?;
+    let mut jpeg = Vec::new();
+    file.take(len.into()).read_to_end(&mut jpeg)?;
+    if jpeg.len() != len as usize {
+        return Err(invalid("the RAF's preview runs past the end of the file"));
+    }
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
+    Ok(Preview {
+        jpeg,
+        shape: None,
+        orientation,
+    })
+}
+
+fn invalid(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
+}
+
+/// The next `n` bytes of `r`.
+fn read_n(r: &mut impl Read, n: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; n];
+    r.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Passes over the next `n` bytes of `r` without keeping them.
+fn skip(r: &mut impl Read, n: usize) -> io::Result<()> {
+    let passed = io::copy(&mut r.take(n as u64), &mut io::sink())?;
+    if passed != n as u64 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// What a JPEG's headers hold for a thumbnail. Reading stops where the image data starts.
+#[derive(Default)]
+struct Headers {
+    /// The EXIF block, from its TIFF header on.
+    exif: Option<Vec<u8>>,
+    /// Each FlashPix block, after its `FPXR\0` name.
+    flashpix: Vec<Vec<u8>>,
+    /// The image's width and height, from its frame header.
+    size: Option<(u32, u32)>,
+}
+
+impl Headers {
+    fn read(r: &mut impl Read) -> io::Result<Headers> {
+        let mut b = [0u8; 2];
+        r.read_exact(&mut b)?;
+        if b != [0xFF, 0xD8] {
+            return Err(invalid("the file isn't a JPEG"));
+        }
+        let mut headers = Headers::default();
+        let mut flashpix_bytes = 0;
+        loop {
+            r.read_exact(&mut b[..1])?;
+            if b[0] != 0xFF {
+                return Err(invalid("the JPEG's headers are damaged"));
+            }
+            // A marker may follow any number of 0xFF fill bytes.
+            while b[0] == 0xFF {
+                r.read_exact(&mut b[..1])?;
+            }
+            let marker = b[0];
+            match marker {
+                // Start of scan, where the image data follows, or the end of the image.
+                0xDA | 0xD9 => return Ok(headers),
+                // Markers that stand alone, with no length or contents.
+                0x01 | 0xD0..=0xD8 => continue,
+                0x00 => return Err(invalid("the JPEG's headers are damaged")),
+                _ => {}
+            }
+            r.read_exact(&mut b)?;
+            let len = u16::from_be_bytes(b)
+                .checked_sub(2)
+                .ok_or_else(|| invalid("the JPEG's headers are damaged"))?;
+            match marker {
+                0xE1 if headers.exif.is_none() => {
+                    let segment = read_n(r, len.into())?;
+                    if let Some(tiff) = segment.strip_prefix(b"Exif\0\0") {
+                        headers.exif = Some(tiff.to_vec());
+                    }
+                }
+                0xE2 if len >= 5 => {
+                    let name = read_n(r, 5)?;
+                    let rest = usize::from(len) - 5;
+                    flashpix_bytes += rest;
+                    // Past the most a preview may hold, the blocks are a damaged file's.
+                    if name == b"FPXR\0" && flashpix_bytes <= MOST_PREVIEW_BYTES + (1 << 20) {
+                        headers.flashpix.push(read_n(r, rest)?);
+                    } else {
+                        skip(r, rest)?;
+                    }
+                }
+                // The frame headers. 0xC4, 0xC8 and 0xCC share the range but are other things.
+                0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) && len >= 5 => {
+                    let segment = read_n(r, len.into())?;
+                    let height = u16::from_be_bytes([segment[1], segment[2]]);
+                    let width = u16::from_be_bytes([segment[3], segment[4]]);
+                    headers.size = Some((width.into(), height.into()));
+                }
+                _ => skip(r, len.into())?,
+            }
+        }
+    }
+
+    /// The EXIF orientation, or 1 (upright) when there is none.
+    fn orientation(&self) -> u16 {
+        let Some(tiff) = &self.exif else {
+            return 1;
+        };
+        let Ok(exif) = Reader::new().read_raw(tiff.clone()) else {
+            return 1;
+        };
+        exif.get_field(Tag::Orientation, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+            .and_then(|o| u16::try_from(o).ok())
+            .filter(|o| (1..=8).contains(o))
+            .unwrap_or(1)
+    }
+
+    /// The JPEG in the FlashPix stream `/FUJIFILM/Preview`, or `None` when there's none.
+    ///
+    /// Each FlashPix block starts with a version byte and a type byte. A type 1 block lists the
+    /// streams: a count, then for each a size, a byte and a UTF-16 name, with 16 more bytes when
+    /// the size is `0xFFFFFFFF`. A type 2 block holds part of a stream: its number in the list,
+    /// where the part starts, and the bytes. The preview's JPEG starts a few bytes into its
+    /// stream.
+    fn flashpix_preview(&self) -> Option<Vec<u8>> {
+        let list = self.flashpix.iter().find(|b| b.get(1) == Some(&1))?;
+        let (index, size) = preview_stream(list)?;
+        if size > MOST_PREVIEW_BYTES {
+            return None;
+        }
+        let mut stream = vec![0u8; size];
+        let mut parts = Vec::new();
+        for block in self.flashpix.iter().filter(|b| b.get(1) == Some(&2)) {
+            // A block too short to say where it goes is left out.
+            let (Some(number), Some(at)) = (block.get(2..4), block.get(4..8)) else {
+                continue;
+            };
+            if usize::from(u16::from_be_bytes([number[0], number[1]])) != index {
+                continue;
+            }
+            let at = u32::from_be_bytes([at[0], at[1], at[2], at[3]]) as usize;
+            let bytes = &block[8..];
+            let end = at.checked_add(bytes.len()).filter(|&e| e <= size)?;
+            stream[at..end].copy_from_slice(bytes);
+            parts.push(at..end);
+        }
+        // The parts must fit end to end and fill the stream. Parts that overlap could each say
+        // something else about the same bytes.
+        parts.sort_by_key(|p| p.start);
+        let mut covered = 0;
+        for part in parts {
+            if part.start != covered {
+                return None;
+            }
+            covered = part.end;
+        }
+        if covered != size {
+            return None;
+        }
+        let start = stream.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF])?;
+        stream.drain(..start);
+        Some(stream)
+    }
+}
+
+/// The number and size of the stream named `/FUJIFILM/Preview` in a FlashPix list block.
+fn preview_stream(list: &[u8]) -> Option<(usize, usize)> {
+    let count = u16::from_be_bytes(list.get(2..4)?.try_into().ok()?);
+    let mut at = 4;
+    for index in 0..usize::from(count) {
+        let size = u32::from_be_bytes(list.get(at..at + 4)?.try_into().ok()?);
+        at += 5;
+        let mut name = Vec::new();
+        loop {
+            let unit = u16::from_le_bytes(list.get(at..at + 2)?.try_into().ok()?);
+            at += 2;
+            if unit == 0 {
+                break;
+            }
+            name.push(unit);
+        }
+        if size == u32::MAX {
+            at += 16;
+        } else if String::from_utf16_lossy(&name) == "/FUJIFILM/Preview" {
+            return Some((index, size as usize));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::pair;
+    use exif::experimental::Writer;
+    use exif::{Field, Value};
+    use std::io::Cursor;
+    use turbojpeg::{Compressor, Image, PixelFormat};
+
+    /// A JPEG of `width` × `height` pixels, all one colour.
+    pub(crate) fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
+        let pixels: Vec<u8> = rgb
+            .iter()
+            .copied()
+            .cycle()
+            .take(width * height * 3)
+            .collect();
+        encode(width, height, &pixels)
+    }
+
+    fn encode(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+        let mut c = Compressor::new().unwrap();
+        c.set_quality(95).unwrap();
+        let image = Image {
+            pixels,
+            width,
+            pitch: width * 3,
+            height,
+            format: PixelFormat::RGB,
+        };
+        c.compress_to_vec(image).unwrap()
+    }
+
+    /// `jpeg` with an EXIF block holding `orientation`, and FlashPix blocks holding `preview` as
+    /// a Fujifilm camera stores it. The preview is split over blocks of at most `part` bytes.
+    pub(crate) fn camera_jpeg(
+        jpeg: &[u8],
+        orientation: Option<u16>,
+        preview: Option<&[u8]>,
+        part: usize,
+    ) -> Vec<u8> {
+        let mut out = jpeg[..2].to_vec();
+        if let Some(o) = orientation {
+            let field = Field {
+                tag: Tag::Orientation,
+                ifd_num: In::PRIMARY,
+                value: Value::Short(vec![o]),
+            };
+            let mut w = Writer::new();
+            w.push_field(&field);
+            let mut tiff = Cursor::new(Vec::new());
+            w.write(&mut tiff, false).unwrap();
+            segment(
+                &mut out,
+                0xE1,
+                &[b"Exif\0\0".as_slice(), &tiff.into_inner()].concat(),
+            );
+        }
+        if let Some(preview) = preview {
+            // A header before the JPEG, as the camera writes one.
+            let stream = [vec![0u8; 47], preview.to_vec()].concat();
+            let mut list = vec![0, 1, 0, 2];
+            list.extend(u32::MAX.to_be_bytes());
+            list.push(0);
+            list.extend(utf16("/FUJIFILM"));
+            list.extend([0x9B; 16]);
+            list.extend((stream.len() as u32).to_be_bytes());
+            list.push(0);
+            list.extend(utf16("/FUJIFILM/Preview"));
+            segment(&mut out, 0xE2, &[b"FPXR\0".as_slice(), &list].concat());
+            for (n, chunk) in stream.chunks(part).enumerate() {
+                let mut block = b"FPXR\0".to_vec();
+                block.extend([0, 2, 0, 1]);
+                block.extend(((n * part) as u32).to_be_bytes());
+                block.extend(chunk);
+                segment(&mut out, 0xE2, &block);
+            }
+        }
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
+        out.extend([0xFF, marker]);
+        out.extend(((body.len() + 2) as u16).to_be_bytes());
+        out.extend(body);
+    }
+
+    /// A RAF header pointing at `preview`.
+    pub(crate) fn raf_with(preview: &[u8]) -> Vec<u8> {
+        let mut raf = b"FUJIFILMCCD-RAW 0201FF383501".to_vec();
+        raf.resize(84, 0);
+        raf.extend(100u32.to_be_bytes());
+        raf.extend((preview.len() as u32).to_be_bytes());
+        raf.resize(100, 0);
+        raf.extend(preview);
+        raf
+    }
+
+    /// The photo made of `files`, written to `dir`.
+    pub(crate) fn photo(dir: &Path, files: &[(&str, Vec<u8>)]) -> Photo {
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let mut photos = pair(files.iter().map(|(n, _)| dir.join(n)));
+        assert_eq!(photos.len(), 1);
+        photos.remove(0)
+    }
+
+    #[test]
+    fn a_camera_jpeg_gives_its_flashpix_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let main = solid_jpeg(90, 60, [0, 0, 200]);
+        let file = camera_jpeg(&main, Some(8), Some(&small), 1000);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file)])).unwrap();
+        assert_eq!(p.jpeg, small);
+        assert_eq!(p.shape, Some((90, 60)));
+        assert_eq!(p.orientation, 8);
+    }
+
+    #[test]
+    fn a_preview_spread_over_several_blocks_is_put_back_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 100);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file)])).unwrap();
+        assert_eq!(p.jpeg, small);
+        assert_eq!(p.orientation, 1);
+    }
+
+    #[test]
+    fn a_jpeg_without_a_preview_gives_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), Some(6), None, 0);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+        assert_eq!(p.shape, None);
+        assert_eq!(p.orientation, 6);
+    }
+
+    #[test]
+    fn a_preview_with_a_part_missing_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let mut file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 100);
+        // Renames the second block's `FPXR` so it no longer counts.
+        let second = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"FPXR")
+            .nth(2)
+            .unwrap()
+            .0;
+        file[second] = b'X';
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn parts_that_overlap_and_leave_a_gap_are_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let mut file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 400);
+        // Moves the second part to where the first one is.
+        let second = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"FPXR")
+            .nth(2)
+            .unwrap()
+            .0;
+        file[second + 9..second + 13].copy_from_slice(&[0; 4]);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn a_part_given_twice_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let mut file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 400);
+        // A copy of the first data block's APP2 segment, right after it. Together the parts
+        // still cover the stream, but two of them overlap.
+        let first = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"FPXR")
+            .nth(1)
+            .unwrap()
+            .0;
+        let start = first - 4;
+        let len = usize::from(u16::from_be_bytes([file[first - 2], file[first - 1]]));
+        let segment = file[start..start + 2 + len].to_vec();
+        file.splice(start + 2 + len..start + 2 + len, segment);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn a_huge_jpeg_with_no_preview_is_not_read_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(8, 8, [0; 3]))]);
+        // Sparse, so it takes no room on disk.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(p.jpg().unwrap())
+            .unwrap();
+        file.set_len(MOST_JPEG_BYTES + 1).unwrap();
+        for e in [
+            preview(&p).unwrap_err(),
+            whole_jpeg(p.jpg().unwrap()).unwrap_err(),
+        ] {
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+            assert!(e.to_string().contains("too big"), "{e}");
+        }
+    }
+
+    #[test]
+    fn markers_with_no_length_are_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), Some(6), Some(&small), 1000);
+        let file = [&file[..2], &[0xFF, 0x01, 0xFF, 0xD0], &file[2..]].concat();
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file)])).unwrap();
+        assert_eq!(p.jpeg, small);
+        assert_eq!(p.orientation, 6);
+    }
+
+    #[test]
+    fn a_jpeg_that_ends_before_its_picture_gives_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = b"\xFF\xD8\xFF\xD9".to_vec();
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!((p.jpeg, p.shape), (file, None));
+    }
+
+    #[test]
+    fn a_raf_header_with_a_wrong_length_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let preview_at = |len: u32| {
+            let mut raf = raf_with(&solid_jpeg(8, 8, [0; 3]));
+            raf[88..92].copy_from_slice(&len.to_be_bytes());
+            raf
+        };
+        for (name, len) in [("a.raf", 0), ("b.raf", u32::MAX)] {
+            let p = photo(tmp.path(), &[(name, preview_at(len))]);
+            assert_eq!(preview(&p).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn a_photo_with_only_a_raf_gives_the_rafs_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inner = camera_jpeg(&solid_jpeg(96, 64, [0, 200, 0]), Some(6), None, 0);
+        let p = preview(&photo(tmp.path(), &[("a.raf", raf_with(&inner))])).unwrap();
+        assert_eq!(p.jpeg, inner);
+        assert_eq!(p.shape, None);
+        assert_eq!(p.orientation, 6);
+    }
+
+    #[test]
+    fn the_jpeg_is_used_when_there_is_a_raf_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let jpg = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 1000);
+        let raf = raf_with(&solid_jpeg(96, 64, [0, 200, 0]));
+        let p = preview(&photo(tmp.path(), &[("a.jpg", jpg), ("a.raf", raf)])).unwrap();
+        assert_eq!(p.jpeg, small);
+    }
+
+    #[test]
+    fn damaged_files_are_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let not_jpeg = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
+        assert_eq!(
+            preview(&not_jpeg).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let mut raf = raf_with(&solid_jpeg(8, 8, [0; 3]));
+        raf.truncate(raf.len() - 10);
+        let short = photo(tmp.path(), &[("b.raf", raf)]);
+        assert_eq!(
+            preview(&short).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let not_raf = photo(tmp.path(), &[("c.raf", vec![0; 200])]);
+        assert_eq!(
+            preview(&not_raf).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    #[ignore = "reads test-photos/, which git doesn't hold"]
+    fn the_sample_jpegs_give_their_640_by_480_previews() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        for photo in crate::scan_folder(&dir).unwrap() {
+            let p = preview(&photo).unwrap();
+            let header = turbojpeg::read_header(&p.jpeg).unwrap();
+            assert_eq!((header.width, header.height), (640, 480), "{photo:?}");
+            assert_eq!(p.shape, Some((7728, 5152)), "{photo:?}");
+        }
+    }
+}

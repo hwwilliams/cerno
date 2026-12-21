@@ -2,9 +2,11 @@
 
 pub mod capture;
 pub mod pairing;
+mod preview;
 pub mod scan;
 pub mod sidecar;
 pub mod stream;
+pub mod thumb;
 pub mod view;
 pub mod xmp;
 
@@ -13,5 +15,6 @@ pub use pairing::{Kind, Photo, pair};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use sidecar::{read_mark, sidecar_path, write_mark};
 pub use stream::{Scan, Scanned};
+pub use thumb::{THUMBNAIL_SIZE, Thumbnail, make_thumbnail};
 pub use view::{Entry, View};
 pub use xmp::Mark;
