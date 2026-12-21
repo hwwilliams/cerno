@@ -16,13 +16,14 @@ A photo with only a RAF or only a JPEG gets a sidecar with the same naming.
 
 ## What it holds
 
-A photo has at most one mark: delete, or one move target. It can also have a crop.
+A photo has at most one mark: delete, or one move target. It can also have a crop and a border.
 
 | What | Field | Value |
 |---|---|---|
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
+| Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
 
@@ -45,16 +46,16 @@ A photo marked for target 1 with a crop:
 
 ## When Cerno writes it
 
-- **On every change.** Cerno writes the sidecar as soon as a mark or crop changes, so closing the app or a crash loses nothing.
-- **Only when needed.** A photo that is never marked or cropped never gets a sidecar.
+- **On every change.** Cerno writes the sidecar as soon as a mark, crop or border changes, so closing the app or a crash loses nothing.
+- **Only when needed.** A photo that never gets a mark, crop or border never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own.
-- **When the last mark or crop is cleared.** Cerno removes its own fields. If Cerno created the file and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
+- **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 
 ## What happens to it
 
 - **Applying a delete** sends the RAF, the JPEG and the sidecar to the system trash together (D-03).
-- **Applying a move** moves all three to the target folder and removes the move mark from the sidecar. The crop stays.
-- **Export** reads the crop from the sidecar and applies it to the exported file (D-04).
+- **Applying a move** moves all three to the target folder and removes the move mark from the sidecar. The crop and border stay.
+- **Export** reads the crop and border from the sidecar. It applies the crop first, then adds the border around it (D-04, D-56).
 - **The cache.** Any database Cerno keeps only makes folders open faster. The sidecars hold the real data, so deleting the cache loses nothing (D-05).
 
 ## Other apps

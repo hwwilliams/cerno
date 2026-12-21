@@ -70,6 +70,8 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
 | D-53 | In crop mode, C steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. R has no use, so there is one crop key to learn. |
 | D-54 | Settings has five sections, picked from a list on the left: Marking, Viewing, Export, Metadata and Cache. It opens on the section used last. |
+| D-55 | The cache holds a 512 px thumbnail and the shot details of each photo, with no full-size previews. A 3,000-photo shoot takes about 100–150 MB. The default limit is 1 GB, and the photos viewed longest ago are dropped first when it is full. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-56 | A photo can have a border, which can hold shot details as text. It is saved in the sidecar and added at export, around the crop if there is one. A border can be added before or after cropping. |
 
 ## Scope
 
@@ -83,7 +85,9 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; remove GPS and other metadata |
 | Next | Crop, free or by ratio, saved in XMP, applied at export |
 | Next | Two photos side by side: the next one, or any two selected |
+| Next | Border, with shot details as text (D-56) |
 | Later | Ratings and color labels |
+| Later | Collage: combine the selected photos into one image |
 | Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
@@ -93,7 +97,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-15 | What the cache holds, and its size limit | Keep a 512 px thumbnail and the shot details of each photo, and no full-size previews. A 3,000-photo shoot then takes about 100–150 MB. Set the limit to 1 GB, and remove the photos viewed longest ago first. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| O-16 | Border options | White or black. Width from 0% to 12% of the long side, 4% by default. Shape even, or padded out to 1:1, 4:5 or 3:4. Text from camera, exposure, film simulation, date and file name, in a bottom band. Saving with photos selected gives them all the same border. See [Border](ui.md#border). |
 
 ## Findings from the sample files (X100VI)
 
