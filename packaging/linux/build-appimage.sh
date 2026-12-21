@@ -4,6 +4,8 @@
 # The binary links only to glibc and libgcc. eframe opens the display and OpenGL libraries while
 # it runs, and those come from the user's system, so the AppImage holds just the binary, its
 # desktop entry and its icon. Build on the oldest glibc the AppImage should run on.
+#
+# CERNO_VERSION, when set, names the version in place of the one in Cargo.toml.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -15,8 +17,8 @@ tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
-version=$(cargo metadata --no-deps --format-version 1 |
-    jq -r '.packages[] | select(.name == "cerno-app") | .version')
+version=${CERNO_VERSION:-$(cargo metadata --no-deps --format-version 1 |
+    jq -r '.packages[] | select(.name == "cerno-app") | .version')}
 out=target/dist/Cerno-$version-x86_64.AppImage
 tools=target/appimage-tools
 appdir=target/appimage/Cerno.AppDir
