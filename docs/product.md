@@ -100,6 +100,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
 | D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
+| D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
 
 ## Scope
 
