@@ -74,7 +74,9 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-56 | A photo can have a border, which can hold shot details as text. It is saved in the sidecar and added at export, around the crop if there is one. A border can be added before or after cropping. |
 | D-57 | A border can be any colour, with white and black one click away. Its width runs from 0% to 12% of the long side, 4% by default. Its shape is even, or padded out to 1:1, 4:5 or 3:4. Its text is any of camera, exposure, recipe name, film simulation, recipe settings, date and file name. The camera name has a line to itself. The other pieces have a dot between them and wrap onto more lines, and the bottom border grows to hold them, like a Polaroid. D-59 sets how the lines are arranged. Saving with photos selected gives them all the same border. |
 | D-58 | Settings keeps a list of named film recipes. A recipe is saved from a photo's settings, since the camera doesn't store the name. A photo whose settings match a saved recipe shows its name in the overlay and the border. |
-| D-59 | Border text has three layouts. Tiers is the default: each group gets its own line, and the recipe settings are smaller and lighter. Two columns puts the recipe on the right, and portrait photos use Tiers instead. Recipe card shows the recipe settings as a label and value table. |
+| D-59 | Border text has three layouts. Tiers is the default: each group gets its own line, and the recipe settings are smaller and lighter. Two columns puts the recipe on the right, and portrait photos use Tiers instead. Recipe card shows the recipe settings as a label and value table. Outside Two columns, the date and file name sit in the bottom corners. Two columns and Recipe card put the settings in a grid with a fixed slot per setting, so it keeps its shape from photo to photo. |
+| D-60 | In side by side, each side's label shows the file name, the mark, and the shutter, aperture and ISO. Values that differ between the two sides are underlined. |
+| D-61 | The key list (?) groups the keys: moving around, viewing, marking, crop and border, and other. |
 
 ## Scope
 

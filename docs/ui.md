@@ -86,6 +86,7 @@ S shows two photos next to each other (D-26, D-29). If exactly two photos are se
 - Marks go to the active side's photo. After a mark, the active side steps to the next photo.
 - Zoom and pan stay in step on both sides.
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
+- A label at the top of each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out.
 
 ### Crop
 
@@ -122,9 +123,10 @@ The border bar holds (D-57):
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
 - **Layout** (D-59): how the text is arranged. Tiers is the default.
-  - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, recipe settings, then date and file name. The recipe settings are smaller and lighter.
-  - **Two columns:** camera, exposure, date and file name on the left. Recipe name, film and settings on the right. The left column is as wide as its longest line. A portrait photo uses Tiers instead, since its border is too narrow for two columns.
-  - **Recipe card:** like Tiers, but the recipe settings sit in a small table of label and value, two pairs to a row.
+  - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The recipe settings are smaller and lighter. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
+  - **Two columns:** camera, exposure, date and file name on the left. Recipe name and film on the right, with the recipe settings in a grid under them. The left column is as wide as its longest line. A portrait photo uses Tiers instead, since its border is too narrow for two columns.
+  - **Recipe card:** like Tiers, but the recipe settings sit in a grid of label and value, two pairs to a row, with white balance on a row of its own.
+  - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A thumbnail with a border shows a small square badge.
@@ -163,6 +165,8 @@ A line at the bottom sums up the export: how many photos, the size, how many are
 The Clear marks button in the title bar removes every mark from the photos in view, after a confirmation (D-30). A checkbox adds the marks in other folders. Crops stay. Ctrl/Cmd+Z brings the cleared marks back.
 
 ## Key map (draft)
+
+? opens the key list, which shows these keys in groups: moving around, viewing, marking, crop and border, and other (D-61).
 
 | Key | Action |
 |---|---|
