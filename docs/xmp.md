@@ -57,6 +57,7 @@ A photo marked for target 1 with a crop:
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84).
 - **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
+- **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked (D-92).
 
 ## What happens to it
