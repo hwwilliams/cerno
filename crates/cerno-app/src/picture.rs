@@ -46,8 +46,8 @@ struct Shared {
 struct Slot {
     /// The picture to load next.
     job: Option<Job>,
-    /// The picture being loaded, or loaded and not yet taken in by `poll`.
-    making: Option<Asked>,
+    /// The pictures being loaded, or loaded and not yet taken in by `poll`.
+    making: Vec<Asked>,
     stop: bool,
 }
 
@@ -137,8 +137,8 @@ impl Picture {
         let mut slot = lock(&self.shared);
         for Done { asked, image } in done {
             // Taken out of `making` as it's taken in, so `want` always sees one or the other.
-            if slot.making.as_ref() == Some(&asked) {
-                slot.making = None;
+            if let Some(i) = slot.making.iter().position(|a| a == &asked) {
+                slot.making.swap_remove(i);
             }
             // A picture for a photo stepped away from, or asked for before the window started
             // over, is dropped.
@@ -186,8 +186,8 @@ impl Picture {
         let serves = self.loaded.as_ref().is_some_and(|l| l.serves(key, long));
         let making = slot
             .making
-            .as_ref()
-            .is_some_and(|a| a.covers(key, long, self.generation));
+            .iter()
+            .any(|a| a.covers(key, long, self.generation));
         if serves || making {
             slot.job = None;
             return;
@@ -252,7 +252,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     return;
                 }
                 if let Some(job) = slot.job.take() {
-                    slot.making = Some(job.asked.clone());
+                    slot.making.push(job.asked.clone());
                     break job;
                 }
                 slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
@@ -343,7 +343,7 @@ mod tests {
     fn take(picture: &Picture) -> Asked {
         let mut slot = lock(&picture.shared);
         let job = slot.job.take().expect("a job waiting");
-        slot.making = Some(job.asked.clone());
+        slot.making.push(job.asked.clone());
         job.asked
     }
 
@@ -491,6 +491,25 @@ mod tests {
         finish(&mut picture, for_b, Some([100, 50]));
         picture.want(&a, &pa, 100);
         assert!(waiting(&picture));
+    }
+
+    #[test]
+    fn a_picture_loaded_and_not_taken_in_isnt_asked_for_again() {
+        let (a, pa) = fake("a");
+        let (b, pb) = fake("b");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let for_a = take(&picture);
+        // a has loaded, but no frame has taken it in yet when the worker starts on b.
+        picture.want(&b, &pb, 100);
+        let for_b = take(&picture);
+        picture.want(&a, &pa, 100);
+        assert!(!waiting(&picture), "a has loaded, so it isn't loaded again");
+        finish(&mut picture, for_a, Some([100, 50]));
+        assert_eq!(size(&picture, &a), Some([100, 50]));
+        // b, taken in after, is dropped, but stays out of `making`.
+        finish(&mut picture, for_b, Some([100, 50]));
+        assert!(lock(&picture.shared).making.is_empty());
     }
 
     #[test]
