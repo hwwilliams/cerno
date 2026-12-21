@@ -3,9 +3,11 @@
 pub mod capture;
 pub mod pairing;
 pub mod scan;
+pub mod stream;
 pub mod view;
 
 pub use capture::{capture_time, sort_time};
 pub use pairing::{Kind, Photo, pair};
-pub use scan::{Folder, scan_folder, scan_tree};
+pub use scan::{Folder, scan_folder, scan_tree, walk};
+pub use stream::{Scan, Scanned};
 pub use view::{Entry, View};
