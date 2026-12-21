@@ -114,6 +114,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-94 | libjpeg-turbo is built into Cerno from its source, so the AppImage and the `.app` need no copy of it on the user's machine (D-66). Building Cerno needs `cmake` and `nasm`. |
 | D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. It lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. |
 | D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C and its dot without the square, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
+| D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The imaging spike found it looks the same as the camera JPEG. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
 
 ## Scope
 
