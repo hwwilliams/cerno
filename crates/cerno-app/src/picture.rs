@@ -21,9 +21,11 @@ pub struct Picture {
     #[cfg(test)]
     send: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
-    /// The photo last asked for, and the long side asked for, in pixels.
-    wanted: Option<(PathBuf, u32)>,
+    /// The photo last asked for.
+    wanted: Option<PathBuf>,
     loaded: Option<Loaded>,
+    /// Goes up each time the window starts over, so pictures asked for before are left out.
+    generation: u64,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -42,19 +44,35 @@ struct Shared {
 
 #[derive(Default)]
 struct Slot {
+    /// The picture to load next.
     job: Option<Job>,
+    /// The picture being loaded, or loaded and not yet taken in by `poll`.
+    making: Option<Asked>,
     stop: bool,
 }
 
-struct Job {
+/// A picture asked for: whose, how big, and in which generation.
+#[derive(Clone, PartialEq, Eq)]
+struct Asked {
     key: PathBuf,
-    photo: Photo,
     long: u32,
+    generation: u64,
+}
+
+impl Asked {
+    /// Whether this is `key`'s picture, at least `long` px, asked for in `generation`.
+    fn covers(&self, key: &Path, long: u32, generation: u64) -> bool {
+        self.key == key && self.long >= long && self.generation == generation
+    }
+}
+
+struct Job {
+    asked: Asked,
+    photo: Photo,
 }
 
 struct Done {
-    key: PathBuf,
-    long: u32,
+    asked: Asked,
     image: Option<egui::ColorImage>,
 }
 
@@ -81,18 +99,22 @@ impl Loaded {
 
 impl Picture {
     pub fn new(ctx: &egui::Context) -> Picture {
+        Picture::with_worker(ctx, true)
+    }
+
+    fn with_worker(ctx: &egui::Context, worker: bool) -> Picture {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot::default()),
             wake: Condvar::new(),
         });
         let (send, done) = mpsc::channel();
-        let worker = {
+        let worker = worker.then(|| {
             let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
             thread::Builder::new()
                 .name("picture".into())
                 .spawn(move || work(&shared, &send, &ctx))
                 .expect("a thread for pictures")
-        };
+        });
         Picture {
             ctx: ctx.clone(),
             shared,
@@ -101,56 +123,91 @@ impl Picture {
             done,
             wanted: None,
             loaded: None,
-            worker: Some(worker),
+            generation: 0,
+            worker,
         }
     }
 
     /// Takes in a picture loaded since the last frame. Call it once a frame.
     pub fn poll(&mut self) {
-        for Done { key, long, image } in self.done.try_iter().collect::<Vec<_>>() {
-            let Some((wanted, _)) = &self.wanted else {
-                continue;
-            };
-            // A picture for a photo stepped away from is dropped. One asked for at a smaller
-            // size shows until the bigger one comes.
-            if *wanted != key || self.loaded.as_ref().is_some_and(|l| l.serves(&key, long)) {
+        let done: Vec<Done> = self.done.try_iter().collect();
+        if done.is_empty() {
+            return;
+        }
+        let mut slot = lock(&self.shared);
+        for Done { asked, image } in done {
+            // Taken out of `making` as it's taken in, so `want` always sees one or the other.
+            if slot.making.as_ref() == Some(&asked) {
+                slot.making = None;
+            }
+            // A picture for a photo stepped away from, or asked for before the window started
+            // over, is dropped.
+            if asked.generation != self.generation || self.wanted.as_ref() != Some(&asked.key) {
                 continue;
             }
-            let texture = image.map(|image| {
-                self.ctx.load_texture(
-                    format!("picture {}", key.display()),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                )
+            let Asked { key, long, .. } = asked;
+            let Some(image) = image else {
+                match &mut self.loaded {
+                    // A bigger picture that failed leaves the smaller one, now as big as it gets.
+                    Some(l) if l.key == key && l.texture.is_some() => l.long = l.long.max(long),
+                    _ => {
+                        self.loaded = Some(Loaded {
+                            key,
+                            long,
+                            texture: None,
+                        })
+                    }
+                }
+                continue;
+            };
+            // One asked for at a smaller size shows until the bigger one comes.
+            if self.loaded.as_ref().is_some_and(|l| l.serves(&key, long)) {
+                continue;
+            }
+            let texture = self.ctx.load_texture(
+                format!("picture {}", key.display()),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            self.loaded = Some(Loaded {
+                key,
+                long,
+                texture: Some(texture),
             });
-            self.loaded = Some(Loaded { key, long, texture });
         }
     }
 
     /// Asks for `photo`'s picture, `long` px on its long side. Loads it unless the one loaded
-    /// already serves, or the same is on its way.
+    /// already serves, or one that will is on its way.
     pub fn want(&mut self, key: &Path, photo: &Photo, long: u32) {
         let long = long.max(1);
-        let asked = self
-            .wanted
-            .as_ref()
-            .is_some_and(|(k, l)| k == key && *l >= long);
+        self.wanted = Some(key.to_path_buf());
+        let mut slot = lock(&self.shared);
         let serves = self.loaded.as_ref().is_some_and(|l| l.serves(key, long));
-        if serves {
-            // Nothing is on its way, so a size asked for once and loaded is asked for again.
-            self.wanted = Some((key.to_path_buf(), long));
-            lock(&self.shared).job = None;
+        let making = slot
+            .making
+            .as_ref()
+            .is_some_and(|a| a.covers(key, long, self.generation));
+        if serves || making {
+            slot.job = None;
             return;
         }
-        if asked {
+        let waiting = slot
+            .job
+            .as_ref()
+            .is_some_and(|j| j.asked.covers(key, long, self.generation));
+        if waiting {
             return;
         }
-        self.wanted = Some((key.to_path_buf(), long));
-        lock(&self.shared).job = Some(Job {
-            key: key.to_path_buf(),
+        slot.job = Some(Job {
+            asked: Asked {
+                key: key.to_path_buf(),
+                long,
+                generation: self.generation,
+            },
             photo: photo.clone(),
-            long,
         });
+        drop(slot);
         self.shared.wake.notify_one();
     }
 
@@ -166,6 +223,7 @@ impl Picture {
     pub fn clear(&mut self) {
         self.wanted = None;
         self.loaded = None;
+        self.generation += 1;
         lock(&self.shared).job = None;
     }
 }
@@ -194,18 +252,18 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     return;
                 }
                 if let Some(job) = slot.job.take() {
+                    slot.making = Some(job.asked.clone());
                     break job;
                 }
                 slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A panic fails this picture, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(&job.photo, job.long)))
+        let image = catch_unwind(AssertUnwindSafe(|| image(&job.photo, job.asked.long)))
             .ok()
             .flatten();
         let done = Done {
-            key: job.key,
-            long: job.long,
+            asked: job.asked,
             image,
         };
         if send.send(done).is_err() {
@@ -281,6 +339,34 @@ mod tests {
         lock(&picture.shared).job.is_some()
     }
 
+    /// Does what the worker does when it takes the waiting job, and gives what it asks for.
+    fn take(picture: &Picture) -> Asked {
+        let mut slot = lock(&picture.shared);
+        let job = slot.job.take().expect("a job waiting");
+        slot.making = Some(job.asked.clone());
+        job.asked
+    }
+
+    /// Sends what the worker sends when it has loaded `asked`: a picture `size`, or a failure.
+    fn finish(picture: &mut Picture, asked: Asked, size: Option<[usize; 2]>) {
+        let image = size.map(|s| egui::ColorImage::filled(s, egui::Color32::RED));
+        picture.send.send(Done { asked, image }).unwrap();
+        picture.poll();
+    }
+
+    fn size(picture: &Picture, key: &Path) -> Option<[usize; 2]> {
+        match picture.get(key) {
+            Shown::Ready(t) => Some(t.resolution()),
+            _ => None,
+        }
+    }
+
+    /// A key and a photo that's never read, for a picture with no worker.
+    fn fake(name: &str) -> (PathBuf, Photo) {
+        let key = PathBuf::from(format!("/s/{name}.jpg"));
+        (key.clone(), cerno_core::pair([key]).remove(0))
+    }
+
     #[test]
     fn loads_the_picture_at_the_size_asked() {
         let tmp = tempfile::tempdir().unwrap();
@@ -292,73 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bigger_space_loads_it_again_and_a_smaller_one_doesnt() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (key, p) = photo(tmp.path(), "a", 400, 200);
-        let mut picture = Picture::new(&egui::Context::default());
-        picture.want(&key, &p, 100);
-        wait(&mut picture, &key);
-        picture.want(&key, &p, 80);
-        assert!(!waiting(&picture));
-        picture.want(&key, &p, 200);
-        // The smaller picture shows until the bigger one comes.
-        assert!(matches!(picture.get(&key), Shown::Ready(_)));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while wait(&mut picture, &key) != Some([200, 100]) {
-            assert!(Instant::now() < deadline, "the bigger picture never came");
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    #[test]
-    fn a_picture_loaded_whole_isnt_loaded_again_for_more_space() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (key, p) = photo(tmp.path(), "a", 40, 20);
-        let mut picture = Picture::new(&egui::Context::default());
-        picture.want(&key, &p, 100);
-        assert_eq!(wait(&mut picture, &key), Some([40, 20]));
-        picture.want(&key, &p, 1000);
-        assert!(!waiting(&picture));
-    }
-
-    #[test]
-    fn the_latest_photo_asked_for_wins() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, pa) = photo(tmp.path(), "a", 40, 20);
-        let (b, pb) = photo(tmp.path(), "b", 20, 40);
-        let mut picture = Picture::new(&egui::Context::default());
-        picture.want(&a, &pa, 100);
-        picture.want(&b, &pb, 100);
-        assert_eq!(wait(&mut picture, &b), Some([20, 40]));
-        // A's picture, had it loaded first, was dropped when it came.
-        picture.poll();
-        assert!(matches!(picture.get(&a), Shown::Loading));
-    }
-
-    #[test]
-    fn a_picture_for_a_photo_stepped_away_from_is_dropped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, pa) = photo(tmp.path(), "a", 40, 20);
-        let mut picture = Picture::new(&egui::Context::default());
-        picture.want(&a, &pa, 100);
-        wait(&mut picture, &a);
-        let old = Path::new("/gone.jpg").to_path_buf();
-        let image = egui::ColorImage::filled([4, 4], egui::Color32::RED);
-        picture
-            .send
-            .send(Done {
-                key: old.clone(),
-                long: 100,
-                image: Some(image),
-            })
-            .unwrap();
-        picture.poll();
-        assert!(matches!(picture.get(&old), Shown::Loading));
-        assert!(matches!(picture.get(&a), Shown::Ready(_)));
-    }
-
-    #[test]
-    fn a_picture_that_wont_load_fails_once() {
+    fn a_picture_that_wont_load_fails() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("junk.jpg");
         std::fs::write(&path, b"not a jpeg").unwrap();
@@ -366,20 +386,128 @@ mod tests {
         let mut picture = Picture::new(&egui::Context::default());
         picture.want(&path, &p, 100);
         assert_eq!(wait(&mut picture, &path), None);
-        picture.want(&path, &p, 2000);
-        assert!(!waiting(&picture), "it isn't tried again");
     }
 
     #[test]
-    fn clear_loads_it_afresh() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (key, p) = photo(tmp.path(), "a", 40, 20);
-        let mut picture = Picture::new(&egui::Context::default());
-        picture.want(&key, &p, 100);
-        wait(&mut picture, &key);
+    fn a_bigger_space_loads_it_again_and_a_smaller_one_doesnt() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 50]));
+        picture.want(&a, &pa, 80);
+        assert!(!waiting(&picture));
+        picture.want(&a, &pa, 200);
+        let bigger = take(&picture);
+        assert_eq!(bigger.long, 200);
+        // The smaller picture shows until the bigger one comes.
+        assert_eq!(size(&picture, &a), Some([100, 50]));
+        finish(&mut picture, bigger, Some([200, 100]));
+        assert_eq!(size(&picture, &a), Some([200, 100]));
+    }
+
+    #[test]
+    fn a_picture_loaded_whole_isnt_loaded_again_for_more_space() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([40, 20]));
+        picture.want(&a, &pa, 1000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn a_failed_picture_isnt_tried_again() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        assert!(matches!(picture.get(&a), Shown::Failed));
+        picture.want(&a, &pa, 2000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn a_bigger_picture_that_fails_leaves_the_smaller() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 50]));
+        picture.want(&a, &pa, 500);
+        let bigger = take(&picture);
+        finish(&mut picture, bigger, None);
+        assert_eq!(size(&picture, &a), Some([100, 50]));
+        // Nor is it tried again at that size, or bigger.
+        picture.want(&a, &pa, 1000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn the_latest_photo_asked_for_replaces_one_waiting() {
+        let (a, pa) = fake("a");
+        let (b, pb) = fake("b");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        picture.want(&b, &pb, 100);
+        assert_eq!(take(&picture).key, b);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn a_picture_for_a_photo_stepped_away_from_is_dropped() {
+        let (a, pa) = fake("a");
+        let (b, pb) = fake("b");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let for_a = take(&picture);
+        picture.want(&b, &pb, 100);
+        finish(&mut picture, for_a, Some([4, 4]));
+        assert!(matches!(picture.get(&a), Shown::Loading));
+        assert!(matches!(picture.get(&b), Shown::Loading));
+    }
+
+    #[test]
+    fn a_picture_on_its_way_isnt_asked_for_twice() {
+        let (a, pa) = fake("a");
+        let (b, pb) = fake("b");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let for_a = take(&picture);
+        // Away to b and back to a while a loads.
+        picture.want(&b, &pb, 100);
+        picture.want(&a, &pa, 100);
+        assert!(
+            !waiting(&picture),
+            "a is on its way, and b isn't wanted now"
+        );
+        finish(&mut picture, for_a, Some([100, 50]));
+        assert_eq!(size(&picture, &a), Some([100, 50]));
+        // Taken in, it's no longer on its way, so after b loads, a is loaded again.
+        picture.want(&b, &pb, 100);
+        let for_b = take(&picture);
+        finish(&mut picture, for_b, Some([100, 50]));
+        picture.want(&a, &pa, 100);
+        assert!(waiting(&picture));
+    }
+
+    #[test]
+    fn clear_drops_pictures_asked_for_before() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        let before = take(&picture);
         picture.clear();
-        assert!(matches!(picture.get(&key), Shown::Loading));
-        picture.want(&key, &p, 100);
-        assert_eq!(wait(&mut picture, &key), Some([40, 20]));
+        assert!(matches!(picture.get(&a), Shown::Loading));
+        // The same photo is asked for afresh, though one is on its way.
+        picture.want(&a, &pa, 100);
+        let after = take(&picture);
+        // The one from before comes first, and is dropped.
+        finish(&mut picture, before, None);
+        assert!(matches!(picture.get(&a), Shown::Loading));
+        finish(&mut picture, after, Some([100, 50]));
+        assert_eq!(size(&picture, &a), Some([100, 50]));
     }
 }
