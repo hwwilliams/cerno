@@ -24,6 +24,7 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
 | Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88) |
+| Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
 | Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
 

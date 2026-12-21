@@ -89,14 +89,18 @@ jobs:
           path: dist
           merge-multiple: true
       # A draft, published by hand after trying the files. A tag with a suffix, such as
-      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the release
-      # the first run made.
+      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the draft
+      # the first run made, but never on a published release, whose files people may have.
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ $draft != true ]]; then
+              echo "::error::Release $GITHUB_REF_NAME is published already, so its files stay as they are"
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" --clobber dist/*
             exit
           fi
