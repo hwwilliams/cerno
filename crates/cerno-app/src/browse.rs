@@ -7,7 +7,8 @@ use eframe::egui::Key;
 
 use crate::list::Row;
 
-/// How the browser view lays out its photos. G switches between them (D-13).
+/// How the browser view lays out its photos. G switches between them, keeping the current photo
+/// (D-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     /// The current photo fit to its space, with a strip of thumbnails under it.
@@ -24,6 +25,15 @@ impl Layout {
             Layout::Strip => Layout::Grid,
             Layout::Grid => Layout::Strip,
         }
+    }
+}
+
+/// How many cells at least `least` wide fit across `width`. Always at least one.
+pub fn columns(width: f32, least: f32) -> usize {
+    if width.is_finite() && least > 0.0 {
+        ((width / least).floor() as usize).max(1)
+    } else {
+        1
     }
 }
 
@@ -229,6 +239,18 @@ mod tests {
         assert_eq!(Move::Previous.target(Some(9), 4, 3), Some(2));
         // No columns yet counts as one.
         assert_eq!(Move::RowDown.target(Some(0), 4, 0), Some(1));
+    }
+
+    #[test]
+    fn columns_fit_the_width() {
+        assert_eq!(columns(600.0, 150.0), 4);
+        assert_eq!(columns(749.0, 150.0), 4);
+        assert_eq!(columns(750.0, 150.0), 5);
+        // Too narrow for one still gives one, as does a width not known yet.
+        assert_eq!(columns(100.0, 150.0), 1);
+        assert_eq!(columns(0.0, 150.0), 1);
+        assert_eq!(columns(f32::INFINITY, 150.0), 1);
+        assert_eq!(columns(f32::NAN, 150.0), 1);
     }
 
     #[test]
