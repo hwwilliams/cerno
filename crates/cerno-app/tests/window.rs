@@ -79,13 +79,13 @@ fn clicking_a_subfolder_narrows_the_list() {
 }
 
 #[test]
-fn clicking_a_photo_names_it_in_the_status_bar() {
+fn the_status_bar_names_the_first_photo_then_the_one_clicked() {
     let tmp = shoot(&[("a.jpg", 3), ("x/y/c.raf", 1)]);
     let mut harness = open(tmp.path());
-    harness.get_by_label("No photo selected");
-    harness.get_by_label("c  ·  RAF only  ·  x/y").click();
-    harness.run();
     harness.get_by_label("c · in x/y · RAF only");
+    harness.get_by_label("a  ·  JPG only").click();
+    harness.run();
+    harness.get_by_label("a · JPG only");
 }
 
 #[test]
@@ -116,9 +116,9 @@ fn the_last_of_3000_rows_scrolls_to_the_bottom_of_the_list() {
     let mut harness = open(tmp.path());
     harness.set_size(egui::vec2(600.0, 400.0));
     harness.run();
-    scroll_to_the_end(&mut harness, "p0000");
-    let last = harness.get_by_label_contains("p2999").rect();
-    let status = harness.get_by_label("No photo selected").rect();
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    let last = harness.get_by_label_contains("p2999  ·").rect();
+    let status = harness.get_by_label("p0000 · JPG only").rect();
     // The last row ends at the bottom of the list: neither under the status bar nor above a
     // gap, which would mean the rows aren't where the scroll area expects them.
     let gap = status.top() - last.bottom();
@@ -163,11 +163,11 @@ fn a_picked_folder_opens_at_the_top_of_its_list() {
             .collect::<Vec<_>>(),
     );
     let mut harness = open(tmp.path());
-    scroll_to_the_end(&mut harness, "p000");
-    assert!(harness.query_by_label_contains("p000").is_none());
+    scroll_to_the_end(&mut harness, "p000  ·");
+    assert!(harness.query_by_label_contains("p000  ·").is_none());
     harness.get_by_label("z").click();
     harness.run();
-    harness.get_by_label_contains("p100");
+    harness.get_by_label_contains("p100  ·");
 }
 
 #[test]
@@ -188,13 +188,13 @@ fn a_folder_picked_again_opens_at_the_top() {
     let mut harness = open(tmp.path());
     harness.get_by_label("x").click();
     harness.run();
-    scroll_to_the_end(&mut harness, "p000");
-    assert!(harness.query_by_label_contains("p000").is_none());
+    scroll_to_the_end(&mut harness, "p000  ·");
+    assert!(harness.query_by_label_contains("p000  ·").is_none());
     harness.get_by_label("z").click();
     harness.run();
     harness.get_by_label("x").click();
     harness.run();
-    harness.get_by_label_contains("p000");
+    harness.get_by_label_contains("p000  ·");
 }
 
 #[cfg(unix)]

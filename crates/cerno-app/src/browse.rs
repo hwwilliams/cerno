@@ -1,0 +1,295 @@
+//! Moving through the photos of the browser view, in its strip and grid layouts (D-13, D-24).
+//! Kept apart from drawing, so it can be tested.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::Key;
+
+use crate::list::Row;
+
+/// How the browser view lays out its photos. G switches between them (D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    /// The current photo fit to its space, with a strip of thumbnails under it.
+    #[default]
+    Strip,
+    /// Rows of thumbnails, with a preview of the current photo under the folder tree.
+    Grid,
+}
+
+impl Layout {
+    /// The other layout.
+    pub fn toggled(self) -> Layout {
+        match self {
+            Layout::Strip => Layout::Grid,
+            Layout::Grid => Layout::Strip,
+        }
+    }
+}
+
+/// A move from the current photo to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Previous,
+    Next,
+    /// The photo above, in the grid.
+    RowUp,
+    /// The photo below, in the grid.
+    RowDown,
+    First,
+    Last,
+}
+
+impl Move {
+    /// The move `key` makes in `layout` (D-24). ↑ and ↓ move only in the grid, which has rows.
+    pub fn for_key(key: Key, layout: Layout) -> Option<Move> {
+        match key {
+            Key::ArrowLeft | Key::A => Some(Move::Previous),
+            Key::ArrowRight | Key::D => Some(Move::Next),
+            Key::ArrowUp if layout == Layout::Grid => Some(Move::RowUp),
+            Key::ArrowDown if layout == Layout::Grid => Some(Move::RowDown),
+            Key::Home => Some(Move::First),
+            Key::End => Some(Move::Last),
+            _ => None,
+        }
+    }
+
+    /// Where the move goes from photo `from` of `count`, laid out `columns` to a row. A move
+    /// past either end stops there. ↓ from above a short last row goes to its last photo.
+    pub fn target(self, from: Option<usize>, count: usize, columns: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        let columns = columns.max(1);
+        let Some(from) = from.map(|i| i.min(last)) else {
+            return Some(if self == Move::Last { last } else { 0 });
+        };
+        Some(match self {
+            Move::Previous => from.saturating_sub(1),
+            Move::Next => (from + 1).min(last),
+            Move::RowUp => from.checked_sub(columns).unwrap_or(from),
+            Move::RowDown if from / columns < last / columns => (from + columns).min(last),
+            Move::RowDown => from,
+            Move::First => 0,
+            Move::Last => last,
+        })
+    }
+}
+
+/// The current photo: the one the picture shows and the status bar names. Held by its row's
+/// key, so it stays current as the rows are rebuilt.
+#[derive(Debug, Default)]
+pub struct Current {
+    key: Option<PathBuf>,
+    index: Option<usize>,
+    /// Picked by a click or a key. Until then the first photo is current, even as the rows fill
+    /// in and another photo comes first.
+    picked: bool,
+}
+
+impl Current {
+    /// Where the current photo sits in the rows.
+    pub fn index(&self) -> Option<usize> {
+        self.index
+    }
+
+    pub fn key(&self) -> Option<&Path> {
+        self.key.as_deref()
+    }
+
+    /// Makes row `index` current.
+    pub fn pick(&mut self, rows: &[Row], index: usize) {
+        if let Some(row) = rows.get(index) {
+            self.key = Some(row.key.clone());
+            self.index = Some(index);
+            self.picked = true;
+        }
+    }
+
+    /// Makes `step` from the current photo. Whether the current photo changed.
+    pub fn go(&mut self, rows: &[Row], step: Move, columns: usize) -> bool {
+        let Some(to) = step.target(self.index, rows.len(), columns) else {
+            return false;
+        };
+        let moved = self.index != Some(to);
+        self.pick(rows, to);
+        moved
+    }
+
+    /// Finds the current photo again in rebuilt rows. A photo no longer in them gives its place
+    /// to the one now there, or to the last.
+    pub fn find(&mut self, rows: &[Row]) {
+        let found = self
+            .key
+            .as_ref()
+            .filter(|_| self.picked)
+            .and_then(|key| rows.iter().position(|r| &r.key == key));
+        let index = match found {
+            Some(i) => Some(i),
+            None if rows.is_empty() => None,
+            None if self.picked => Some(self.index.unwrap_or(0).min(rows.len() - 1)),
+            None => Some(0),
+        };
+        self.index = index;
+        self.key = index.map(|i| rows[i].key.clone());
+    }
+
+    /// Forgets the current photo, for another folder.
+    pub fn clear(&mut self) {
+        *self = Current::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(names: &[&str]) -> Vec<Row> {
+        names
+            .iter()
+            .map(|n| {
+                let key = PathBuf::from(format!("/s/{n}.jpg"));
+                Row {
+                    photo: cerno_core::pair([key.clone()]).remove(0),
+                    key,
+                    name: n.to_string(),
+                    kind: cerno_core::Kind::Jpg,
+                    subfolder: None,
+                    duplicate: false,
+                }
+            })
+            .collect()
+    }
+
+    fn name<'a>(current: &Current, rows: &'a [Row]) -> Option<&'a str> {
+        Some(rows[current.index()?].name.as_str())
+    }
+
+    #[test]
+    fn keys_move_as_the_key_map_says() {
+        use Layout::{Grid, Strip};
+        for layout in [Strip, Grid] {
+            for key in [Key::ArrowLeft, Key::A] {
+                assert_eq!(Move::for_key(key, layout), Some(Move::Previous));
+            }
+            for key in [Key::ArrowRight, Key::D] {
+                assert_eq!(Move::for_key(key, layout), Some(Move::Next));
+            }
+            assert_eq!(Move::for_key(Key::Home, layout), Some(Move::First));
+            assert_eq!(Move::for_key(Key::End, layout), Some(Move::Last));
+            assert_eq!(Move::for_key(Key::Enter, layout), None);
+        }
+        assert_eq!(Move::for_key(Key::ArrowUp, Grid), Some(Move::RowUp));
+        assert_eq!(Move::for_key(Key::ArrowDown, Grid), Some(Move::RowDown));
+        assert_eq!(Move::for_key(Key::ArrowUp, Strip), None);
+        assert_eq!(Move::for_key(Key::ArrowDown, Strip), None);
+    }
+
+    #[test]
+    fn moves_step_and_stop_at_the_ends() {
+        let t = |m: Move, from| m.target(Some(from), 5, 1);
+        assert_eq!(t(Move::Next, 2), Some(3));
+        assert_eq!(t(Move::Next, 4), Some(4));
+        assert_eq!(t(Move::Previous, 2), Some(1));
+        assert_eq!(t(Move::Previous, 0), Some(0));
+        assert_eq!(t(Move::First, 3), Some(0));
+        assert_eq!(t(Move::Last, 1), Some(4));
+    }
+
+    #[test]
+    fn row_moves_go_a_row_at_a_time() {
+        // Seven photos, three to a row:
+        //   0 1 2
+        //   3 4 5
+        //   6
+        let t = |m: Move, from| m.target(Some(from), 7, 3);
+        assert_eq!(t(Move::RowDown, 1), Some(4));
+        assert_eq!(
+            t(Move::RowDown, 4),
+            Some(6),
+            "to the short row's last photo"
+        );
+        assert_eq!(t(Move::RowDown, 6), Some(6), "the last row stays");
+        let eight = Move::RowDown.target(Some(6), 8, 3);
+        assert_eq!(eight, Some(6), "even when the row has more photos");
+        assert_eq!(t(Move::RowUp, 5), Some(2));
+        assert_eq!(t(Move::RowUp, 2), Some(2), "the first row stays");
+    }
+
+    #[test]
+    fn a_move_with_no_photo_or_no_current_photo() {
+        assert_eq!(Move::Next.target(None, 0, 3), None);
+        assert_eq!(Move::Next.target(Some(2), 0, 3), None);
+        assert_eq!(Move::Next.target(None, 4, 3), Some(0));
+        assert_eq!(Move::Last.target(None, 4, 3), Some(3));
+        // A current photo past the end, as when rows were dropped, moves from the last.
+        assert_eq!(Move::Previous.target(Some(9), 4, 3), Some(2));
+        // No columns yet counts as one.
+        assert_eq!(Move::RowDown.target(Some(0), 4, 0), Some(1));
+    }
+
+    #[test]
+    fn the_first_photo_is_current_until_one_is_picked() {
+        let mut current = Current::default();
+        current.find(&[]);
+        assert_eq!(current.index(), None);
+        let a = rows(&["b", "c"]);
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("b"));
+        // The scan finds an earlier photo, which comes first.
+        let b = rows(&["a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("a"));
+        assert_eq!(current.key(), Some(Path::new("/s/a.jpg")));
+    }
+
+    #[test]
+    fn a_picked_photo_stays_current_as_rows_move() {
+        let mut current = Current::default();
+        let a = rows(&["a", "b", "c"]);
+        current.pick(&a, 1);
+        let b = rows(&["x", "a", "c", "b"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("b"));
+    }
+
+    #[test]
+    fn a_photo_that_leaves_gives_its_place_to_the_next() {
+        let mut current = Current::default();
+        let a = rows(&["a", "b", "c"]);
+        current.pick(&a, 1);
+        let b = rows(&["a", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("c"));
+        let c = rows(&["a"]);
+        current.find(&c);
+        assert_eq!(name(&current, &c), Some("a"), "or to the last");
+        current.find(&[]);
+        assert_eq!(current.index(), None);
+    }
+
+    #[test]
+    fn go_moves_and_says_whether_it_did() {
+        let mut current = Current::default();
+        let a = rows(&["a", "b", "c"]);
+        current.find(&a);
+        assert!(current.go(&a, Move::Next, 1));
+        assert_eq!(name(&current, &a), Some("b"));
+        assert!(current.go(&a, Move::Last, 1));
+        assert!(!current.go(&a, Move::Next, 1));
+        assert!(!current.go(&[], Move::Next, 1));
+        // A moved photo is picked, so it stays current as rows move.
+        let b = rows(&["x", "a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("c"));
+    }
+
+    #[test]
+    fn clear_starts_over() {
+        let mut current = Current::default();
+        let a = rows(&["a", "b"]);
+        current.pick(&a, 1);
+        current.clear();
+        assert_eq!(current.index(), None);
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("a"));
+    }
+}
