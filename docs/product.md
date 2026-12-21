@@ -23,7 +23,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-03 | Marks are staged and applied in one step after a review. Deletes go to the system trash, never straight to permanent deletion. |
 | D-04 | Crops don't change the original. They're saved in the XMP sidecar and applied only at export. |
 | D-05 | Marks and crops live in XMP sidecars next to the photos. Any database is only a cache that can be thrown away. Other apps (darktable, Lightroom) should be able to read the marks where a standard field exists. |
-| D-06 | Built in Rust with a GPU-backed UI. A spike picks the UI toolkit (D-19). A spike picked the imaging libraries (D-66). |
+| D-06 | Built in Rust with a GPU-backed UI. Spikes picked the UI toolkit (D-68) and the imaging libraries (D-66). |
 | D-07 | Cerno is a folder browser with marks. Search, keywords and ratings across the whole library are out of scope for now. |
 | D-08 | The name is Cerno. |
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
@@ -36,7 +36,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-16 | One sidecar per pair, named `DSCF1234.xmp` (Adobe's naming). A delete mark is `xmp:Rating -1` (rejected). Move marks go in a `cerno:` namespace. Crops use Lightroom's `crs:Crop*` fields. Cerno never writes into the JPEG itself. darktable won't pick these up without a manual import, which is accepted. [XMP sidecars](xmp.md) has the details. |
 | D-17 | Move targets use number keys 1–9. Each key points at a folder set in Settings, either inside the shoot (`./picks`) or a fixed path. |
 | D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off. |
-| D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. |
+| D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. egui won (D-68). |
 | D-20 | Sample files live in `test-photos/`, which git ignores. |
 | D-21 | Applying marks covers the photos in view, which includes subfolders (D-31). A checkbox in the apply dialog adds the marks in other folders. |
 | D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno develops the full raw in the background and swaps it in when it's ready (D-67). |
@@ -85,6 +85,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-65 | Borders carry no brand logos. The camera name is plain text. |
 | D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust and develops 2.5 times faster than LibRaw. The spike's numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added. The developed raw has no film simulation. |
+| D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 
 ## Scope
 
@@ -109,9 +110,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 ## Open decisions
 
-| ID | Question | Recommendation |
-|---|---|---|
-| O-07 | UI toolkit: egui or iced (D-19) | egui. Both are smooth for the views as designed, which show the 13 MP RAF preview first. egui uses about half the memory and builds only the visible rows of a long grid by itself. Its one weak spot is a dropped frame when a 40 MP photo first shows at 100% zoom. See [Findings](#findings-from-the-sample-files-x100vi). |
+None are open. A new question gets the next O-xx number, with a recommendation.
 
 ## Findings from the sample files (X100VI)
 
@@ -159,7 +158,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The recipe's name is not stored anywhere in the file. The ten samples from 2026-12-20 all use the owner's recipe "LECIA X": Classic Chrome, highlight −1, shadow 0, colour +4, colour chrome effect and FX blue Strong, and white balance Auto with a red and blue shift.
   - exiftool shows the white balance shift as Red +20, Blue −40. The camera shows the same shift as R+1, B−2, so Cerno divides the stored values by 20.
   - D-Range Priority was read from one test shot (DSCF2446) on 2026-12-21. With it on, the maker notes hold `DRangePriority` (Fixed) and `DRangePriorityAuto` (Strong), and they leave out the dynamic range setting. Highlight and shadow tone both read 0.
-  - Smooth Skin is the unnamed tag 0x104A, which exiftool doesn't decode. It reads 32 on the two shots with Smooth Skin on (DSCF2446, and DSCF2453 with D-Range Priority off), and 0 on the ten earlier samples.
+  - Smooth Skin is the unnamed tag 0x104A, which exiftool doesn't decode. It reads 0 for Off, 32 for Weak (DSCF2446 and DSCF2453) and 64 for Strong (DSCF2460).
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
   - Full size at quality 85: 2.7–9.1 MB.
   - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
