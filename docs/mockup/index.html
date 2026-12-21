@@ -563,7 +563,7 @@ function startCrop(){
 function endCrop(){S.crop=null;S.z={s:1,x:0,y:0};renderViewer()}
 function setAspect(a){
  const c=S.crop;if(!c)return;S.z={s:1,x:0,y:0};
- if(a==='Free')c.a='Free';else Object.assign(c,autoCrop(a,cur()));
+ if(a==='Free')Object.assign(c,{a:'Free',x:0,y:0,w:0,h:0});else Object.assign(c,autoCrop(a,cur()));
  say(a==='Free'?'Free crop':'Crop '+a);renderCrop();
 }
 function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
