@@ -31,6 +31,10 @@ pub struct Thumbs {
     frame: u64,
     /// The list asked for photos since the last `poll`.
     asked: bool,
+    /// The thumbnails' long side, in points, and the screen's pixels per point they were made
+    /// for.
+    long: f32,
+    pixels_per_point: f32,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -62,6 +66,8 @@ struct Job {
     key: PathBuf,
     photo: Photo,
     generation: u64,
+    /// The thumbnail's long side, in pixels.
+    long: u32,
 }
 
 struct Done {
@@ -102,7 +108,7 @@ impl Thumbs {
                     (shared.clone(), cache.clone(), send.clone(), ctx.clone());
                 thread::Builder::new()
                     .name(format!("thumbnails {i}"))
-                    .spawn(move || work(&shared, cache.as_ref().as_ref(), &send, &ctx, long))
+                    .spawn(move || work(&shared, cache.as_ref().as_ref(), &send, &ctx))
                     .expect("a thread for thumbnails")
             })
             .collect();
@@ -115,6 +121,8 @@ impl Thumbs {
             slots: HashMap::new(),
             frame: 0,
             asked: false,
+            long,
+            pixels_per_point: ctx.pixels_per_point(),
             workers,
         }
     }
@@ -123,6 +131,13 @@ impl Thumbs {
     /// longest when there are too many. Call it once a frame, before the list asks for any.
     pub fn poll(&mut self) {
         self.frame += 1;
+        // Moved to a screen of another density: the thumbnails are made again for it, so they
+        // are sharp there and not bigger than they need be.
+        let pixels_per_point = self.ctx.pixels_per_point();
+        if pixels_per_point != self.pixels_per_point {
+            self.pixels_per_point = pixels_per_point;
+            self.clear();
+        }
         let done: Vec<Done> = self.done.try_iter().collect();
         let mut queue = lock(&self.shared);
         // The list didn't ask last frame, so it shows no photos: an empty folder, an error, or a
@@ -178,12 +193,17 @@ impl Thumbs {
         self.asked = true;
         let mut queue = lock(&self.shared);
         let generation = queue.generation;
+        // Pixels, not points, so a thumbnail is sharp on a high-density screen.
+        let long = (self.long * self.pixels_per_point)
+            .ceil()
+            .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
         let wanted: Vec<Job> = photos
             .filter(|(key, _)| !self.slots.contains_key(*key) && !queue.making.contains(*key))
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
                 photo: photo.clone(),
                 generation,
+                long,
             })
             .collect();
         queue.wanted = wanted.into_iter().rev().collect();
@@ -230,13 +250,7 @@ impl Drop for Thumbs {
 }
 
 /// A worker: makes the next wanted thumbnail until the window stops.
-fn work(
-    shared: &Shared,
-    cache: Option<&Cache>,
-    send: &mpsc::Sender<Done>,
-    ctx: &egui::Context,
-    long: f32,
-) {
+fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     loop {
         let job = {
             let mut queue = lock(shared);
@@ -251,12 +265,8 @@ fn work(
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
         };
-        // Pixels, not points, so a thumbnail is sharp on a high-density screen.
-        let px = (long * ctx.pixels_per_point())
-            .ceil()
-            .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
         // A panic fails this photo, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(cache, &job.photo, px)))
+        let image = catch_unwind(AssertUnwindSafe(|| image(cache, &job.photo, job.long)))
             .ok()
             .flatten();
         let done = Done {
@@ -394,6 +404,28 @@ mod tests {
         assert!(matches!(thumbs.get(key(&bad)), Thumb::Loading));
         load(&mut thumbs, &[&good, &bad]);
         assert!(matches!(thumbs.get(key(&good)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_screen_of_another_density_gets_its_own_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = photo(tmp.path(), "big", &jpeg(300, 200));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbs::with_workers(&ctx, None, 72.0, 1);
+        load(&mut thumbs, &[&big]);
+        let size = |thumbs: &mut Thumbs| match thumbs.get(key(&big)) {
+            Thumb::Ready(texture) => texture.resolution(),
+            _ => panic!("no thumbnail"),
+        };
+        assert_eq!(size(&mut thumbs), [72, 48]);
+        // The window moves to a screen with two pixels a point.
+        ctx.set_pixels_per_point(2.0);
+        // A frame, so the new density takes effect. Its textures go nowhere.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        load(&mut thumbs, &[&big]);
+        assert_eq!(size(&mut thumbs), [144, 96]);
     }
 
     #[test]
