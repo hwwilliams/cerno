@@ -505,8 +505,12 @@ impl App {
     /// (D-62). Gives whether it was clicked.
     fn exit_button(&mut self, ui: &mut egui::Ui, space: egui::Rect) -> bool {
         let now = ui.input(|i| i.time);
+        // A move counts by its event: the pointer's delta stays zero for the first move after
+        // the pointer comes into the window, since there is no earlier position.
         let moved = ui.input(|i| {
-            i.pointer.delta() != egui::Vec2::ZERO
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                 || i.pointer.any_pressed()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO
         });
