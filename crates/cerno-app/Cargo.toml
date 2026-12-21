@@ -5,6 +5,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "cerno"
+path = "src/main.rs"
+
 [dependencies]
 cerno-core = { version = "0.1.0", path = "../cerno-core" }
 eframe = { version = "0.38", features = ["persistence"] }
