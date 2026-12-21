@@ -99,7 +99,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-79 | The Linux build is an AppImage for x86_64. |
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
-| D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
+| D-82 | Cerno's icon was a placeholder until the designed logo replaced it (D-96). |
 | D-83 | The `cerno:` namespace URI in sidecars is `https://github.com/hwwilliams/cerno/xmp/1.0/`. |
 | D-84 | A delete mark on a photo that another app rated keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the rating back. |
 | D-85 | Cerno reads and edits sidecars with quick-xml. It changes only its own fields and leaves every other byte of the file as it was. |
@@ -111,6 +111,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-91 | A sidecar that is a link to a file is written through the link, so the link stays a link. Cerno never deletes a sidecar through a link. When it would delete one it created (D-88), it empties the file instead. A link to a file that isn't there is left alone, and the photo can't be marked. |
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
 | D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
+| D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG and as PNG at several sizes. `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C on its own, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
 
 ## Scope
 
@@ -134,7 +135,6 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
-| Later | A designed app icon (D-82) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
