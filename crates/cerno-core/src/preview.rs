@@ -59,6 +59,11 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     }
 }
 
+/// The EXIF orientation of the JPEG at `path`, from 1 to 8. Only the JPEG's header is read.
+pub(crate) fn orientation(path: &Path) -> io::Result<u16> {
+    Ok(Headers::read(&mut BufReader::new(File::open(path)?))?.orientation())
+}
+
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
     let jpeg = read_jpeg(path)?;
@@ -88,7 +93,7 @@ fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
 
 /// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
 /// and 88, big-endian.
-fn raf_preview(path: &Path) -> io::Result<Preview> {
+pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
