@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cerno mockup</title>
-<meta name="claude:search" content="A clickable mockup of Cerno, a fast photo culling app. Step through a shoot with the keyboard, mark photos for delete or for move folders, zoom to check focus, crop, compare side by side, and review the marks before applying them. Dark photo-viewer interface with a folder tree, a thumbnail strip or grid, and a full-window view, in the style of FastStone Image Viewer or Photo Mechanic.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -1129,8 +1128,7 @@ addEventListener('keydown',e=>{
 document.addEventListener('dragstart',e=>e.preventDefault());
 const ro=new ResizeObserver(()=>{renderCrop();if(S.bd)renderBorder()});ro.observe(viewer);
 
-/* State: restored after a page update, otherwise opens mid-cull */
-function snap(){const marks={};for(const fl of F)for(const f of fl.frames)if(f.mark||f.crop)marks[f.id]=[f.mark,f.crop];return{fid:S.fid,i:S.i,layout:S.layout,full:S.full,info:S.info,auto:S.auto,dim:S.dim,T,marks}}
+/* State: the page opens mid-cull */
 function seed(){const fs=byId('a').frames,m={1:'x',3:1,4:'x',5:'x',9:1,12:2,14:'x',16:1,19:3,21:'x'};for(const i in m)fs[i].mark=m[i];fs[9].crop=autoCrop('1:1',fs[9])}
 function start(d){
  d=d||{};
@@ -1141,8 +1139,7 @@ function start(d){
  rebuild();S.i=clamp(S.i,0,Math.max(0,frames().length-1));
  renderAll();
 }
-window.claude?.hot?.snapshot(snap);
-window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+start();
 }
 </script>
 </body>

@@ -99,6 +99,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-79 | The Linux build is an AppImage for x86_64. |
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized. macOS blocks the first launch, and the user opens it with right-click, Open. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
+| D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
 
 ## Scope
 
