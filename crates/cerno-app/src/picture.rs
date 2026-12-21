@@ -73,7 +73,8 @@ struct Job {
 
 struct Done {
     asked: Asked,
-    image: Option<egui::ColorImage>,
+    /// The picture, and the photo's width and height at 100%. None when it failed.
+    image: Option<(egui::ColorImage, [usize; 2])>,
 }
 
 struct Loaded {
@@ -82,6 +83,8 @@ struct Loaded {
     long: u32,
     /// None when the picture failed.
     texture: Option<egui::TextureHandle>,
+    /// The photo's width and height at 100%.
+    full: [usize; 2],
 }
 
 impl Loaded {
@@ -146,7 +149,7 @@ impl Picture {
                 continue;
             }
             let Asked { key, long, .. } = asked;
-            let Some(image) = image else {
+            let Some((image, full)) = image else {
                 match &mut self.loaded {
                     // A bigger picture that failed leaves the smaller one, now as big as it gets.
                     Some(l) if l.key == key && l.texture.is_some() => l.long = l.long.max(long),
@@ -155,6 +158,7 @@ impl Picture {
                             key,
                             long,
                             texture: None,
+                            full: [0, 0],
                         })
                     }
                 }
@@ -173,6 +177,7 @@ impl Picture {
                 key,
                 long,
                 texture: Some(texture),
+                full,
             });
         }
     }
@@ -180,7 +185,9 @@ impl Picture {
     /// Asks for `photo`'s picture, `long` px on its long side. Loads it unless the one loaded
     /// already serves, or one that will is on its way.
     pub fn want(&mut self, key: &Path, photo: &Photo, long: u32) {
-        let long = long.max(1);
+        // No bigger than the GPU can hold in one texture.
+        let most = self.ctx.input(|i| i.max_texture_side);
+        let long = long.clamp(1, u32::try_from(most).unwrap_or(u32::MAX).max(1));
         self.wanted = Some(key.to_path_buf());
         let mut slot = lock(&self.shared);
         let serves = self.loaded.as_ref().is_some_and(|l| l.serves(key, long));
@@ -209,6 +216,14 @@ impl Picture {
         });
         drop(slot);
         self.shared.wake.notify_one();
+    }
+
+    /// The photo's width and height at 100%, by its key, once a picture of it has loaded.
+    pub fn full(&self, key: &Path) -> Option<[usize; 2]> {
+        self.loaded
+            .as_ref()
+            .filter(|l| l.key == key && l.texture.is_some())
+            .map(|l| l.full)
     }
 
     /// The photo's picture, by its key.
@@ -273,16 +288,17 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     }
 }
 
-fn image(photo: &Photo, long: u32) -> Option<egui::ColorImage> {
-    let Rgb {
-        width,
-        height,
-        pixels,
+fn image(photo: &Photo, long: u32) -> Option<(egui::ColorImage, [usize; 2])> {
+    let cerno_core::Picture {
+        rgb: Rgb {
+            width,
+            height,
+            pixels,
+        },
+        full: (full_width, full_height),
     } = load_picture(photo, long).ok()?;
-    Some(egui::ColorImage::from_rgb(
-        [width as usize, height as usize],
-        &pixels,
-    ))
+    let image = egui::ColorImage::from_rgb([width as usize, height as usize], &pixels);
+    Some((image, [full_width as usize, full_height as usize]))
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
@@ -348,8 +364,14 @@ mod tests {
     }
 
     /// Sends what the worker sends when it has loaded `asked`: a picture `size`, or a failure.
+    /// The photo's size at 100% is always 4000 × 3000 here.
     fn finish(picture: &mut Picture, asked: Asked, size: Option<[usize; 2]>) {
-        let image = size.map(|s| egui::ColorImage::filled(s, egui::Color32::RED));
+        let image = size.map(|s| {
+            (
+                egui::ColorImage::filled(s, egui::Color32::RED),
+                [4000, 3000],
+            )
+        });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
     }
@@ -375,6 +397,34 @@ mod tests {
         assert!(matches!(picture.get(&key), Shown::Loading));
         picture.want(&key, &p, 100);
         assert_eq!(wait(&mut picture, &key), Some([100, 50]));
+        assert_eq!(picture.full(&key), Some([400, 200]), "its size at 100%");
+    }
+
+    #[test]
+    fn the_full_size_is_known_only_for_a_loaded_picture() {
+        let (a, pa) = fake("a");
+        let (b, pb) = fake("b");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 100);
+        assert_eq!(picture.full(&a), None, "still loading");
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 75]));
+        assert_eq!(picture.full(&a), Some([4000, 3000]));
+        assert_eq!(picture.full(&b), None, "another photo's");
+        picture.want(&b, &pb, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        assert_eq!(picture.full(&b), None, "it failed");
+    }
+
+    #[test]
+    fn a_picture_is_never_asked_for_bigger_than_a_texture_can_be() {
+        let (a, pa) = fake("a");
+        let ctx = egui::Context::default();
+        let most = ctx.input(|i| i.max_texture_side) as u32;
+        let mut picture = Picture::with_worker(&ctx, false);
+        picture.want(&a, &pa, most * 4);
+        assert_eq!(take(&picture).long, most);
     }
 
     #[test]
