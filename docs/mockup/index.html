@@ -130,7 +130,9 @@ body.full #exitFull{display:block}
 .bdfr{position:absolute;box-shadow:0 4px 24px rgba(0,0,0,.5);outline:1px solid #3a3a40}
 .bdwin{position:absolute;overflow:hidden}
 .bdwin img{position:absolute;max-width:none}
-.bdtx{position:absolute;left:0;right:0;display:flex;align-items:center;justify-content:center;gap:.9em;white-space:nowrap;overflow:hidden;font-weight:500;letter-spacing:.02em}
+.bdtx{position:absolute;left:0;right:0;display:flex;flex-direction:column;justify-content:center;white-space:nowrap;overflow:hidden;font-weight:500;letter-spacing:.02em}
+.bdtx div{display:flex;justify-content:center;gap:.9em}
+#bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
 #bdbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:6px;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px)}
 .bdrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -270,7 +272,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <button id="exitFull" type="button">Exit full view</button>
   <div id="bdpv" hidden><div class="bdfr"><div class="bdwin"><img id="bdImg" alt="" draggable="false"></div><div class="bdtx"></div></div></div>
   <div id="bdbar" hidden>
-   <div class="bdrow"><span>Colour</span><button type="button" data-bc="white">White</button><button type="button" data-bc="black">Black</button>
+   <div class="bdrow"><span>Colour</span><button type="button" data-bc="#ffffff">White</button><button type="button" data-bc="#000000">Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour">
     <label for="bdW">Width</label><input type="range" id="bdW" min="0" max="12" step="0.5"><span id="bdWv" class="bdv"></span>
     <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
    <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
@@ -658,7 +660,7 @@ function setAspect(a){
 }
 function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
 /* Border */
-const BD0={c:'white',w:4,shape:'even',tx:{camera:true,exp:true,film:true,date:false,file:false}};
+const BD0={c:'#ffffff',w:4,shape:'even',tx:{camera:true,exp:true,film:true,date:false,file:false}};
 let lastBd=BD0;
 const cloneBd=b=>({...b,tx:{...b.tx}});
 function startBorder(){
@@ -667,25 +669,36 @@ function startBorder(){
  S.bd=cloneBd(f.border||lastBd);renderViewer();
 }
 function endBorder(){S.bd=null;renderViewer()}
-function bdText(f,tx){const o=[];if(tx.camera)o.push('<b>FUJIFILM X100VI</b>');if(tx.exp)o.push(`23mm&nbsp; ${f.ap}&nbsp; ${f.ss}s&nbsp; ISO ${f.iso}`);if(tx.film)o.push(esc(f.film));if(tx.date)o.push(f.id.slice(0,10));if(tx.file)o.push(esc(f.id));return o.join('<span>·</span>')}
+// Text fields in the border, packed into as many lines as they need. Units as in renderBorder.
+const BD_FONT=22,BD_LINE=34,BD_PAD=26;
+function bdLines(f,tx,width){
+ const it=[];if(tx.camera)it.push(['<b>FUJIFILM X100VI</b>','FUJIFILM X100VI'.length*1.1]);
+ if(tx.exp){const s=`23mm  ${f.ap}  ${f.ss}s  ISO ${f.iso}`;it.push([s.replace(/  /g,'&nbsp; '),s.length])}
+ if(tx.film)it.push([esc(f.film),f.film.length]);if(tx.date)it.push([f.id.slice(0,10),10]);if(tx.file)it.push([esc(f.id),f.id.length]);
+ const cw=BD_FONT*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
+ for(const [h,n] of it){const iw=n*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(h)}
+ if(cur.length)lines.push(cur);
+ return lines.map(l=>`<div>${l.join('<span>·</span>')}</div>`);
+}
+const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16)+.587*(n>>8&255)+.114*(n&255))/255};
 function renderBorder(){
  const b=S.bd,on=!!b&&!!cur();viewer.classList.toggle('bordering',on);$('#bdpv').hidden=!on;$('#bdbar').hidden=!on;
  if(!on)return;
  // Units: the photo's long side is 1000. The crop, if any, is applied first.
  const f=cur(),c=f.crop&&f.crop.w?f.crop:{x:0,y:0,w:1,h:1},ar=imgAR(f)*c.w/c.h;
- const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,txt=bdText(f,b.tx),band=txt?Math.max(t,60):t;
+ const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,lines=bdLines(f,b.tx,pw-2*BD_PAD),txt=lines.join(''),band=lines.length?Math.max(t,lines.length*BD_LINE+2*BD_PAD):t;
  let W=pw+2*t,H=ph+t+band;
  if(b.shape!=='even'){const[a,d]=b.shape.split(':').map(Number),R=a/d;if(W/H<R)W=H*R;else H=W/R}
  const pwid=paneA.clientWidth,phei=paneA.clientHeight,k=Math.min((pwid-48)/W,(phei-140)/H);
  const fr=$('#bdpv .bdfr'),win=$('#bdpv .bdwin'),img=$('#bdImg'),tx=$('#bdpv .bdtx');
- Object.assign(fr.style,{left:(pwid-W*k)/2+'px',top:Math.max(12,(phei-120-H*k)/2)+'px',width:W*k+'px',height:H*k+'px',background:b.c==='white'?'#f7f7f5':'#0d0d0e'});
+ Object.assign(fr.style,{left:(pwid-W*k)/2+'px',top:Math.max(12,(phei-120-H*k)/2)+'px',width:W*k+'px',height:H*k+'px',background:b.c});
  const px=(W-pw)/2,py=t+(H-ph-band-t)/2;
  Object.assign(win.style,{left:px*k+'px',top:py*k+'px',width:pw*k+'px',height:ph*k+'px'});
  const FW=pw/c.w*k,FH=ph/c.h*k;img.src=url(f);img.style.filter=filt(f);
  Object.assign(img.style,{width:FW+'px',height:FH+'px',left:-c.x*FW+'px',top:-c.y*FH+'px'});
  tx.innerHTML=txt;tx.hidden=!txt;
- if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',height:band*k+'px',fontSize:Math.max(8,22*k)+'px',color:b.c==='white'?'#2a2a2c':'#d8d8dc'});
- $$('#bdbar [data-bc]').forEach(x=>x.classList.toggle('on',x.dataset.bc===b.c));
+ if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',height:band*k+'px',fontSize:Math.max(7,BD_FONT*k)+'px',lineHeight:BD_LINE*k+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
+ $$('#bdbar [data-bc]').forEach(x=>x.classList.toggle('on',x.dataset.bc===b.c));$('#bdC').value=b.c;
  $$('#bdbar [data-bt]').forEach(x=>x.classList.toggle('on',!!b.tx[x.dataset.bt]));
  $('#bdW').value=b.w;$('#bdWv').textContent=b.w+'%';$('#bdShape').value=b.shape;
  $('#bdClear').hidden=!f.border;
@@ -877,6 +890,7 @@ $('#mk').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
 $('#cropbar').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)setAspect(b.dataset.a)});
 $('#bBord').onclick=startBorder;$('#bdSave').onclick=saveBorder;$('#bdCancel').onclick=endBorder;$('#bdClear').onclick=clearBorder;
 $('#bdbar').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!S.bd)return;if(b.dataset.bc){S.bd.c=b.dataset.bc;renderBorder()}else if(b.dataset.bt){S.bd.tx[b.dataset.bt]=!S.bd.tx[b.dataset.bt];renderBorder()}});
+$('#bdC').addEventListener('input',()=>{if(S.bd){S.bd.c=$('#bdC').value;renderBorder()}});
 $('#bdW').addEventListener('input',()=>{if(S.bd){S.bd.w=+$('#bdW').value;renderBorder()}});
 $('#bdShape').addEventListener('change',()=>{if(S.bd){S.bd.shape=$('#bdShape').value;renderBorder()}});
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
