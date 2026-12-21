@@ -47,13 +47,14 @@ pub struct Scan {
 
 impl Scan {
     /// Starts scanning `root` and every folder under it. The scan's threads call `wake` after
-    /// each update they send, so a UI can redraw and call [`Scan::poll`].
+    /// each update they send, and once more when they end, so a UI can redraw and call
+    /// [`Scan::poll`].
     pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Scan {
         let (tx, updates) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let out = Out {
             tx,
-            wake: Arc::new(wake),
+            wake: Wake(Box::new(wake)),
             cancel: cancel.clone(),
         };
         thread::Builder::new()
@@ -103,7 +104,8 @@ impl Scan {
         }
     }
 
-    /// Stops the scan. Its threads stop at the next file.
+    /// Stops the scan. It stops after the folder it is reading, or at the next photo once it is
+    /// reading times, and then wakes the UI one last time.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -118,8 +120,18 @@ impl Drop for Scan {
 /// The sending end, shared by the scan's threads.
 struct Out {
     tx: Sender<Update>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    // Fields drop in order, so the last wake comes after `tx` is gone and `poll` sees the end.
+    wake: Wake,
     cancel: Arc<AtomicBool>,
+}
+
+/// Wakes the UI, and once more when dropped, so a cancelled scan's end is seen too.
+struct Wake(Box<dyn Fn() + Send + Sync>);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 impl Out {
@@ -132,7 +144,7 @@ impl Out {
         if self.cancelled() || self.tx.send(update).is_err() {
             return false;
         }
-        (self.wake)();
+        (self.wake.0)();
         true
     }
 }
@@ -316,7 +328,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let out = Out {
             tx,
-            wake: Arc::new(wake),
+            wake: Wake(Box::new(wake)),
             cancel: cancel.clone(),
         };
         (out, rx)
@@ -377,7 +389,14 @@ mod tests {
             w.fetch_add(1, Ordering::Relaxed);
         });
         let updates = finish(&mut scan);
-        assert_eq!(woken.load(Ordering::Relaxed), updates);
+        // One wake for each update, and one when the scan's threads end, just after `wait` sees
+        // the end.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while woken.load(Ordering::Relaxed) < updates + 1 {
+            assert!(Instant::now() < deadline, "no wake at the end");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(woken.load(Ordering::Relaxed), updates + 1);
         let scanned = scan.scanned();
         assert!(scanned.is_done() && scanned.is_listed());
         assert!(scanned.error().is_none());
@@ -510,6 +529,28 @@ mod tests {
         finish(&mut scan);
         assert!(scan.scanned().is_done());
         assert!(!scan.poll());
+    }
+
+    #[test]
+    fn the_scan_wakes_the_ui_once_more_after_it_stops_sending() {
+        // A cancelled scan sends nothing more, so without this wake the UI would never poll
+        // again to see that it ended.
+        let (tx, rx) = mpsc::channel::<Update>();
+        let rx = std::sync::Mutex::new(rx);
+        let woken_after_end = Arc::new(AtomicUsize::new(0));
+        let w = woken_after_end.clone();
+        let out = Out {
+            tx,
+            wake: Wake(Box::new(move || {
+                if let Err(TryRecvError::Disconnected) = rx.lock().unwrap().try_recv() {
+                    w.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            cancel: Arc::new(AtomicBool::new(true)),
+        };
+        assert!(!out.send(Update::Listed));
+        drop(out);
+        assert_eq!(woken_after_end.load(Ordering::Relaxed), 1);
     }
 
     #[test]
