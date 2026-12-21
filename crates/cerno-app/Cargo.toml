@@ -18,4 +18,5 @@ rfd = "0.18.0"
 workspace = true
 
 [dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "snapshot", "wgpu"] }
 tempfile = "3.27.0"
