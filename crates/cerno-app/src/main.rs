@@ -23,6 +23,13 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
             .with_app_id("cerno")
+            // The window's icon, where the system takes it from the window (D-96).
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../assets/logo/png/cerno-icon-256.png"
+                ))
+                .expect("the icon is a PNG"),
+            )
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
