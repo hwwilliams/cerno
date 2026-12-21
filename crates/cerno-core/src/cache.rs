@@ -3,19 +3,38 @@
 //! The database is only a cache (D-05). A damaged one, or one from another version of Cerno, is
 //! thrown away and built again.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::pairing::Photo;
-use crate::thumb::{Thumbnail, make_thumbnail};
+use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
+
+/// Where the cache lives: `thumbs.db` in the system's cache folder (D-95). That is
+/// `~/Library/Caches/cerno` on macOS, and on Linux `$XDG_CACHE_HOME/cerno`, or
+/// `~/.cache/cerno` when that isn't set. None when there is no home folder.
+pub fn default_path() -> Option<PathBuf> {
+    path_from(cfg!(target_os = "macos"), |name| std::env::var_os(name))
+}
+
+fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    // Only a full path counts, as the XDG spec says.
+    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let folder = if macos {
+        absolute("HOME")?.join("Library").join("Caches")
+    } else {
+        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
+    };
+    Some(folder.join("cerno").join("thumbs.db"))
+}
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
 const SCHEMA: i64 = 2;
@@ -80,10 +99,23 @@ impl Cache {
         if let Ok(Some(thumbnail)) = self.with_db(|inner| inner.get(&stamp)) {
             return Ok(thumbnail);
         }
+        self.make(photo, &stamp)
+    }
+
+    /// The photo's thumbnail as pixels, shrunk to `long` px on the long side (`Thumbnail::rgb`).
+    /// A cached thumbnail that won't decode is made again, and replaces the one kept.
+    pub fn rgb(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
+        match self.thumbnail(photo)?.rgb(long) {
+            Ok(rgb) => Ok(rgb),
+            Err(_) => self.make(photo, &Stamp::of(photo)?)?.rgb(long),
+        }
+    }
+
+    /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
+    /// changed meanwhile, the next look misses and makes it again.
+    fn make(&self, photo: &Photo, stamp: &Stamp) -> io::Result<Thumbnail> {
         let thumbnail = make_thumbnail(photo)?;
-        // The stamp is from before the thumbnail was made. If the file changed meanwhile, the
-        // next look misses and makes it again.
-        let _ = self.with_db(|inner| inner.put(&stamp, &thumbnail, self.limit));
+        let _ = self.with_db(|inner| inner.put(stamp, &thumbnail, self.limit));
         Ok(thumbnail)
     }
 
@@ -128,9 +160,20 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
     if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
         fs::create_dir_all(folder)?;
     }
-    match Inner::open(path) {
-        Err(e) if damaged(&e) => rebuild(path),
-        other => other.map_err(io_error),
+    // Switching a new file to WAL can fail at once while another Cerno opens it too, without
+    // waiting as other writes do. So the open is tried again for as long as a write would wait.
+    let start = Instant::now();
+    loop {
+        match Inner::open(path) {
+            Err(e) if damaged(&e) => return rebuild(path),
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && start.elapsed() < BUSY_WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other.map_err(io_error),
+        }
     }
 }
 
@@ -455,6 +498,53 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_lives_in_the_systems_cache_folder() {
+        let vars = |set: &'static [(&str, &str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let home = vars(&[("HOME", "/home/u")]);
+        assert_eq!(
+            path_from(false, home),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(true, home),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+        );
+        let xdg = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/fast/cache")]);
+        assert_eq!(
+            path_from(false, xdg),
+            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+        );
+        // A relative XDG path is ignored, and so is a relative home.
+        let relative = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "cache")]);
+        assert_eq!(
+            path_from(false, relative),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
+        assert_eq!(path_from(false, vars(&[("HOME", "u")])), None);
+        // macOS has no XDG folders. On Linux, XDG is enough without a home, and an empty one
+        // is ignored.
+        assert_eq!(
+            path_from(true, xdg),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(false, vars(&[("XDG_CACHE_HOME", "/fast/cache")])),
+            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(false, vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "")])),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
+        assert_eq!(path_from(true, vars(&[])), None);
+    }
+
+    #[test]
     fn a_thumbnail_is_made_once_and_then_read_from_the_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(&tmp.path().join("cache").join("thumbs.db"));
@@ -689,6 +779,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cache.thumbnail(&p).unwrap().jpeg, [1, 2]);
+    }
+
+    #[test]
+    fn a_cached_thumbnail_that_wont_decode_is_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let made = cache.thumbnail(&p).unwrap();
+        with(&cache, |i| {
+            i.db.execute("UPDATE thumbs SET jpeg = x'0102'", [])
+        })
+        .unwrap();
+        let rgb = cache.rgb(&p, 32).unwrap();
+        assert_eq!((rgb.width, rgb.height), (32, 24));
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
     #[test]
