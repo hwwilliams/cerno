@@ -47,6 +47,14 @@ body.full main{grid-template:"view" minmax(0,1fr)/minmax(0,1fr)}
 
 #tree{grid-area:tree;overflow:auto;background:var(--panel);border-right:1px solid var(--line);padding:8px 0}
 #tree ul{list-style:none;margin:0;padding:0}
+#filt{border-top:1px solid var(--line);margin-top:10px;padding:10px 10px 4px}
+#filt h3{margin:0 0 6px 4px;font-size:13px;font-weight:600;color:var(--dim)}
+.fl{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:5px 6px;min-height:32px;text-align:left}
+.fl .b{position:static;width:20px;height:20px}
+.fl .fx{flex:1;overflow:hidden;text-overflow:ellipsis}
+.fl.on{background:var(--raise);font-weight:600}
+.unsaved{margin-right:auto;align-self:center;color:var(--del);font-weight:600}
+.fltnote{color:var(--ink);background:var(--raise);border-radius:6px;padding:6px 10px;margin:8px 0 0}
 .row{display:flex;align-items:center;padding-right:12px}
 .row.sel{background:var(--raise)}
 .row.sel .fn{font-weight:600}
@@ -211,7 +219,7 @@ body.full #thumbs,body.full #tree{display:none}
  </div>
 </header>
 <main>
- <nav id="tree" aria-label="Folders"></nav>
+ <nav id="tree" aria-label="Folders and filter"><div id="ftree"></div><div id="filt"></div></nav>
  <section id="viewer" aria-label="Picture">
   <div class="pane" id="paneA"><img id="imgA" alt="Current photo" draggable="false"><div id="crop" class="crop" hidden><i data-h="n"></i><i data-h="s"></i><i data-h="e"></i><i data-h="w"></i><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div><span class="lab" id="labA" hidden></span></div>
   <div class="pane" id="paneB" hidden><img id="imgB" alt="Next photo" draggable="false"><span class="lab" id="labB"></span></div>
@@ -240,6 +248,7 @@ body.full #thumbs,body.full #tree{display:none}
 
 <dialog id="dApply" aria-labelledby="hApply">
  <div class="dh"><h2 id="hApply">Apply marks</h2><p>Click a photo, or untick a group, to leave it out this time. Photos left out keep their marks. Sidecar (.xmp) files go with their photos.</p>
+  <p id="applyFlt" class="fltnote" hidden></p>
   <label class="opt" for="allF"><input type="checkbox" id="allF"> <span id="allFL">Include marks in other folders</span></label></div>
  <div class="db" id="applyBody"></div>
  <div class="df"><button type="button" id="applyBack">Back</button><button type="button" id="applyGo" class="pri" autofocus>Apply</button></div>
@@ -361,7 +370,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio crops automatically and shows a preview. Drag slides the photo under it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
@@ -371,7 +380,20 @@ let LIST=[];
 const fo=()=>byId(S.fid),frames=()=>LIST,cur=()=>LIST[S.i];
 const scope=(fd=fo())=>[fd,...kids(fd.id).flatMap(k=>scope(k))];
 const total=fd=>scope(fd).reduce((s,x)=>s+x.frames.length,0);
-function rebuild(){LIST=scope().flatMap(d=>d.frames.map(f=>(f.fd=d.id,f))).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)}
+let ALL=[];
+const match=(f,v=S.flt)=>v==='all'||(v==='none'?!f.mark:f.mark===v);
+function rebuild(){ALL=scope().flatMap(d=>d.frames.map(f=>(f.fd=d.id,f))).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);LIST=ALL.filter(f=>match(f))}
+const fltName=v=>v==='all'?'All photos':v==='none'?'Unmarked':v==='x'?'Marked for delete':`Marked ${v} · ${tName(v)}`;
+function renderFilter(){
+ const items=[['all','All',ALL.length,''],['none','Unmarked',ALL.filter(f=>!f.mark).length,''],['x','Delete',ALL.filter(f=>f.mark==='x').length,'x']];
+ T.forEach((t,i)=>{if(t.dir)items.push([i+1,tName(i+1),ALL.filter(f=>f.mark===i+1).length,'m'])});
+ $('#filt').innerHTML='<h3>Show</h3>'+items.map(([v,l,n,c])=>`<button type="button" class="fl${S.flt===v?' on':''}" data-flt="${v}">${c?`<span class="b ${c}">${c==='x'?'✕':v}</span>`:''}<span class="fx">${esc(l)}</span><span class="n">${n}</span></button>`).join('');
+}
+function setFilter(v){
+ const keep=cur();S.flt=v;S.cmp=null;S.sel.clear();S.crop=null;S.z={s:1,x:0,y:0};rebuild();
+ const i=LIST.indexOf(keep);S.i=i>=0?i:0;renderAll();
+ if(v!=='all')toast(`Showing ${LIST.length}: ${fltName(v).toLowerCase()}. Marks you change stay in view until the filter changes.`);
+}
 const url=f=>sceneURL(f.scene,f.portrait);
 const filt=(f,k=1)=>`brightness(${f.br})`+(f.blur?` blur(${(f.blur*k).toFixed(2)}px)`:'');
 const kindLabel=f=>({pair:'RAF+JPG',raf:'RAF only',jpg:'JPG only'})[f.kind];
@@ -384,12 +406,12 @@ function toast(t){const el=$('#toast');el.textContent=t;el.classList.add('show')
 /* Rendering */
 function renderTree(){
  const row=(f,d)=>{const k=kids(f.id),n=total(f);return `<li><div class="row${f.id===S.fid?' sel':''}" style="padding-left:${6+d*14}px"><button type="button" class="tw" data-t="${f.id}" ${k.length?'':'disabled'} aria-label="${f.open?'Close':'Open'} ${esc(f.name)}">${k.length?(f.open?'▾':'▸'):''}</button><button type="button" class="fn" data-f="${f.id}">${esc(f.name)}</button>${n?`<span class="n">${n}</span>`:''}</div>${k.length&&f.open?`<ul>${k.map(c=>row(c,d+1)).join('')}</ul>`:''}</li>`};
- $('#tree').innerHTML=`<ul>${kids(null).map(f=>row(f,0)).join('')}</ul>`;
+ $('#ftree').innerHTML=`<ul>${kids(null).map(f=>row(f,0)).join('')}</ul>`;
 }
 function thumb(f,i){
  return `<button type="button" class="t${i===S.i?' on':''}${f.mark==='x'?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}" data-i="${i}" title="${f.id}"><span class="im"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}"></span>${f.mark?`<span class="b ${f.mark==='x'?'x':'m'}">${f.mark==='x'?'✕':f.mark}</span>`:''}${f.kind!=='pair'?`<span class="k">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="cr" title="Cropped">${CROPSVG}</span>`:''}<span class="nm">${f.id}</span></button>`;
 }
-function renderThumbs(){const fs=frames();thumbs.innerHTML=fs.length?fs.map(thumb).join(''):'<p class="none">No photos in this folder.</p>';scrollToCur()}
+function renderThumbs(){const fs=frames();thumbs.innerHTML=fs.length?fs.map(thumb).join(''):`<p class="none">${S.flt!=='all'&&ALL.length?'No photos match the filter.':'No photos in this folder.'}</p>`;scrollToCur()}
 function updThumb(i){const el=thumbs.children[i],f=frames()[i];if(el&&f)el.outerHTML=thumb(f,i)}
 function cols(){const els=thumbs.children;if(!els.length)return 1;const top=els[0].offsetTop;let n=0;for(const e of els){if(e.offsetTop!==top)break;n++}return n||1}
 function scrollToCur(){
@@ -410,14 +432,14 @@ function renderViewer(){
  applyZoom();renderCrop();renderTools();
 }
 function renderStatus(){
- const f=cur(),fs=frames(),d=fs.filter(x=>x.mark==='x').length,m=fs.filter(x=>x.mark&&x.mark!=='x').length;
+ const f=cur(),fs=frames(),d=ALL.filter(x=>x.mark==='x').length,m=ALL.filter(x=>x.mark&&x.mark!=='x').length;renderFilter();
  $('#st').innerHTML=f?`<b>${f.id}</b>${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}<span class="dim">${kindLabel(f)}</span><span>${f.ss} · ${f.ap} · ISO ${f.iso} · 23mm · ${f.film}</span>`:'<span class="dim">No photo selected</span>';
  const btns=[`<button type="button" data-m="x" class="x${f&&f.mark==='x'?' on':''}" title="Mark for delete (X)">✕</button>`];
  T.forEach((t,i)=>{if(t.dir)btns.push(`<button type="button" data-m="${i+1}" class="m${f&&f.mark===i+1?' on':''}" title="Move to ${esc(tName(i+1))} (${i+1})">${i+1}</button>`)});
  btns.push('<button type="button" data-m="0" title="Clear the mark (0)">Clear</button>');
  $('#mk').innerHTML=btns.join('');
  $('#cnt').textContent=`${d} to delete · ${m} to move`;
- $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'');
+ $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'')+(S.flt!=='all'?` · ${fltName(S.flt)}`:'');
  $('#applyN').textContent=d+m;
 }
 function renderTools(){
@@ -427,7 +449,8 @@ function renderTools(){
 function renderAll(){
  const c=document.body.classList;c.toggle('strip',S.layout==='strip');c.toggle('grid',S.layout==='grid');c.toggle('full',S.full);c.toggle('info',S.info);
  rebuild();if(S.i>=LIST.length)S.i=Math.max(0,LIST.length-1);
- const sub=scope().length-1;$('#path').textContent=fpath(fo())+(sub?` · ${LIST.length} photos, including ${sub} ${sub===1?'subfolder':'subfolders'}`:'');
+ const sub=scope().length-1;$('#path').textContent=fpath(fo())+(sub?` · ${ALL.length} photos, including ${sub} ${sub===1?'subfolder':'subfolders'}`:'')+(S.flt!=='all'?` · showing ${LIST.length}: ${fltName(S.flt).toLowerCase()}`:'');
+ $('#none').textContent=S.flt!=='all'&&ALL.length?`No photos here are ${fltName(S.flt).toLowerCase()}. Pick All in Show.`:'No photos in this folder.';
  renderTree();renderThumbs();renderViewer();renderStatus();
 }
 
@@ -585,15 +608,17 @@ let plan=[];
 const marked=fd=>fd.frames.filter(f=>f.mark).length;
 function openApply(){S.skip.clear();$('#allF').checked=false;drawPlan();$('#dApply').showModal()}
 function drawPlan(){
- const all=$('#allF').checked,folders=(all?F:scope()).filter(x=>marked(x)),gs=[];
+ const all=$('#allF').checked,folders=(all?F:scope()).filter(x=>marked(x)),gs=[],shown=new Set(LIST),sc=scope();
  for(const fd of folders){
-  const del=fd.frames.filter(f=>f.mark==='x');
+  const vis=f=>!sc.includes(fd)||shown.has(f);
+  const del=fd.frames.filter(f=>f.mark==='x'&&vis(f));
   if(del.length)gs.push({fd,cls:'x',tag:'✕',label:'Move to the trash',sub:'',list:del});
-  T.forEach((t,i)=>{const l=fd.frames.filter(f=>f.mark===i+1);if(l.length)gs.push({fd,cls:'m',tag:i+1,label:'Move to '+tName(i+1),sub:t.dir,list:l})});
+  T.forEach((t,i)=>{const l=fd.frames.filter(f=>f.mark===i+1&&vis(f));if(l.length)gs.push({fd,cls:'m',tag:i+1,label:'Move to '+tName(i+1),sub:t.dir,list:l})});
  }
  plan=gs;
  const inScope=scope(),others=F.filter(x=>!inScope.includes(x)).reduce((s,x)=>s+marked(x),0),multi=new Set(gs.map(g=>g.fd)).size>1;
  $('#allFL').textContent=`Include marks in other folders (${others})`;$('#allF').disabled=!others&&!all;
+ $('#applyFlt').hidden=S.flt==='all';$('#applyFlt').textContent=`The filter is on, so the plan covers only the photos shown (${fltName(S.flt).toLowerCase()}).`;
  let inc=0;
  $('#applyBody').innerHTML=gs.length?gs.map((g,gi)=>{
   const keep=g.list.filter(f=>!S.skip.has(f.id));inc+=keep.length;
@@ -653,10 +678,10 @@ function openKeys(){$('#keyTable').innerHTML=KEYS.map(([k,d])=>`<tr><td>${k.spli
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&!b.closest('dialog'))b.blur()});
 $('#bStrip').onclick=()=>setLayout('strip');$('#bGrid').onclick=()=>setLayout('grid');
 $('#bFull').onclick=toggleFull;$('#exitFull').onclick=toggleFull;$('#bCmp').onclick=toggleCompare;$('#bCrop').onclick=startCrop;
-function clrList(){return($('#clrAll').checked?F:scope()).flatMap(fd=>fd.frames.filter(f=>f.mark))}
+function clrList(){const sc=scope(),out=LIST.filter(f=>f.mark);if($('#clrAll').checked)for(const fd of F)if(!sc.includes(fd))out.push(...fd.frames.filter(f=>f.mark));return out}
 function drawClear(){
  const inScope=scope(),here=inScope.reduce((s,x)=>s+marked(x),0),others=F.filter(x=>!inScope.includes(x)).reduce((s,x)=>s+marked(x),0),n=clrList().length;
- $('#clrSub').textContent=n?`This clears ${n} ${n===1?'mark':'marks'}. Crops stay. Ctrl/⌘ Z brings the marks back.`:`Nothing is marked in ${fo().name}.`;
+ $('#clrSub').textContent=n?`This clears ${n} ${n===1?'mark':'marks'}${S.flt!=='all'?' on the photos shown':''}. Crops stay. Ctrl/⌘ Z brings the marks back.`:`Nothing is marked ${S.flt!=='all'?'among the photos shown':'in '+fo().name}.`;
  $('#clrAllL').textContent=`Include other folders (${others})`;$('#clrAll').disabled=!others;
  $('#clrGo').disabled=!n;if(!here&&others&&!$('#clrAll').checked)$('#clrSub').textContent=`Nothing is marked in ${fo().name}. Tick the box to clear the other folders.`;
 }
@@ -665,15 +690,15 @@ function clearGo(){const l=clrList();S.undo.push({batch:l.map(f=>[f,f.mark])});f
 $('#bClear').onclick=openClear;$('#clrAll').addEventListener('change',drawClear);$('#clrCancel').onclick=()=>$('#dClear').close();$('#clrGo').onclick=clearGo;
 $('#bExp').onclick=openExport;$('#bApply').onclick=openApply;$('#bSet').onclick=openSettings;$('#bKeys').onclick=openKeys;
 $('#treeBtn').onclick=()=>{$('#tree').style.top=$('header').offsetHeight+'px';document.body.classList.toggle('showtree')};
-$('#tree').addEventListener('click',e=>{const f=e.target.closest('.fn'),t=e.target.closest('.tw');if(f)openFolder(f.dataset.f);else if(t){const x=byId(t.dataset.t);x.open=!x.open;renderTree()}});
+$('#tree').addEventListener('click',e=>{const f=e.target.closest('.fn'),t=e.target.closest('.tw'),q=e.target.closest('[data-flt]');if(q){const v=q.dataset.flt;setFilter(v==='all'||v==='none'||v==='x'?v:+v);return}if(f)openFolder(f.dataset.f);else if(t){const x=byId(t.dataset.t);x.open=!x.open;renderTree()}});
 thumbs.addEventListener('click',e=>{
  const t=e.target.closest('.t');if(!t)return;const i=+t.dataset.i,f=frames()[i];
  if(e.ctrlKey||e.metaKey){S.sel.has(f)?S.sel.delete(f):S.sel.add(f);updThumb(i);renderStatus();if(S.sel.size===2)toast('Two selected. Press S to compare them.');return}
  if(S.sel.size)clearSel();
  select(i);
 });
-$('#applyBody').addEventListener('click',e=>{const b=e.target.closest('.pf');if(!b)return;const id=b.dataset.id;S.skip.has(id)?S.skip.delete(id):S.skip.add(id);drawPlan()});
-$('#applyBody').addEventListener('change',e=>{const c=e.target.closest('[data-g]');if(!c)return;for(const f of plan[+c.dataset.g].list)c.checked?S.skip.delete(f.id):S.skip.add(f.id);drawPlan()});
+$('#applyBody').addEventListener('click',e=>{const b=e.target.closest('.pf');if(!b)return;$('#dApply').dataset.dirty='1';const id=b.dataset.id;S.skip.has(id)?S.skip.delete(id):S.skip.add(id);drawPlan()});
+$('#applyBody').addEventListener('change',e=>{const c=e.target.closest('[data-g]');if(!c)return;$('#dApply').dataset.dirty='1';for(const f of plan[+c.dataset.g].list)c.checked?S.skip.delete(f.id):S.skip.add(f.id);drawPlan()});
 $('#allF').addEventListener('change',drawPlan);
 thumbs.addEventListener('dblclick',e=>{const t=e.target.closest('.t');if(t){select(+t.dataset.i);if(!S.full)toggleFull()}});
 $('#mk').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const m=b.dataset.m;mark(m==='x'?'x':m==='0'?null:+m)});
@@ -681,6 +706,18 @@ $('#cropbar').addEventListener('click',e=>{const b=e.target.closest('[data-a]');
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
 $('#setCancel').onclick=()=>$('#dSet').close();$('#setDone').onclick=saveSettings;
+/* Dialogs close on a click outside them, unless something in them changed */
+for(const d of document.querySelectorAll('dialog')){
+ if(d.id==='dSet'||d.id==='dExp'){d.addEventListener('input',()=>d.dataset.dirty='1');d.addEventListener('change',()=>d.dataset.dirty='1')}
+ d.addEventListener('close',()=>{delete d.dataset.dirty;d.querySelector('.unsaved')?.remove()});
+ d.addEventListener('click',e=>{
+  if(e.target!==d)return;const r=d.getBoundingClientRect();
+  if(e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom)return;
+  if(!d.dataset.dirty){d.close();return}
+  let n=d.querySelector('.unsaved');if(!n){n=document.createElement('span');n.className='unsaved';d.querySelector('.df').prepend(n)}
+  n.textContent=d.id==='dApply'?'You changed the plan. Apply it, or press Back.':d.id==='dSet'?'Unsaved changes. Save, or Cancel.':'You changed the options. Export, or Cancel.';
+ });
+}
 $('#exCancel').onclick=()=>$('#dExp').close();$('#exGo').onclick=exportGo;$('#keysDone').onclick=()=>$('#dKeys').close();
 
 viewer.addEventListener('pointerdown',e=>{

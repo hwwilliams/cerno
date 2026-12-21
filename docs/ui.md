@@ -13,6 +13,28 @@ Clicking a folder shows every photo in it and in all of its subfolders, sorted t
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.
 - Marking, applying and clearing all work on the photos in view.
 
+### Show (filter)
+
+The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count.
+
+- The title bar and the status bar name the filter while it's on.
+- Navigation, side by side and full view step only through the photos shown.
+- A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
+- Apply marks and Clear marks act only on the photos shown (D-38).
+
+### Dragging in the picture
+
+What a drag does depends on the mode.
+
+| Where you are | A drag with the left button |
+|---|---|
+| Fit to the window, not cropping | Nothing. In full view, a click on the left or right quarter steps to the previous or next photo. |
+| Zoomed in, not cropping | Pans the photo. Panning stops at the photo's edges (D-35). |
+| Free crop | Draws a box, resizes it from an edge or corner, or moves it from inside. When zoomed in, holding the pointer near the edge of the view scrolls the photo (D-36). |
+| Ratio crop | Slides the photo under the fixed frame (D-34). |
+
+A drag with the middle button pans whenever the photo is zoomed in, in every mode.
+
 ### Browser view, strip layout
 
 ```
@@ -81,6 +103,10 @@ C starts crop mode (D-25). Crop mode has two kinds of crop.
 - Stepping back to Free keeps the last box, ready to adjust by hand.
 
 In both kinds, scrolling and Z zoom (D-36). While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans. Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
+
+### Dialogs
+
+A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog.
 
 ### Apply marks (dialog)
 

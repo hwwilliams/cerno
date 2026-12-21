@@ -52,6 +52,9 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-34 | A ratio crop can slide. Dragging moves the photo under the fixed frame, and the size stays the largest that fits. |
 | D-35 | Panning stops at the photo's edges, so the view never shows past them. In a ratio crop preview it stops at the crop frame. A plain drag pans outside crop mode. |
 | D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans in any mode. |
+| D-37 | A Show section under the folder tree filters the strip or grid by mark: all photos, unmarked, marked for delete, or marked for one move target. A photo whose mark changes stays in view until the filter or the folder changes. |
+| D-38 | With a filter on, Apply marks and Clear marks act only on the photos shown. |
+| D-39 | A dialog closes on a click outside it when nothing in it has changed. If something changed, it stays open and asks you to save or cancel. |
 
 ## Scope
 
@@ -60,12 +63,12 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | First build | Browser view in both layouts (strip and grid), with a recursive folder tree (D-31) |
 | First build | Full view; next and previous with preloading; fit and 100% zoom |
 | First build | RAF and JPEG pairing (D-01) |
-| First build | Mark for delete or for a move target; review and edit the plan; apply in one step; trash; clear marks |
+| First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; strip GPS |
 | Next | Crop, free or by ratio, saved in XMP, applied at export |
 | Next | Two photos side by side: the next one, or any two selected |
-| Later | Ratings and color labels; filter by mark |
+| Later | Ratings and color labels |
 | Later | Card import |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
