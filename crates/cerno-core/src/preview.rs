@@ -12,8 +12,11 @@ use exif::{In, Reader, Tag};
 
 use crate::pairing::Photo;
 
-/// The most a FlashPix preview may claim to be. A larger size is a damaged file.
+/// The most a FlashPix preview may hold. More is a damaged file.
 const MOST_PREVIEW_BYTES: usize = 16 << 20;
+
+/// The most a RAF's built-in preview may hold. The X100VI's is about 3 MB.
+const MOST_RAF_PREVIEW_BYTES: u32 = 64 << 20;
 
 /// A JPEG to make a thumbnail from, with what's needed to show it as the photo looks.
 #[derive(Debug)]
@@ -53,6 +56,17 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     }
 }
 
+/// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
+pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
+    let jpeg = std::fs::read(path)?;
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
+    Ok(Preview {
+        jpeg,
+        shape: None,
+        orientation,
+    })
+}
+
 /// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
 /// and 88, big-endian.
 fn raf_preview(path: &Path) -> io::Result<Preview> {
@@ -64,6 +78,10 @@ fn raf_preview(path: &Path) -> io::Result<Preview> {
     }
     let at = |i: usize| u32::from_be_bytes(head[i..i + 4].try_into().expect("four bytes"));
     let (offset, len) = (at(84), at(88));
+    let fits = u64::from(offset) + u64::from(len) <= file.metadata()?.len();
+    if len == 0 || len > MOST_RAF_PREVIEW_BYTES || !fits {
+        return Err(invalid("the RAF's preview isn't where its header says"));
+    }
     file.seek(SeekFrom::Start(offset.into()))?;
     let mut jpeg = Vec::new();
     file.take(len.into()).read_to_end(&mut jpeg)?;
@@ -80,6 +98,22 @@ fn raf_preview(path: &Path) -> io::Result<Preview> {
 
 fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
+}
+
+/// The next `n` bytes of `r`.
+fn read_n(r: &mut impl Read, n: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; n];
+    r.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Passes over the next `n` bytes of `r` without keeping them.
+fn skip(r: &mut impl Read, n: usize) -> io::Result<()> {
+    let passed = io::copy(&mut r.take(n as u64), &mut io::sink())?;
+    if passed != n as u64 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 /// What a JPEG's headers hold for a thumbnail. Reading stops where the image data starts.
@@ -101,6 +135,7 @@ impl Headers {
             return Err(invalid("the file isn't a JPEG"));
         }
         let mut headers = Headers::default();
+        let mut flashpix_bytes = 0;
         loop {
             r.read_exact(&mut b[..1])?;
             if b[0] != 0xFF {
@@ -111,37 +146,44 @@ impl Headers {
                 r.read_exact(&mut b[..1])?;
             }
             let marker = b[0];
-            // Start of scan: the image data follows.
-            if marker == 0xDA {
-                return Ok(headers);
+            match marker {
+                // Start of scan, where the image data follows, or the end of the image.
+                0xDA | 0xD9 => return Ok(headers),
+                // Markers that stand alone, with no length or contents.
+                0x01 | 0xD0..=0xD8 => continue,
+                0x00 => return Err(invalid("the JPEG's headers are damaged")),
+                _ => {}
             }
             r.read_exact(&mut b)?;
             let len = u16::from_be_bytes(b)
                 .checked_sub(2)
                 .ok_or_else(|| invalid("the JPEG's headers are damaged"))?;
-            let mut segment = Vec::with_capacity(len.into());
-            r.by_ref().take(len.into()).read_to_end(&mut segment)?;
-            if segment.len() != usize::from(len) {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
             match marker {
                 0xE1 if headers.exif.is_none() => {
+                    let segment = read_n(r, len.into())?;
                     if let Some(tiff) = segment.strip_prefix(b"Exif\0\0") {
                         headers.exif = Some(tiff.to_vec());
                     }
                 }
-                0xE2 => {
-                    if let Some(block) = segment.strip_prefix(b"FPXR\0") {
-                        headers.flashpix.push(block.to_vec());
+                0xE2 if len >= 5 => {
+                    let name = read_n(r, 5)?;
+                    let rest = usize::from(len) - 5;
+                    flashpix_bytes += rest;
+                    // Past the most a preview may hold, the blocks are a damaged file's.
+                    if name == b"FPXR\0" && flashpix_bytes <= MOST_PREVIEW_BYTES + (1 << 20) {
+                        headers.flashpix.push(read_n(r, rest)?);
+                    } else {
+                        skip(r, rest)?;
                     }
                 }
                 // The frame headers. 0xC4, 0xC8 and 0xCC share the range but are other things.
-                0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) && segment.len() >= 5 => {
+                0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) && len >= 5 => {
+                    let segment = read_n(r, len.into())?;
                     let height = u16::from_be_bytes([segment[1], segment[2]]);
                     let width = u16::from_be_bytes([segment[3], segment[4]]);
                     headers.size = Some((width.into(), height.into()));
                 }
-                _ => {}
+                _ => skip(r, len.into())?,
             }
         }
     }
@@ -175,19 +217,31 @@ impl Headers {
             return None;
         }
         let mut stream = vec![0u8; size];
-        let mut filled = 0;
+        let mut parts = Vec::new();
         for block in self.flashpix.iter().filter(|b| b.get(1) == Some(&2)) {
-            let number = u16::from_be_bytes(block.get(2..4)?.try_into().ok()?);
-            if usize::from(number) != index {
+            // A block too short to say where it goes is left out.
+            let (Some(number), Some(at)) = (block.get(2..4), block.get(4..8)) else {
+                continue;
+            };
+            if usize::from(u16::from_be_bytes([number[0], number[1]])) != index {
                 continue;
             }
-            let at = u32::from_be_bytes(block.get(4..8)?.try_into().ok()?) as usize;
+            let at = u32::from_be_bytes([at[0], at[1], at[2], at[3]]) as usize;
             let bytes = &block[8..];
             let end = at.checked_add(bytes.len()).filter(|&e| e <= size)?;
             stream[at..end].copy_from_slice(bytes);
-            filled += bytes.len();
+            parts.push(at..end);
         }
-        if filled < size {
+        // The parts must cover the whole stream. Two parts in one place leave a gap elsewhere.
+        parts.sort_by_key(|p| p.start);
+        let mut covered = 0;
+        for part in parts {
+            if part.start > covered {
+                return None;
+            }
+            covered = covered.max(part.end);
+        }
+        if covered < size {
             return None;
         }
         let start = stream.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF])?;
@@ -385,6 +439,57 @@ pub(crate) mod tests {
         file[second] = b'X';
         let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
         assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn parts_that_overlap_and_leave_a_gap_are_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let mut file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 400);
+        // Moves the second part to where the first one is.
+        let second = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"FPXR")
+            .nth(2)
+            .unwrap()
+            .0;
+        file[second + 9..second + 13].copy_from_slice(&[0; 4]);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn markers_with_no_length_are_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), Some(6), Some(&small), 1000);
+        let file = [&file[..2], &[0xFF, 0x01, 0xFF, 0xD0], &file[2..]].concat();
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file)])).unwrap();
+        assert_eq!(p.jpeg, small);
+        assert_eq!(p.orientation, 6);
+    }
+
+    #[test]
+    fn a_jpeg_that_ends_before_its_picture_gives_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = b"\xFF\xD8\xFF\xD9".to_vec();
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!((p.jpeg, p.shape), (file, None));
+    }
+
+    #[test]
+    fn a_raf_header_with_a_wrong_length_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let preview_at = |len: u32| {
+            let mut raf = raf_with(&solid_jpeg(8, 8, [0; 3]));
+            raf[88..92].copy_from_slice(&len.to_be_bytes());
+            raf
+        };
+        for (name, len) in [("a.raf", 0), ("b.raf", u32::MAX)] {
+            let p = photo(tmp.path(), &[(name, preview_at(len))]);
+            assert_eq!(preview(&p).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]
