@@ -123,17 +123,17 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 ### Export (dialog)
 
-E opens the export dialog. Nothing is written until Export is pressed (O-13).
-- **Photos:** this photo, the selected photos, the photos shown by the filter, or all photos in view. The selection is chosen first when there is one. The filter choice appears only when a filter is on.
-- **Size:** one of the presets from Settings, or Custom with its own long edge and JPEG quality. The mockup's presets are Share (2048 px, quality 85), Web (1600 px, quality 80) and Full size (quality 92).
+E opens the export dialog. Nothing is written until Export is pressed.
+- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. The selection is chosen first when there is one, then the group the filter shows.
+- **Size:** one of the presets from Settings, or Custom with its own long edge and JPEG quality. The starting presets are still open (O-13).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF is always converted. A photo with only a JPEG always uses the JPEG.
 - **Apply crops** is on by default.
-- **Remove the camera's serial number** is on by default. GPS location is always removed (D-12).
-- **Output folder:** a path that starts with `./` is inside each photo's own folder. Any other path is one folder for all photos.
-- **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}`. If the pattern would give two photos the same name, the dialog says so and Export stays off.
-- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default.
+- **Metadata:** a line lists what is removed. GPS location is always removed, and the rest is chosen in Settings (D-12).
+- **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
+- **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
+- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs. The export runs in the background with a progress bar in the footer, so culling can go on.
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (O-14). The export runs in the background with a progress bar in the footer, so culling can go on (D-47).
 
 ### Clear marks (dialog)
 
@@ -178,5 +178,7 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 - Darkness outside the crop, from 0% to 100% (D-40)
 - Export presets, each with a name, a long edge in pixels and a JPEG quality
 - Default export folder and file-name pattern, which the export dialog starts from
+- Whether to add a number to the end when export file names repeat (on by default)
+- Metadata to remove on export, besides GPS: serial numbers of the camera and lens (on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes
 - Which shot details the overlay shows
 - Cache location and size limit
