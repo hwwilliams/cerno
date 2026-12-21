@@ -125,7 +125,7 @@ mod tests {
             "d.raf",
             "d.jpg",
             "x/y/b.raf",
-            "x/c.JPG",
+            "x/c.jpeg",
             "x/c.jpg",
             "z/a.jpg",
         ]);

@@ -170,6 +170,33 @@ fn a_picked_folder_opens_at_the_top_of_its_list() {
     harness.get_by_label_contains("p100");
 }
 
+#[test]
+fn a_folder_picked_again_opens_at_the_top() {
+    let tmp = shoot(
+        &(0..200)
+            .map(|i| {
+                (
+                    format!("{}/p{i:03}.jpg", if i < 100 { "x" } else { "z" }),
+                    i,
+                )
+            })
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|(f, m)| (f.as_str(), *m))
+            .collect::<Vec<_>>(),
+    );
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    scroll_to_the_end(&mut harness, "p000");
+    assert!(harness.query_by_label_contains("p000").is_none());
+    harness.get_by_label("z").click();
+    harness.run();
+    harness.get_by_label("x").click();
+    harness.run();
+    harness.get_by_label_contains("p000");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_subfolder_says_why() {
