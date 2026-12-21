@@ -483,7 +483,6 @@ impl App {
             let Some(step) = step else {
                 // The current photo stays current, and the new layout scrolls to it.
                 self.layout = self.layout.toggled();
-                self.reveal = true;
                 continue;
             };
             let columns = if self.layout == Layout::Grid {
@@ -491,10 +490,10 @@ impl App {
             } else {
                 1
             };
-            if self.current.go(&self.rows, step, columns) {
-                self.reveal = true;
-            }
+            self.current.go(&self.rows, step, columns);
         }
+        // A key that leaves the photo where it is still brings it back into view.
+        self.reveal = true;
     }
 
     /// The OS window title: the selected folder's name.
