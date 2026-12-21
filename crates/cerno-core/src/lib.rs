@@ -1,7 +1,11 @@
 //! Cerno's photo model and file handling. The UI lives in another crate and builds on this one.
 
+pub mod capture;
 pub mod pairing;
 pub mod scan;
+pub mod view;
 
+pub use capture::{capture_time, sort_time};
 pub use pairing::{Kind, Photo, pair};
-pub use scan::scan_folder;
+pub use scan::{Folder, scan_folder, scan_tree};
+pub use view::{Entry, View};

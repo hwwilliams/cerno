@@ -8,6 +8,8 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
+The tree starts at a top folder picked with the Open folder button or given on the command line. Cerno reopens the last one at start (D-77). Hidden folders and links to folders are left out (D-74, D-75).
+
 - A folder's count in the tree includes its subfolders.
 - The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.

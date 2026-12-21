@@ -49,7 +49,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
 | D-30 | A Clear marks button removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
 | D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
-| D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. |
+| D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. D-76 covers photos with no capture time. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 | D-34 | A ratio crop can move. A drag moves the box within the photo, and its size stays the largest that fits. Arrows inside the box, in both kinds of crop, show which ways it can still move. |
 | D-35 | Panning stops at the photo's edges, so the view never shows past them. A plain drag pans outside crop mode. |
@@ -91,6 +91,10 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
 | D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. |
 | D-73 | Files whose names start with a dot are hidden and never count as photos or sidecars. That leaves out the `._DSCF0001.JPG` files macOS writes on memory cards. |
+| D-74 | Folders whose names start with a dot are hidden, and the folder tree skips them with everything inside. |
+| D-75 | The folder tree doesn't follow links to folders, so a link back up the tree can't make it loop. A link to a file still counts as that file. |
+| D-76 | A photo with no capture time in its EXIF sorts by the file's modified time instead (D-32). |
+| D-77 | An Open folder button picks the top folder of the tree with the system's folder picker. A folder given on the command line opens the same way. Cerno reopens the last top folder at start. |
 
 ## Scope
 
