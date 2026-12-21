@@ -18,7 +18,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 | ID | Decision |
 |---|---|
-| D-01 | A RAF and a JPEG with the same base name count as one photo. Marks, moves and deletes apply to both. |
+| D-01 | A RAF and a JPEG with the same base name count as one photo. Marks, moves and deletes apply to both. D-70 to D-72 cover extensions, letter case and duplicates. |
 | D-02 | For speed, show the camera JPEG, or the preview built into the RAF, instead of rendering the raw. Keep a thumbnail cache and preload the neighboring frames. |
 | D-03 | Marks are staged and applied in one step after a review. Deletes go to the system trash, never straight to permanent deletion. |
 | D-04 | Crops don't change the original. They're saved in the XMP sidecar and applied only at export. |
@@ -87,6 +87,10 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added. The developed raw has no film simulation. |
 | D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
+| D-70 | `.jpeg` counts as a JPEG extension, like `.jpg`. Extensions match in any case. |
+| D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
+| D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. |
+| D-73 | Files whose names start with a dot are hidden and never count as photos or sidecars. That leaves out the `._DSCF0001.JPG` files macOS writes on memory cards. |
 
 ## Scope
 

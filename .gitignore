@@ -2,3 +2,4 @@ test-photos/
 AGENTS.md
 CLAUDE.local.md
 .claude/skills/cerno-*
+/target
