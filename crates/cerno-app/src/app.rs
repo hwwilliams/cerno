@@ -250,6 +250,11 @@ impl App {
     fn browser(&mut self, ui: &mut egui::Ui) {
         // Kept for every layout, so ↑/↓ pressed with the G that opens the grid move a whole row.
         self.columns = browse::columns(ui.available_width(), GRID_CELL_WIDTH);
+        // Read here, once this frame's width is known, so a ↓ pressed while the window resizes
+        // moves by the new row. The panels drawn before this are drawn again to match.
+        if self.keys(&ui.ctx().clone()) {
+            ui.ctx().request_discard("a key moved the photo");
+        }
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
             return;
@@ -426,11 +431,11 @@ impl App {
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
     /// for each repeat. Only keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
-    /// free for other commands.
-    fn keys(&mut self, ctx: &egui::Context) {
+    /// free for other commands. Gives whether any key acted.
+    fn keys(&mut self, ctx: &egui::Context) -> bool {
         // A text field takes its own keys.
         if ctx.text_edit_focused() {
-            return;
+            return false;
         }
         // None for G.
         let mut steps: Vec<Option<Move>> = Vec::new();
@@ -464,7 +469,7 @@ impl App {
             });
         });
         if steps.is_empty() {
-            return;
+            return false;
         }
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
@@ -483,6 +488,7 @@ impl App {
         }
         // A key that leaves the photo where it is still brings it back into view.
         self.reveal = true;
+        true
     }
 
     /// The OS window title: the selected folder's name.
@@ -503,7 +509,6 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
-        self.keys(&ui.ctx().clone());
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
