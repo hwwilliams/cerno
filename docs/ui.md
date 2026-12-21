@@ -100,7 +100,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - Each ratio sets the largest centered box of that shape. The box has no handles.
 - A drag anywhere moves the box. Its size stays the same.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
-- Stepping back to Free keeps the last box, ready to adjust by hand.
+- Stepping back to Free clears the box, so a free crop always starts with a drag (D-43).
 
 In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
 

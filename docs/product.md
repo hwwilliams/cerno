@@ -31,7 +31,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
-| D-16 | One sidecar per pair, named `DSCF1234.xmp` (Adobe's naming). A delete mark is `xmp:Rating -1` (rejected). Move marks go in a `cerno:` namespace. Crops use Lightroom's `crs:Crop*` fields. Cerno never writes into the JPEG itself. darktable won't pick these up without a manual import, which is accepted. |
+| D-16 | One sidecar per pair, named `DSCF1234.xmp` (Adobe's naming). A delete mark is `xmp:Rating -1` (rejected). Move marks go in a `cerno:` namespace. Crops use Lightroom's `crs:Crop*` fields. Cerno never writes into the JPEG itself. darktable won't pick these up without a manual import, which is accepted. [XMP sidecars](xmp.md) has the details. |
 | D-17 | Move targets use number keys 1–9. Each key points at a folder set in Settings, either inside the shoot (`./picks`) or a fixed path. |
 | D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off. |
 | D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. |
@@ -56,6 +56,9 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-38 | With a filter on, Apply marks and Clear marks act only on the photos shown. |
 | D-39 | A dialog closes on a click outside it when nothing in it has changed. If something changed, it stays open and asks you to save or cancel. |
 | D-40 | How dark the outside of a crop shows is a setting, from 0% (the whole photo shows) to 100% (only the crop shows). The default is 60%. |
+| D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
+| D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
+| D-43 | Stepping back to Free with R clears the box, so a free crop always starts with a drag. |
 
 ## Scope
 
@@ -78,8 +81,6 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-11 | What a move mark stores in the sidecar | The target's folder as written in Settings (`./picks`), not its key number. Then changing the keys in Settings later doesn't send old marks to a different folder. |
-| O-12 | What happens to a sidecar when its last mark or crop is cleared | Cerno removes its own fields. If Cerno created the file and nothing else is left in it, Cerno deletes the file. A sidecar another app wrote is never deleted. |
 
 ## Findings from the sample files (X100VI)
 
