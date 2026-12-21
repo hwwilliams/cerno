@@ -5,8 +5,10 @@
 //! order and sends them back in batches.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,7 +34,17 @@ pub struct Marks {
     marks: HashMap<PathBuf, Mark>,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
+    /// What the worker checks between photos, so it drops work no longer wanted.
+    live: Arc<Live>,
     worker: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Live {
+    /// The generation now asked for. A job from an older one is left unread.
+    generation: AtomicU64,
+    /// Set when the window closes.
+    stop: AtomicBool,
 }
 
 struct Job {
@@ -49,14 +61,15 @@ impl Marks {
     pub fn new(ctx: &egui::Context) -> Marks {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (send, done) = mpsc::channel();
+        let live = Arc::new(Live::default());
         let worker = {
-            let (send, ctx) = (send.clone(), ctx.clone());
+            let (live, send, ctx) = (live.clone(), send.clone(), ctx.clone());
             thread::Builder::new()
                 .name("marks".into())
-                .spawn(move || work(&inbox, &send, &ctx))
+                .spawn(move || work(&inbox, &live, &send, &ctx))
                 .expect("a thread for marks")
         };
-        Marks::with(jobs, send, done, Some(worker))
+        Marks::with(jobs, send, done, live, Some(worker))
     }
 
     /// Marks with no worker, and the jobs it would get, for a test to look at.
@@ -64,13 +77,14 @@ impl Marks {
     fn without_worker() -> (Marks, mpsc::Receiver<Job>) {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (send, done) = mpsc::channel();
-        (Marks::with(jobs, send, done, None), inbox)
+        (Marks::with(jobs, send, done, Arc::default(), None), inbox)
     }
 
     fn with(
         jobs: mpsc::Sender<Job>,
         #[cfg_attr(not(test), allow(unused_variables))] send: mpsc::Sender<Done>,
         done: mpsc::Receiver<Done>,
+        live: Arc<Live>,
         worker: Option<JoinHandle<()>>,
     ) -> Marks {
         Marks {
@@ -81,6 +95,7 @@ impl Marks {
             asked: HashSet::new(),
             marks: HashMap::new(),
             generation: 0,
+            live,
             worker,
         }
     }
@@ -104,9 +119,10 @@ impl Marks {
     pub fn want(&mut self, rows: &[Row]) {
         let photos: Vec<(PathBuf, Photo)> = rows
             .iter()
-            .filter(|r| self.asked.insert(r.key.clone()))
+            .filter(|r| !self.asked.contains(&r.key))
             .map(|r| (r.key.clone(), r.photo.clone()))
             .collect();
+        self.asked.extend(photos.iter().map(|(key, _)| key.clone()));
         if photos.is_empty() {
             return;
         }
@@ -129,12 +145,16 @@ impl Marks {
         self.asked.clear();
         self.marks.clear();
         self.generation += 1;
+        self.live
+            .generation
+            .store(self.generation, Ordering::Relaxed);
     }
 }
 
 impl Drop for Marks {
     fn drop(&mut self) {
-        // Closing the channel ends the worker once it finishes its batch.
+        // The worker stops at its next photo.
+        self.live.stop.store(true, Ordering::Relaxed);
         self.jobs = None;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -143,22 +163,36 @@ impl Drop for Marks {
 }
 
 /// The worker: reads each job's marks in order until the window stops. A sidecar that can't be
-/// read counts as no mark.
-fn work(inbox: &mpsc::Receiver<Job>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
+/// read, or that panics the reader, counts as no mark.
+fn work(inbox: &mpsc::Receiver<Job>, live: &Live, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     for Job { generation, photos } in inbox {
         let mut marks = Vec::new();
         let mut since = Instant::now();
         let count = photos.len();
         for (i, (key, photo)) in photos.into_iter().enumerate() {
-            marks.push((key, read_mark(&photo).ok().flatten()));
+            if live.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if live.generation.load(Ordering::Relaxed) != generation {
+                break;
+            }
+            let mark = catch_unwind(AssertUnwindSafe(|| read_mark(&photo)))
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            marks.push((key, mark));
             if i + 1 < count && since.elapsed() < BATCH {
                 continue;
             }
             let marks = std::mem::take(&mut marks);
+            // Photos with no mark change nothing shown, so they needn't wake the window.
+            let shows = marks.iter().any(|(_, mark)| mark.is_some());
             if send.send(Done { generation, marks }).is_err() {
                 return;
             }
-            ctx.request_repaint();
+            if shows {
+                ctx.request_repaint();
+            }
             since = Instant::now();
         }
     }
@@ -166,7 +200,6 @@ fn work(inbox: &mpsc::Receiver<Job>, send: &mpsc::Sender<Done>, ctx: &egui::Cont
 
 #[cfg(test)]
 mod tests {
-
     use cerno_core::write_mark;
 
     use super::*;
@@ -276,8 +309,54 @@ mod tests {
         assert_eq!(marks.get(&key), None);
     }
 
+    /// Runs the worker on `jobs` until they're done, and gives what it sent back.
+    fn run(live: &Live, jobs: Vec<Job>) -> Vec<Done> {
+        let (send_job, inbox) = mpsc::channel();
+        for job in jobs {
+            send_job.send(job).unwrap();
+        }
+        drop(send_job);
+        let (send, done) = mpsc::channel();
+        work(&inbox, live, &send, &egui::Context::default());
+        done.try_iter().collect()
+    }
+
+    fn job(generation: u64, rows: &[Row]) -> Job {
+        Job {
+            generation,
+            photos: rows
+                .iter()
+                .map(|r| (r.key.clone(), r.photo.clone()))
+                .collect(),
+        }
+    }
+
     #[test]
-    fn many_photos_come_back_in_batches() {
+    fn the_worker_leaves_a_job_from_before_a_clear_unread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let live = Live::default();
+        live.generation.store(1, Ordering::Relaxed);
+        let done = run(&live, vec![job(0, &rows), job(1, &rows[1..])]);
+        let read: Vec<_> = done.iter().flat_map(|d| &d.marks).map(|(k, _)| k).collect();
+        assert_eq!(
+            read,
+            [&rows[1].key],
+            "only the job in the generation asked for"
+        );
+    }
+
+    #[test]
+    fn the_worker_stops_when_the_window_closes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let live = Live::default();
+        live.stop.store(true, Ordering::Relaxed);
+        assert!(run(&live, vec![job(0, &rows)]).is_empty());
+    }
+
+    #[test]
+    fn many_photos_all_come_back() {
         let tmp = tempfile::tempdir().unwrap();
         let names: Vec<String> = (0..200).map(|i| format!("p{i:03}")).collect();
         let rows = rows(
@@ -290,5 +369,9 @@ mod tests {
         let mut marks = Marks::new(&egui::Context::default());
         marks.want(&rows);
         settle(&mut marks, &rows, 200);
+        assert!(
+            rows.iter()
+                .all(|r| marks.get(&r.key) == Some(&Mark::Delete))
+        );
     }
 }
