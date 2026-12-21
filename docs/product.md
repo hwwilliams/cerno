@@ -150,7 +150,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The recipe's name is not stored anywhere in the file. The ten samples from 2026-12-20 all use the owner's recipe "LECIA X": Classic Chrome, highlight −1, shadow 0, colour +4, colour chrome effect and FX blue Strong, and white balance Auto with a red and blue shift.
   - exiftool shows the white balance shift as Red +20, Blue −40. The camera shows the same shift as R+1, B−2, so Cerno divides the stored values by 20.
   - D-Range Priority was read from one test shot (DSCF2446) on 2026-12-21. With it on, the maker notes hold `DRangePriority` (Fixed) and `DRangePriorityAuto` (Strong), and they leave out the dynamic range setting. Highlight and shadow tone both read 0.
-  - On the same shot, an unnamed tag (0x104A) reads 32. It reads 0 on the ten earlier samples. It may be Smooth Skin, which was also on for that shot. A shot with only one of the two settings on would tell them apart.
+  - Smooth Skin is the unnamed tag 0x104A, which exiftool doesn't decode. It reads 32 on the two shots with Smooth Skin on (DSCF2446, and DSCF2453 with D-Range Priority off), and 0 on the ten earlier samples.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
   - Full size at quality 85: 2.7–9.1 MB.
   - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
