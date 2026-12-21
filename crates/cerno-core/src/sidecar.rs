@@ -34,9 +34,9 @@ pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
     }
     let path = match photo.sidecar() {
         Some(path) => path.to_owned(),
-        // Most photos have no sidecar, so one quick look for the usual name comes before
-        // reading the folder.
-        None if !exists(&new_path(photo))? => return Ok(None),
+        // Most photos have no sidecar, so a quick look for each letter case of the name comes
+        // before reading the folder.
+        None if !any_case_exists(photo)? => return Ok(None),
         None => match on_disk(photo)? {
             Some(path) => path,
             None => return Ok(None),
@@ -104,6 +104,29 @@ fn new_path(photo: &Photo) -> PathBuf {
     let mut name = photo.base().to_owned();
     name.push(".xmp");
     file.with_file_name(name)
+}
+
+/// Whether a file has the photo's base name with `.xmp` in any letter case, such as `a.XMP`. Its
+/// eight spellings take eight quick looks, where reading the folder would take far longer.
+fn any_case_exists(photo: &Photo) -> io::Result<bool> {
+    let usual = new_path(photo);
+    for spelling in 0..8u8 {
+        let ext: String = "xmp"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if spelling & (1 << i) != 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if exists(&usual.with_extension(ext))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The sidecar a write goes to: the one the scan found, one that has appeared since with the
@@ -221,11 +244,13 @@ fn read(path: &Path) -> io::Result<Option<Sidecar>> {
 }
 
 /// Whether the sidecar at `path` is still as Cerno read it (`old`), so a write never loses a
-/// change another app made in the meantime.
+/// change another app made in the meantime. Its permissions count too, so a sidecar made
+/// read-only in the meantime is left alone (D-92).
 fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
     Ok(match old {
         None => !exists(path)?,
-        Some(old) => read(path)?.is_some_and(|now| now.text == old.text),
+        Some(old) => read(path)?
+            .is_some_and(|now| now.text == old.text && now.permissions == old.permissions),
     })
 }
 
@@ -560,6 +585,20 @@ mod tests {
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_made_read_only_since_it_was_read_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let original = OTHER_APP.replace("RATING", "2");
+        let tmp = folder(&[("a.jpg", ""), ("a.xmp", &original)]);
+        let path = tmp.path().join("a.xmp");
+        let old = read(&path).unwrap().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(!replace(&path, Some(&old), b"new").unwrap());
+        assert!(!remove(&path, &old).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
     #[test]
     fn a_duplicate_reads_no_mark_and_has_no_sidecar() {
         let tmp = folder(&[("x.jpeg", ""), ("x.jpg", "")]);
@@ -596,6 +635,8 @@ mod tests {
         assert_eq!(fs::read_to_string(tmp.path().join("a.XMP")).unwrap(), other);
         write_mark(&a, Some(&Mark::Delete)).unwrap();
         assert_eq!(names(tmp.path()), ["a.XMP", "a.jpg"]);
+        // The photo from before the file was made reads the mark back too.
+        assert_eq!(read_mark(&a).unwrap(), Some(Mark::Delete));
         assert_eq!(
             read_mark(&photo(tmp.path(), "a")).unwrap(),
             Some(Mark::Delete)
