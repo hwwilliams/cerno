@@ -66,7 +66,9 @@ impl Move {
             Move::Previous => from.saturating_sub(1),
             Move::Next => (from + 1).min(last),
             Move::RowUp => from.checked_sub(columns).unwrap_or(from),
-            Move::RowDown if from / columns < last / columns => (from + columns).min(last),
+            Move::RowDown if from / columns < last / columns => {
+                from.saturating_add(columns).min(last)
+            }
             Move::RowDown => from,
             Move::First => 0,
             Move::Last => last,
@@ -115,8 +117,12 @@ impl Current {
     }
 
     /// Finds the current photo again in rebuilt rows. A photo no longer in them gives its place
-    /// to the one now there, or to the last.
+    /// to the one now there, or to the last. Rows left empty start over.
     pub fn find(&mut self, rows: &[Row]) {
+        if rows.is_empty() {
+            self.clear();
+            return;
+        }
         let found = self
             .key
             .as_ref()
@@ -124,7 +130,6 @@ impl Current {
             .and_then(|key| rows.iter().position(|r| &r.key == key));
         let index = match found {
             Some(i) => Some(i),
-            None if rows.is_empty() => None,
             None if self.picked => Some(self.index.unwrap_or(0).min(rows.len() - 1)),
             None => Some(0),
         };
@@ -264,6 +269,12 @@ mod tests {
         assert_eq!(name(&current, &c), Some("a"), "or to the last");
         current.find(&[]);
         assert_eq!(current.index(), None);
+        // Once the rows empty, the first photo is current again as they fill.
+        let d = rows(&["b"]);
+        current.find(&d);
+        let e = rows(&["a", "b"]);
+        current.find(&e);
+        assert_eq!(name(&current, &e), Some("a"));
     }
 
     #[test]
