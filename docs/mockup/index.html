@@ -146,6 +146,11 @@ body.full:not(.awake) main{cursor:none}
 .bdtx .rgrid span{opacity:.6}.bdtx .rgrid i{font-style:normal;font-weight:600;white-space:nowrap}
 .bdtx .rgrid .wb{grid-column:2/5}
 .bdtx .l.foot{justify-content:space-between;margin-top:.5em}
+.bdtx .bar{display:flex;justify-content:space-between;align-items:center;gap:1.2em}
+.bdtx .bar>div{min-width:0}.bdtx .bar .l{justify-content:flex-start;overflow:hidden;text-overflow:ellipsis}
+.bdtx .bar .r{border-left:1px solid currentColor;padding-left:1.1em;border-left-color:color-mix(in srgb,currentColor 35%,transparent)}
+.bdtx .bar .r .l{justify-content:flex-start}
+button.chip:disabled{opacity:.35;cursor:not-allowed}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
 #bdbar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:10px;background:#26262c;padding:12px 14px;border-radius:12px;border:1px solid #44444d;box-shadow:0 8px 30px rgba(0,0,0,.55);max-width:calc(100% - 24px)}
@@ -309,7 +314,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
     <div class="bdg"><span class="gl">Colour</span><div class="gr"><button type="button" class="chip sw" data-bc="#ffffff"><i style="background:#fff"></i>White</button><button type="button" class="chip sw" data-bc="#000000"><i style="background:#000"></i>Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour"></div></div>
     <div class="bdg"><label class="gl" for="bdW">Width <b id="bdWv"></b></label><div class="gr"><input type="range" id="bdW" min="0" max="12" step="0.5"></div></div>
     <div class="bdg"><label class="gl" for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
-    <div class="bdg"><label class="gl" for="bdLay">Layout</label><select id="bdLay"><option value="tiers">Tiers</option><option value="cols">Two columns</option><option value="card">Recipe card</option></select></div>
+    <div class="bdg"><label class="gl" for="bdLay">Layout</label><select id="bdLay"><option value="tiers">Tiers</option><option value="cols">Two columns</option><option value="card">Recipe card</option><option value="bar">Bottom bar</option></select></div>
    </div>
    <div class="bdrow">
     <div class="bdg"><span class="gl">Text in the border</span><div class="gr"><button type="button" class="chip" data-bt="camera">Camera</button><button type="button" class="chip" data-bt="exp">Exposure</button><button type="button" class="chip" data-bt="rname">Recipe name</button><button type="button" class="chip" data-bt="film">Film</button><button type="button" class="chip" data-bt="rset">Recipe settings</button><button type="button" class="chip" data-bt="date">Date</button><button type="button" class="chip" data-bt="file">File name</button></div></div>
@@ -767,21 +772,32 @@ function bdCaption(f,tx,layout,width,wide){
  const exp=tx.exp?['23mm',f.ap,f.ss+'s','ISO '+f.iso]:[],rn=tx.rname?recipeName(f):'',film=tx.film?f.film:'',r=rcp(f);
  const head=[rn,film].filter(Boolean),tail=[tx.date&&f.id.slice(0,10),tx.file&&f.id].filter(Boolean);
  const cam=tx.camera?'<div class="l"><b>FUJIFILM X100VI</b></div>':'';
- const headHtml=w=>pack(head,w).map(l=>`<div class="l">${l.map((s,i)=>i===0&&rn?`<b class="rn">${esc(s)}</b>`:esc(s)).join('<span>·</span>')}</div>`);
+ const headHtml=w=>pack(head,w,true).map(l=>`<div class="l s">${l.map((s,i)=>i===0&&rn?`<b class="rn">${esc(s)}</b>`:esc(s)).join('<span>·</span>')}</div>`);
  if(layout==='cols'&&wide){
   // The left column is as wide as its longest line, so the exposure stays on one line. The recipe gets the rest.
   const cw=BD_FONT*.6,need=a=>a.reduce((s,x)=>s+x.length*cw,0)+Math.max(0,a.length-1)*BD_FONT*2;
   const lw=Math.min(width*.5,Math.max(tx.camera?15*cw*1.1:0,need(exp),need(tail))),rw=width-lw-BD_FONT*1.5;
-  const L=[...(cam?[cam]:[]),...pack(exp,lw).map(l=>ln(l)),...pack(tail,lw).map(l=>ln(l))];
+  const Lb=[...(cam?[cam]:[]),...pack(exp,lw).map(l=>ln(l))],Ls=pack(tail,lw,true).map(l=>ln(l,' s'));
+  const L=[...Lb,...Ls];
   const Rh=headHtml(rw),Rs=tx.rset?rcpGrid(r):'';
-  const hL=L.length*BD_LN,hR=Rh.length*BD_LN+(Rs?RG_H:0);
+  const hL=Lb.length*BD_LN+Ls.length*BD_SM,hR=Rh.length*BD_SM+(Rs?RG_H:0);
   if(!L.length&&!Rh.length&&!Rs)return{html:'',h:0};
   return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs}</div></div>`,h:Math.max(hL,hR)};
+ }
+ if(layout==='bar'){
+  // One bar of fixed height: camera over date and file name on the left; exposure over recipe name and film
+  // on the right, after a thin line. Recipe settings don't fit and are left out. Long lines are cut short.
+  const dot=a=>a.map(esc).join('<span>·</span>');
+  const L=(cam?`<div class="l"><b>FUJIFILM X100VI</b></div>`:'')+(tail.length?`<div class="l s">${dot(tail)}</div>`:'');
+  const R=(exp.length?`<div class="l">${exp.map(x=>`<b>${esc(x)}</b>`).join('<span>·</span>')}</div>`:'')+(head.length?`<div class="l s">${head.map((x,i)=>i===0&&rn?`<b class="rn">${esc(x)}</b>`:esc(x)).join('<span>·</span>')}</div>`:'');
+  if(!L&&!R)return{html:'',h:0};
+  const h=Math.max((cam?BD_LN:0)+(tail.length?BD_SM:0),(exp.length?BD_LN:0)+(head.length?BD_SM:0));
+  return{html:`<div class="bar">${L?`<div>${L}</div>`:''}${R?`<div class="${L?'r':''}">${R}</div>`:''}</div>`,h};
  }
  const parts=[],add=(html,h)=>{parts.push(html);return h};let h=0;
  if(cam)h+=add(cam,BD_LN);
  for(const l of pack(exp,width))h+=add(ln(l),BD_LN);
- for(const l of headHtml(width))h+=add(l,BD_LN);
+ for(const l of headHtml(width))h+=add(l,BD_SM);
  if(tx.rset){
   if(layout==='card')h+=add(rcpGrid(r),RG_H);
   else for(const l of pack(rcpPieces(r),width,true))h+=add(ln(l,' s'),BD_SM);
@@ -808,7 +824,14 @@ function renderBorder(){
  Object.assign(img.style,{width:FW+'px',height:FH+'px',left:-c.x*FW+'px',top:-c.y*FH+'px'});
  tx.innerHTML=txt;tx.hidden=!txt;
  if(txt)Object.assign(tx.style,{top:(py+ph)*k+'px',left:(px+BD_PAD)*k+'px',width:(pw-2*BD_PAD)*k+'px',height:band*k+'px',fontSize:Math.max(5,BD_FONT*k)+'px',color:lum(b.c)>.5?'#2a2a2c':'#e4e4e8'});
+ // The bottom bar keeps to one line on narrow photos: its text shrinks until both sides fit.
+ const bar=txt&&tx.querySelector('.bar');
+ if(bar){const sides=[...bar.children],px=v=>parseFloat(v)||0;
+  const need=sides.reduce((a,d)=>a+Math.max(...[...d.querySelectorAll('.l')].map(l=>l.scrollWidth))+px(getComputedStyle(d).paddingLeft)+1,0)+(sides.length-1)*px(getComputedStyle(bar).columnGap);
+  let f=need>bar.clientWidth?bar.clientWidth/need:1;
+  for(let i=0;i<8;i++){bar.style.fontSize=f+'em';if(![...bar.querySelectorAll('.l')].some(l=>l.scrollWidth>l.clientWidth))break;f*=.96}}
  $('#bdLay').value=b.lay||'tiers';
+ const rs=$('#bdbar [data-bt=rset]');rs.disabled=b.lay==='bar';rs.title=rs.disabled?'Recipe settings don\'t fit in the bottom bar':'';
  $$('#bdbar [data-bc]').forEach(x=>x.classList.toggle('on',x.dataset.bc===b.c));$('#bdC').value=b.c;
  $$('#bdbar [data-bt]').forEach(x=>x.classList.toggle('on',!!b.tx[x.dataset.bt]));
  $('#bdW').value=b.w;$('#bdWv').textContent=b.w+'%';$('#bdShape').value=b.shape;
