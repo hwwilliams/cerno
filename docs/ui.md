@@ -117,7 +117,11 @@ The border bar holds (D-57):
 - **Colour:** White, Black, or any colour from the colour picker. The text turns dark on a light border and light on a dark one.
 - **Width:** from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
-- **Text:** any of camera, exposure, film simulation, date and file name. The text sits centred under the photo, with a dot between every piece, including the focal length, aperture, shutter and ISO. Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
+- **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name. The text sits centred under the photo.
+  - The camera name has the top line to itself, with no dots.
+  - The other pieces follow with a dot between them, including the focal length, aperture, shutter and ISO.
+  - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance.
+  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A thumbnail with a border shows a small square badge.
@@ -189,12 +193,13 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-Settings opens on the section used last. A list on the left switches between five sections (D-54):
+Settings opens on the section used last. A list on the left switches between six sections (D-54):
 
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, film simulation, and capture date and time. |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, recipe name, film simulation, and capture date and time. |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
+| Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | Where the cache lives, its size limit, how much it holds now, and a button that empties it (D-05). It holds thumbnails and shot details, with a 1 GB limit by default (D-55). |

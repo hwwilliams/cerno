@@ -206,6 +206,9 @@ dialog.wide{width:min(860px,calc(100vw - 32px))}
 .spane{padding-top:0}
 .spane section{display:none}.spane section.on{display:block}
 .thead{margin-bottom:4px;font-size:13px}
+.recrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.recrow .note{grid-column:1/-1;margin:0}
+.recadd{display:flex;gap:8px}.recadd input{flex:1}
 .spane .sh+.note{margin-bottom:10px}
 #cGb{max-width:140px}
 @media (max-width:700px){.sbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.snav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}}
@@ -275,7 +278,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
    <div class="bdrow"><span>Colour</span><button type="button" data-bc="#ffffff">White</button><button type="button" data-bc="#000000">Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour">
     <label for="bdW">Width</label><input type="range" id="bdW" min="0" max="12" step="0.5"><span id="bdWv" class="bdv"></span>
     <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
-   <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
+   <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="rname">Recipe name</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="rset">Recipe settings</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
     <span class="sp"></span><button type="button" id="bdClear" title="Take the saved border off this photo (Backspace)">Remove border</button><button type="button" id="bdCancel" title="Leave border mode without saving changes (Esc)">Cancel</button><button type="button" id="bdSave" class="pri">Save</button></div>
   </div>
   <div id="cropbar" hidden>
@@ -308,7 +311,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
  <div class="dh"><h2 id="hSet">Settings</h2></div>
  <div class="sbody">
   <nav class="snav" aria-label="Settings sections">
-   <button type="button" data-s="mark">Marking</button><button type="button" data-s="view">Viewing</button><button type="button" data-s="export">Export</button><button type="button" data-s="meta">Metadata</button><button type="button" data-s="cache">Cache</button>
+   <button type="button" data-s="mark">Marking</button><button type="button" data-s="view">Viewing</button><button type="button" data-s="export">Export</button><button type="button" data-s="meta">Metadata</button><button type="button" data-s="rec">Recipes</button><button type="button" data-s="cache">Cache</button>
   </nav>
   <div class="db spane">
    <section data-s="mark">
@@ -341,6 +344,14 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
     <div class="fld"><label for="defArtist">Artist</label><input id="defArtist" placeholder="Your name"></div>
     <div class="fld"><label for="defCopy">Copyright</label><input id="defCopy" placeholder="© 2026 Your name"></div>
     <p class="dim note">The camera files and sidecars are never changed. These apply only to exported copies.</p>
+   </section>
+   <section data-s="rec">
+    <h3 class="sh">Film recipes</h3>
+    <p class="dim note">The camera saves a recipe's settings in each photo, but not its name. A photo whose settings match a recipe here shows that name in the overlay and the border.</p>
+    <div id="recList"></div>
+    <h3 class="sh">Current photo</h3>
+    <p id="recCur" class="dim note"></p>
+    <div class="recadd" id="recAdd"><input id="recName" placeholder="Recipe name" aria-label="Name for the current photo's recipe"><button type="button" id="recSave">Save this photo's recipe</button></div>
    </section>
    <section data-s="cache">
     <h3 class="sh">Thumbnail cache</h3>
@@ -438,6 +449,22 @@ function sceneURL(seed,portrait){
  cache.set(key,url);return url;
 }
 
+/* Film recipes. The camera writes the settings into the maker notes, never the recipe's name.
+   Each sample film here stands for one recipe. Classic Chrome is the owner's real one. */
+const RCP={
+ 'Classic Chrome':{dr:'Auto',hl:-1,sh:0,col:4,shp:0,cla:0,nr:4,grain:'Off',cce:'Strong',ccb:'Strong',wb:'Auto',wr:1,wbb:-2},
+ 'Provia':{dr:'DR200',hl:0,sh:-1,col:1,shp:-1,cla:0,nr:-2,grain:'Weak, small',cce:'Off',ccb:'Weak',wb:'Daylight',wr:0,wbb:0},
+ 'Classic Neg.':{dr:'DR400',hl:1,sh:2,col:-2,shp:-2,cla:-1,nr:-4,grain:'Strong, large',cce:'Strong',ccb:'Off',wb:'Auto',wr:2,wbb:-4},
+ 'Acros':{dr:'Auto',hl:2,sh:3,col:0,shp:1,cla:2,nr:-4,grain:'Strong, small',cce:'Off',ccb:'Off',wb:'Auto',wr:0,wbb:0},
+ 'Velvia':{dr:'DR100',hl:0,sh:0,col:2,shp:0,cla:0,nr:-1,grain:'Off',cce:'Weak',ccb:'Weak',wb:'Daylight',wr:1,wbb:-1},
+ 'Eterna':{dr:'DR400',hl:-2,sh:-2,col:-3,shp:-2,cla:-3,nr:-4,grain:'Weak, large',cce:'Off',ccb:'Off',wb:'Fluorescent 1',wr:0,wbb:2}};
+const rcp=f=>({film:f.film,...RCP[f.film]});
+const sg=n=>n>0?'+'+n:n<0?'−'+(-n):'0';
+const rcpPieces=r=>[`DR ${r.dr}`,`Highlight ${sg(r.hl)}`,`Shadow ${sg(r.sh)}`,`Colour ${sg(r.col)}`,`Sharpness ${sg(r.shp)}`,`Clarity ${sg(r.cla)}`,`NR ${sg(r.nr)}`,`Grain ${r.grain}`,`Colour chrome ${r.cce}`,`FX blue ${r.ccb}`,`WB ${r.wb} R${sg(r.wr)} B${sg(r.wbb)}`];
+const sameRcp=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+let REC=[{name:'LECIA X',r:{film:'Classic Chrome',...RCP['Classic Chrome']}}];
+const recipeName=f=>{const x=REC.find(q=>sameRcp(q.r,rcp(f)));return x?x.name:''};
+
 /* Sample shoots: bursts of similar frames, some soft, a few RAF-only or JPG-only */
 const SS=['1/30','1/60','1/125','1/250','1/500','1/1000','1/2000','1/4000'],AP=['f/2','f/2.8','f/4','f/5.6','f/8','f/11'],ISO=[125,160,200,400,800,1600,3200],FILM=['Classic Chrome','Provia','Classic Neg.','Acros','Velvia','Eterna'];
 function shoot(date,n,seed){
@@ -468,7 +495,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,rname:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['B','Border: colour, width, shape, and shot details in the border. It goes around the crop if there is one'],['C','Crop. A free crop is drawn with a drag, then resized by its edges and corners. In crop mode, C steps through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','3:4','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
@@ -527,7 +554,7 @@ function renderViewer(){
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L);$('#labB').innerHTML=lab(Rt)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
  const ovs=S.ov,ex=[ovs.exp&&`${f.ss} · ${f.ap} · ISO ${f.iso}`,ovs.focal&&'23mm'].filter(Boolean).join(' · ');
- $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
+ $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderBorder();renderTools();
 }
 function renderStatus(){
@@ -660,7 +687,7 @@ function setAspect(a){
 }
 function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
 /* Border */
-const BD0={c:'#ffffff',w:4,shape:'even',tx:{camera:true,exp:true,film:true,date:false,file:false}};
+const BD0={c:'#ffffff',w:4,shape:'even',tx:{camera:true,exp:true,rname:true,film:true,rset:false,date:false,file:false}};
 let lastBd=BD0;
 const cloneBd=b=>({...b,tx:{...b.tx}});
 function startBorder(){
@@ -671,14 +698,20 @@ function startBorder(){
 function endBorder(){S.bd=null;renderViewer()}
 // Text fields in the border, packed into as many lines as they need. Units as in renderBorder.
 const BD_FONT=22,BD_LINE=34,BD_PAD=26;
+// The camera name gets the top line to itself. Every other piece follows, with a dot between pieces on a line.
 function bdLines(f,tx,width){
- const it=[];if(tx.camera)it.push(['<b>FUJIFILM X100VI</b>','FUJIFILM X100VI'.length*1.1]);
- if(tx.exp)for(const s of ['23mm',f.ap,f.ss+'s','ISO '+f.iso])it.push([s,s.length]);
- if(tx.film)it.push([esc(f.film),f.film.length]);if(tx.date)it.push([f.id.slice(0,10),10]);if(tx.file)it.push([esc(f.id),f.id.length]);
+ const it=[];
+ if(tx.exp)for(const s of ['23mm',f.ap,f.ss+'s','ISO '+f.iso])it.push(s);
+ const rn=recipeName(f);if(tx.rname&&rn)it.push(rn);
+ if(tx.film)it.push(f.film);
+ if(tx.rset)it.push(...rcpPieces(rcp(f)));
+ if(tx.date)it.push(f.id.slice(0,10));if(tx.file)it.push(f.id);
  const cw=BD_FONT*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
- for(const [h,n] of it){const iw=n*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(h)}
+ for(const s of it){const iw=s.length*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(esc(s))}
  if(cur.length)lines.push(cur);
- return lines.map(l=>`<div>${l.join('<span>·</span>')}</div>`);
+ const out=lines.map(l=>`<div>${l.join('<span>·</span>')}</div>`);
+ if(tx.camera)out.unshift('<div><b>FUJIFILM X100VI</b></div>');
+ return out;
 }
 const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16)+.587*(n>>8&255)+.114*(n&255))/255};
 function renderBorder(){
@@ -809,13 +842,22 @@ function openSettings(){
  $('#setMeta').innerHTML=META.map(([k,l])=>`<label class="opt" for="m_${k}"><input type="checkbox" id="m_${k}" ${S.meta[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#cDir').value=S.cache.dir;$('#cGb').value=S.cache.gb;
+ recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
  $('#auto').checked=S.auto;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
-const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['film','Film simulation'],['date','Capture date and time']];
+const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
+let recWork=[];
+function drawRec(){
+ $('#recList').innerHTML=recWork.length?recWork.map((x,i)=>`<div class="recrow"><input id="rn${i}" value="${esc(x.name)}" aria-label="Recipe ${i+1} name"><button type="button" data-rdel="${i}">Remove</button><p class="dim note">${esc([x.r.film,...rcpPieces(x.r)].join(' · '))}</p></div>`).join(''):'<p class="dim note">No recipes saved yet.</p>';
+ const f=cur();if(!f){$('#recCur').textContent='No photo selected.';$('#recAdd').hidden=true;return}
+ const r=rcp(f),m=recWork.find(x=>sameRcp(x.r,r));
+ $('#recCur').textContent=`${f.id}: ${[r.film,...rcpPieces(r)].join(' · ')}.`+(m?` This matches ${m.name}.`:'');
+ $('#recAdd').hidden=!!m;
+}
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(0.5,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(0.5,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};
@@ -895,7 +937,9 @@ $('#bdW').addEventListener('input',()=>{if(S.bd){S.bd.w=+$('#bdW').value;renderB
 $('#bdShape').addEventListener('change',()=>{if(S.bd){S.bd.shape=$('#bdShape').value;renderBorder()}});
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
-$('#setCancel').onclick=()=>$('#dSet').close();$('#dSet .snav').onclick=e=>{const b=e.target.closest('[data-s]');if(b)setTab(b.dataset.s)};$('#tAdd').onclick=()=>{const n=$('#setBody .trow[hidden]');if(n){n.hidden=false;n.querySelector('input').focus()}drawAdd()};$('#cClear').onclick=()=>toast('Mockup: the cache would be emptied. Nothing was deleted.');$('#setDone').onclick=saveSettings;
+$('#setCancel').onclick=()=>$('#dSet').close();$('#dSet .snav').onclick=e=>{const b=e.target.closest('[data-s]');if(b)setTab(b.dataset.s)};$('#tAdd').onclick=()=>{const n=$('#setBody .trow[hidden]');if(n){n.hidden=false;n.querySelector('input').focus()}drawAdd()};$('#recList').addEventListener('click',e=>{const b=e.target.closest('[data-rdel]');if(!b)return;recWork.forEach((x,i)=>{const n=$('#rn'+i);if(n)x.name=n.value.trim()||x.name});recWork.splice(+b.dataset.rdel,1);$('#dSet').dataset.dirty='1';drawRec()});
+$('#recSave').onclick=()=>{const n=$('#recName').value.trim();if(!n){$('#recName').focus();return}recWork.forEach((x,i)=>{const q=$('#rn'+i);if(q)x.name=q.value.trim()||x.name});recWork.push({name:n,r:rcp(cur())});$('#recName').value='';$('#dSet').dataset.dirty='1';drawRec()};
+$('#cClear').onclick=()=>toast('Mockup: the cache would be emptied. Nothing was deleted.');$('#setDone').onclick=saveSettings;
 /* Dialogs close on a click outside them, unless something in them changed */
 for(const d of document.querySelectorAll('dialog')){
  if(d.id==='dSet'||d.id==='dExp'){d.addEventListener('input',()=>d.dataset.dirty='1');d.addEventListener('change',()=>d.dataset.dirty='1')}
