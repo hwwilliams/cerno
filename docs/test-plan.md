@@ -62,3 +62,13 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Keys:** every key in the [key map](ui.md#key-map-draft) works. Ctrl on Linux is Cmd on macOS.
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
+- **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
+
+## Making a release
+
+1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
+2. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
+3. The Release workflow runs the tests and builds both files. It attaches them to a draft release, with the install steps from `packaging/release-notes.md` (D-78).
+4. Install each file and run the checks by hand above, then publish the draft.
+
+To build a file on your own machine, run `packaging/linux/build-appimage.sh` on Linux or `packaging/macos/build-dmg.sh` on a Mac. Both write to `target/dist`.

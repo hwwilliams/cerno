@@ -1,0 +1,111 @@
+# Builds the release files (D-78). A version tag such as v0.1.0 builds them and attaches them to
+# a draft GitHub Release. A pull request that changes the packaging builds them as workflow
+# artifacts only, so the builds are tested before a tag exists.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the scripts
+        run: shellcheck packaging/linux/*.sh packaging/macos/*.sh
+      # A tag names the version, and must start with the version in Cargo.toml: v0.1.0, or
+      # v0.1.0-rc.1 for a test build. The suffix goes into file names, so it takes letters,
+      # digits, dots and hyphens only. A pull request uses the version in Cargo.toml.
+      - id: version
+        name: Find the version
+        run: |
+          cargo_version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "cerno-app") | .version')
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+            if [[ ! $version =~ ^${cargo_version//./\\.}(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME doesn't match version $cargo_version in Cargo.toml"
+              exit 1
+            fi
+          else
+            version=$cargo_version
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    # The oldest Ubuntu runner, so the AppImage runs on systems with glibc 2.35 or later.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+      - run: packaging/linux/build-appimage.sh
+        env:
+          CERNO_VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: target/dist/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    # Apple Silicon (D-15).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+      - run: packaging/macos/build-dmg.sh
+        env:
+          CERNO_VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: target/dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      # A draft, published by hand after trying the files. A tag with a suffix, such as
+      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the draft
+      # the first run made, but never on a published release, whose files people may have.
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ $draft != true ]]; then
+              echo "::error::Release $GITHUB_REF_NAME is published already, so its files stay as they are"
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+            exit
+          fi
+          flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file packaging/release-notes.md)
+          if [[ $VERSION == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
