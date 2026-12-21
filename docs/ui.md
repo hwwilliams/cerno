@@ -80,7 +80,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
 - Stepping back to Free keeps the last box, ready to adjust by hand.
 
-In both kinds, scrolling and Z zoom, and Space + drag or a middle-button drag pans when zoomed in (O-10). Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
+In both kinds, scrolling and Z zoom (D-36). While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans. Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
 
 ### Apply marks (dialog)
 
@@ -106,8 +106,8 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
-| Scroll / drag | Zoom / pan when zoomed in |
-| Space + drag | Pan when zoomed in, in any mode (a middle-button drag does the same) |
+| Scroll / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
+| Middle-button drag | Pan when zoomed in, in any mode, including crop mode |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |

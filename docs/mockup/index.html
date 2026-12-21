@@ -189,7 +189,6 @@ legend{font-weight:600;margin-bottom:6px}
 body.full #thumbs,body.full #tree{display:none}
 .crop.preview{box-shadow:0 0 0 9999px var(--view);outline:1px solid rgba(255,255,255,.3);pointer-events:none}
 #viewer.cropping:not(.free) .pane{cursor:grab}
-#viewer.pan.zoomed .pane,#viewer.pan.zoomed .crop{cursor:grab}
 .crop.preview.sliding{box-shadow:0 0 0 9999px rgba(11,11,12,.72)}
 @media (prefers-reduced-motion:reduce){#flash,#toast{transition:none}}
 </style>
@@ -363,7 +362,7 @@ const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
 const S={fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
-const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in)'],['Space + drag','Pan when zoomed in, also in crop mode (or drag with the middle button)'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio crops automatically and shows a preview. Drag slides the photo under it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
+const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio crops automatically and shows a preview. Drag slides the photo under it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
 
@@ -483,7 +482,16 @@ function undo(){
 }
 
 /* Zoom and pan */
+function previewGeom(f,c){const R0=imgRect(f),pw=paneA.clientWidth,ph=paneA.clientHeight,cw=c.w*R0.w,ch=c.h*R0.h,k=Math.min(pw/cw,ph/ch);return{R0,k,cw,ch,cx:R0.x+c.x*R0.w,cy:R0.y+c.y*R0.h,left:(pw-cw*k)/2,top:(ph-ch*k)/2}}
+function baseRect(){const f=cur(),c=S.crop;if(!f)return null;if(c&&c.a!=='Free'&&c.w){const g=previewGeom(f,c);return{x:g.left,y:g.top,w:g.cw*g.k,h:g.ch*g.k}}return imgRect(f)}
+function clampZ(){
+ if(S.z.s<=1.001){S.z={s:1,x:0,y:0};return}
+ const B=baseRect();if(!B)return;const s=S.z.s,pw=paneA.clientWidth,ph=paneA.clientHeight;
+ S.z.x=B.w*s>=pw?clamp(S.z.x,pw-(B.x+B.w)*s,-B.x*s):pw/2-(B.x+B.w/2)*s;
+ S.z.y=B.h*s>=ph?clamp(S.z.y,ph-(B.y+B.h)*s,-B.y*s):ph/2-(B.y+B.h/2)*s;
+}
 function applyZoom(){
+ clampZ();
  const t=`translate(${S.z.x}px,${S.z.y}px) scale(${S.z.s})`;imgA.style.transform=t;imgB.style.transform=t;
  const z=$('#zl');z.hidden=S.z.s===1;z.textContent=Math.round(S.z.s/3.2*100)+'%';viewer.classList.toggle('zoomed',S.z.s>1);
 }
@@ -507,13 +515,13 @@ function renderCrop(){
  $('#cropbar').hidden=!ed;$('#crophint').hidden=!ed;
  if(ed){
   $$('#cropbar [data-a]').forEach(b=>b.classList.toggle('on',b.dataset.a===ed.a));
-  $('#crophint').textContent=!free?`${ed.a} crop · drag to slide the photo · scroll to zoom · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · scroll to zoom · Space + drag to pan':'Free crop: drag across the picture to draw a box · scroll to zoom · R crops to a ratio';
+  $('#crophint').textContent=!free?`${ed.a} crop · drag to slide the photo · scroll to zoom · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · scroll to zoom · hold near the edge to scroll':'Free crop: drag across the picture to draw a box · scroll to zoom · R crops to a ratio';
  }
  applyZoom();
  box.hidden=!c||!c.w;if(box.hidden)return;
- const R0=imgRect(f),s=S.z.s,R=imgRectZ(f);
+ const s=S.z.s,R=imgRectZ(f);
  if(ed&&!free){
-  const pw=paneA.clientWidth,ph=paneA.clientHeight,cw=c.w*R0.w,ch=c.h*R0.h,cx=R0.x+c.x*R0.w,cy=R0.y+c.y*R0.h,k=Math.min(pw/cw,ph/ch),left=(pw-cw*k)/2,top=(ph-ch*k)/2;
+  const{k,cw,ch,cx,cy,left,top}=previewGeom(f,c);
   S.pk=k;
   imgA.style.transform=`translate(${S.z.x+s*(left-cx*k)}px,${S.z.y+s*(top-cy*k)}px) scale(${s*k})`;
   Object.assign(box.style,{left:S.z.x+s*left+'px',top:S.z.y+s*top+'px',width:cw*k*s+'px',height:ch*k*s+'px'});
@@ -679,7 +687,7 @@ viewer.addEventListener('pointerdown',e=>{
  const p=e.target.closest('.pane');
  if((e.button!==0&&e.button!==1)||!p)return;
  e.preventDefault();
- if((S.space||e.button===1)&&S.z.s>1){drag={x:e.clientX,y:e.clientY,zx:S.z.x,zy:S.z.y};capture(e);viewer.classList.add('grabbing');return}
+ if(e.button===1&&S.z.s>1){drag={x:e.clientX,y:e.clientY,zx:S.z.x,zy:S.z.y};capture(e);viewer.classList.add('grabbing');return}
  if(e.button!==0)return;
  if(S.crop){cropDown(e);return}
  if(S.cmp&&(p===paneA)!==(S.cmp.side==='L'))swapPane();
@@ -688,10 +696,20 @@ viewer.addEventListener('pointerdown',e=>{
 });
 viewer.addEventListener('pointermove',e=>{
  if(drag){S.z.x=drag.zx+e.clientX-drag.x;S.z.y=drag.zy+e.clientY-drag.y;applyZoom();renderCrop();return}
- if(cdrag){cropMove(e);return}
+ if(cdrag){lastPE=e;cropMove(e);if(!scrollRAF)scrollRAF=requestAnimationFrame(edgeScroll);return}
  S.mouse=paneXY(e);
 });
-const endDrag=()=>{const was=cdrag;drag=null;cdrag=null;viewer.classList.remove('grabbing');if(was&&was.mode==='slide')renderCrop()};
+let lastPE=null,scrollRAF=0;
+function edgeScroll(){
+ scrollRAF=0;if(!cdrag||!lastPE||S.z.s<=1||!S.crop||S.crop.a!=='Free')return;
+ const r=paneA.getBoundingClientRect(),m=48,sp=14;let dx=0,dy=0;
+ if(lastPE.clientX<r.left+m)dx=sp;else if(lastPE.clientX>r.right-m)dx=-sp;
+ if(lastPE.clientY<r.top+m)dy=sp;else if(lastPE.clientY>r.bottom-m)dy=-sp;
+ if(!dx&&!dy)return;
+ const ox=S.z.x,oy=S.z.y;S.z.x+=dx;S.z.y+=dy;applyZoom();
+ if(S.z.x!==ox||S.z.y!==oy){cropMove(lastPE);scrollRAF=requestAnimationFrame(edgeScroll)}
+}
+const endDrag=()=>{cancelAnimationFrame(scrollRAF);scrollRAF=0;lastPE=null;const was=cdrag;drag=null;cdrag=null;viewer.classList.remove('grabbing');if(was&&was.mode==='slide')renderCrop()};
 viewer.addEventListener('pointerup',endDrag);viewer.addEventListener('pointercancel',endDrag);
 viewer.addEventListener('wheel',e=>{if(!cur())return;e.preventDefault();const m=paneXY(e);zoomAt(m.x,m.y,S.z.s*Math.exp(-e.deltaY*.0015))},{passive:false});
 viewer.addEventListener('dblclick',e=>{if(S.crop||!e.target.closest('.pane'))return;const r=viewer.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width;if(!S.full||(fx>=.25&&fx<=.75))toggleFull()});
@@ -700,7 +718,6 @@ addEventListener('keydown',e=>{
  if(document.querySelector('dialog[open]'))return;
  if(e.target.closest&&e.target.closest('input,select,textarea'))return;
  const k=e.key,mod=e.ctrlKey||e.metaKey;let h=true;
- if(k===' '){S.space=true;viewer.classList.add('pan');e.preventDefault();return}
  if(S.crop){
   if(k==='Enter')saveCrop();else if(k==='Escape'){if(S.z.s>1)zoomAt(0,0,1);else endCrop()}else if(k==='Backspace'||k==='Delete')clearCrop();
   else if(k==='z'||k==='Z')toggleZoom();
@@ -734,7 +751,6 @@ addEventListener('keydown',e=>{
  if(h)e.preventDefault();
 });
 document.addEventListener('dragstart',e=>e.preventDefault());
-addEventListener('keyup',e=>{if(e.key===' '){S.space=false;viewer.classList.remove('pan')}});
 const ro=new ResizeObserver(()=>renderCrop());ro.observe(viewer);
 
 /* State: restored after a page update, otherwise opens mid-cull */

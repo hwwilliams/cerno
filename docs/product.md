@@ -50,6 +50,8 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 | D-34 | A ratio crop can slide. Dragging moves the photo under the fixed frame, and the size stays the largest that fits. |
+| D-35 | Panning stops at the photo's edges, so the view never shows past them. In a ratio crop preview it stops at the crop frame. A plain drag pans outside crop mode. |
+| D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans in any mode. |
 
 ## Scope
 
@@ -72,7 +74,6 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-10 | Zoom and pan in crop mode | Scrolling and Z zoom, as outside crop mode. Space + drag or a middle-button drag pans, because a plain drag already draws or slides the crop. Esc leaves zoom before it leaves crop mode. The mockup works this way. |
 
 ## Findings from the sample files (X100VI)
 
