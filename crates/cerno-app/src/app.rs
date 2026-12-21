@@ -28,18 +28,6 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
 
-/// The keys that move the current photo (D-24).
-const MOVE_KEYS: [egui::Key; 8] = [
-    egui::Key::ArrowLeft,
-    egui::Key::ArrowRight,
-    egui::Key::ArrowUp,
-    egui::Key::ArrowDown,
-    egui::Key::A,
-    egui::Key::D,
-    egui::Key::Home,
-    egui::Key::End,
-];
-
 pub struct App {
     ctx: egui::Context,
     scan: Option<Scan>,
@@ -252,8 +240,10 @@ impl App {
         }
         let space = ui.available_rect_before_wrap();
         let strip_height = STRIP_BOX.y + 2.0 * CELL_MARGIN + ui.spacing().scroll.allocated_width();
-        let strip = space.with_min_y(space.bottom() - strip_height);
-        let picture = space.with_max_y(strip.top() - ui.spacing().item_spacing.y);
+        // Kept inside the space, so a short window squeezes the picture to nothing first.
+        let strip = space.with_min_y((space.bottom() - strip_height).max(space.top()));
+        let picture =
+            space.with_max_y((strip.top() - ui.spacing().item_spacing.y).max(space.top()));
         self.picture(ui, picture);
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
     }
@@ -263,11 +253,13 @@ impl App {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
         // Pixels, not points, so the picture is sharp on a high-density screen.
         let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        if long >= 1.0 {
-            self.picture.want(&row.key, &row.photo, long.ceil() as u32);
-        }
+        self.picture.want(&row.key, &row.photo, long.ceil() as u32);
         let shown = self.picture.get(&row.key);
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -290,7 +282,9 @@ impl App {
                     egui::TextStyle::Body,
                 );
                 let at = rect.center() - galley.size() / 2.0;
-                ui.painter().galley(at, galley, ui.visuals().text_color());
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(at, galley, ui.visuals().text_color());
                 None
             }
         };
@@ -319,6 +313,8 @@ impl App {
                 if reveal && let Some(i) = current {
                     ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
                 }
+                // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
+                // is loading before it scrolls into view.
                 let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
                 let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
                 let shown = &rows[first..end];
@@ -342,20 +338,40 @@ impl App {
         }
     }
 
-    /// Moves the current photo for the keys pressed this frame (D-24).
+    /// Moves the current photo for the keys pressed this frame (D-24), in the order they were
+    /// pressed. A key held down moves once for each repeat. Only keys pressed without Shift, Alt,
+    /// Ctrl or Cmd count, so those stay free for other commands.
     fn keys(&mut self, ctx: &egui::Context) {
+        // A text field takes its own keys.
+        if ctx.text_edit_focused() {
+            return;
+        }
         let layout = Layout::Strip;
-        let moves: Vec<Move> = ctx.input_mut(|input| {
-            MOVE_KEYS
-                .into_iter()
-                .filter_map(|key| {
-                    let step = Move::for_key(key, layout)?;
-                    input
-                        .consume_key(egui::Modifiers::NONE, key)
-                        .then_some(step)
-                })
-                .collect()
+        let mut moves = Vec::new();
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let step = modifiers
+                    .is_none()
+                    .then(|| Move::for_key(*key, layout))
+                    .flatten();
+                moves.extend(step);
+                step.is_none()
+            });
         });
+        if moves.is_empty() {
+            return;
+        }
+        // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
+        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         for step in moves {
             if self.current.go(&self.rows, step, 1) {
                 self.reveal = true;
@@ -475,6 +491,9 @@ fn label(row: &Row) -> String {
 /// upright with space either side.
 fn paint_fitted(ui: &egui::Ui, texture: &egui::TextureHandle, frame: egui::Rect) {
     let size = texture.resolution_vec2();
+    if !frame.is_positive() || size.min_elem() <= 0.0 {
+        return;
+    }
     let scale = (frame.width() / size.x).min(frame.height() / size.y);
     let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
