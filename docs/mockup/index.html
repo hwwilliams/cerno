@@ -673,7 +673,7 @@ function endBorder(){S.bd=null;renderViewer()}
 const BD_FONT=22,BD_LINE=34,BD_PAD=26;
 function bdLines(f,tx,width){
  const it=[];if(tx.camera)it.push(['<b>FUJIFILM X100VI</b>','FUJIFILM X100VI'.length*1.1]);
- if(tx.exp){const s=`23mm  ${f.ap}  ${f.ss}s  ISO ${f.iso}`;it.push([s.replace(/  /g,'&nbsp; '),s.length])}
+ if(tx.exp)for(const s of ['23mm',f.ap,f.ss+'s','ISO '+f.iso])it.push([s,s.length]);
  if(tx.film)it.push([esc(f.film),f.film.length]);if(tx.date)it.push([f.id.slice(0,10),10]);if(tx.file)it.push([esc(f.id),f.id.length]);
  const cw=BD_FONT*.6,gap=BD_FONT*2,lines=[];let cur=[],w=0;
  for(const [h,n] of it){const iw=n*cw;if(cur.length&&w+gap+iw>width){lines.push(cur);cur=[];w=0}w+=(cur.length?gap:0)+iw;cur.push(h)}
