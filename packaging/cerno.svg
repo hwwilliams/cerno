@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Cerno's placeholder icon (D-82): a lens ring with an open gap, around a bright centre. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="32" y="32" width="448" height="448" rx="100" fill="#20242b"/>
+  <circle cx="256" cy="256" r="132" fill="none" stroke="#e8e2d4" stroke-width="44"
+          stroke-dasharray="700 130" stroke-linecap="round" transform="rotate(-20 256 256)"/>
+  <circle cx="256" cy="256" r="58" fill="#e0a43a"/>
+</svg>
