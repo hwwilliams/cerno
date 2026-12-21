@@ -251,6 +251,18 @@ fn a_key_scrolls_the_strip_to_the_current_photo() {
 }
 
 #[test]
+fn a_key_that_stays_put_scrolls_back_to_the_current_photo() {
+    let tmp = numbered(3000);
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    // p0000 is current already, so Home doesn't move it.
+    harness.key_press(egui::Key::Home);
+    harness.run_steps(30);
+    harness.get_by_label_contains("p0000  ·");
+}
+
+#[test]
 fn a_picked_folder_opens_at_the_start_of_its_strip() {
     let tmp = shoot(
         &(0..200)

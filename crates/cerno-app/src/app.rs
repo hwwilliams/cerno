@@ -373,10 +373,10 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         for step in moves {
-            if self.current.go(&self.rows, step, 1) {
-                self.reveal = true;
-            }
+            self.current.go(&self.rows, step, 1);
         }
+        // A key that leaves the photo where it is still brings it back into view.
+        self.reveal = true;
     }
 
     /// The OS window title: the selected folder's name.
