@@ -31,18 +31,6 @@ const CELL_MARGIN: f32 = 4.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
-/// The keys that move the current photo (D-24).
-const MOVE_KEYS: [egui::Key; 8] = [
-    egui::Key::ArrowLeft,
-    egui::Key::ArrowRight,
-    egui::Key::ArrowUp,
-    egui::Key::ArrowDown,
-    egui::Key::A,
-    egui::Key::D,
-    egui::Key::Home,
-    egui::Key::End,
-];
-
 pub struct App {
     ctx: egui::Context,
     scan: Option<Scan>,
@@ -280,8 +268,10 @@ impl App {
         // The current photo's picture, with a strip of thumbnails under it.
         let space = ui.available_rect_before_wrap();
         let strip_height = STRIP_BOX.y + 2.0 * CELL_MARGIN + ui.spacing().scroll.allocated_width();
-        let strip = space.with_min_y(space.bottom() - strip_height);
-        let picture = space.with_max_y(strip.top() - ui.spacing().item_spacing.y);
+        // Kept inside the space, so a short window squeezes the picture to nothing first.
+        let strip = space.with_min_y((space.bottom() - strip_height).max(space.top()));
+        let picture =
+            space.with_max_y((strip.top() - ui.spacing().item_spacing.y).max(space.top()));
         self.picture(ui, picture);
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
     }
@@ -291,11 +281,13 @@ impl App {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
         // Pixels, not points, so the picture is sharp on a high-density screen.
         let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        if long >= 1.0 {
-            self.picture.want(&row.key, &row.photo, long.ceil() as u32);
-        }
+        self.picture.want(&row.key, &row.photo, long.ceil() as u32);
         let shown = self.picture.get(&row.key);
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -318,7 +310,9 @@ impl App {
                     egui::TextStyle::Body,
                 );
                 let at = rect.center() - galley.size() / 2.0;
-                ui.painter().galley(at, galley, ui.visuals().text_color());
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(at, galley, ui.visuals().text_color());
                 None
             }
         };
@@ -347,6 +341,8 @@ impl App {
                 if reveal && let Some(i) = current {
                     ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
                 }
+                // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
+                // is loading before it scrolls into view.
                 let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
                 let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
                 let shown = &rows[first..end];
@@ -411,36 +407,59 @@ impl App {
         }
     }
 
-    /// Moves the current photo for the keys pressed this frame (D-24), and switches the layout
-    /// for G (D-13).
+    /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
+    /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
+    /// for each repeat. Only keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
+    /// free for other commands.
     fn keys(&mut self, ctx: &egui::Context) {
-        let layout = self.layout;
-        let (moves, switch): (Vec<Move>, bool) = ctx.input_mut(|input| {
-            let moves = MOVE_KEYS
-                .into_iter()
-                .filter_map(|key| {
-                    let step = Move::for_key(key, layout)?;
-                    input
-                        .consume_key(egui::Modifiers::NONE, key)
-                        .then_some(step)
-                })
-                .collect();
-            (
-                moves,
-                input.consume_key(egui::Modifiers::NONE, egui::Key::G),
-            )
-        });
-        if switch {
-            // The current photo stays current, and the new layout scrolls to it.
-            self.layout = self.layout.toggled();
-            self.reveal = true;
+        // A text field takes its own keys.
+        if ctx.text_edit_focused() {
+            return;
         }
-        let columns = if self.layout == Layout::Grid {
-            self.columns
-        } else {
-            1
-        };
-        for step in moves {
+        // None for G.
+        let mut steps: Vec<Option<Move>> = Vec::new();
+        let mut layout = self.layout;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if !modifiers.is_none() {
+                    return true;
+                }
+                if *key == egui::Key::G {
+                    layout = layout.toggled();
+                    steps.push(None);
+                    return false;
+                }
+                let step = Move::for_key(*key, layout);
+                steps.extend(step.map(Some));
+                step.is_none()
+            });
+        });
+        if steps.is_empty() {
+            return;
+        }
+        // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
+        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        for step in steps {
+            let Some(step) = step else {
+                // The current photo stays current, and the new layout scrolls to it.
+                self.layout = self.layout.toggled();
+                self.reveal = true;
+                continue;
+            };
+            let columns = if self.layout == Layout::Grid {
+                self.columns
+            } else {
+                1
+            };
             if self.current.go(&self.rows, step, columns) {
                 self.reveal = true;
             }
@@ -575,6 +594,9 @@ fn label(row: &Row) -> String {
 /// upright with space either side.
 fn paint_fitted(ui: &egui::Ui, texture: &egui::TextureHandle, frame: egui::Rect) {
     let size = texture.resolution_vec2();
+    if !frame.is_positive() || size.min_elem() <= 0.0 {
+        return;
+    }
     let scale = (frame.width() / size.x).min(frame.height() / size.y);
     let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));

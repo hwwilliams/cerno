@@ -164,6 +164,78 @@ fn keys_step_through_the_photos() {
 }
 
 #[test]
+fn keys_count_in_the_order_pressed_and_only_without_modifiers() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    // Two presses in one frame, in order: End, then back one.
+    harness.key_press(egui::Key::End);
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    harness.get_by_label("p0002 · JPG only");
+    // A held key's repeats in one frame each count.
+    harness.key_press(egui::Key::Home);
+    harness.key_press(egui::Key::D);
+    harness.key_press(egui::Key::D);
+    harness.run();
+    harness.get_by_label("p0002 · JPG only");
+    // Shift, Alt and Ctrl stay free for other commands.
+    for modifiers in [
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::ALT,
+        egui::Modifiers::COMMAND,
+    ] {
+        harness.key_press_modifiers(modifiers, egui::Key::D);
+        harness.key_press_modifiers(modifiers, egui::Key::ArrowRight);
+        harness.run();
+        harness.get_by_label("p0002 · JPG only");
+    }
+}
+
+#[test]
+fn an_arrow_key_moves_the_photo_not_the_keyboard_focus() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let focused = harness.ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "Tab focuses a widget");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+    assert_eq!(harness.ctx.memory(|m| m.focused()), focused);
+}
+
+#[test]
+fn a_tiny_window_squeezes_the_picture_out() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    for size in [egui::vec2(1000.0, 150.0), egui::vec2(230.0, 700.0)] {
+        harness.set_size(size);
+        harness.run();
+        // The strip stays under the title bar, and the picture shows only when it has room,
+        // above the strip.
+        let cell = harness.get_by_label_contains("p0000  ·").rect();
+        let title = harness.get_by_label("Open folder").rect();
+        assert!(
+            cell.top() >= title.bottom(),
+            "the strip is over the title bar"
+        );
+        if let Some(picture) = harness.query_by_role(egui::accesskit::Role::Image) {
+            let picture = picture.rect();
+            assert!(
+                picture.top() >= title.bottom(),
+                "the picture is over the title bar"
+            );
+            assert!(
+                picture.bottom() <= cell.top(),
+                "the picture is over the strip"
+            );
+            assert!(picture.width() >= 1.0 && picture.height() >= 1.0);
+        }
+    }
+}
+
+#[test]
 fn a_key_scrolls_the_strip_to_the_current_photo() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
@@ -345,24 +417,47 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
     wait_for_pixels(&mut harness, &thumbs, |near| {
         !near(at(tall, 4.0, 46.0), [0, 0, 220]) && !near(at(tall, 134.0, 46.0), [0, 0, 220])
     });
-    // The first photo is current, and its picture fills the space above the strip.
-    harness.run();
+    // The first photo is current, and its picture fills the space above the strip as far as
+    // its shape lets it.
+    wait_for_label(&mut harness, "Picture of land");
     let picture = harness.get_by_label("Picture of land").rect();
-    let point = |x: f32, y: f32| (picture.left() + x, picture.top() + y);
-    let centre = point(picture.width() / 2.0, picture.height() / 2.0);
-    wait_for_pixels(&mut harness, &[(centre, [220, 0, 0])], |_| true);
-    // A key steps to the portrait photo, which stands upright in the middle.
+    let (c, size) = (picture.center(), picture.size());
+    let fit = |w: f32, h: f32| {
+        let scale = (size.x / w).min(size.y / h);
+        egui::vec2(w * scale, h * scale) / 2.0
+    };
+    let land_half = fit(300.0, 200.0);
+    let red = [
+        ((c.x, c.y), [220, 0, 0]),
+        ((c.x - land_half.x + 4.0, c.y), [220, 0, 0]),
+        ((c.x + land_half.x - 4.0, c.y), [220, 0, 0]),
+        ((c.x, c.y - land_half.y + 4.0), [220, 0, 0]),
+        ((c.x, c.y + land_half.y - 4.0), [220, 0, 0]),
+    ];
+    wait_for_pixels(&mut harness, &red, |_| true);
+    // A key steps to the portrait photo, which stands upright in the middle, top to bottom.
     harness.key_press(egui::Key::D);
+    wait_for_label(&mut harness, "Picture of tall");
+    let tall_half = fit(200.0, 300.0);
+    let blue = [
+        ((c.x, c.y), [0, 0, 220]),
+        ((c.x, c.y - tall_half.y + 4.0), [0, 0, 220]),
+        ((c.x, c.y + tall_half.y - 4.0), [0, 0, 220]),
+    ];
+    wait_for_pixels(&mut harness, &blue, |near| {
+        !near((c.x - tall_half.x - 4.0, c.y), [0, 0, 220])
+            && !near((c.x + tall_half.x + 4.0, c.y), [0, 0, 220])
+    });
+}
+
+/// Draws frames until a node with `label` shows.
+fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.query_by_label("Picture of tall").is_none() {
-        assert!(Instant::now() < deadline, "the picture never loaded");
+    while harness.query_by_label(label).is_none() {
+        assert!(Instant::now() < deadline, "{label:?} never showed");
         harness.step();
         std::thread::sleep(Duration::from_millis(10));
     }
-    let side = point(4.0, picture.height() / 2.0);
-    wait_for_pixels(&mut harness, &[(centre, [0, 0, 220])], |near| {
-        !near(side, [0, 0, 220])
-    });
 }
 
 #[test]
