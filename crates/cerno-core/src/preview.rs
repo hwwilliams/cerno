@@ -59,10 +59,23 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     }
 }
 
-/// The EXIF orientation of the JPEG at `path`, from 1 to 8, or None when it has none Cerno can
-/// read. Only the JPEG's header is read.
-pub(crate) fn orientation(path: &Path) -> io::Result<Option<u16>> {
-    Ok(Headers::read(&mut BufReader::new(File::open(path)?))?.read_orientation())
+/// What a JPEG's header says of its picture.
+pub(crate) struct JpegHeader {
+    /// Its EXIF orientation, from 1 to 8, or None when it has none Cerno can read.
+    pub orientation: Option<u16>,
+    /// Its width and height, upright, or None when its frame header is missing.
+    pub size: Option<(u32, u32)>,
+}
+
+/// What the header of the JPEG at `path` says of its picture. Only the header is read.
+pub(crate) fn jpeg_header(path: &Path) -> io::Result<JpegHeader> {
+    let headers = Headers::read(&mut BufReader::new(File::open(path)?))?;
+    let orientation = headers.read_orientation();
+    let size = headers.size.map(|(w, h)| match orientation {
+        Some(5..=8) => (h, w),
+        _ => (w, h),
+    });
+    Ok(JpegHeader { orientation, size })
 }
 
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
