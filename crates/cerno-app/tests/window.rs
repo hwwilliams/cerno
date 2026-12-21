@@ -364,3 +364,62 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
         !near(side, [0, 0, 220])
     });
 }
+
+#[test]
+fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::End);
+    harness.run_steps(30);
+    let strip_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    harness.key_press(egui::Key::G);
+    harness.run_steps(30);
+    // The grid scrolled to the current photo, and its picture moved under the tree.
+    harness.get_by_label("p0039 · JPG only");
+    harness.get_by_label_contains("p0039  ·");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    let grid_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let tree = harness
+        .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
+        .rect();
+    assert!(
+        grid_picture.top() > tree.bottom(),
+        "the picture is under the tree"
+    );
+    assert!(grid_picture.right() < strip_picture.left());
+    harness.key_press(egui::Key::G);
+    harness.run_steps(30);
+    harness.get_by_label("p0039 · JPG only");
+    harness.get_by_label_contains("p0039  ·");
+}
+
+#[test]
+fn up_and_down_move_a_row_in_the_grid() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    let first = harness.get_by_label_contains("p0000  ·").rect();
+    // The cells are at least 150 wide and fill each row.
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == first.top())
+        })
+        .count();
+    assert!(columns > 1);
+    assert!(first.width() >= 150.0);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+    let below = harness
+        .get_by_label_contains(&format!("p{columns:04}  ·"))
+        .rect();
+    assert_eq!(below.left(), first.left());
+    assert!(below.top() >= first.bottom());
+    harness.key_press(egui::Key::ArrowRight);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+}
