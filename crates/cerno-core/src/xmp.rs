@@ -466,7 +466,7 @@ fn check_target(target: &str) -> io::Result<()> {
 }
 
 /// The sidecar Cerno writes when a photo has none, before its fields go in.
-const NEW_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+pub(crate) const NEW_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""/>
  </rdf:RDF>
