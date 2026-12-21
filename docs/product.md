@@ -81,6 +81,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
+| O-13 | Export dialog | Use the dialog described in [Export](ui.md#export-dialog): presets plus Custom, `./` folders inside each photo's folder, name patterns, add a number when a file exists, serial number removed by default, sRGB output and a background export. |
 
 ## Findings from the sample files (X100VI)
 

@@ -102,7 +102,12 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
 - Stepping back to Free clears the box, so a free crop always starts with a drag (D-43).
 
-In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
+In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
+
+The crop bar has three buttons:
+- **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
+- **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
+- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on.
 
 ### Dialogs
 
@@ -115,6 +120,20 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 - The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
 - The Apply button shows how many photos it will act on.
+
+### Export (dialog)
+
+E opens the export dialog. Nothing is written until Export is pressed (O-13).
+- **Photos:** this photo, the selected photos, the photos shown by the filter, or all photos in view. The selection is chosen first when there is one. The filter choice appears only when a filter is on.
+- **Size:** one of the presets from Settings, or Custom with its own long edge and JPEG quality. The mockup's presets are Share (2048 px, quality 85), Web (1600 px, quality 80) and Full size (quality 92).
+- **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF is always converted. A photo with only a JPEG always uses the JPEG.
+- **Apply crops** is on by default.
+- **Remove the camera's serial number** is on by default. GPS location is always removed (D-12).
+- **Output folder:** a path that starts with `./` is inside each photo's own folder. Any other path is one folder for all photos.
+- **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}`. If the pattern would give two photos the same name, the dialog says so and Export stays off.
+- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default.
+
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs. The export runs in the background with a progress bar in the footer, so culling can go on.
 
 ### Clear marks (dialog)
 
@@ -157,6 +176,7 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 - Move targets 1–9 (name and folder)
 - Auto-advance after marking
 - Darkness outside the crop, from 0% to 100% (D-40)
-- Export presets: long edge in pixels, JPEG quality, output folder, file naming, and whether to apply the crop. GPS is always stripped.
+- Export presets, each with a name, a long edge in pixels and a JPEG quality
+- Default export folder and file-name pattern, which the export dialog starts from
 - Which shot details the overlay shows
 - Cache location and size limit
