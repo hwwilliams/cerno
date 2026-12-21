@@ -98,7 +98,7 @@ fn a_missing_folder_says_why() {
     harness.get_by_label_contains("Can't open");
 }
 
-/// Scrolls the strip under its first thumbnail as far as it goes.
+/// Scrolls the browser under its first thumbnail as far as it goes.
 fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
     harness.get_by_label_contains(first_row).hover();
     harness.event(egui::Event::MouseWheel {
@@ -517,4 +517,107 @@ fn up_and_down_move_a_row_in_the_grid() {
     harness.key_press(egui::Key::ArrowUp);
     harness.run();
     harness.get_by_label("p0001 · JPG only");
+}
+
+#[test]
+fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
+    let tmp = numbered(3000);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    scroll_to_the_end(&mut harness, "p0000  ·");
+
+    let last = harness.get_by_label("p2999  ·  JPG only").rect();
+    let status = harness.get_by_label("p0000 · JPG only").rect();
+    let gap = status.top() - last.bottom();
+    assert!(
+        (0.0..last.height()).contains(&gap),
+        "the last cell ends {gap} px above the status bar"
+    );
+}
+
+#[test]
+fn a_folder_picked_in_the_grid_opens_at_its_top() {
+    let files: Vec<_> = (0..100)
+        .flat_map(|i| [format!("x/x{i:03}.jpg"), format!("z/z{i:03}.jpg")])
+        .collect();
+    let tmp = shoot(&files.iter().map(|f| (f.as_str(), 0)).collect::<Vec<_>>());
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("x").click();
+    harness.run();
+    let first = harness.get_by_label("x000  ·  JPG only").rect();
+    scroll_to_the_end(&mut harness, "x000  ·");
+    harness.get_by_label("x099  ·  JPG only");
+    assert!(harness.query_by_label("x000  ·  JPG only").is_none());
+
+    harness.get_by_label("z").click();
+    harness.run();
+    let first_in_z = harness.get_by_label("z000  ·  JPG only").rect();
+    assert_eq!(first_in_z.top(), first.top());
+}
+
+#[test]
+fn clicking_a_grid_cell_makes_it_current() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("01-red · JPG only");
+    harness.get_by_label("02-blue  ·  JPG only").click();
+    harness.run();
+    harness.get_by_label("02-blue · JPG only");
+    wait_for_label(&mut harness, "Picture of 02-blue");
+}
+
+#[test]
+fn a_narrow_grid_has_one_column() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    harness.set_size(egui::vec2(420.0, 700.0));
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("p0000 · JPG only");
+    let first = harness.get_by_label("p0000  ·  JPG only").rect();
+    let second = harness.get_by_label("p0001  ·  JPG only").rect();
+    assert_eq!(second.left(), first.left());
+    assert!(second.top() >= first.bottom());
+
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+}
+
+fn red_and_blue() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, rgb) in [("01-red.jpg", [220, 0, 0]), ("02-blue.jpg", [0, 0, 220])] {
+        fs::write(tmp.path().join(name), jpeg(300, 200, rgb)).unwrap();
+    }
+    tmp
+}
+
+#[test]
+fn the_preview_under_the_tree_shows_the_current_photo() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    wait_for_label(&mut harness, "Picture of 01-red");
+    let tree = harness
+        .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
+        .rect();
+    let grid = harness.get_by_label("01-red  ·  JPG only").rect();
+    let preview = harness.get_by_label("Picture of 01-red").rect();
+    assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
+    let center = preview.center();
+    wait_for_pixels(&mut harness, &[((center.x, center.y), [220, 0, 0])], |_| {
+        true
+    });
+
+    harness.key_press(egui::Key::ArrowRight);
+    wait_for_label(&mut harness, "Picture of 02-blue");
+    wait_for_pixels(&mut harness, &[((center.x, center.y), [0, 0, 220])], |_| {
+        true
+    });
 }
