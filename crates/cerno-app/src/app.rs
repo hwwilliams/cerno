@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cerno_core::{Cache, Folder, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
-use crate::browse::{Current, Layout, Move};
+use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
 use crate::picture::{Picture, Shown};
 use crate::thumbs::{Thumb, Thumbs};
@@ -28,6 +28,9 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
 
+/// The least width of a cell in the grid. The cells widen to fill each row.
+const GRID_CELL_WIDTH: f32 = 150.0;
+
 pub struct App {
     ctx: egui::Context,
     scan: Option<Scan>,
@@ -38,7 +41,10 @@ pub struct App {
     /// The photos in view, in order.
     rows: Vec<Row>,
     current: Current,
-    /// A key moved the current photo, so the strip scrolls to show it.
+    layout: Layout,
+    /// How many cells fit across the grid, as last drawn. ↑ and ↓ move this many photos.
+    columns: usize,
+    /// A key moved the current photo, or switched the layout, so the view scrolls to show it.
     reveal: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
@@ -69,6 +75,8 @@ impl App {
             selected: None,
             rows: Vec::new(),
             current: Current::default(),
+            layout: Layout::default(),
+            columns: 1,
             reveal: false,
             stale: false,
             picked_folder: false,
@@ -193,6 +201,30 @@ impl App {
         });
     }
 
+    /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
+    /// it.
+    fn side(&mut self, ui: &mut egui::Ui) {
+        let space = ui.available_rect_before_wrap();
+        let preview = (self.layout == Layout::Grid && self.current.index().is_some()).then(|| {
+            let height = (space.width() * 2.0 / 3.0)
+                .min(space.height() / 2.0)
+                .max(0.0);
+            space.with_min_y(space.bottom() - height)
+        });
+        let tree = match preview {
+            Some(preview) => {
+                space.with_max_y((preview.top() - ui.spacing().item_spacing.y).max(space.top()))
+            }
+            None => space,
+        };
+        // In a scope either way, so the tree keeps its scroll and open folders when the preview
+        // comes and goes.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
+        if let Some(preview) = preview {
+            self.picture(ui, preview);
+        }
+    }
+
     fn tree(&mut self, ui: &mut egui::Ui) {
         let Some(tree) = self.scan.as_ref().and_then(|s| s.scanned().tree()) else {
             return;
@@ -200,6 +232,8 @@ impl App {
         let mut picked = None;
         egui::ScrollArea::vertical()
             .id_salt(("tree", self.opens))
+            // Never taller than its space, so it stays off the preview under it.
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -212,8 +246,15 @@ impl App {
         }
     }
 
-    /// The browser view: the current photo's picture, with a strip of thumbnails under it.
+    /// The browser view, in the strip layout or the grid (D-13).
     fn browser(&mut self, ui: &mut egui::Ui) {
+        // Kept for every layout, so ↑/↓ pressed with the G that opens the grid move a whole row.
+        self.columns = browse::columns(ui.available_width(), GRID_CELL_WIDTH);
+        // Read here, once this frame's width is known, so a ↓ pressed while the window resizes
+        // moves by the new row. The panels drawn before this are drawn again to match.
+        if self.keys(&ui.ctx().clone()) {
+            ui.ctx().request_discard("a key moved the photo");
+        }
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
             return;
@@ -238,6 +279,11 @@ impl App {
             ui.centered_and_justified(|ui| ui.weak(text));
             return;
         }
+        if self.layout == Layout::Grid {
+            self.grid(ui);
+            return;
+        }
+        // The current photo's picture, with a strip of thumbnails under it.
         let space = ui.available_rect_before_wrap();
         let strip_height = STRIP_BOX.y + 2.0 * CELL_MARGIN + ui.spacing().scroll.allocated_width();
         // Kept inside the space, so a short window squeezes the picture to nothing first.
@@ -319,64 +365,130 @@ impl App {
                 let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
                 let shown = &rows[first..end];
                 thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
-                let rect = egui::Rect::from_min_max(at(first), at(end) + egui::vec2(0.0, cell.y));
-                let builder = egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Min));
-                ui.scope_builder(builder, |ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.skip_ahead_auto_ids(first);
-                    for (row, i) in shown.iter().zip(first..) {
-                        if thumb_cell(ui, row, cell, current == Some(i), thumbs).clicked() {
-                            picked = Some(i);
-                        }
+                ui.skip_ahead_auto_ids(first);
+                for (row, i) in shown.iter().zip(first..) {
+                    let rect = egui::Rect::from_min_size(at(i), cell);
+                    if photo_cell(ui, rect, row, current == Some(i), false, thumbs).clicked() {
+                        picked = Some(i);
                     }
-                });
+                }
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
     }
 
-    /// Moves the current photo for the keys pressed this frame (D-24), in the order they were
-    /// pressed. A key held down moves once for each repeat. Only keys pressed without Shift, Alt,
-    /// Ctrl or Cmd count, so those stay free for other commands.
-    fn keys(&mut self, ctx: &egui::Context) {
-        // A text field takes its own keys.
-        if ctx.text_edit_focused() {
+    /// The grid: rows of thumbnails with their names, as many to a row as fit. Only the rows on
+    /// screen are drawn and loaded (D-33). A key that moves the current photo scrolls it into
+    /// view.
+    fn grid(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        // Too narrow to show anything, as in a window squeezed narrow.
+        if width < 1.0 {
             return;
         }
-        let layout = Layout::Strip;
-        let mut moves = Vec::new();
+        let columns = self.columns;
+        let cell_width = (width / columns as f32).floor();
+        let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
+        let name_height = ui.text_style_height(&egui::TextStyle::Body);
+        let cell = egui::vec2(cell_width, thumb_height + name_height + 3.0 * CELL_MARGIN);
+        let reveal = std::mem::take(&mut self.reveal);
+        let mut picked = None;
+        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current.index());
+        let lines = rows.len().div_ceil(columns);
+        egui::ScrollArea::vertical()
+            .id_salt(("grid", self.picks))
+            .auto_shrink(false)
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_height(cell.y * lines as f32);
+                let origin = ui.max_rect().min;
+                let at = |i: usize| {
+                    let (line, column) = (i / columns, i % columns);
+                    origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
+                };
+                if reveal && let Some(i) = current {
+                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+                }
+                let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
+                let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
+                let first = (first_line * columns).min(rows.len());
+                let end = (end_line * columns).min(rows.len());
+                let shown = &rows[first..end];
+                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+                ui.skip_ahead_auto_ids(first);
+                for (row, i) in shown.iter().zip(first..) {
+                    let rect = egui::Rect::from_min_size(at(i), cell);
+                    if photo_cell(ui, rect, row, current == Some(i), true, thumbs).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = picked {
+            self.current.pick(&self.rows, i);
+        }
+    }
+
+    /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
+    /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
+    /// for each repeat. Only keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
+    /// free for other commands. Gives whether any key acted.
+    fn keys(&mut self, ctx: &egui::Context) -> bool {
+        // A text field takes its own keys.
+        if ctx.text_edit_focused() {
+            return false;
+        }
+        // None for G.
+        let mut steps: Vec<Option<Move>> = Vec::new();
+        let mut layout = self.layout;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat,
                     modifiers,
                     ..
                 } = event
                 else {
                     return true;
                 };
-                let step = modifiers
-                    .is_none()
-                    .then(|| Move::for_key(*key, layout))
-                    .flatten();
-                moves.extend(step);
+                if !modifiers.is_none() {
+                    return true;
+                }
+                if *key == egui::Key::G {
+                    // Held down, G switches once, rather than back and forth.
+                    if !*repeat {
+                        layout = layout.toggled();
+                        steps.push(None);
+                    }
+                    return false;
+                }
+                let step = Move::for_key(*key, layout);
+                steps.extend(step.map(Some));
                 step.is_none()
             });
         });
-        if moves.is_empty() {
-            return;
+        if steps.is_empty() {
+            return false;
         }
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-        for step in moves {
-            self.current.go(&self.rows, step, 1);
+        for step in steps {
+            let Some(step) = step else {
+                // The current photo stays current, and the new layout scrolls to it.
+                self.layout = self.layout.toggled();
+                continue;
+            };
+            let columns = if self.layout == Layout::Grid {
+                self.columns
+            } else {
+                1
+            };
+            self.current.go(&self.rows, step, columns);
         }
         // A key that leaves the photo where it is still brings it back into view.
         self.reveal = true;
+        true
     }
 
     /// The OS window title: the selected folder's name.
@@ -397,7 +509,6 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
-        self.keys(&ui.ctx().clone());
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -414,7 +525,7 @@ impl eframe::App for App {
             .default_size(250.0)
             .min_size(200.0)
             .max_size(500.0)
-            .show(ui, |ui| self.tree(ui));
+            .show(ui, |ui| self.side(ui));
         egui::CentralPanel::default().show(ui, |ui| self.browser(ui));
     }
 
@@ -432,16 +543,18 @@ impl eframe::App for App {
     }
 }
 
-/// One thumbnail in the strip, fitted in the middle of its cell. Its label names the photo, its
-/// kind and its subfolder, for screen readers.
-fn thumb_cell(
+/// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and in the
+/// grid its name under it. Its label names the photo, its kind and its subfolder, for screen
+/// readers.
+fn photo_cell(
     ui: &mut egui::Ui,
+    rect: egui::Rect,
     row: &Row,
-    size: egui::Vec2,
     on: bool,
+    named: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = ui.allocate_rect(rect, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row))
     });
@@ -459,9 +572,28 @@ fn thumb_cell(
             egui::StrokeKind::Inside,
         );
     }
-    let frame = rect.shrink(CELL_MARGIN);
+    let mut frame = rect.shrink(CELL_MARGIN);
+    if named {
+        let galley = egui::WidgetText::from(row.name.as_str()).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            frame.width(),
+            egui::TextStyle::Body,
+        );
+        frame.max.y -= galley.size().y + CELL_MARGIN;
+        let at = egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            frame.bottom() + CELL_MARGIN,
+        );
+        // A cell too narrow for even "…" leaves the name out rather than spill past its edge.
+        if galley.size().x <= rect.width() {
+            ui.painter().galley(at, galley, visuals.text_color());
+        }
+    }
     match thumbs.get(&row.key) {
         Thumb::Ready(texture) => paint_fitted(ui, texture, frame),
+        // A box squeezed to nothing.
+        _ if !frame.is_positive() => {}
         Thumb::Loading => {
             ui.painter()
                 .rect_filled(frame, 2.0, ui.visuals().faint_bg_color);

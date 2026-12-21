@@ -98,7 +98,7 @@ fn a_missing_folder_says_why() {
     harness.get_by_label_contains("Can't open");
 }
 
-/// Scrolls the strip under its first thumbnail as far as it goes.
+/// Scrolls the browser under its first thumbnail as far as it goes.
 fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
     harness.get_by_label_contains(first_row).hover();
     harness.event(egui::Event::MouseWheel {
@@ -470,4 +470,279 @@ fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
         harness.step();
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::End);
+    harness.run_steps(30);
+    let strip_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    harness.key_press(egui::Key::G);
+    harness.run_steps(30);
+    // The grid scrolled to the current photo, and its picture moved under the tree.
+    harness.get_by_label("p0039 · JPG only");
+    harness.get_by_label_contains("p0039  ·");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    let grid_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let tree = harness
+        .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
+        .rect();
+    assert!(
+        grid_picture.top() > tree.bottom(),
+        "the picture is under the tree"
+    );
+    assert!(grid_picture.right() < strip_picture.left());
+    // Back to the start in the grid, so the strip, still at the end, has to scroll to it.
+    harness.key_press(egui::Key::Home);
+    harness.run_steps(30);
+    harness.key_press(egui::Key::G);
+    harness.run_steps(30);
+    harness.get_by_label("p0000 · JPG only");
+    harness.get_by_label_contains("p0000  ·");
+    assert!(harness.query_by_label_contains("p0039  ·").is_none());
+}
+
+#[test]
+fn a_down_pressed_as_the_window_narrows_moves_by_the_new_row() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    // The window narrows and ↓ is pressed, in one frame.
+    harness.set_size(egui::vec2(700.0, 700.0));
+    harness
+        .input_mut()
+        .events
+        .extend([true, false].map(|pressed| egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+    harness.run_steps(30);
+    let top = harness.get_by_label_contains("p0000  ·").rect().top();
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == top)
+        })
+        .count();
+    assert!((2..5).contains(&columns), "{columns} columns");
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+}
+
+#[test]
+fn the_tree_keeps_its_open_folders_when_g_switches_the_layout() {
+    let tmp = shoot(&[("a.jpg", 1), ("x/y/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    assert!(harness.query_by_label("y").is_none(), "x starts closed");
+    // Opens x with the arrow left of its name.
+    let x = harness.get_by_label("x").rect();
+    let arrow = egui::pos2(x.left() - 8.0, x.center().y);
+    harness.event(egui::Event::PointerMoved(arrow));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: arrow,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run_steps(10);
+    harness.get_by_label("y");
+    for _ in 0..2 {
+        harness.key_press(egui::Key::G);
+        harness.run_steps(10);
+        harness.get_by_label("y");
+    }
+}
+
+#[test]
+fn g_held_down_switches_once_and_a_move_with_it_takes_a_whole_row() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // G and ↓ in one frame, before the grid has ever been drawn, move down a whole row. Put in
+    // the frame's input directly, since queued events each get a frame of their own.
+    harness.input_mut().events.extend([
+        key(egui::Key::G, true),
+        key(egui::Key::ArrowDown, true),
+        key(egui::Key::G, false),
+        key(egui::Key::ArrowDown, false),
+    ]);
+    harness.run_steps(30);
+    let top = harness.get_by_label_contains("p0000  ·").rect().top();
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == top)
+        })
+        .count();
+    assert!(columns > 1);
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+    // G held down switches to the strip once, and its repeats leave it there, so ↓ does nothing.
+    for pressed in [true, true, false] {
+        harness.event(key(egui::Key::G, pressed));
+        harness.run();
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(30);
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+}
+
+#[test]
+fn up_and_down_move_a_row_in_the_grid() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    let first = harness.get_by_label_contains("p0000  ·").rect();
+    // The cells are at least 150 wide and fill each row.
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == first.top())
+        })
+        .count();
+    assert!(columns > 1);
+    assert!(first.width() >= 150.0);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+    let below = harness
+        .get_by_label_contains(&format!("p{columns:04}  ·"))
+        .rect();
+    assert_eq!(below.left(), first.left());
+    assert!(below.top() >= first.bottom());
+    harness.key_press(egui::Key::ArrowRight);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+}
+
+#[test]
+fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
+    // 3,001, so the last row has one photo in it.
+    let tmp = numbered(3001);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    scroll_to_the_end(&mut harness, "p0000  ·");
+
+    let last = harness.get_by_label("p3000  ·  JPG only").rect();
+    let status = harness.get_by_label("p0000 · JPG only").rect();
+    let gap = status.top() - last.bottom();
+    assert!(
+        (0.0..last.height()).contains(&gap),
+        "the last cell ends {gap} px above the status bar"
+    );
+}
+
+#[test]
+fn a_folder_picked_in_the_grid_opens_at_its_top() {
+    let files: Vec<_> = (0..100)
+        .flat_map(|i| [format!("x/x{i:03}.jpg"), format!("z/z{i:03}.jpg")])
+        .collect();
+    let tmp = shoot(&files.iter().map(|f| (f.as_str(), 0)).collect::<Vec<_>>());
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("x").click();
+    harness.run();
+    let first = harness.get_by_label("x000  ·  JPG only").rect();
+    scroll_to_the_end(&mut harness, "x000  ·");
+    harness.get_by_label("x099  ·  JPG only");
+    assert!(harness.query_by_label("x000  ·  JPG only").is_none());
+
+    harness.get_by_label("z").click();
+    harness.run();
+    let first_in_z = harness.get_by_label("z000  ·  JPG only").rect();
+    assert_eq!(first_in_z.top(), first.top());
+}
+
+#[test]
+fn clicking_a_grid_cell_makes_it_current() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("01-red · JPG only");
+    harness.get_by_label("02-blue  ·  JPG only").click();
+    harness.run();
+    harness.get_by_label("02-blue · JPG only");
+    wait_for_label(&mut harness, "Picture of 02-blue");
+}
+
+#[test]
+fn a_narrow_grid_has_one_column() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    harness.set_size(egui::vec2(420.0, 700.0));
+    harness.key_press(egui::Key::G);
+    harness.run();
+    harness.get_by_label("p0000 · JPG only");
+    let first = harness.get_by_label("p0000  ·  JPG only").rect();
+    let second = harness.get_by_label("p0001  ·  JPG only").rect();
+    assert_eq!(second.left(), first.left());
+    assert!(second.top() >= first.bottom());
+
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+}
+
+fn red_and_blue() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for (minute, (name, rgb)) in [("01-red.jpg", [220, 0, 0]), ("02-blue.jpg", [0, 0, 220])]
+        .into_iter()
+        .enumerate()
+    {
+        let path = tmp.path().join(name);
+        fs::write(&path, jpeg(300, 200, rgb)).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * (minute as u64 + 1));
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+    tmp
+}
+
+#[test]
+fn the_preview_under_the_tree_shows_the_current_photo() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    wait_for_label(&mut harness, "Picture of 01-red");
+    let tree = harness
+        .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
+        .rect();
+    let grid = harness.get_by_label("01-red  ·  JPG only").rect();
+    let preview = harness.get_by_label("Picture of 01-red").rect();
+    assert!(preview.top() > tree.bottom() && preview.right() < grid.left());
+    let center = preview.center();
+    wait_for_pixels(&mut harness, &[((center.x, center.y), [220, 0, 0])], |_| {
+        true
+    });
+
+    harness.key_press(egui::Key::ArrowRight);
+    wait_for_label(&mut harness, "Picture of 02-blue");
+    wait_for_pixels(&mut harness, &[((center.x, center.y), [0, 0, 220])], |_| {
+        true
+    });
 }
