@@ -18,6 +18,9 @@ const MOST_PREVIEW_BYTES: usize = 16 << 20;
 /// The most a RAF's built-in preview may hold. The X100VI's is about 3 MB.
 const MOST_RAF_PREVIEW_BYTES: u32 = 64 << 20;
 
+/// The biggest JPEG read whole, when it has no preview of its own. A camera JPEG is about 25 MB.
+const MOST_JPEG_BYTES: u64 = 256 << 20;
+
 /// A JPEG to make a thumbnail from, with what's needed to show it as the photo looks.
 #[derive(Debug)]
 pub(crate) struct Preview {
@@ -49,7 +52,7 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
             orientation,
         }),
         None => Ok(Preview {
-            jpeg: std::fs::read(path)?,
+            jpeg: read_jpeg(path)?,
             shape: None,
             orientation,
         }),
@@ -58,13 +61,29 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
 
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
-    let jpeg = std::fs::read(path)?;
+    let jpeg = read_jpeg(path)?;
     let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
     Ok(Preview {
         jpeg,
         shape: None,
         orientation,
     })
+}
+
+/// The whole JPEG at `path`, if it's no bigger than `MOST_JPEG_BYTES`.
+fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    // Read through a limit, since the file may grow after its size is checked.
+    File::open(path)?
+        .take(MOST_JPEG_BYTES + 1)
+        .read_to_end(&mut jpeg)?;
+    if jpeg.len() as u64 > MOST_JPEG_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the JPEG is too big to read whole",
+        ));
+    }
+    Ok(jpeg)
 }
 
 /// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
@@ -232,16 +251,17 @@ impl Headers {
             stream[at..end].copy_from_slice(bytes);
             parts.push(at..end);
         }
-        // The parts must cover the whole stream. Two parts in one place leave a gap elsewhere.
+        // The parts must fit end to end and fill the stream. Parts that overlap could each say
+        // something else about the same bytes.
         parts.sort_by_key(|p| p.start);
         let mut covered = 0;
         for part in parts {
-            if part.start > covered {
+            if part.start != covered {
                 return None;
             }
-            covered = covered.max(part.end);
+            covered = part.end;
         }
-        if covered < size {
+        if covered != size {
             return None;
         }
         let start = stream.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF])?;
@@ -457,6 +477,47 @@ pub(crate) mod tests {
         file[second + 9..second + 13].copy_from_slice(&[0; 4]);
         let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
         assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn a_part_given_twice_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = solid_jpeg(64, 48, [200, 0, 0]);
+        let mut file = camera_jpeg(&solid_jpeg(90, 60, [0; 3]), None, Some(&small), 400);
+        // A copy of the first data block's APP2 segment, right after it. Together the parts
+        // still cover the stream, but two of them overlap.
+        let first = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"FPXR")
+            .nth(1)
+            .unwrap()
+            .0;
+        let start = first - 4;
+        let len = usize::from(u16::from_be_bytes([file[first - 2], file[first - 1]]));
+        let segment = file[start..start + 2 + len].to_vec();
+        file.splice(start + 2 + len..start + 2 + len, segment);
+        let p = preview(&photo(tmp.path(), &[("a.jpg", file.clone())])).unwrap();
+        assert_eq!(p.jpeg, file);
+    }
+
+    #[test]
+    fn a_huge_jpeg_with_no_preview_is_not_read_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(8, 8, [0; 3]))]);
+        // Sparse, so it takes no room on disk.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(p.jpg().unwrap())
+            .unwrap();
+        file.set_len(MOST_JPEG_BYTES + 1).unwrap();
+        for e in [
+            preview(&p).unwrap_err(),
+            whole_jpeg(p.jpg().unwrap()).unwrap_err(),
+        ] {
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+            assert!(e.to_string().contains("too big"), "{e}");
+        }
     }
 
     #[test]

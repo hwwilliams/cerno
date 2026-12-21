@@ -87,5 +87,13 @@ fn save(out: &Path, kind: &str, photo: &Photo, jpeg: &[u8]) {
     };
     let mut name = photo.base().to_owned();
     name.push(format!(".{suffix}.jpg"));
-    std::fs::write(out.join(name), jpeg).expect("the thumbnail can be saved");
+    // Never over a file that is there already: the output folder may hold photos.
+    let path = out.join(name);
+    let mut file = std::fs::File::create_new(&path).unwrap_or_else(|e| {
+        panic!(
+            "can't save {}: {e}. Use an empty output folder.",
+            path.display()
+        )
+    });
+    std::io::Write::write_all(&mut file, jpeg).expect("the thumbnail can be saved");
 }
