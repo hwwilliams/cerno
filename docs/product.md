@@ -72,6 +72,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-54 | Settings has five sections, picked from a list on the left: Marking, Viewing, Export, Metadata and Cache. It opens on the section used last. |
 | D-55 | The cache holds a 512 px thumbnail and the shot details of each photo, with no full-size previews. A 3,000-photo shoot takes about 100–150 MB. The default limit is 1 GB, and the photos viewed longest ago are dropped first when it is full. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-56 | A photo can have a border, which can hold shot details as text. It is saved in the sidecar and added at export, around the crop if there is one. A border can be added before or after cropping. |
+| D-57 | A border can be any colour, with white and black one click away. Its width runs from 0% to 12% of the long side, 4% by default. Its shape is even, or padded out to 1:1, 4:5 or 3:4. Its text is any of camera, exposure, film simulation, date and file name. Text that doesn't fit on one line wraps onto more, and the bottom border grows to hold it, like a Polaroid. Saving with photos selected gives them all the same border. |
 
 ## Scope
 
@@ -97,7 +98,6 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-16 | Border options | White or black. Width from 0% to 12% of the long side, 4% by default. Shape even, or padded out to 1:1, 4:5 or 3:4. Text from camera, exposure, film simulation, date and file name, in a bottom band. Saving with photos selected gives them all the same border. See [Border](ui.md#border). |
 
 ## Findings from the sample files (X100VI)
 
