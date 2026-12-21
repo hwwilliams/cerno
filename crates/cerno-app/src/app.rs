@@ -76,6 +76,8 @@ pub struct App {
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
+    /// The pointer was on full view's "Exit full view" button last frame.
+    exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
     /// Another folder was picked, so the rows must be rebuilt at once.
@@ -113,6 +115,7 @@ impl App {
             zoom: Zoom::default(),
             zoom_key: false,
             moved_at: 0.0,
+            exit_hovered: false,
             stale: false,
             picked_folder: false,
             built_at: None,
@@ -389,9 +392,16 @@ impl App {
         if !self.full_view {
             return;
         }
+        // Z acts on the photo shown now, or not at all, so it can't wait and zoom the next.
+        let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
-            ui.centered_and_justified(|ui| ui.weak("No photo to show."));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
+                ui.centered_and_justified(|ui| ui.weak("No photo to show."));
+            });
+            if self.exit_button(ui, space) {
+                self.leave_full_view(ui);
+            }
             return;
         };
         let (key, photo, name) = (row.key.clone(), row.photo.clone(), row.name.clone());
@@ -413,7 +423,7 @@ impl App {
             .or(shown);
         if let Some(size) = size {
             let pointer = response.hover_pos().unwrap_or(space.center());
-            if std::mem::take(&mut self.zoom_key) {
+            if zoom_key {
                 self.zoom.toggle(size, space, ppp, pointer);
             }
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -430,8 +440,8 @@ impl App {
                 self.zoom.pan(response.drag_delta(), size, space, ppp);
             }
         }
-        // At fit, a click on the left or right quarter steps to the previous or next photo. A
-        // double-click in the middle leaves full view.
+        // At fit, a click on the left or right quarter steps to the previous or next photo, and a
+        // double-click in the middle leaves full view. Zoomed, the left button only pans.
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
@@ -447,22 +457,17 @@ impl App {
                 return;
             }
         }
-        if response.double_clicked() && across.is_some_and(|x| (0.25..=0.75).contains(&x)) {
-            self.leave_full_view(ui);
-            return;
-        }
-        if self.exit_button(ui, space) {
+        if response.double_clicked()
+            && self.zoom.is_fit()
+            && across.is_some_and(|x| (0.25..=0.75).contains(&x))
+        {
             self.leave_full_view(ui);
             return;
         }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
-        // Pixels, not points, so the picture is sharp on a high-density screen. Zoomed, it's as
-        // big as it's shown, up to its size at 100%.
-        let long = if self.zoom.is_fit() {
-            space.size().max_elem()
-        } else {
-            rect.size().max_elem()
-        } * ppp;
+        // As big as it's shown, in pixels, not points, so it's sharp on a high-density screen.
+        // Zoomed, that's up to its size at 100%.
+        let long = rect.size().max_elem() * ppp;
         if long >= 1.0 {
             self.picture.want(&key, &photo, long.ceil() as u32);
         }
@@ -490,6 +495,10 @@ impl App {
                 });
             }
         }
+        // Last, so it's drawn over the picture, and a click on it goes to it.
+        if self.exit_button(ui, space) {
+            self.leave_full_view(ui);
+        }
     }
 
     /// Back to the browser view, which scrolls to the photo full view was on.
@@ -514,9 +523,11 @@ impl App {
                 || i.pointer.any_pressed()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO
         });
-        if moved {
+        // The pointer resting on the button keeps it, though nothing moves.
+        if moved || self.exit_hovered {
             self.moved_at = now;
         }
+        self.exit_hovered = false;
         let shown = now - self.moved_at < HIDE_AFTER;
         let opacity =
             ui.ctx()
@@ -533,9 +544,8 @@ impl App {
                 ui.button("Exit full view")
             })
             .inner;
-        if button.hovered() {
-            self.moved_at = now;
-        } else if shown {
+        self.exit_hovered = button.hovered();
+        if !self.exit_hovered && shown {
             // Wakes to hide them, if nothing else does first.
             ui.ctx()
                 .request_repaint_after_secs((HIDE_AFTER - (now - self.moved_at)) as f32);
@@ -682,15 +692,17 @@ impl App {
                 if !modifiers.is_none() {
                     return true;
                 }
-                // Held down, these act once, rather than back and forth.
+                // Held down, these act once, rather than back and forth, or past fit and out.
                 let once = |act| (!*repeat).then_some(act);
+                // Full view's keys, held down, are still full view's, though they act once.
+                let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
-                    egui::Key::Escape if zoomed => Some(Act::Fit),
-                    egui::Key::Escape if full_view => Some(Act::FullView),
+                    egui::Key::Escape if zoomed => once(Act::Fit),
+                    egui::Key::Escape if full_view => once(Act::FullView),
                     // ↑ and ↓ have no rows to move through in full view.
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
@@ -698,12 +710,16 @@ impl App {
                 // Kept up to date as the keys go, so the next key acts on what this one made.
                 match act {
                     Some(Act::Layout) => layout = layout.toggled(),
-                    Some(Act::FullView) => full_view = !full_view,
+                    Some(Act::FullView) => {
+                        full_view = !full_view;
+                        zoomed = false;
+                    }
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
                     _ => {}
                 }
-                let consumed = act.is_some() || matches!(key, egui::Key::G | egui::Key::Enter);
+                let consumed =
+                    act.is_some() || held || matches!(key, egui::Key::G | egui::Key::Enter);
                 steps.extend(act);
                 !consumed
             });
@@ -772,6 +788,22 @@ impl eframe::App for App {
             storage.flush();
         }
         self.update_window_title(&ui.ctx().clone());
+        // Enter switches full view. egui also takes it as a click on the widget with keyboard
+        // focus, such as Open folder, so that widget gives up its focus first.
+        let ctx = ui.ctx().clone();
+        let enter = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                    if modifiers.is_none())
+            })
+        });
+        if enter && !ctx.text_edit_focused() {
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+        }
         if self.full_view {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color))

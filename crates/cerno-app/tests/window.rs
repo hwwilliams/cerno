@@ -1171,3 +1171,149 @@ fn full_view_keys_step_and_ignore_g_and_up_down() {
         browser_picture
     );
 }
+
+/// A folder with these photos, in this order by time.
+fn in_order(photos: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for (minute, (name, bytes)) in photos.iter().enumerate() {
+        let path = tmp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * (minute as u64 + 1));
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+    tmp
+}
+
+fn escape(repeat: bool) -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn the_exit_button_shows_over_the_photo() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+    harness.run();
+    let button = harness.get_by_label("Exit full view").rect();
+    // The photo fills the window, the button's corner too, so red there means it's covered.
+    wait_for_pixels(&mut harness, &[], |near| {
+        !near((button.left() + 3.0, button.center().y), RED)
+    });
+}
+
+#[test]
+fn a_double_click_while_zoomed_stays_in_full_view() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    let center = egui::pos2(500.0, 350.0);
+    harness.event(egui::Event::PointerMoved(center));
+    harness.step();
+    for _ in 0..2 {
+        harness.input_mut().events.extend(
+            [true, false]
+                .map(|pressed| pointer_button(center, egui::PointerButton::Primary, pressed)),
+        );
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Open folder").is_none());
+    harness.get_by_label("Picture of photo");
+}
+
+#[test]
+fn enter_with_a_folder_focused_opens_full_view_and_leaves_the_folder() {
+    let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").focus();
+    harness.run();
+    enter_full_view(&mut harness);
+    assert!(harness.query_by_label("Open folder").is_none());
+    // Still the whole folder's first photo, not x's. Its file isn't a real JPEG.
+    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    assert_eq!(
+        picture.accesskit_node().label().as_deref(),
+        Some("Can't show a")
+    );
+}
+
+#[test]
+fn esc_held_while_zoomed_goes_back_to_fit_and_stays_in_full_view() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    harness
+        .input_mut()
+        .events
+        .extend([escape(false), escape(true)]);
+    harness.run();
+    assert!(harness.query_by_label("Open folder").is_none());
+    // At fit, the photo's blue border shows at its left edge.
+    wait_for_pixels(&mut harness, &[], |near| near((300.0, 350.0), RED));
+    harness.get_by_label("Picture of photo");
+}
+
+#[test]
+fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Out of full view and back in, which fits the photo, so Esc leaves.
+    harness.input_mut().events.extend([
+        enter(true),
+        enter(false),
+        enter(true),
+        enter(false),
+        escape(false),
+    ]);
+    harness.run();
+    harness.get_by_label("Open folder");
+}
+
+#[test]
+fn z_on_a_photo_that_cant_show_doesnt_zoom_the_next() {
+    let tmp = in_order(&[
+        ("01-junk.jpg", b"not a jpeg".to_vec()),
+        ("02-split.jpg", split_jpeg()),
+    ]);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    // It's the picture's label, and the text shown in its place.
+    while harness
+        .query_all_by_label("Can't show 01-junk")
+        .next()
+        .is_none()
+    {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    harness.event(egui::Event::PointerMoved(egui::pos2(250.0, 350.0)));
+    harness.key_press(egui::Key::Z);
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    wait_for_label(&mut harness, "Picture of 02-split");
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
+fn full_view_with_no_photo_still_has_its_exit_button() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    harness.get_by_label("No photo to show.");
+    harness.get_by_label("Exit full view").click();
+    harness.run();
+    harness.get_by_label("Open folder");
+}
