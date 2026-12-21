@@ -1,0 +1,22 @@
+[package]
+name = "cerno-app"
+description = "Cerno's window: the folder tree, the photo list and the bars around them."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cerno"
+path = "src/main.rs"
+
+[dependencies]
+cerno-core = { path = "../cerno-core" }
+eframe = { version = "0.38", features = ["persistence"] }
+rfd = "0.18.0"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "snapshot", "wgpu"] }
+tempfile = "3.27.0"
