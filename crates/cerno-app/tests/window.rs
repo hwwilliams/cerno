@@ -1,5 +1,5 @@
-//! Drives the window with egui_kittest: clicks folders and photos by their labels and checks
-//! what the bars show. No real window or display is needed.
+//! Drives the window with egui_kittest and checks its labels and rendered photos.
+//! No real window or display is needed.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -354,10 +354,19 @@ fn renders_the_window_to_a_png() {
 
 /// A JPEG of one colour.
 fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
-    let pixels: Vec<u8> = rgb.repeat(width * height);
+    encode_jpeg(width, height, &rgb.repeat(width * height))
+}
+
+fn split_jpeg() -> Vec<u8> {
+    let mut row = RED.repeat(2000);
+    row.extend(BLUE.repeat(2000));
+    encode_jpeg(4000, 1000, &row.repeat(1000))
+}
+
+fn encode_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     turbojpeg::compress(
         turbojpeg::Image {
-            pixels: pixels.as_slice(),
+            pixels,
             width,
             pitch: width * 3,
             height,
@@ -850,4 +859,315 @@ fn the_preview_under_the_tree_shows_the_current_photo() {
     wait_for_pixels(&mut harness, &[((center.x, center.y), [0, 0, 220])], |_| {
         true
     });
+}
+
+const RED: [u8; 3] = [220, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 220];
+
+fn enter_full_view(harness: &mut Harness<'_, App>) {
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+}
+
+fn open_full_photo(bytes: Vec<u8>) -> (tempfile::TempDir, Harness<'static, App>) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("photo.jpg"), bytes).unwrap();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Picture of photo");
+    (tmp, harness)
+}
+
+#[test]
+fn enter_shows_the_photo_alone_and_esc_goes_back() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    harness.get_by_label("Open folder");
+    harness.get_by_label("01-red · JPG only");
+    enter_full_view(&mut harness);
+
+    assert!(harness.query_by_label("Open folder").is_none());
+    assert!(harness.query_by_label("01-red · JPG only").is_none());
+    assert!(harness.query_by_label_contains("01-red  ·").is_none());
+    let folder = tmp.path().file_name().unwrap().to_string_lossy();
+    assert!(harness.query_by_label(&folder).is_none());
+    wait_for_label(&mut harness, "Picture of 01-red");
+    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    assert_eq!(
+        picture.rect(),
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))
+    );
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("Open folder");
+    harness.get_by_label("01-red · JPG only");
+}
+
+fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
+    let [r, g, b, _] = harness
+        .ctx
+        .global_style()
+        .visuals
+        .extreme_bg_color
+        .to_array();
+    wait_for_pixels(
+        harness,
+        &[
+            ((2.0, 350.0), RED),
+            ((997.0, 350.0), BLUE),
+            ((500.0, 80.0), [r, g, b]),
+        ],
+        |_| true,
+    );
+}
+
+#[test]
+fn z_zooms_to_100_percent_about_the_mouse_and_esc_fits_again() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+
+    harness.event(egui::Event::PointerMoved(egui::pos2(250.0, 350.0)));
+    harness.key_press(egui::Key::Z);
+    wait_for_pixels(
+        &mut harness,
+        &[
+            ((2.0, 80.0), RED),
+            ((997.0, 80.0), RED),
+            ((2.0, 697.0), RED),
+            ((997.0, 697.0), RED),
+        ],
+        |_| true,
+    );
+
+    // At 100%, the seam 100 points from the pointer at fit is 400 points away.
+    harness.key_press(egui::Key::Z);
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    harness.key_press(egui::Key::Z);
+    wait_for_pixels(
+        &mut harness,
+        &[((794.0, 350.0), RED), ((806.0, 350.0), BLUE)],
+        |_| true,
+    );
+
+    harness.key_press(egui::Key::Escape);
+    wait_for_split_photo_at_fit(&mut harness);
+    assert!(harness.query_by_label("Open folder").is_none());
+}
+
+fn bordered_photo_at_100_percent() -> (tempfile::TempDir, Harness<'static, App>) {
+    let border = BLUE.repeat(1400);
+    let mut inside = BLUE.repeat(64);
+    inside.extend(RED.repeat(1400 - 128));
+    inside.extend(BLUE.repeat(64));
+    let mut pixels = border.repeat(64);
+    pixels.extend(inside.repeat(1100 - 128));
+    pixels.extend(border.repeat(64));
+    let (tmp, mut harness) = open_full_photo(encode_jpeg(1400, 1100, &pixels));
+    harness.key_press(egui::Key::Z);
+    wait_for_pixels(
+        &mut harness,
+        &[
+            ((2.0, 350.0), RED),
+            ((997.0, 350.0), RED),
+            ((500.0, 2.0), RED),
+            ((500.0, 697.0), RED),
+        ],
+        |_| true,
+    );
+    (tmp, harness)
+}
+
+fn pointer_button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn drag(
+    harness: &mut Harness<'_, App>,
+    button: egui::PointerButton,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    harness.event(egui::Event::PointerMoved(from));
+    harness.event(pointer_button(from, button, true));
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        harness.event(egui::Event::PointerMoved(from.lerp(to, t)));
+    }
+    harness.event(pointer_button(to, button, false));
+}
+
+#[test]
+fn panning_stops_at_the_photos_edges() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    for (from, to, edge, into) in [
+        ((80.0, 350.0), (920.0, 350.0), (0.0, 350.0), (1.0, 0.0)),
+        ((920.0, 350.0), (80.0, 350.0), (999.0, 350.0), (-1.0, 0.0)),
+        ((500.0, 80.0), (500.0, 620.0), (500.0, 0.0), (0.0, 1.0)),
+        ((500.0, 620.0), (500.0, 80.0), (500.0, 699.0), (0.0, -1.0)),
+    ] {
+        drag(
+            &mut harness,
+            egui::PointerButton::Primary,
+            from.into(),
+            to.into(),
+        );
+        let at = |d: f32| (edge.0 + d * into.0, edge.1 + d * into.1);
+        wait_for_pixels(
+            &mut harness,
+            &[(at(2.0), BLUE), (at(58.0), BLUE), (at(70.0), RED)],
+            |_| true,
+        );
+    }
+}
+
+#[test]
+fn a_middle_drag_pans_too() {
+    let (_tmp, mut harness) = bordered_photo_at_100_percent();
+    drag(
+        &mut harness,
+        egui::PointerButton::Middle,
+        egui::pos2(80.0, 350.0),
+        egui::pos2(920.0, 350.0),
+    );
+    wait_for_pixels(&mut harness, &[((2.0, 350.0), BLUE)], |_| true);
+}
+
+#[test]
+fn scrolling_zooms_in_and_out_no_further_than_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+    let wheel = |delta| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    harness.event(wheel(400.0));
+    wait_for_pixels(
+        &mut harness,
+        &[
+            ((400.0, 80.0), RED),
+            ((794.0, 350.0), RED),
+            ((806.0, 350.0), BLUE),
+        ],
+        |_| true,
+    );
+    harness.event(wheel(-1600.0));
+    harness.run_steps(12);
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
+fn clicks_on_the_quarters_step_through_the_photos() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Picture of 01-red");
+    for (x, name) in [(875.0, "02-blue"), (125.0, "01-red"), (500.0, "01-red")] {
+        let pos = egui::pos2(x, 350.0);
+        harness.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            harness.event(pointer_button(pos, egui::PointerButton::Primary, pressed));
+        }
+        harness.run();
+        wait_for_label(&mut harness, &format!("Picture of {name}"));
+        assert!(harness.query_by_label("Open folder").is_none());
+    }
+}
+
+#[test]
+fn a_double_click_in_the_middle_leaves_full_view() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    let center = harness
+        .get_by_role(egui::accesskit::Role::Image)
+        .rect()
+        .center();
+    harness.event(egui::Event::PointerMoved(center));
+    harness.step();
+    // The two releases must fall within egui's 0.3-second double-click window.
+    for click in 0..2 {
+        harness.input_mut().events.extend(
+            [true, false]
+                .map(|pressed| pointer_button(center, egui::PointerButton::Primary, pressed)),
+        );
+        harness.step();
+        if click == 0 {
+            assert!(harness.query_by_label("Open folder").is_none());
+        }
+    }
+    harness.get_by_label("Open folder");
+    harness.get_by_label("01-red · JPG only");
+}
+
+#[test]
+fn the_exit_button_hides_after_two_seconds_and_comes_back() {
+    let tmp = red_and_blue();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    harness.get_by_label("Exit full view");
+    harness.run_steps(12);
+    assert!(harness.query_by_label("Exit full view").is_none());
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::None
+    );
+
+    harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+    harness.run();
+    assert_ne!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::None
+    );
+    harness.get_by_label("Exit full view").click();
+    harness.run();
+    harness.get_by_label("Open folder");
+}
+
+#[test]
+fn full_view_keys_step_and_ignore_g_and_up_down() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    let browser_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    assert!(harness.query_by_label_contains("p0039  ·").is_none());
+    enter_full_view(&mut harness);
+
+    for (key, name) in [
+        (egui::Key::ArrowRight, "p0001"),
+        (egui::Key::D, "p0002"),
+        (egui::Key::G, "p0002"),
+        (egui::Key::ArrowDown, "p0002"),
+        (egui::Key::ArrowUp, "p0002"),
+        (egui::Key::ArrowLeft, "p0001"),
+        (egui::Key::A, "p0000"),
+        (egui::Key::End, "p0039"),
+        (egui::Key::Home, "p0000"),
+        (egui::Key::End, "p0039"),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        let label = picture.accesskit_node().label().unwrap();
+        assert_eq!(label.split_whitespace().last(), Some(name), "after {key:?}");
+        assert!(harness.query_by_label("Open folder").is_none());
+    }
+
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(30);
+    harness.get_by_label("p0039 · JPG only");
+    harness.get_by_label_contains("p0039  ·");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    assert_eq!(
+        harness.get_by_role(egui::accesskit::Role::Image).rect(),
+        browser_picture
+    );
 }
