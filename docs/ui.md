@@ -30,8 +30,8 @@ What a drag does depends on the mode.
 |---|---|
 | Fit to the window, not cropping | Nothing. In full view, a click on the left or right quarter steps to the previous or next photo. |
 | Zoomed in, not cropping | Pans the photo. Panning stops at the photo's edges (D-35). |
-| Free crop | Draws a box, resizes it from an edge or corner, or moves it from inside. When zoomed in, holding the pointer near the edge of the view scrolls the photo (D-36). |
-| Ratio crop | Slides the photo under the fixed frame (D-34). |
+| Free crop | Draws a box, resizes it from an edge or corner, or moves it from inside. |
+| Ratio crop | Moves the box, wherever the drag starts (D-34). |
 
 A drag with the middle button pans whenever the photo is zoomed in, in every mode.
 
@@ -89,20 +89,20 @@ S shows two photos next to each other (D-26, D-29). If exactly two photos are se
 
 ### Crop
 
-C starts crop mode (D-25). Crop mode has two kinds of crop.
+C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the same view: the whole photo, with the outside of the crop darkened. How dark is a setting (D-40). Arrows inside the box point the ways it can still move (D-34).
 
 **Free** is the default, and the only kind you draw by hand.
 - A new free crop starts as a drag across the picture, which draws the box in one motion. Until the box is drawn, the picture is dimmed and a banner says to drag.
 - Once the box is drawn, its edges and corners have handles that resize it.
 - Dragging inside the box moves it. Dragging outside it draws a new box.
 
-**Ratios** crop automatically. R steps from Free through 3:2, 1:1, 4:5 and 16:9, then back to Free.
-- Each ratio crops to the largest centered box of that shape, and the view shows only the cropped photo as a preview.
-- Dragging slides the photo under the frame (D-34). The outside of the photo shows dimmed while you drag.
+**Ratios** set the box for you. R steps from Free through 3:2, 1:1, 4:5 and 16:9, then back to Free.
+- Each ratio sets the largest centered box of that shape. The box has no handles.
+- A drag anywhere moves the box. Its size stays the same.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
 - Stepping back to Free keeps the last box, ready to adjust by hand.
 
-In both kinds, scrolling and Z zoom (D-36). While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans. Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
+In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Enter saves the crop to the sidecar, Backspace removes it, and Esc cancels. Esc leaves zoom first, then crop mode. A saved crop shows as a dashed outline when shot details are on.
 
 ### Dialogs
 
@@ -156,6 +156,7 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 - Move targets 1–9 (name and folder)
 - Auto-advance after marking
+- Darkness outside the crop, from 0% to 100% (D-40)
 - Export presets: long edge in pixels, JPEG quality, output folder, file naming, and whether to apply the crop. GPS is always stripped.
 - Which shot details the overlay shows
 - Cache location and size limit
