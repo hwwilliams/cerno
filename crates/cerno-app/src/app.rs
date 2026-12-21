@@ -628,16 +628,20 @@ fn photo_cell(
 /// A marked photo's badge in the top right of its thumbnail: a cross for delete, an arrow for a
 /// move (D-16). Drawn as lines, since egui's fonts have neither sign.
 fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
-    const RADIUS: f32 = 9.0;
-    let centre = frame.right_top() + egui::vec2(-RADIUS - 2.0, RADIUS + 2.0);
+    if !frame.is_positive() {
+        return;
+    }
+    // Smaller on a photo too thin for the whole badge, such as a panorama, so it stays on it.
+    let radius = (frame.width().min(frame.height()) / 2.0 - 2.0).clamp(4.0, 9.0);
+    let centre = frame.right_top() + egui::vec2(-radius - 2.0, radius + 2.0);
     let fill = match mark {
         Mark::Delete => ui.visuals().error_fg_color,
         Mark::Move(_) => ui.visuals().selection.bg_fill,
     };
     let painter = ui.painter();
-    painter.circle_filled(centre, RADIUS, fill);
+    painter.circle_filled(centre, radius, fill);
     let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
-    let d = RADIUS * 0.45;
+    let d = radius * 0.45;
     match mark {
         Mark::Delete => {
             painter.line_segment(
