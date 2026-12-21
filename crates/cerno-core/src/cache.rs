@@ -18,7 +18,7 @@ use crate::thumb::{Thumbnail, make_thumbnail};
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 /// When the cache passes its limit, it drops photos until it's this share of the limit, so it
 /// doesn't drop one photo for each new one.
