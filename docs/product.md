@@ -107,24 +107,36 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 
 | ID | Question | Recommendation |
 |---|---|---|
-| O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
+| O-05 | Imaging libraries | The spike is done (see [Findings](#findings-from-the-sample-files-x100vi)). Use libjpeg-turbo to decode and encode JPEGs and fast_image_resize to resize them, with no libvips. Use rawler for raw decode, since it is written in Rust and develops 2.5 times faster than LibRaw. |
+| O-06 | How a photo with only a RAF looks when zoomed in or exported | A developed raw looks flat and dark next to the camera's preview, and has no film simulation. Export such a photo from its 4416 px preview when the chosen size is no larger, which covers every preset except Full size and 24 MP. Develop the raw only for bigger sizes and for zooming past the preview, with a tone curve and the DR brightness added. |
 
 ## Findings from the sample files (X100VI)
 
-Measured on 2026-12-20 with command-line tools on the desktop (16 threads). These are rough numbers that include process startup. The spikes will measure inside the app.
+Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 16 threads), unless a bullet says otherwise.
 
 - **Sizes:** the full image is 7728 × 5152 (40 MP). The camera JPEG is 15–26 MB and the RAF is 35–53 MB (lossless compressed).
 - **Previews inside the files:**
   - The RAF holds a 4416 × 2944 JPEG (13 MP) and a 160 × 120 thumbnail.
-  - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail.
-- **Decode times:**
-  - Full camera JPEG: about 180 ms.
-  - Decoding the camera JPEG at 1/8 size barely helps (135 ms), so thumbnails should come from the 640 × 480 preview inside it, with the bars cut off.
-  - The RAF's 13 MP preview: about 45 ms.
-  - Full raw decode with LibRaw (`dcraw_emu`, one thread): about 2 s. Half-size raw decode: about 0.2 s.
+  - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail. The preview is a 36–44 KB JPEG near the start of the file, in a FlashPix block named `/FUJIFILM/Preview`.
+  - The RAF preview is sRGB and carries the same orientation tag as the file. At 1200 px it matches the camera JPEG (PSNR 35–48 dB).
+  - The 640 × 480 preview has no tags of its own and is stored unrotated. Cerno rotates it by the file's orientation tag.
+- **Decode times:** measured inside a Rust program on 2026-12-21 (the O-05 spike in `spikes/imaging`), one thread, files already in memory. Medians over the eleven samples:
+  - Full camera JPEG with libjpeg-turbo: 156 ms. zune-jpeg, a decoder written in Rust: 150 ms.
+  - The camera JPEG at 1/2, 1/4 and 1/8 size: 135, 121 and 110 ms. Scaled decoding saves little, because most of the time goes to reading the 25 MB of compressed data.
+  - The camera JPEG's 640 × 480 preview: 0.5 ms (Pillow with libjpeg-turbo).
+  - The RAF's 4416 × 2944 preview: 34 ms in full, 22 ms at 1/8 size.
+  - Resizing with fast_image_resize (Lanczos3): full size to 2560 px in 58 ms, from the half-size decode in 19 ms, and to 512 px from the 1/8 decode in under 1 ms.
+  - Encoding a JPEG with libjpeg-turbo at quality 85: 52 ms at full size. Resizing to 2048 px and encoding takes 37 ms.
+  - libvips (`vipsthumbnail`) is no faster: about 140 ms for a 512 px thumbnail and 190 ms for 2560 px, after taking off its 20 ms start-up.
+- **Raw decode times** (same spike):
+  - rawler: 128 ms to unpack and 530 ms to develop to RGB, so about 0.66 s in total. It reads all eleven RAF files.
+  - LibRaw 0.22.3: 150 ms to unpack and 1.7 s to develop at full size. At half size the develop takes 46 ms.
+  - Neither looks like the camera JPEG. Both lack Fujifilm's tone curve, the extra stop of brightness that DR 200% expects, and the film simulation. rawler's result is also darker than LibRaw's.
+- **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
 - **What this means for the design:**
-  - Stepping through photos needs preloading: about 180 ms per full JPEG is too slow to do on demand.
-  - Show the RAF preview first and swap in the full JPEG when it's ready, or when you zoom.
+  - Stepping through photos needs preloading: about 160 ms per full JPEG is too slow to do on demand.
+  - Thumbnails can come from the camera JPEG's 640 × 480 preview, with the bars cut off. Cerno then reads only the start of each file, not all 25 MB.
+  - For a RAF+JPEG pair, the RAF preview shows five times faster than the camera JPEG and looks the same. Show it first, and swap in the full JPEG when it's ready or when you zoom.
   - Full raw decode is for export, and for zooming in on a photo that has only a RAF (D-22).
 - **Orientation:** portrait shots are tagged "Rotate 270 CW". Cerno must apply the EXIF orientation tag to the picture, thumbnails and crops.
 - **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
