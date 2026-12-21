@@ -121,7 +121,7 @@ The border bar holds (D-57):
 - **Width:** from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
-  - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance.
+  - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance. When D-Range Priority is on, it shows in place of dynamic range.
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
   - Two text sizes (D-64). The camera name and exposure are full size. Everything else is smaller and lighter.
   - There are no brand logos (D-65). The camera name is plain text.
