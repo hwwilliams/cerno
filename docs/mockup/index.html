@@ -79,7 +79,9 @@ body.grid #viewer{border-right:1px solid var(--line)}
 #viewer.empty .pane,#viewer.empty #ov{display:none}
 #none{display:none;margin:auto;color:var(--dim)}
 #viewer.empty #none{display:block}
-.lab{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:3px 10px;border-radius:5px;font-size:13px}
+.lab{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:4px 6px 4px 12px;border-radius:999px;font-size:13px;display:flex;gap:10px;align-items:center;white-space:nowrap}
+.lab em{font-style:normal;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.lab .mc{font-size:12px}
 #ov{position:absolute;left:0;right:0;bottom:0;padding:36px 20px 16px;background:linear-gradient(transparent,rgba(0,0,0,.78));display:none;gap:8px 16px;align-items:baseline;flex-wrap:wrap;pointer-events:none}
 body.full.info #ov{display:flex}
 #viewer.bordering #ov,#viewer.bordering #crop{display:none}
@@ -136,8 +138,12 @@ body.full #exitFull{display:block}
 .bdtx .rn{font-weight:600}
 .bdtx .cols{display:flex;justify-content:space-between;align-items:center;gap:1.5em}
 .bdtx .cols .l{justify-content:flex-start}.bdtx .cols .r .l{justify-content:flex-end}
-.bdtx .card{display:grid;grid-template-columns:repeat(4,auto);justify-content:center;gap:0 1.1em;font-size:.85em;line-height:1.5em;margin-top:.45em}
-.bdtx .card span{opacity:.6}.bdtx .card i{font-style:normal;font-weight:600}
+/* Fixed slots: the label columns fit "Colour chrome" and "Highlight", the value columns fit "DR400"/"Strong" and "Strong, large" */
+.bdtx .rgrid{display:grid;grid-template-columns:7.6em 4em 5.4em 8em;gap:0 .9em;font-size:.85em;line-height:1.5em;margin:.45em auto 0;width:max-content;text-align:left}
+.bdtx .cols .r .rgrid{margin-right:0}
+.bdtx .rgrid span{opacity:.6}.bdtx .rgrid i{font-style:normal;font-weight:600;white-space:nowrap}
+.bdtx .rgrid .wb{grid-column:2/5}
+.bdtx .l.foot{justify-content:space-between;margin-top:.5em}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
 #bdbar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:10px;background:#26262c;padding:12px 14px;border-radius:12px;border:1px solid #44444d;box-shadow:0 8px 30px rgba(0,0,0,.55);max-width:calc(100% - 24px)}
@@ -233,9 +239,12 @@ dialog.wide{width:min(860px,calc(100vw - 32px))}
 @media (max-width:700px){.sbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.snav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}}
 .fld{display:grid;gap:4px;margin-bottom:12px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
-#keyTable{width:100%;border-collapse:collapse}
-#keyTable td{padding:7px 0;border-bottom:1px solid var(--line);vertical-align:top}
-#keyTable td:first-child{width:38%;padding-right:12px}
+#dKeys{width:min(900px,calc(100vw - 32px))}
+#keyTable{columns:2 360px;column-gap:32px}
+#keyTable section{break-inside:avoid;margin-bottom:16px}
+#keyTable h3{margin:0 0 6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#b4b4bd}
+.kr{display:grid;grid-template-columns:130px minmax(0,1fr);gap:10px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line)}
+.kr kbd{font-size:12px;padding:2px 6px}
 
 @media (max-width:760px){
  :root{--th:80px}
@@ -425,8 +434,8 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
 </dialog>
 
 <dialog id="dKeys" aria-labelledby="hKeys">
- <div class="dh"><h2 id="hKeys">Keys</h2><p>Click the picture first so the page has focus. The pictures are drawn stand-ins, and nothing here touches real files.</p></div>
- <div class="db"><table id="keyTable"></table></div>
+ <div class="dh"><h2 id="hKeys">Keys</h2><p>In the mockup, click the picture first so the page has focus.</p></div>
+ <div class="db"><div id="keyTable"></div></div>
  <div class="df"><button type="button" id="keysDone" class="pri">Done</button></div>
 </dialog>
 
@@ -520,7 +529,13 @@ const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
 const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,rname:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
-const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['B','Border: colour, width, shape, and shot details in the border. It goes around the crop if there is one'],['C','Crop. A free crop is drawn with a drag, then resized by its edges and corners. In crop mode, C steps through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
+// The key list, in groups. Keys separated by two spaces show as separate key caps.
+const KEYG=[
+ ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
+ ['Viewing',[['Enter','Full view on or off'],['Z','Fit or 100%, at the mouse'],['Scroll','Zoom'],['Drag','Pan when zoomed in'],['Middle drag','Pan, also in crop mode'],['I','Shot details on or off'],['S','Side by side'],['Tab','Switch the active side'],['Esc','Back out: zoom, side by side, selection, full view']]],
+ ['Marking',[['X','Delete (again to clear)'],['1–9','Move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks']]],
+ ['Crop and border',[['C','Crop, then the next ratio'],['B','Border'],['Enter','Save'],['Backspace','Remove the saved one'],['Esc','Cancel']]],
+ ['Other',[['E','Export'],[',','Settings'],['?','This list']]]];
 const ASPECTS=['Free','3:2','1:1','4:5','3:4','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
 
@@ -574,8 +589,10 @@ function renderViewer(){
  const o=S.cmp?S.cmp.other:null,L=o&&S.cmp.side==='R'?o:f,Rt=o?(S.cmp.side==='R'?f:o):null;
  imgA.src=url(L);imgA.style.filter=filt(L);
  paneB.hidden=!o;$('#labA').hidden=!o;
- const lab=x=>esc(x.id)+(x.mark?` · ${esc(markLabel(x.mark))}`:'');
- if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L);$('#labB').innerHTML=lab(Rt)}
+ // Side labels: name, mark, and the exposure. A value that differs from the other side is underlined.
+ const lab=(x,y)=>{const ex=[x.ss,x.ap,'ISO '+x.iso],oe=[y.ss,y.ap,'ISO '+y.iso];
+  return `<b>${esc(x.id)}</b>${x.mark?`<span class="mc ${x.mark==='x'?'x':'m'}">${esc(markLabel(x.mark))}</span>`:''}<span>${ex.map((v,i)=>v!==oe[i]?`<em>${v}</em>`:v).join(' · ')}</span>`};
+ if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L,Rt);$('#labB').innerHTML=lab(Rt,L)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
  const ovs=S.ov,ex=[ovs.exp&&`${f.ss} · ${f.ap} · ISO ${f.iso}`,ovs.focal&&'23mm'].filter(Boolean).join(' · ');
  $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
@@ -732,6 +749,14 @@ function pack(items,width,small){
  if(cur.length)lines.push(cur);return lines;
 }
 const ln=(l,cls='')=>`<div class="l${cls}">${l.map(esc).join('<span>·</span>')}</div>`;
+// Recipe settings as a grid with a fixed slot for each setting: two label and value pairs to a row, then
+// white balance on a row of its own. The column widths fit the longest value each slot can hold, so the
+// grid keeps the same shape from photo to photo.
+const RG_H=6*BD_SM+BD_FONT*.45;
+function rcpGrid(r){
+ const p=rcpPairs(r),wb=p.pop();
+ return `<div class="rgrid">${p.map(([a,v])=>`<span>${a}</span><i>${esc(v)}</i>`).join('')}<span>${wb[0]}</span><i class="wb">${esc(wb[1])}</i></div>`;
+}
 // Returns the caption's HTML and its height. Tiers stack the groups. Two columns put the recipe on the right
 // (landscape only; portrait falls back to tiers). Recipe card shows the settings as a label and value table.
 function bdCaption(f,tx,layout,width,wide){
@@ -744,20 +769,21 @@ function bdCaption(f,tx,layout,width,wide){
   const cw=BD_FONT*.6,need=a=>a.reduce((s,x)=>s+x.length*cw,0)+Math.max(0,a.length-1)*BD_FONT*2;
   const lw=Math.min(width*.5,Math.max(tx.camera?15*cw*1.1:0,need(exp),need(tail))),rw=width-lw-BD_FONT*1.5;
   const L=[...(cam?[cam]:[]),...pack(exp,lw).map(l=>ln(l)),...pack(tail,lw).map(l=>ln(l))];
-  const Rh=headHtml(rw),Rs=tx.rset?pack(rcpPieces(r),rw,true).map(l=>ln(l,' s')):[];
-  const hL=L.length*BD_LN,hR=Rh.length*BD_LN+Rs.length*BD_SM;
-  if(!L.length&&!Rh.length&&!Rs.length)return{html:'',h:0};
-  return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs.join('')}</div></div>`,h:Math.max(hL,hR)};
+  const Rh=headHtml(rw),Rs=tx.rset?rcpGrid(r):'';
+  const hL=L.length*BD_LN,hR=Rh.length*BD_LN+(Rs?RG_H:0);
+  if(!L.length&&!Rh.length&&!Rs)return{html:'',h:0};
+  return{html:`<div class="cols"><div>${L.join('')}</div><div class="r">${Rh.join('')}${Rs}</div></div>`,h:Math.max(hL,hR)};
  }
  const parts=[],add=(html,h)=>{parts.push(html);return h};let h=0;
  if(cam)h+=add(cam,BD_LN);
  for(const l of pack(exp,width))h+=add(ln(l),BD_LN);
  for(const l of headHtml(width))h+=add(l,BD_LN);
  if(tx.rset){
-  if(layout==='card'){const p=rcpPairs(r),rows=Math.ceil(p.length/2);h+=add(`<div class="card">${p.map(([a,v])=>`<span>${a}</span><i>${esc(v)}</i>`).join('')}</div>`,rows*BD_SM+BD_FONT*.4)}
+  if(layout==='card')h+=add(rcpGrid(r),RG_H);
   else for(const l of pack(rcpPieces(r),width,true))h+=add(ln(l,' s'),BD_SM);
  }
- for(const l of pack(tail,width))h+=add(ln(l),BD_LN);
+ // Date and file name sit apart from the centred stack: date in the bottom-left corner, file name in the bottom-right.
+ if(tail.length){const d=tx.date?esc(f.id.slice(0,10)):'',n=tx.file?esc(f.id):'';h+=add(`<div class="l s foot"><span>${d}</span><span>${n}</span></div>`,BD_SM+BD_FONT*.5)}
  return{html:parts.join(''),h};
 }
 const lum=h=>{const n=parseInt(h.slice(1),16);return(.299*(n>>16)+.587*(n>>8&255)+.114*(n&255))/255};
@@ -947,7 +973,7 @@ function exportGo(){
  tick();exTimer=setInterval(tick,Math.max(40,Math.min(250,3000/l.length)));
 }
 $('#dExp').addEventListener('input',drawExp);$('#dExp').addEventListener('change',drawExp);
-function openKeys(){$('#keyTable').innerHTML=KEYS.map(([k,d])=>`<tr><td>${k.split('  ').map(x=>`<kbd>${esc(x)}</kbd>`).join(' ')}</td><td>${esc(d)}</td></tr>`).join('');$('#dKeys').showModal()}
+function openKeys(){$('#keyTable').innerHTML=KEYG.map(([g,rows])=>`<section><h3>${esc(g)}</h3>${rows.map(([k,d])=>`<div class="kr"><span>${k.split('  ').map(x=>`<kbd>${esc(x)}</kbd>`).join(' ')}</span><span>${esc(d)}</span></div>`).join('')}</section>`).join('');$('#dKeys').showModal();$('#keysDone').focus()}
 
 /* Events */
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&!b.closest('dialog'))b.blur()});
