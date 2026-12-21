@@ -112,7 +112,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
 | D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
 | D-94 | libjpeg-turbo is built into Cerno from its source, so the AppImage and the `.app` need no copy of it on the user's machine (D-66). Building Cerno needs `cmake` and `nasm`. |
-| D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. It lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. |
+| D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. It lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. |
 
 ## Scope
 
