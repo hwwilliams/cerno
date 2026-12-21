@@ -30,6 +30,16 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
 
+### Testing the window
+
+- **Window tests:** `crates/cerno-app/tests/window.rs` drives the window with egui_kittest. It needs no display. The tests click folders and photos by their labels and check what the list and the bars show.
+- **A picture of the window:** `cargo test -p cerno-app --test window -- --ignored` renders it to `target/ui-shots/window.png`.
+- **The real program on a virtual screen:** Xvfb gives a screen that no one sees, and xdotool clicks and types on it. Neither touches the desktop.
+  - Start the screen with `Xvfb :99 -screen 0 1400x900x24 &`.
+  - Run `env -u WAYLAND_DISPLAY DISPLAY=:99 target/release/cerno <folder>`. Without `WAYLAND_DISPLAY`, Cerno draws through X11.
+  - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
+  - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
+
 ## Speed targets
 
 Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
