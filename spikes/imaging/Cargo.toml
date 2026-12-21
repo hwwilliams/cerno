@@ -1,0 +1,11 @@
+[package]
+name = "imaging"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fast_image_resize = "6.2.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+rawler = "0.8.0"
+turbojpeg = { version = "1.6.0", default-features = false, features = ["pkg-config", "image"] }
+zune-jpeg = "0.5.17"
