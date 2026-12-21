@@ -31,14 +31,16 @@ enum Field {
     MoveTarget,
     RatingBefore,
     Created,
+    AddedXmp,
 }
 
 impl Field {
-    const ALL: [Field; 4] = [
+    const ALL: [Field; 5] = [
         Field::Rating,
         Field::MoveTarget,
         Field::RatingBefore,
         Field::Created,
+        Field::AddedXmp,
     ];
 
     fn ns(self) -> &'static str {
@@ -54,6 +56,7 @@ impl Field {
             Field::MoveTarget => "MoveTarget",
             Field::RatingBefore => "RatingBefore",
             Field::Created => "Created",
+            Field::AddedXmp => "AddedXmp",
         }
     }
 
@@ -346,7 +349,9 @@ fn read_attributes(
             continue;
         }
         let (ns, local) = resolve(scopes, key, false);
-        if ns == RDF_NS {
+        // RDF's structural attributes say which resource this is. Any other is a property,
+        // such as `rdf:type`, and belongs to another app.
+        if ns == RDF_NS && ["about", "ID", "nodeID", "parseType"].contains(&local) {
             continue;
         }
         let Some(field) = Field::find(&ns, local) else {
@@ -378,11 +383,13 @@ fn text_until_end(
         let event = reader.read_event().map_err(invalid)?;
         let after = reader.buffer_position() as usize;
         match event {
+            // Line ends are made LF before references are replaced, so `&#13;` stays a CR.
             Event::Text(_) | Event::GeneralRef(_) => {
-                text.push_str(&unescape(&xml[before..after]).map_err(invalid)?);
+                let raw = lf(&xml[before..after]);
+                text.push_str(&unescape(&raw).map_err(invalid)?);
             }
             // The section's text, inside `<![CDATA[` and `]]>`.
-            Event::CData(_) => text.push_str(&xml[before + 9..after - 3]),
+            Event::CData(_) => text.push_str(&lf(&xml[before + 9..after - 3])),
             Event::Comment(_) | Event::PI(_) => {}
             Event::End(_) => return Ok((text, start..before, after)),
             _ => {
@@ -392,6 +399,11 @@ fn text_until_end(
             }
         }
     }
+}
+
+/// Text with its line ends made LF, as an XML reader sees them.
+fn lf(raw: &str) -> String {
+    raw.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Escapes a value for an attribute. Tabs and line ends are written as references, since a
@@ -415,6 +427,9 @@ fn escape_text(value: &str) -> String {
 /// rating back (D-84). A sidecar Cerno creates carries `cerno:Created`, and is deleted once
 /// nothing else is left in it (D-42, D-88).
 pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<String>> {
+    if let Some(Mark::Move(target)) = mark {
+        check_target(target)?;
+    }
     let Some(xml) = xml else {
         if mark.is_none() {
             return Ok(None);
@@ -432,6 +447,22 @@ pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<St
         }
     }
     Ok(Some(format!("{bom}{new}")))
+}
+
+/// Refuses a move target that wouldn't read back: an empty one, which reads as no mark, or one
+/// with a character XML 1.0 can't hold, such as a control character.
+fn check_target(target: &str) -> io::Result<()> {
+    let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()));
+    if target.trim().is_empty() {
+        return refuse("a move target can't be empty");
+    }
+    let xml_char = |c: char| {
+        matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+    };
+    if !target.chars().all(xml_char) {
+        return refuse("a move target can't hold a control character");
+    }
+    Ok(())
 }
 
 /// The sidecar Cerno writes when a photo has none, before its fields go in.
@@ -462,25 +493,35 @@ fn with_mark_in(xml: &str, doc: &Doc, created: bool, mark: Option<&Mark>) -> io:
         Some(Mark::Delete) => (Some("-1".to_owned()), unmarked, None),
         Some(Mark::Move(t)) => (unmarked, None, Some(t.clone())),
     };
-    let rating_goes = doc.get(Field::Rating).is_some() && rating.is_none();
-    // `cerno:Created` stays only while the photo has a mark, like Cerno's other fields.
+    // Cerno records when it declares the XMP namespace for its rating, so it removes only a
+    // declaration it added (D-90).
+    let rating_needs_attribute = rating.is_some()
+        && doc
+            .found
+            .iter()
+            .find(|f| f.field == Field::Rating)
+            .is_none_or(|f| f.value_at.is_none());
+    let declares_xmp = rating_needs_attribute && bound_prefix(XMP_NS, &doc.bindings).is_none();
+    let added_xmp = doc.get(Field::AddedXmp).map(str::trim) == Some("True");
+    let xmp_goes = added_xmp && rating.is_none() && doc.other_uses(XMP_NS) == 0;
+    // Cerno's fields stay only while the photo has a mark.
+    let flag = |on: bool| (on && mark.is_some()).then(|| "True".to_owned());
     let mut values = [
+        (Field::Created, flag(created)),
         (
-            Field::Created,
-            (created && mark.is_some()).then(|| "True".to_owned()),
+            Field::AddedXmp,
+            flag((declares_xmp || added_xmp) && !xmp_goes),
         ),
         (Field::Rating, rating),
         (Field::RatingBefore, before),
         (Field::MoveTarget, target),
     ];
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    // A namespace declaration goes when nothing is left that uses it: always for Cerno's, and
-    // for XMP's when Cerno removes the rating, which may be what it was declared for.
-    let used = |ns: &str| {
-        doc.other_uses(ns) > 0 || values.iter().any(|(f, v)| f.ns() == ns && v.is_some())
-    };
-    let cerno_goes = !used(CERNO_NS);
-    let xmp_goes = rating_goes && !used(XMP_NS);
+    // Cerno's namespace declaration goes when nothing is left that uses it.
+    let cerno_goes = doc.other_uses(CERNO_NS) == 0
+        && !values
+            .iter()
+            .any(|(f, v)| f.ns() == CERNO_NS && v.is_some());
     for (uri, at) in &doc.declared {
         if (uri == CERNO_NS && cerno_goes) || (uri == XMP_NS && xmp_goes) {
             edits.push((at.clone(), String::new()));
@@ -538,6 +579,22 @@ fn with_mark_in(xml: &str, doc: &Doc, created: bool, mark: Option<&Mark>) -> io:
     Ok(out)
 }
 
+/// A prefix bound to `ns` in `bindings`, innermost last. Only a prefix's innermost binding
+/// counts, and the default namespace has no prefix to use.
+fn bound_prefix(ns: &str, bindings: &[(String, String)]) -> Option<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for (p, uri) in bindings.iter().rev() {
+        if seen.contains(&p.as_str()) {
+            continue;
+        }
+        seen.push(p);
+        if uri == ns && !p.is_empty() {
+            return Some(p.clone());
+        }
+    }
+    None
+}
+
 /// The prefix bound to `ns` where new attributes go. Declares one when there's none, using the
 /// usual prefix unless something else holds it.
 fn prefix_for(
@@ -545,16 +602,8 @@ fn prefix_for(
     declared: &mut Vec<(String, String)>,
     insert: &mut impl FnMut(String),
 ) -> String {
-    // Only a prefix's innermost binding counts.
-    let mut seen: Vec<&str> = Vec::new();
-    for (p, uri) in declared.iter().rev() {
-        if seen.contains(&p.as_str()) {
-            continue;
-        }
-        seen.push(p);
-        if uri == ns && !p.is_empty() {
-            return p.clone();
-        }
+    if let Some(p) = bound_prefix(ns, declared) {
+        return p;
     }
     let usual = if ns == XMP_NS { "xmp" } else { "cerno" };
     let taken = |p: &str| declared.iter().any(|(q, _)| q == p);
@@ -739,6 +788,10 @@ mod tests {
             digikam("2"),
             digikam("\n  2\n"),
             NO_XMP.to_owned(),
+            NO_XMP.replace(
+                r#"xmlns:dc="#,
+                r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="#,
+            ),
             format!("\u{feff}{BRIDGE}"),
             BRIDGE.replace('\n', "\r\n"),
         ];
@@ -882,5 +935,48 @@ mod tests {
     fn new_lines_take_the_files_line_ends() {
         let marked = set(&BRIDGE.replace('\n', "\r\n"), Some(Mark::Delete)).unwrap();
         assert!(!marked.replace("\r\n", "").contains('\n'), "{marked}");
+    }
+
+    #[test]
+    fn a_delete_then_a_move_then_a_clear_gives_back_the_bytes() {
+        let deleted = set(NO_XMP, Some(Mark::Delete)).unwrap();
+        assert!(deleted.contains(r#"cerno:AddedXmp="True""#), "{deleted}");
+        let moved_to = set(&deleted, moved("./picks")).unwrap();
+        assert!(
+            !moved_to.contains("xmlns:xmp") && !moved_to.contains("AddedXmp"),
+            "{moved_to}"
+        );
+        assert_eq!(set(&moved_to, None).as_deref(), Some(NO_XMP));
+    }
+
+    #[test]
+    fn another_apps_rdf_property_keeps_a_sidecar_cerno_made() {
+        let ours = with_mark(None, moved("./picks").as_ref()).unwrap().unwrap();
+        let typed = ours.replace(r#"rdf:about="""#, r#"rdf:about="" rdf:type="photo""#);
+        let cleared = set(&typed, None).unwrap();
+        assert!(cleared.contains(r#"rdf:type="photo""#), "{cleared}");
+    }
+
+    #[test]
+    fn line_ends_in_a_field_read_as_lf() {
+        let crlf = wrap("", "<cerno:MoveTarget>./a\r\nb</cerno:MoveTarget>");
+        assert_eq!(mark_of(&crlf), moved("./a\nb"));
+        let cdata = wrap(
+            "",
+            "<cerno:MoveTarget><![CDATA[./a\rb]]></cerno:MoveTarget>",
+        );
+        assert_eq!(mark_of(&cdata), moved("./a\nb"));
+        let reference = wrap("", "<cerno:MoveTarget>./a&#13;b</cerno:MoveTarget>");
+        assert_eq!(mark_of(&reference), moved("./a\rb"));
+    }
+
+    #[test]
+    fn a_target_that_wouldnt_read_back_is_refused() {
+        for target in ["", "  ", "./a\u{1}b", "./a\u{fffe}"] {
+            let err = with_mark(None, moved(target).as_ref()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
+            let err = with_mark(Some(BRIDGE), moved(target).as_ref()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
+        }
     }
 }
