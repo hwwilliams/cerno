@@ -40,7 +40,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno decodes the full raw in the background and swaps it in when it's ready. |
 | D-23 | Export from a RAF+JPEG pair starts from the camera JPEG by default. The camera JPEG keeps the film simulation. Converting the RAF is an option in the export dialog. |
 | D-24 | A and D also step to the previous and next photo. |
-| D-25 | Crop has two kinds. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 16:9) crop automatically to the largest centered box and show a preview. Enter saves either kind. |
+| D-25 | Crop has two kinds that share one view: the whole photo, with the outside of the crop darkened. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 16:9) set the largest centered box of that shape. Enter saves either kind. |
 | D-26 | Side by side shows the two photos selected with Ctrl/Cmd+click in the strip or grid. With no such selection, it shows the current photo and the next. |
 | D-27 | The plan in the apply dialog can be edited before it runs. A whole group or a single photo can be left out, and Cerno neither deletes nor moves what's left out. |
 | D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
@@ -49,12 +49,13 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
 | D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
-| D-34 | A ratio crop can slide. Dragging moves the photo under the fixed frame, and the size stays the largest that fits. |
-| D-35 | Panning stops at the photo's edges, so the view never shows past them. In a ratio crop preview it stops at the crop frame. A plain drag pans outside crop mode. |
-| D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. While drawing or resizing a free crop, holding the pointer near the edge of the view scrolls the zoomed photo. A middle-button drag pans in any mode. |
+| D-34 | A ratio crop can move. A drag moves the box within the photo, and its size stays the largest that fits. Arrows inside the box, in both kinds of crop, show which ways it can still move. |
+| D-35 | Panning stops at the photo's edges, so the view never shows past them. A plain drag pans outside crop mode. |
+| D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. A middle-button drag pans in any mode. |
 | D-37 | A Show section under the folder tree filters the strip or grid by mark: all photos, unmarked, marked for delete, or marked for one move target. A photo whose mark changes stays in view until the filter or the folder changes. |
 | D-38 | With a filter on, Apply marks and Clear marks act only on the photos shown. |
 | D-39 | A dialog closes on a click outside it when nothing in it has changed. If something changed, it stays open and asks you to save or cancel. |
+| D-40 | How dark the outside of a crop shows is a setting, from 0% (the whole photo shows) to 100% (only the crop shows). The default is 60%. |
 
 ## Scope
 
