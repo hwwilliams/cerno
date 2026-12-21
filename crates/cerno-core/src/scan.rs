@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use crate::pairing::{Photo, pair};
@@ -33,6 +34,27 @@ impl Folder {
     /// Why this folder couldn't be read. It then has no photos and no subfolders.
     pub fn error(&self) -> Option<&io::Error> {
         self.error.as_ref()
+    }
+
+    /// Adds `folder` to this tree, under the folder that holds it and in name order among its
+    /// siblings. Gives the folder back when the tree doesn't hold its parent.
+    pub(crate) fn insert(&mut self, folder: Folder) -> Result<(), Folder> {
+        let Some(parent) = folder.path.parent().and_then(|p| self.find_mut(p)) else {
+            return Err(folder);
+        };
+        let at = parent.children.partition_point(|c| c.path < folder.path);
+        parent.children.insert(at, folder);
+        Ok(())
+    }
+
+    fn find_mut(&mut self, path: &Path) -> Option<&mut Folder> {
+        if self.path == path {
+            return Some(self);
+        }
+        if !path.starts_with(&self.path) {
+            return None;
+        }
+        self.children.iter_mut().find_map(|c| c.find_mut(path))
     }
 }
 
@@ -92,30 +114,54 @@ pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
 /// can't be read is kept in the tree with its error, and the rest of the tree is still read. A
 /// subfolder removed during the scan is left out.
 pub fn scan_tree(root: &Path) -> io::Result<Folder> {
-    let listing = list(root)?;
-    Ok(Folder {
-        path: root.to_path_buf(),
-        photos: pair(listing.files),
-        children: listing
-            .dirs
-            .iter()
-            .filter_map(|d| scan_subtree(d))
-            .collect(),
-        error: None,
-    })
+    let mut tree: Option<Folder> = None;
+    walk(root, |folder| {
+        match &mut tree {
+            None => tree = Some(folder),
+            Some(t) => t.insert(folder).expect("the walk sends parents first"),
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(tree.expect("the walk sends the top folder first"))
 }
 
-fn scan_subtree(dir: &Path) -> Option<Folder> {
-    match scan_tree(dir) {
-        Ok(folder) => Some(folder),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => Some(Folder {
-            path: dir.to_path_buf(),
-            photos: Vec::new(),
-            children: Vec::new(),
-            error: Some(e),
-        }),
+/// Reads `root` and every folder under it, one folder at a time, and hands each to `visit` with
+/// its own photos and no subfolders. `root` comes first, every folder comes before its
+/// subfolders, and subfolders come in name order. `visit` stops the walk by returning
+/// `Break`.
+///
+/// An error on `root` is returned before anything is visited. A subfolder that can't be read is
+/// visited with its error. A subfolder removed during the walk is left out.
+pub fn walk(root: &Path, mut visit: impl FnMut(Folder) -> ControlFlow<()>) -> io::Result<()> {
+    let listing = list(root)?;
+    let _ = walk_from(root, listing, &mut visit);
+    Ok(())
+}
+
+fn walk_from(
+    dir: &Path,
+    listing: Listing,
+    visit: &mut impl FnMut(Folder) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit(Folder {
+        path: dir.to_path_buf(),
+        photos: pair(listing.files),
+        children: Vec::new(),
+        error: None,
+    })?;
+    for sub in listing.dirs {
+        match list(&sub) {
+            Ok(l) => walk_from(&sub, l, visit)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => visit(Folder {
+                path: sub,
+                photos: Vec::new(),
+                children: Vec::new(),
+                error: Some(e),
+            })?,
+        }
     }
+    ControlFlow::Continue(())
 }
 
 #[cfg(test)]
@@ -284,9 +330,83 @@ mod tests {
     }
 
     #[test]
-    fn a_subfolder_removed_during_the_scan_is_left_out() {
+    fn a_subfolder_removed_during_the_walk_is_left_out() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(scan_subtree(&tmp.path().join("gone")).is_none());
+        for d in ["a", "b"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+        }
+        let mut seen = Vec::new();
+        walk(tmp.path(), |f| {
+            // Remove b once the top folder has been read, before the walk gets to it.
+            let _ = fs::remove_dir(tmp.path().join("b"));
+            seen.push(f.path().to_path_buf());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(seen, [tmp.path().to_path_buf(), tmp.path().join("a")]);
+    }
+
+    #[test]
+    fn the_walk_sends_parents_first_and_subfolders_in_name_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["b", "a/y", "a/x"] {
+            fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        touch(&tmp.path().join("a/x"), &["p.jpg"]);
+        let mut seen = Vec::new();
+        walk(tmp.path(), |f| {
+            assert!(f.children().is_empty());
+            let rel = f.path().strip_prefix(tmp.path()).unwrap();
+            seen.push((rel.to_string_lossy().into_owned(), f.photos().len()));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        let expected = [("", 0), ("a", 0), ("a/x", 1), ("a/y", 0), ("b", 0)];
+        assert_eq!(seen, expected.map(|(p, n)| (p.to_string(), n)));
+    }
+
+    #[test]
+    fn the_walk_stops_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["a", "b", "c"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+        }
+        let mut seen = 0;
+        walk(tmp.path(), |_| {
+            seen += 1;
+            if seen == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, 2);
+    }
+
+    #[test]
+    fn insert_puts_a_folder_under_its_parent_in_name_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |rel: &str| Folder {
+            path: tmp.path().join(rel),
+            photos: Vec::new(),
+            children: Vec::new(),
+            error: None,
+        };
+        let mut root = folder("");
+        for rel in ["b", "a", "a/x"] {
+            root.insert(folder(rel)).unwrap();
+        }
+        assert_eq!(names(root.children()), ["a", "b"]);
+        assert_eq!(names(root.children()[0].children()), ["x"]);
+        assert!(root.insert(folder("missing/y")).is_err());
+        assert!(
+            root.insert(Folder {
+                path: "/elsewhere".into(),
+                ..folder("")
+            })
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
