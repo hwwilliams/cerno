@@ -88,13 +88,17 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// Whether this is `key`'s picture and is as big as `long` px asks, or as big as it gets.
+    /// Whether this is `key`'s picture and is as big as `long` px asks, or as big as it gets. A
+    /// picture more than twice as big doesn't serve: the GPU draws one shrunk that far jagged,
+    /// and a 100% picture left over from full view would hold on to a lot of its memory.
     fn serves(&self, key: &Path, long: u32) -> bool {
         self.key == key
             && match &self.texture {
                 None => true,
                 Some(t) => {
-                    self.long >= long || t.resolution().into_iter().max() < Some(self.long as usize)
+                    let got = t.resolution().into_iter().max().unwrap_or(0);
+                    let big_enough = self.long >= long || got < self.long as usize;
+                    big_enough && got <= 2 * long as usize
                 }
             }
     }
@@ -454,6 +458,25 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([100, 50]));
         finish(&mut picture, bigger, Some([200, 100]));
         assert_eq!(size(&picture, &a), Some([200, 100]));
+    }
+
+    #[test]
+    fn a_picture_much_bigger_than_its_space_is_loaded_again_smaller() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 1000);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([1000, 500]));
+        // Up to twice the size asked for serves.
+        picture.want(&a, &pa, 500);
+        assert!(!waiting(&picture));
+        picture.want(&a, &pa, 400);
+        let smaller = take(&picture);
+        assert_eq!(smaller.long, 400);
+        // The bigger picture shows until the smaller one comes.
+        assert_eq!(size(&picture, &a), Some([1000, 500]));
+        finish(&mut picture, smaller, Some([400, 200]));
+        assert_eq!(size(&picture, &a), Some([400, 200]));
     }
 
     #[test]
