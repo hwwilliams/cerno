@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -92,6 +93,101 @@ fn a_missing_folder_says_why() {
     let tmp = tempfile::tempdir().unwrap();
     let harness = open(&tmp.path().join("gone"));
     harness.get_by_label_contains("Can't open");
+}
+
+/// Scrolls the list under its first row as far as it goes.
+fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
+    harness.get_by_label_contains(first_row).hover();
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1.0e7),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    // The scroll eases into place over a few frames.
+    harness.run_steps(30);
+}
+
+#[test]
+fn the_last_of_3000_rows_scrolls_to_the_bottom_of_the_list() {
+    let files: Vec<String> = (0..3000).map(|i| format!("p{i:04}.jpg")).collect();
+    let tmp = shoot(&files.iter().map(|f| (f.as_str(), 0)).collect::<Vec<_>>());
+    let mut harness = open(tmp.path());
+    harness.set_size(egui::vec2(600.0, 400.0));
+    harness.run();
+    scroll_to_the_end(&mut harness, "p0000");
+    let last = harness.get_by_label_contains("p2999").rect();
+    let status = harness.get_by_label("No photo selected").rect();
+    // The last row ends at the bottom of the list: neither under the status bar nor above a
+    // gap, which would mean the rows aren't where the scroll area expects them.
+    let gap = status.top() - last.bottom();
+    assert!(
+        (0.0..last.height()).contains(&gap),
+        "the last row ends {gap} px above the status bar"
+    );
+}
+
+#[test]
+fn long_names_keep_rows_one_line_high() {
+    let sub = "2026-12-20 a long walk through the old town at dawn, then the harbour";
+    let tmp = shoot(&[
+        ("a.jpg", 0),
+        (
+            &format!("{sub}/b with a long name that runs on and on and on.jpg"),
+            0,
+        ),
+    ]);
+    let mut harness = open(tmp.path());
+    harness.set_size(egui::vec2(600.0, 400.0));
+    harness.run();
+    let short = harness.get_by_label("a  ·  JPG only").rect();
+    let long = harness.get_by_label_contains("b with a long name").rect();
+    assert_eq!(long.height(), short.height());
+    // The tree keeps its width, so the list still has room.
+    assert!(long.width() > 250.0, "the row is {} wide", long.width());
+}
+
+#[test]
+fn a_picked_folder_opens_at_the_top_of_its_list() {
+    let tmp = shoot(
+        &(0..200)
+            .map(|i| (if i < 100 { "x" } else { "z" }, i))
+            .collect::<Vec<_>>()
+            .iter()
+            .enumerate()
+            .map(|(i, (d, m))| (format!("{d}/p{i:03}.jpg"), *m))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|(f, m)| (f.as_str(), *m))
+            .collect::<Vec<_>>(),
+    );
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p000");
+    assert!(harness.query_by_label_contains("p000").is_none());
+    harness.get_by_label("z").click();
+    harness.run();
+    harness.get_by_label_contains("p100");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_subfolder_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = shoot(&[("a.jpg", 1), ("locked/b.jpg", 2)]);
+    let locked = tmp.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads anything, so the folder isn't unreadable there.
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    let mut harness = open(tmp.path());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    harness.get_by_label("can't read");
+    harness.get_by_label("locked").click();
+    harness.run();
+    harness.get_by_label_contains("Can't read");
 }
 
 /// Renders the window to `target/ui-shots/window.png`, to look at by eye. Run with
