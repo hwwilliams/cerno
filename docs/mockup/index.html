@@ -124,8 +124,8 @@ body.full #exitFull{display:block}
 .gh input{width:18px;height:18px;min-height:0;margin:0}
 .crop.edit{background:linear-gradient(90deg,transparent calc(33.33% - .5px),rgba(255,255,255,.45) calc(33.33% - .5px),rgba(255,255,255,.45) calc(33.33% + .5px),transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.45) calc(66.66% - .5px),rgba(255,255,255,.45) calc(66.66% + .5px),transparent calc(66.66% + .5px)),linear-gradient(transparent calc(33.33% - .5px),rgba(255,255,255,.45) calc(33.33% - .5px),rgba(255,255,255,.45) calc(33.33% + .5px),transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.45) calc(66.66% - .5px),rgba(255,255,255,.45) calc(66.66% + .5px),transparent calc(66.66% + .5px))}
 .crop.saved{box-shadow:0 0 0 9999px rgba(0,0,0,.32);outline:1px dashed rgba(255,255,255,.7);pointer-events:none}
-#cropbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px);overflow-x:auto}
-#cropbar span{padding:0 4px;color:var(--dim)}
+#cropbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:#26262c;padding:8px 10px;border-radius:12px;border:1px solid #44444d;box-shadow:0 8px 30px rgba(0,0,0,.55);max-width:calc(100% - 24px);overflow-x:auto}
+#cropbar span{padding:0 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#b4b4bd}
 #bdpv{position:absolute;inset:0;z-index:2;background:var(--view)}
 .bdfr{position:absolute;box-shadow:0 4px 24px rgba(0,0,0,.5);outline:1px solid #3a3a40}
 .bdwin{position:absolute;overflow:hidden}
@@ -140,10 +140,23 @@ body.full #exitFull{display:block}
 .bdtx .card span{opacity:.6}.bdtx .card i{font-style:normal;font-weight:600}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
-#bdbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:6px;background:rgba(22,22,25,.94);padding:6px 8px;border-radius:9px;border:1px solid var(--line);max-width:calc(100% - 24px)}
-.bdrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.bdrow span,.bdrow label{padding:0 4px;color:var(--dim)}.bdrow .sp{flex:1}
-.bdrow input[type=range]{width:110px}.bdrow select{min-height:0;height:36px;width:auto}.bdv{min-width:3.5em}
+#bdbar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;display:grid;width:max-content;gap:10px;background:#26262c;padding:12px 14px;border-radius:12px;border:1px solid #44444d;box-shadow:0 8px 30px rgba(0,0,0,.55);max-width:calc(100% - 24px)}
+.bdrow{display:flex;gap:10px 22px;align-items:flex-end;flex-wrap:wrap}
+.bdg{display:grid;gap:5px}
+.gl{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#b4b4bd}
+.gl b{color:var(--ink);letter-spacing:0;text-transform:none;font-weight:600;margin-left:4px}
+.gr{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.bdrow select{min-height:0;height:34px;width:auto;font-size:14px;background:#17171b;border-color:#55555f}
+.bdrow input[type=range]{width:140px;accent-color:var(--acc)}
+.bdact{display:flex;gap:8px;align-items:center;border-top:1px solid #3a3a42;padding-top:10px}.bdact .sp{flex:1}
+/* Toggle chips: off reads as an outlined button, on as a filled blue one with a tick */
+button.chip{background:transparent;border:1px solid #5c5c67;color:#e8e8ec;border-radius:999px;padding:4px 12px;min-height:30px}
+button.chip:hover{border-color:#8a8a96;background:#2f2f36}
+button.chip.on{background:rgba(76,155,255,.22);border-color:var(--acc);color:#fff}
+button.chip[data-bt].on::before{content:'✓';margin-right:6px;color:var(--acc);font-weight:700}
+button.chip.sw{display:inline-flex;align-items:center;gap:7px;padding-left:6px}
+button.chip.sw i{width:16px;height:16px;border-radius:50%;border:1px solid #777}
+#bdC{width:34px;height:30px;padding:2px;border-radius:999px}
 .bd{position:absolute;bottom:5px;right:34px;background:rgba(0,0,0,.72);border-radius:4px;height:20px;width:22px;display:grid;place-items:center}
 .bd i{width:11px;height:11px;border:2px solid #fff;border-radius:1px}
 body.grid .bd{bottom:30px;right:41px}
@@ -281,16 +294,20 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <button id="exitFull" type="button">Exit full view</button>
   <div id="bdpv" hidden><div class="bdfr"><div class="bdwin"><img id="bdImg" alt="" draggable="false"></div><div class="bdtx"></div></div></div>
   <div id="bdbar" hidden>
-   <div class="bdrow"><span>Colour</span><button type="button" data-bc="#ffffff">White</button><button type="button" data-bc="#000000">Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour">
-    <label for="bdW">Width</label><input type="range" id="bdW" min="0" max="12" step="0.5"><span id="bdWv" class="bdv"></span>
-    <label for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select>
-    <label for="bdLay">Layout</label><select id="bdLay"><option value="tiers">Tiers</option><option value="cols">Two columns</option><option value="card">Recipe card</option></select></div>
-   <div class="bdrow"><span>Text</span><button type="button" data-bt="camera">Camera</button><button type="button" data-bt="exp">Exposure</button><button type="button" data-bt="rname">Recipe name</button><button type="button" data-bt="film">Film</button><button type="button" data-bt="rset">Recipe settings</button><button type="button" data-bt="date">Date</button><button type="button" data-bt="file">File name</button>
-    <span class="sp"></span><button type="button" id="bdClear" title="Take the saved border off this photo (Backspace)">Remove border</button><button type="button" id="bdCancel" title="Leave border mode without saving changes (Esc)">Cancel</button><button type="button" id="bdSave" class="pri">Save</button></div>
+   <div class="bdrow">
+    <div class="bdg"><span class="gl">Colour</span><div class="gr"><button type="button" class="chip sw" data-bc="#ffffff"><i style="background:#fff"></i>White</button><button type="button" class="chip sw" data-bc="#000000"><i style="background:#000"></i>Black</button><input type="color" id="bdC" title="Any colour" aria-label="Border colour"></div></div>
+    <div class="bdg"><label class="gl" for="bdW">Width <b id="bdWv"></b></label><div class="gr"><input type="range" id="bdW" min="0" max="12" step="0.5"></div></div>
+    <div class="bdg"><label class="gl" for="bdShape">Shape</label><select id="bdShape"><option value="even">Even</option><option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:4">3:4</option></select></div>
+    <div class="bdg"><label class="gl" for="bdLay">Layout</label><select id="bdLay"><option value="tiers">Tiers</option><option value="cols">Two columns</option><option value="card">Recipe card</option></select></div>
+   </div>
+   <div class="bdrow">
+    <div class="bdg"><span class="gl">Text in the border</span><div class="gr"><button type="button" class="chip" data-bt="camera">Camera</button><button type="button" class="chip" data-bt="exp">Exposure</button><button type="button" class="chip" data-bt="rname">Recipe name</button><button type="button" class="chip" data-bt="film">Film</button><button type="button" class="chip" data-bt="rset">Recipe settings</button><button type="button" class="chip" data-bt="date">Date</button><button type="button" class="chip" data-bt="file">File name</button></div></div>
+   </div>
+   <div class="bdact"><button type="button" id="bdClear" title="Take the saved border off this photo (Backspace)">Remove border</button><span class="sp"></span><button type="button" id="bdCancel" title="Leave border mode without saving changes (Esc)">Cancel</button><button type="button" id="bdSave" class="pri">Save</button></div>
   </div>
   <div id="cropbar" hidden>
    <span>Ratio (C)</span>
-   <button type="button" data-a="Free">Free</button><button type="button" data-a="3:2">3:2</button><button type="button" data-a="1:1">1:1</button><button type="button" data-a="4:5">4:5</button><button type="button" data-a="3:4">3:4</button><button type="button" data-a="16:9">16:9</button>
+   <button type="button" class="chip" data-a="Free">Free</button><button type="button" class="chip" data-a="3:2">3:2</button><button type="button" class="chip" data-a="1:1">1:1</button><button type="button" class="chip" data-a="4:5">4:5</button><button type="button" class="chip" data-a="3:4">3:4</button><button type="button" class="chip" data-a="16:9">16:9</button>
    <button type="button" id="cropClear" title="Delete the crop saved on this photo (Backspace)">Remove crop</button><button type="button" id="cropCancel" title="Leave crop mode without saving changes (Esc)">Cancel</button><button type="button" id="cropSave" class="pri">Save</button>
   </div>
  </section>
@@ -752,9 +769,9 @@ function renderBorder(){
  const pw=ar>=1?1000:1000*ar,ph=ar>=1?1000/ar:1000,t=b.w*10,cap=bdCaption(f,b.tx,b.lay||'tiers',pw-2*BD_PAD,ar>=1),txt=cap.html,band=txt?Math.max(t,cap.h+2*BD_PAD):t;
  let W=pw+2*t,H=ph+t+band;
  if(b.shape!=='even'){const[a,d]=b.shape.split(':').map(Number),R=a/d;if(W/H<R)W=H*R;else H=W/R}
- const pwid=paneA.clientWidth,phei=paneA.clientHeight,k=Math.min((pwid-48)/W,(phei-140)/H);
+ const pwid=viewer.clientWidth,phei=viewer.clientHeight,bh=$('#bdbar').offsetHeight+24,k=Math.min((pwid-48)/W,(phei-bh-24)/H);
  const fr=$('#bdpv .bdfr'),win=$('#bdpv .bdwin'),img=$('#bdImg'),tx=$('#bdpv .bdtx');
- Object.assign(fr.style,{left:(pwid-W*k)/2+'px',top:Math.max(12,(phei-120-H*k)/2)+'px',width:W*k+'px',height:H*k+'px',background:b.c});
+ Object.assign(fr.style,{left:(pwid-W*k)/2+'px',top:Math.max(12,(phei-bh-H*k)/2)+'px',width:W*k+'px',height:H*k+'px',background:b.c});
  const px=(W-pw)/2,py=t+(H-ph-band-t)/2;
  Object.assign(win.style,{left:px*k+'px',top:py*k+'px',width:pw*k+'px',height:ph*k+'px'});
  const FW=pw/c.w*k,FH=ph/c.h*k;img.src=url(f);img.style.filter=filt(f);
@@ -1049,7 +1066,7 @@ addEventListener('keydown',e=>{
  if(h)e.preventDefault();
 });
 document.addEventListener('dragstart',e=>e.preventDefault());
-const ro=new ResizeObserver(()=>renderCrop());ro.observe(viewer);
+const ro=new ResizeObserver(()=>{renderCrop();if(S.bd)renderBorder()});ro.observe(viewer);
 
 /* State: restored after a page update, otherwise opens mid-cull */
 function snap(){const marks={};for(const fl of F)for(const f of fl.frames)if(f.mark||f.crop)marks[f.id]=[f.mark,f.crop];return{fid:S.fid,i:S.i,layout:S.layout,full:S.full,info:S.info,auto:S.auto,dim:S.dim,T,marks}}
