@@ -117,7 +117,7 @@ The border bar holds (D-57):
 - **Colour:** White, Black, or any colour from the colour picker. The text turns dark on a light border and light on a dark one.
 - **Width:** from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
-- **Text:** any of camera, exposure, film simulation, date and file name. The text sits centred under the photo. Fields that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
+- **Text:** any of camera, exposure, film simulation, date and file name. The text sits centred under the photo, with a dot between every piece, including the focal length, aperture, shutter and ISO. Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A thumbnail with a border shows a small square badge.
