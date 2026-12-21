@@ -123,11 +123,14 @@ The border bar holds (D-57):
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
   - The recipe name shows only when the photo matches a recipe saved in Settings (D-58). The recipe settings are dynamic range, highlight, shadow, colour, sharpness, clarity, noise reduction, grain, colour chrome, FX blue and white balance.
   - Pieces on one line have a dot between them, including the focal length, aperture, shutter and ISO. The camera name never has dots.
-  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
-- **Layout** (D-59): how the text is arranged. Tiers is the default.
-  - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The recipe settings are smaller and lighter. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
+  - Two text sizes (D-64). The camera name and exposure are full size. Everything else is smaller and lighter.
+  - There are no brand logos (D-65). The camera name is plain text.
+  - Pieces that don't fit on one line wrap onto the next, and the bottom border grows to hold every line, like a Polaroid. Bottom bar is the exception. The text size is a fixed share of the photo's long side, so it looks the same at every export size.
+- **Layout** (D-59, D-63): how the text is arranged. Tiers is the default.
+  - **Tiers:** each group starts its own centred line, in this order: camera, exposure, recipe name and film, then recipe settings. The date sits in the bottom-left corner and the file name in the bottom-right, small and light.
   - **Two columns:** camera, exposure, date and file name on the left. Recipe name and film on the right, with the recipe settings in a grid under them. The left column is as wide as its longest line. A portrait photo uses Tiers instead, since its border is too narrow for two columns.
   - **Recipe card:** like Tiers, but the recipe settings sit in a grid of label and value, two pairs to a row, with white balance on a row of its own.
+  - **Bottom bar:** one bar of two lines under the photo, in the style of the Leica frames on Xiaomi phones. On the left, the camera name sits over the date and file name. On the right, after a thin line, the exposure sits over the recipe name and film. The bar never grows. The recipe settings don't fit, so their button is turned off in this layout. On a narrow photo the text shrinks until both sides fit on one line.
   - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
