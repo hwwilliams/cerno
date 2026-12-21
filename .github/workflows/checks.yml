@@ -1,0 +1,43 @@
+# Runs Cerno's checks on every pull request and every push to main: formatting, clippy and the
+# tests (#26). Tests marked #[ignore] need the sample photos, which CI doesn't have, so they stay
+# skipped.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run for the push before it. Each push to main gets a
+# group of its own: GitHub keeps only one waiting run per group, so a shared group would drop
+# a check when several PRs merge at once.
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release workflow's runners: the oldest Ubuntu it builds on, and Apple Silicon.
+        os: [ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runners
+      # have cmake already.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - run: cargo fmt --all --check
+      # Keeps the compiled dependencies between runs. A push to main saves them, and pull
+      # requests start from there.
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
