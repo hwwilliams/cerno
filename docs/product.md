@@ -58,16 +58,18 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-40 | How dark the outside of a crop shows is a setting, from 0% (the whole photo shows) to 100% (only the crop shows). The default is 60%. |
 | D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
-| D-43 | Stepping back to Free with R clears the box, so a free crop always starts with a drag. |
+| D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
 | D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. |
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. |
 | D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits. |
-| D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. R steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. |
+| D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
+| D-53 | In crop mode, C steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. R has no use, so there is one crop key to learn. |
+| D-54 | Settings has five sections, picked from a list on the left: Marking, Viewing, Export, Metadata and Cache. It opens on the section used last. |
 
 ## Scope
 
@@ -91,6 +93,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
+| O-15 | What the cache holds, and its size limit | Keep a 512 px thumbnail and the shot details of each photo, and no full-size previews. A 3,000-photo shoot then takes about 100–150 MB. Set the limit to 1 GB, and remove the photos viewed longest ago first. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
 
 ## Findings from the sample files (X100VI)
 
@@ -119,3 +122,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (16 threads). Thes
   - 3840 px at quality 90: 1.4–4.2 MB.
   - 2048 px at quality 85: 0.4–1.0 MB.
   - 1080 px at quality 85: 0.1–0.3 MB.
+- **Cache entry sizes:** four camera JPEGs were resized with Pillow on 2026-12-20.
+  - A 256 px thumbnail at quality 80 is 9–14 KB.
+  - A 512 px thumbnail at quality 80 is 24–53 KB.
+  - A 2560 px preview at quality 85 is 0.3–1.5 MB. Previews for a 3,000-photo shoot would take about 0.8–4.4 GB.

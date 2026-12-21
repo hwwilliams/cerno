@@ -254,7 +254,7 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
   <span id="flash"></span>
   <button id="exitFull" type="button">Exit full view</button>
   <div id="cropbar" hidden>
-   <span>Aspect (R)</span>
+   <span>Ratio (C)</span>
    <button type="button" data-a="Free">Free</button><button type="button" data-a="3:2">3:2</button><button type="button" data-a="1:1">1:1</button><button type="button" data-a="4:5">4:5</button><button type="button" data-a="3:4">3:4</button><button type="button" data-a="16:9">16:9</button>
    <button type="button" id="cropClear" title="Delete the crop saved on this photo (Backspace)">Remove crop</button><button type="button" id="cropCancel" title="Leave crop mode without saving changes (Esc)">Cancel</button><button type="button" id="cropSave" class="pri">Save</button>
   </div>
@@ -319,10 +319,10 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
    </section>
    <section data-s="cache">
     <h3 class="sh">Thumbnail cache</h3>
-    <p class="dim note">Thumbnails and previews are kept here so folders open fast. Deleting the cache loses nothing. It is rebuilt as you browse.</p>
+    <p class="dim note">Holds a thumbnail and the shot details of each photo, so folders open fast. Deleting the cache loses nothing. It is rebuilt as you browse.</p>
     <div class="fld"><label for="cDir">Location</label><input id="cDir"></div>
-    <div class="fld"><label for="cGb">Size limit (GB)</label><input id="cGb" type="number" min="1" max="500" step="1"><span class="dim note">The oldest entries go first when the cache is full.</span></div>
-    <p class="dim">In use: 3.4 GB. <button type="button" id="cClear">Clear the cache</button></p>
+    <div class="fld"><label for="cGb">Size limit (GB)</label><input id="cGb" type="number" min="0.5" max="100" step="0.5"><span class="dim note">A 3,000-photo shoot takes about 100–150 MB. The photos viewed longest ago go first when the cache is full.</span></div>
+    <p class="dim">In use: 420 MB, for about 9,800 photos. <button type="button" id="cClear">Clear the cache</button></p>
    </section>
   </div>
  </div>
@@ -442,8 +442,8 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:10},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
-const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free. A ratio sets the largest box of that shape, and a drag moves it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
+const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop. A free crop is drawn with a drag, then resized by its edges and corners. In crop mode, C steps through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','3:4','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
 
@@ -611,7 +611,7 @@ function renderCrop(){
  if(ed){
   $$('#cropbar [data-a]').forEach(b=>b.classList.toggle('on',b.dataset.a===ed.a));
   $('#cropClear').hidden=!f.crop;
-  $('#crophint').textContent=!free?`${ed.a} crop · drag to move it · arrows show where it can go · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · arrows show where it can go':'Free crop: drag across the picture to draw a box · R crops to a ratio';
+  $('#crophint').textContent=!free?`${ed.a} crop · drag to move it · arrows show where it can go · Enter saves · C for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · arrows show where it can go':'Free crop: drag across the picture to draw a box · C crops to a ratio';
  }
  applyZoom();
  box.hidden=!c||!c.w;if(box.hidden)return;
@@ -738,7 +738,7 @@ const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(1,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(0.5,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};
@@ -856,7 +856,7 @@ addEventListener('keydown',e=>{
  if(S.crop){
   if(k==='Enter')saveCrop();else if(k==='Escape'){if(S.z.s>1)zoomAt(0,0,1);else endCrop()}else if(k==='Backspace'||k==='Delete')clearCrop();
   else if(k==='z'||k==='Z')toggleZoom();
-  else if(k==='r'||k==='R')setAspect(ASPECTS[(ASPECTS.indexOf(S.crop.a)+1)%ASPECTS.length]);else h=false;
+  else if(k==='c'||k==='C')setAspect(ASPECTS[(ASPECTS.indexOf(S.crop.a)+1)%ASPECTS.length]);else h=false;
   if(h)e.preventDefault();return;
  }
  if(mod&&k==='Enter')openApply();
