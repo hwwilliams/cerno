@@ -8,7 +8,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - The set today is thirteen RAF+JPG photos from an X100VI, landscape and portrait. DSCF2446 has D-Range Priority on and Smooth Skin Weak. DSCF2453 has Smooth Skin Weak, and DSCF2460 has Smooth Skin Strong. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
 - Some cases need files the set doesn't have. Tests make them in a temp folder:
   - **RAF only and JPG only:** copy one file of a pair.
-  - **A 3,000-photo shoot:** write 3,000 RAF+JPG pairs over a few subfolders. Each file holds the first 128 KB of a sample, which is all a scan reads. Use separate files rather than links. With links, every read after the first would come from memory.
+  - **A 3,000-photo shoot:** write 3,000 RAF+JPG pairs over a few subfolders, on the drive being measured. `/tmp` is often held in memory, so it gives no disk reads to time. `target/` works. Each file holds the first 128 KB of a sample, which is all a scan reads. Use separate files rather than links. With links, every read after the first would come from memory.
     - `cargo run --release -p cerno-core --example scan_speed -- <folder>` times a scan of it.
     - To time a scan with an empty cache, first drop the shoot's files from memory. Python's `os.posix_fadvise` with `POSIX_FADV_DONTNEED` on each file does this without root. The folder listings stay in memory.
   - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
