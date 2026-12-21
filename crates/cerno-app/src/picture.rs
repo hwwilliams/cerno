@@ -23,6 +23,8 @@ pub struct Picture {
     done: mpsc::Receiver<Done>,
     /// The photo last asked for.
     wanted: Option<PathBuf>,
+    /// The long side last asked for.
+    wanted_long: u32,
     loaded: Option<Loaded>,
     /// Goes up each time the window starts over, so pictures asked for before are left out.
     generation: u64,
@@ -85,6 +87,9 @@ struct Loaded {
     texture: Option<egui::TextureHandle>,
     /// The photo's width and height at 100%.
     full: [usize; 2],
+    /// A picture of another size failed, so this one serves any size until the window starts
+    /// over, instead of the other being tried again each frame.
+    settled: bool,
 }
 
 impl Loaded {
@@ -93,14 +98,15 @@ impl Loaded {
     /// and a 100% picture left over from full view would hold on to a lot of its memory.
     fn serves(&self, key: &Path, long: u32) -> bool {
         self.key == key
-            && match &self.texture {
-                None => true,
-                Some(t) => {
-                    let got = t.resolution().into_iter().max().unwrap_or(0);
-                    let big_enough = self.long >= long || got < self.long as usize;
-                    big_enough && got <= 2 * long as usize
-                }
-            }
+            && (self.settled
+                || match &self.texture {
+                    None => true,
+                    Some(t) => {
+                        let got = t.resolution().into_iter().max().unwrap_or(0);
+                        let big_enough = self.long >= long || got < self.long as usize;
+                        big_enough && got <= 2 * long as usize
+                    }
+                })
     }
 }
 
@@ -129,6 +135,7 @@ impl Picture {
             send,
             done,
             wanted: None,
+            wanted_long: 0,
             loaded: None,
             generation: 0,
             worker,
@@ -155,21 +162,28 @@ impl Picture {
             let Asked { key, long, .. } = asked;
             let Some((image, full)) = image else {
                 match &mut self.loaded {
-                    // A bigger picture that failed leaves the smaller one, now as big as it gets.
-                    Some(l) if l.key == key && l.texture.is_some() => l.long = l.long.max(long),
+                    // A picture of another size that failed leaves the one shown, now as good
+                    // as it gets.
+                    Some(l) if l.key == key && l.texture.is_some() => l.settled = true,
                     _ => {
                         self.loaded = Some(Loaded {
                             key,
                             long,
                             texture: None,
                             full: [0, 0],
+                            settled: false,
                         })
                     }
                 }
                 continue;
             };
-            // One asked for at a smaller size shows until the bigger one comes.
-            if self.loaded.as_ref().is_some_and(|l| l.serves(&key, long)) {
+            // The one shown stays if it serves the size asked for since, as when the view went
+            // back to its old size before the new picture came.
+            if self
+                .loaded
+                .as_ref()
+                .is_some_and(|l| l.serves(&key, self.wanted_long))
+            {
                 continue;
             }
             let texture = self.ctx.load_texture(
@@ -182,6 +196,7 @@ impl Picture {
                 long,
                 texture: Some(texture),
                 full,
+                settled: false,
             });
         }
     }
@@ -193,6 +208,7 @@ impl Picture {
         let most = self.ctx.input(|i| i.max_texture_side);
         let long = long.clamp(1, u32::try_from(most).unwrap_or(u32::MAX).max(1));
         self.wanted = Some(key.to_path_buf());
+        self.wanted_long = long;
         let mut slot = lock(&self.shared);
         let serves = self.loaded.as_ref().is_some_and(|l| l.serves(key, long));
         let making = slot
@@ -477,6 +493,39 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([1000, 500]));
         finish(&mut picture, smaller, Some([400, 200]));
         assert_eq!(size(&picture, &a), Some([400, 200]));
+    }
+
+    #[test]
+    fn a_smaller_picture_that_comes_after_the_space_grew_back_is_dropped() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 1000);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([1000, 500]));
+        picture.want(&a, &pa, 400);
+        let smaller = take(&picture);
+        // Back to the old size before the smaller picture comes.
+        picture.want(&a, &pa, 1000);
+        assert!(!waiting(&picture));
+        finish(&mut picture, smaller, Some([400, 200]));
+        assert_eq!(size(&picture, &a), Some([1000, 500]));
+        picture.want(&a, &pa, 1000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn a_smaller_picture_that_fails_leaves_the_bigger_and_isnt_tried_again() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 1000);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([1000, 500]));
+        picture.want(&a, &pa, 400);
+        let smaller = take(&picture);
+        finish(&mut picture, smaller, None);
+        assert_eq!(size(&picture, &a), Some([1000, 500]));
+        picture.want(&a, &pa, 400);
+        assert!(!waiting(&picture));
     }
 
     #[test]

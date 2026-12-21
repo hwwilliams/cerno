@@ -38,19 +38,23 @@ pub struct Picture {
 /// still fills `long`, then shrunk to it with a proper filter.
 pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
-    let whole = |jpg: &Path| -> io::Result<Picture> {
-        let jpeg = whole_jpeg(jpg)?;
+    // The JPEG, turned by its own orientation, or by `turned` when it's given.
+    let whole = |jpg: &Path, turned: Option<u16>| -> io::Result<Picture> {
+        let mut jpeg = whole_jpeg(jpg)?;
+        if let Some(turned) = turned {
+            jpeg.orientation = turned;
+        }
         let rgb = picture(&jpeg, long).map_err(invalid)?;
         let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
         Ok(Picture { rgb, full })
     };
     let Some(raf) = photo.raf() else {
-        return whole(photo.jpg().expect("a photo has a RAF or a JPEG"));
+        return whole(photo.jpg().expect("a photo has a RAF or a JPEG"), None);
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), mut preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => return whole(jpg),
+        (Err(_), Some(jpg)) => return whole(jpg, None),
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
@@ -63,16 +67,17 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
         .and_then(|h| h.size)
         .filter(|&(jw, jh)| jw.max(jh) > w.max(h))
         .filter(|&(jw, jh)| (jw as usize).saturating_mul(jh as usize) <= MOST_PIXELS);
-    // More than the preview holds shows the JPEG, or the preview if the JPEG won't load.
+    // More than the preview holds shows the JPEG, or the preview if the JPEG won't load. It's
+    // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
     if let (Some(_), Some(jpg)) = (bigger, photo.jpg())
         && long > w.max(h)
-        && let Ok(picture) = whole(jpg)
+        && let Ok(picture) = whole(jpg, Some(preview.orientation))
     {
         return Ok(picture);
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg),
+        (Err(_), Some(jpg)) => return whole(jpg, None),
         (Err(e), None) => return Err(invalid(e)),
     };
     // The JPEG's size when it would load at 100%, turned as the preview is.
@@ -305,6 +310,11 @@ mod tests {
         let picture = load_picture(&p, 300).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (200, 300));
         assert_eq!(picture.full, (400, 600));
+        // The JPEG, shown at 100%, is turned as the preview was.
+        let whole = load_picture(&p, 600).unwrap();
+        assert!(all(&whole.rgb, [0, 0, 200]));
+        assert_eq!((whole.rgb.width, whole.rgb.height), (400, 600));
+        assert_eq!(whole.full, (400, 600));
     }
 
     #[test]
