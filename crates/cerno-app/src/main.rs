@@ -8,9 +8,17 @@ use eframe::egui;
 use cerno_app::app::{App, LAST_FOLDER};
 
 fn main() -> eframe::Result {
+    // The full path, with `..` and links resolved, so the tree and the title show real names.
+    // A folder that doesn't exist keeps its path, and the window says it can't open it.
     let given = std::env::args_os()
         .nth(1)
-        .map(|a| std::path::absolute(PathBuf::from(&a)).unwrap_or_else(|_| a.into()));
+        .filter(|a| !a.is_empty())
+        .map(PathBuf::from)
+        .map(|a| {
+            std::fs::canonicalize(&a)
+                .or_else(|_| std::path::absolute(&a))
+                .unwrap_or(a)
+        });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
