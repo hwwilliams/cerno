@@ -580,6 +580,7 @@ dependencies = [
  "egui_kittest",
  "rfd",
  "tempfile",
+ "turbojpeg",
 ]
 
 [[package]]
