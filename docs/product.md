@@ -108,6 +108,9 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-88 | A sidecar that Cerno creates carries `cerno:Created="True"`. That field is how Cerno knows it may delete the file (D-42). |
 | D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
 | D-90 | When Cerno declares the `xmp:` namespace for its rating, it records that in `cerno:AddedXmp`. Clearing the mark removes only a declaration Cerno added, so another app's stays. |
+| D-91 | A sidecar that is a link to a file is written through the link, so the link stays a link. Cerno never deletes a sidecar through a link. When it would delete one it created (D-88), it empties the file instead. A link to a file that isn't there is left alone, and the photo can't be marked. |
+| D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
+| D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
 
 ## Scope
 
