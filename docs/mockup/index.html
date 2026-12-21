@@ -95,7 +95,9 @@ body.full.info #ov{display:flex}
 #flash[data-k=m]{background:var(--acc);color:#04101f}
 #flash.show{opacity:1;transition:none}
 #exitFull{position:absolute;top:12px;left:12px;display:none;background:rgba(20,20,22,.8)}
-body.full #exitFull{display:block}
+body.full #exitFull{display:block;opacity:0;pointer-events:none;transition:opacity .4s}
+body.full.awake #exitFull,body.full #exitFull:hover,body.full #exitFull:focus-visible{opacity:1;pointer-events:auto;transition:opacity .15s}
+body.full:not(.awake) main{cursor:none}
 .crop{position:absolute;box-shadow:0 0 0 9999px rgba(0,0,0,.58);outline:1px solid rgba(255,255,255,.95)}
 #viewer.cropping .pane{cursor:crosshair}
 .crop{z-index:2}
@@ -632,7 +634,9 @@ function select(i){
 function go(d){const fs=frames();let i=S.i+d;if(S.cmp&&fs[i]===S.cmp.other)i+=Math.sign(d);if(i<0||i>=fs.length)return;select(i)}
 function clearSel(){const fs=frames(),idx=[...S.sel].map(x=>fs.indexOf(x));S.sel.clear();idx.forEach(updThumb)}
 function openFolder(id){S.fid=id;S.i=0;S.crop=null;S.cmp=null;S.sel.clear();S.z={s:1,x:0,y:0};document.body.classList.remove('showtree');renderAll()}
-function toggleFull(){S.full=!S.full;document.body.classList.toggle('full',S.full);renderTools();requestAnimationFrame(()=>{scrollToCur();renderCrop()})}
+let wakeT;function wake(){document.body.classList.add('awake');clearTimeout(wakeT);wakeT=setTimeout(()=>{if(!$('#exitFull').matches(':hover'))document.body.classList.remove('awake')},2000)}
+document.addEventListener('pointermove',()=>{if(S.full)wake()});
+function toggleFull(){S.full=!S.full;document.body.classList.toggle('full',S.full);if(S.full)wake();renderTools();requestAnimationFrame(()=>{scrollToCur();renderCrop()})}
 function setLayout(l){S.layout=l;document.body.classList.toggle('strip',l==='strip');document.body.classList.toggle('grid',l==='grid');renderTools();requestAnimationFrame(()=>{scrollToCur();renderCrop()})}
 function toggleInfo(){S.info=!S.info;document.body.classList.toggle('info',S.info);renderCrop();toast(S.info?'Shot details on.':'Shot details off.')}
 function toggleCompare(){
