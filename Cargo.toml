@@ -8,6 +8,8 @@ exclude = ["spikes"]
 edition = "2024"
 version = "0.1.0"
 publish = false
+license = "GPL-3.0-or-later"
+repository = "https://github.com/hwwilliams/cerno"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
