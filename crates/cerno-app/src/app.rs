@@ -1,4 +1,4 @@
-//! The window: the title bar, the folder tree on the left, the photo list, and the status bar.
+//! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use cerno_core::{Cache, Folder, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
-use crate::browse::Current;
+use crate::browse::{Current, Layout, Move};
 use crate::list::{self, Row};
+use crate::picture::{Picture, Shown};
 use crate::thumbs::{Thumb, Thumbs};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
@@ -17,26 +18,45 @@ pub const LAST_FOLDER: &str = "last_folder";
 /// the window busy rebuilding.
 const REBUILD_EVERY: Duration = Duration::from_millis(100);
 
-/// The box each row's thumbnail fits in, the shape of a 3:2 photo.
-const THUMB_BOX: egui::Vec2 = egui::vec2(72.0, 48.0);
+/// The long side thumbnails are loaded at, in points. Every layout draws them this size or
+/// smaller, so they share one set.
+const THUMB_LONG: f32 = 240.0;
 
-/// The space around a row's thumbnail.
-const ROW_MARGIN: f32 = 4.0;
+/// The box each thumbnail in the strip fits in, the shape of a 3:2 photo.
+const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
+
+/// The space around a thumbnail.
+const CELL_MARGIN: f32 = 4.0;
+
+/// The keys that move the current photo (D-24).
+const MOVE_KEYS: [egui::Key; 8] = [
+    egui::Key::ArrowLeft,
+    egui::Key::ArrowRight,
+    egui::Key::ArrowUp,
+    egui::Key::ArrowDown,
+    egui::Key::A,
+    egui::Key::D,
+    egui::Key::Home,
+    egui::Key::End,
+];
 
 pub struct App {
     ctx: egui::Context,
     scan: Option<Scan>,
     /// The top folder of the tree.
     root: Option<PathBuf>,
-    /// The folder picked in the tree. The list shows it and its subfolders (D-31).
+    /// The folder picked in the tree. The browser view shows it and its subfolders (D-31).
     selected: Option<PathBuf>,
+    /// The photos in view, in order.
     rows: Vec<Row>,
     current: Current,
-    /// The scan sent something the list doesn't show yet.
+    /// A key moved the current photo, so the strip scrolls to show it.
+    reveal: bool,
+    /// The scan sent something the view doesn't show yet.
     stale: bool,
-    /// Another folder was picked, so the list must be rebuilt at once.
+    /// Another folder was picked, so the rows must be rebuilt at once.
     picked_folder: bool,
-    /// When the list was last rebuilt.
+    /// When the rows were last rebuilt.
     built_at: Option<Instant>,
     /// The window title last sent, so it is only sent when it changes.
     window_title: String,
@@ -47,6 +67,7 @@ pub struct App {
     opens: u64,
     picks: u64,
     thumbs: Thumbs,
+    picture: Picture,
 }
 
 impl App {
@@ -60,6 +81,7 @@ impl App {
             selected: None,
             rows: Vec::new(),
             current: Current::default(),
+            reveal: false,
             stale: false,
             picked_folder: false,
             built_at: None,
@@ -67,7 +89,8 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
-            thumbs: Thumbs::new(ctx, cache, THUMB_BOX.x),
+            thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
+            picture: Picture::new(ctx),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -89,6 +112,7 @@ impl App {
         self.opens += 1;
         self.picks += 1;
         self.thumbs.clear();
+        self.picture.clear();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -195,12 +219,13 @@ impl App {
             });
         if let Some(folder) = picked {
             self.select_folder(folder);
-            // Draw this frame again, so the list doesn't show the old folder's photos for a frame.
+            // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
         }
     }
 
-    fn list(&mut self, ui: &mut egui::Ui) {
+    /// The browser view: the current photo's picture, with a strip of thumbnails under it.
+    fn browser(&mut self, ui: &mut egui::Ui) {
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
             return;
@@ -225,27 +250,116 @@ impl App {
             ui.centered_and_justified(|ui| ui.weak(text));
             return;
         }
-        let row_height = THUMB_BOX.y + 2.0 * ROW_MARGIN;
+        let space = ui.available_rect_before_wrap();
+        let strip_height = STRIP_BOX.y + 2.0 * CELL_MARGIN + ui.spacing().scroll.allocated_width();
+        let strip = space.with_min_y(space.bottom() - strip_height);
+        let picture = space.with_max_y(strip.top() - ui.spacing().item_spacing.y);
+        self.picture(ui, picture);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
+    }
+
+    /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads.
+    fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+            return;
+        };
+        // Pixels, not points, so the picture is sharp on a high-density screen.
+        let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
+        if long >= 1.0 {
+            self.picture.want(&row.key, &row.photo, long.ceil() as u32);
+        }
+        let shown = self.picture.get(&row.key);
+        let label = match shown {
+            Shown::Ready(_) => format!("Picture of {}", row.name),
+            Shown::Loading => format!("Loading the picture of {}", row.name),
+            Shown::Failed => format!("Can't show {}", row.name),
+        };
+        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        let texture = match shown {
+            Shown::Ready(texture) => Some(texture),
+            Shown::Loading => match self.thumbs.get(&row.key) {
+                Thumb::Ready(texture) => Some(texture),
+                _ => None,
+            },
+            Shown::Failed => {
+                let galley = egui::WidgetText::from(egui::RichText::new(label).weak()).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    rect.width(),
+                    egui::TextStyle::Body,
+                );
+                let at = rect.center() - galley.size() / 2.0;
+                ui.painter().galley(at, galley, ui.visuals().text_color());
+                None
+            }
+        };
+        if let Some(texture) = texture {
+            paint_fitted(ui, texture, rect);
+        }
+    }
+
+    /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
+    /// loaded (D-33). A key that moves the current photo scrolls it into view.
+    fn strip(&mut self, ui: &mut egui::Ui) {
+        let cell = STRIP_BOX + egui::Vec2::splat(2.0 * CELL_MARGIN);
+        let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current.index());
-        egui::ScrollArea::vertical()
-            .id_salt(("list", self.picks))
+        // The mouse wheel scrolls the strip sideways, without Shift.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        egui::ScrollArea::horizontal()
+            .id_salt(("strip", self.picks))
             .auto_shrink(false)
-            .show_rows(ui, row_height, rows.len(), |ui, range| {
-                // Only the rows on screen get thumbnails (D-33).
-                thumbs.want(
-                    rows[range.clone()]
-                        .iter()
-                        .map(|r| (r.key.as_path(), &r.photo)),
-                );
-                for (row, i) in rows[range.clone()].iter().zip(range) {
-                    if photo_row(ui, row, row_height, current == Some(i), thumbs).clicked() {
-                        picked = Some(i);
-                    }
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_width(cell.x * rows.len() as f32);
+                ui.set_height(cell.y);
+                let origin = ui.max_rect().min;
+                let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
+                if reveal && let Some(i) = current {
+                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
                 }
+                let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
+                let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
+                let shown = &rows[first..end];
+                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+                let rect = egui::Rect::from_min_max(at(first), at(end) + egui::vec2(0.0, cell.y));
+                let builder = egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Min));
+                ui.scope_builder(builder, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.skip_ahead_auto_ids(first);
+                    for (row, i) in shown.iter().zip(first..) {
+                        if thumb_cell(ui, row, cell, current == Some(i), thumbs).clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+        }
+    }
+
+    /// Moves the current photo for the keys pressed this frame (D-24).
+    fn keys(&mut self, ctx: &egui::Context) {
+        let layout = Layout::Strip;
+        let moves: Vec<Move> = ctx.input_mut(|input| {
+            MOVE_KEYS
+                .into_iter()
+                .filter_map(|key| {
+                    let step = Move::for_key(key, layout)?;
+                    input
+                        .consume_key(egui::Modifiers::NONE, key)
+                        .then_some(step)
+                })
+                .collect()
+        });
+        for step in moves {
+            if self.current.go(&self.rows, step, 1) {
+                self.reveal = true;
+            }
         }
     }
 
@@ -266,6 +380,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.refresh();
         self.thumbs.poll();
+        self.picture.poll();
+        self.keys(&ui.ctx().clone());
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -283,7 +399,7 @@ impl eframe::App for App {
             .min_size(200.0)
             .max_size(500.0)
             .show(ui, |ui| self.tree(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.list(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.browser(ui));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -300,23 +416,19 @@ impl eframe::App for App {
     }
 }
 
-/// One row of the photo list: the thumbnail, then the name, kind and subfolder. Long text is cut
-/// short, so every row has the same height.
-fn photo_row(
+/// One thumbnail in the strip, fitted in the middle of its cell. Its label names the photo, its
+/// kind and its subfolder, for screen readers.
+fn thumb_cell(
     ui: &mut egui::Ui,
     row: &Row,
-    height: f32,
+    size: egui::Vec2,
     on: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
-    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
-    if let Some(sub) = &row.subfolder {
-        text.push_str(&format!("  ·  {}", sub.display()));
-    }
-    let size = egui::vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &text));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row))
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -331,17 +443,9 @@ fn photo_row(
             egui::StrokeKind::Inside,
         );
     }
-    let frame = egui::Rect::from_min_size(rect.min + egui::Vec2::splat(ROW_MARGIN), THUMB_BOX);
+    let frame = rect.shrink(CELL_MARGIN);
     match thumbs.get(&row.key) {
-        Thumb::Ready(texture) => {
-            // Fitted inside the box, so a portrait photo stands upright in the middle of it.
-            let picture = texture.resolution_vec2();
-            let scale = (THUMB_BOX.x / picture.x).min(THUMB_BOX.y / picture.y);
-            let fitted = egui::Rect::from_center_size(frame.center(), picture * scale);
-            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-            ui.painter()
-                .image(texture.id(), fitted, whole, egui::Color32::WHITE);
-        }
+        Thumb::Ready(texture) => paint_fitted(ui, texture, frame),
         Thumb::Loading => {
             ui.painter()
                 .rect_filled(frame, 2.0, ui.visuals().faint_bg_color);
@@ -355,20 +459,30 @@ fn photo_row(
             );
         }
     }
-    let left = frame.right() + 2.0 * ROW_MARGIN;
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (rect.right() - left - ROW_MARGIN).max(0.0),
-        egui::TextStyle::Body,
-    );
-    let top = rect.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .galley(egui::pos2(left, top), galley, visuals.text_color());
-    response
+    response.on_hover_text(&row.name)
 }
 
-/// Whether to rebuild the list now, `since` the last rebuild. A picked folder or a finished scan
+/// A photo's name, kind and subfolder, as a screen reader says them.
+fn label(row: &Row) -> String {
+    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
+    if let Some(sub) = &row.subfolder {
+        text.push_str(&format!("  ·  {}", sub.display()));
+    }
+    text
+}
+
+/// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
+/// upright with space either side.
+fn paint_fitted(ui: &egui::Ui, texture: &egui::TextureHandle, frame: egui::Rect) {
+    let size = texture.resolution_vec2();
+    let scale = (frame.width() / size.x).min(frame.height() / size.y);
+    let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    ui.painter()
+        .image(texture.id(), fitted, whole, egui::Color32::WHITE);
+}
+
+/// Whether to rebuild the rows now, `since` the last rebuild. A picked folder or a finished scan
 /// shows at once. Otherwise rebuilds wait for `REBUILD_EVERY`.
 fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
     picked_folder || scan_done || since >= REBUILD_EVERY

@@ -95,7 +95,7 @@ fn a_missing_folder_says_why() {
     harness.get_by_label_contains("Can't open");
 }
 
-/// Scrolls the list under its first row as far as it goes.
+/// Scrolls the strip under its first thumbnail as far as it goes.
 fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
     harness.get_by_label_contains(first_row).hover();
     harness.event(egui::Event::MouseWheel {
@@ -109,47 +109,74 @@ fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
     harness.run_steps(30);
 }
 
+/// A folder of `count` empty photos, p0000 and on, in that order.
+fn numbered(count: usize) -> tempfile::TempDir {
+    let files: Vec<String> = (0..count).map(|i| format!("p{i:04}.jpg")).collect();
+    shoot(&files.iter().map(|f| (f.as_str(), 0)).collect::<Vec<_>>())
+}
+
 #[test]
-fn the_last_of_3000_rows_scrolls_to_the_bottom_of_the_list() {
-    let files: Vec<String> = (0..3000).map(|i| format!("p{i:04}.jpg")).collect();
-    let tmp = shoot(&files.iter().map(|f| (f.as_str(), 0)).collect::<Vec<_>>());
+fn the_last_of_3000_photos_scrolls_to_the_end_of_the_strip() {
+    let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     harness.set_size(egui::vec2(600.0, 400.0));
     harness.run();
     scroll_to_the_end(&mut harness, "p0000  ·");
     let last = harness.get_by_label_contains("p2999  ·").rect();
-    let status = harness.get_by_label("p0000 · JPG only").rect();
-    // The last row ends at the bottom of the list: neither under the status bar nor above a
-    // gap, which would mean the rows aren't where the scroll area expects them.
-    let gap = status.top() - last.bottom();
+    let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    // The last thumbnail ends at the right of the strip, under the picture's right edge: not
+    // past it, nor before a gap, which would mean the cells aren't where the scroll area
+    // expects them.
+    let gap = picture.right() - last.right();
     assert!(
-        (0.0..last.height()).contains(&gap),
-        "the last row ends {gap} px above the status bar"
+        (0.0..last.width()).contains(&gap),
+        "the last thumbnail ends {gap} px left of the picture's edge"
     );
 }
 
 #[test]
-fn long_names_keep_rows_one_line_high() {
-    let sub = "2026-12-20 a long walk through the old town at dawn, then the harbour";
-    let tmp = shoot(&[
-        ("a.jpg", 0),
-        (
-            &format!("{sub}/b with a long name that runs on and on and on.jpg"),
-            0,
-        ),
-    ]);
+fn keys_step_through_the_photos() {
+    let tmp = numbered(4);
     let mut harness = open(tmp.path());
-    harness.set_size(egui::vec2(600.0, 400.0));
-    harness.run();
-    let short = harness.get_by_label("a  ·  JPG only").rect();
-    let long = harness.get_by_label_contains("b with a long name").rect();
-    assert_eq!(long.height(), short.height());
-    // The tree keeps its width, so the list still has room.
-    assert!(long.width() > 250.0, "the row is {} wide", long.width());
+    let status = |h: &Harness<'_, App>, name: &str| {
+        h.get_by_label(&format!("{name} · JPG only"));
+    };
+    status(&harness, "p0000");
+    for (key, name) in [
+        (egui::Key::ArrowRight, "p0001"),
+        (egui::Key::D, "p0002"),
+        (egui::Key::ArrowLeft, "p0001"),
+        (egui::Key::A, "p0000"),
+        (egui::Key::A, "p0000"),
+        (egui::Key::End, "p0003"),
+        (egui::Key::D, "p0003"),
+        (egui::Key::Home, "p0000"),
+        // ↓ moves only in the grid.
+        (egui::Key::ArrowDown, "p0000"),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        status(&harness, name);
+    }
 }
 
 #[test]
-fn a_picked_folder_opens_at_the_top_of_its_list() {
+fn a_key_scrolls_the_strip_to_the_current_photo() {
+    let tmp = numbered(3000);
+    let mut harness = open(tmp.path());
+    assert!(harness.query_by_label_contains("p2999  ·").is_none());
+    harness.key_press(egui::Key::End);
+    // The scroll eases into place over a few frames.
+    harness.run_steps(30);
+    harness.get_by_label_contains("p2999  ·");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    harness.key_press(egui::Key::Home);
+    harness.run_steps(30);
+    harness.get_by_label_contains("p0000  ·");
+}
+
+#[test]
+fn a_picked_folder_opens_at_the_start_of_its_strip() {
     let tmp = shoot(
         &(0..200)
             .map(|i| (if i < 100 { "x" } else { "z" }, i))
@@ -171,7 +198,7 @@ fn a_picked_folder_opens_at_the_top_of_its_list() {
 }
 
 #[test]
-fn a_folder_picked_again_opens_at_the_top() {
+fn a_folder_picked_again_opens_at_the_start() {
     let tmp = shoot(
         &(0..200)
             .map(|i| {
@@ -256,8 +283,31 @@ fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     .to_vec()
 }
 
+/// Draws frames until every point in `checks` is near its colour and `also` holds for the
+/// image, then gives the image.
+fn wait_for_pixels(
+    harness: &mut Harness<'_, App>,
+    checks: &[((f32, f32), [u8; 3])],
+    also: impl Fn(&dyn Fn((f32, f32), [u8; 3]) -> bool) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        harness.step();
+        let image = harness.render().unwrap();
+        let near = |(x, y): (f32, f32), rgb: [u8; 3]| {
+            let px = image.get_pixel(x as u32, y as u32).0;
+            (0..3).all(|i| px[i].abs_diff(rgb[i]) < 30)
+        };
+        if checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the pixels never showed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
-fn each_row_shows_its_thumbnail_fitted_in_its_box() {
+fn thumbnails_and_the_picture_show_their_photos_fitted() {
     let tmp = tempfile::tempdir().unwrap();
     // A red landscape photo, then a blue portrait one, in time order.
     for (name, bytes, minute) in [
@@ -275,34 +325,39 @@ fn each_row_shows_its_thumbnail_fitted_in_its_box() {
             .unwrap();
     }
     let mut harness = open(tmp.path());
-    let row = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect();
+    let cell = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect();
     let (land, tall) = (
-        row(&harness, "land  ·  JPG only"),
-        row(&harness, "tall  ·  JPG only"),
+        cell(&harness, "land  ·  JPG only"),
+        cell(&harness, "tall  ·  JPG only"),
     );
-    // The thumbnail box is 72 × 48, 4 points in from the row's corner.
+    // The thumbnail box is 138 × 92, 4 points in from the cell's corner.
     let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + 4.0 + x, rect.min.y + 4.0 + y);
-    let checks = [
-        // The landscape photo fills its box.
-        (at(land, 4.0, 24.0), [220, 0, 0]),
-        (at(land, 68.0, 24.0), [220, 0, 0]),
-        // The portrait one stands in the middle, 32 wide, with nothing either side.
-        (at(tall, 36.0, 24.0), [0, 0, 220]),
+    // The landscape photo fills its box. The portrait one stands in the middle, about 61 wide,
+    // with nothing either side.
+    let thumbs = [
+        (at(land, 4.0, 46.0), [220, 0, 0]),
+        (at(land, 134.0, 46.0), [220, 0, 0]),
+        (at(tall, 69.0, 46.0), [0, 0, 220]),
     ];
+    wait_for_pixels(&mut harness, &thumbs, |near| {
+        !near(at(tall, 4.0, 46.0), [0, 0, 220]) && !near(at(tall, 134.0, 46.0), [0, 0, 220])
+    });
+    // The first photo is current, and its picture fills the space above the strip.
+    harness.run();
+    let picture = harness.get_by_label("Picture of land").rect();
+    let point = |x: f32, y: f32| (picture.left() + x, picture.top() + y);
+    let centre = point(picture.width() / 2.0, picture.height() / 2.0);
+    wait_for_pixels(&mut harness, &[(centre, [220, 0, 0])], |_| true);
+    // A key steps to the portrait photo, which stands upright in the middle.
+    harness.key_press(egui::Key::D);
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    while harness.query_by_label("Picture of tall").is_none() {
+        assert!(Instant::now() < deadline, "the picture never loaded");
         harness.step();
-        let image = harness.render().unwrap();
-        let near = |(x, y): (f32, f32), rgb: [u8; 3]| {
-            let px = image.get_pixel(x as u32, y as u32).0;
-            (0..3).all(|i| px[i].abs_diff(rgb[i]) < 30)
-        };
-        if checks.iter().all(|&(at_, rgb)| near(at_, rgb)) {
-            assert!(!near(at(tall, 4.0, 24.0), [0, 0, 220]));
-            assert!(!near(at(tall, 68.0, 24.0), [0, 0, 220]));
-            break;
-        }
-        assert!(Instant::now() < deadline, "the thumbnails never showed");
         std::thread::sleep(Duration::from_millis(10));
     }
+    let side = point(4.0, picture.height() / 2.0);
+    wait_for_pixels(&mut harness, &[(centre, [0, 0, 220])], |near| {
+        !near(side, [0, 0, 220])
+    });
 }
