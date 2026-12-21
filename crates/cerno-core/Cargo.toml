@@ -12,8 +12,11 @@ workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fast_image_resize = "6.2.0"
 kamadak-exif = "0.6.2"
 quick-xml = "0.43.0"
+# Built from source, with no system copy needed (D-94).
+turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 
 [dev-dependencies]
 chrono-tz = "0.10.4"
