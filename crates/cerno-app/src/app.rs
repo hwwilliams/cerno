@@ -520,7 +520,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS file systems refuse names that aren't UTF-8, so only Linux can make this folder.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_top_folder_that_isnt_utf8_forgets_the_older_one() {
         use std::os::unix::ffi::OsStrExt;
