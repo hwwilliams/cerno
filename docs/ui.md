@@ -176,13 +176,12 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-- Move targets 1–9 (name and folder)
-- Auto-advance after marking
-- Darkness outside the crop, from 0% to 100% (D-40)
-- Export presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size
-- Default export folder and file-name pattern, which the export dialog starts from
-- Whether to add a number to the end when export file names repeat (on by default)
-- Metadata to remove on export: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes
-- An artist name and a copyright line to add to exported files
-- Which shot details the overlay shows
-- Cache location and size limit
+Settings opens on the section used last. A list on the left switches between five sections:
+
+| Section | What it holds |
+|---|---|
+| Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, film simulation, and capture date and time. |
+| Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
+| Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
+| Cache | Where the thumbnail cache lives, its size limit, how much it holds now, and a button that empties it (D-05). |

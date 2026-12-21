@@ -176,12 +176,23 @@ dialog h2{margin:0;font-size:22px;line-height:1.15}
 .gh .cnt{margin-left:auto;color:var(--dim)}
 .mini{display:flex;gap:4px;margin-top:10px;flex-wrap:wrap;align-items:center}
 .mini img{height:44px;width:66px;object-fit:contain;background:#0e0e0f;border-radius:3px}
-.trow{display:grid;grid-template-columns:26px minmax(0,1fr) minmax(0,1.4fr);gap:8px;align-items:center;margin-bottom:8px}
+.trow{display:grid;grid-template-columns:36px minmax(0,1fr) minmax(0,1.4fr);gap:8px;align-items:center;margin-bottom:8px}
 .trow .b{position:static}
 fieldset{border:0;padding:0;margin:0 0 16px}
 legend{font-weight:600;margin-bottom:6px}
 .opt{display:flex;gap:10px;align-items:center;min-height:36px}
-.opt input{min-height:0;width:18px;height:18px;margin:0}
+.opt input{min-height:0;width:18px;height:18px;margin:0;flex:none}
+dialog.wide{width:min(860px,calc(100vw - 32px))}
+.sbody{display:grid;grid-template-columns:170px minmax(0,1fr);height:min(560px,calc(100vh - 170px));border-top:1px solid var(--line)}
+.snav{display:flex;flex-direction:column;gap:2px;padding:10px;border-right:1px solid var(--line)}
+.snav button{text-align:left;background:none;border-color:transparent}
+.snav button.on{background:var(--raise);color:var(--ink);border-color:transparent;box-shadow:inset 3px 0 0 var(--acc);font-weight:600}
+.spane{padding-top:0}
+.spane section{display:none}.spane section.on{display:block}
+.thead{margin-bottom:4px;font-size:13px}
+.spane .sh+.note{margin-bottom:10px}
+#cGb{max-width:140px}
+@media (max-width:700px){.sbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.snav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}}
 .fld{display:grid;gap:4px;margin-bottom:12px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 #keyTable{width:100%;border-collapse:collapse}
@@ -268,18 +279,52 @@ input[type=range]{padding:0;min-height:0;height:28px;accent-color:var(--acc)}
  <div class="df"><button type="button" id="applyBack">Back</button><button type="button" id="applyGo" class="pri" autofocus>Apply</button></div>
 </dialog>
 
-<dialog id="dSet" aria-labelledby="hSet">
- <div class="dh"><h2 id="hSet">Settings</h2><p>Move targets: a folder inside the shoot starts with ./, a fixed folder with ~/ or /.</p></div>
- <div class="db">
-  <div id="setBody"></div>
-  <h3 class="sh">Export presets</h3><p class="dim note">Long side sets the resolution: how many pixels the photo has. Quality sets the JPEG compression: how much detail is thrown away to make the file smaller. Max MB lowers the quality until the file fits.</p><div class="prow dim"><span>Name</span><span>Long side (px, 0 = full)</span><span>Quality</span><span>Max MB</span></div><div id="setPresets"></div>
-  <div class="two"><div class="fld"><label for="defOut">Default output folder</label><input id="defOut"></div><div class="fld"><label for="defName">Default file names</label><input id="defName"></div></div>
-  <div class="fld"><label class="opt" for="defNum"><input type="checkbox" id="defNum"> Add a number to the end when export file names repeat</label></div>
-  <h3 class="sh">Export metadata</h3><p class="dim note">Remove from exported files:</p><div id="setMeta" class="two"></div>
-  <div class="two"><div class="fld"><label for="defArtist">Add artist</label><input id="defArtist" placeholder="Your name"></div><div class="fld"><label for="defCopy">Add copyright</label><input id="defCopy" placeholder="© 2026 Your name"></div></div>
-  <h3 class="sh">Viewing</h3>
-  <label class="opt" for="auto"><input type="checkbox" id="auto"> Go to the next photo after marking</label>
-  <div class="fld" style="margin-top:12px"><label for="dim">Darkness outside the crop: <span id="dimV"></span></label><input type="range" id="dim" min="0" max="100" step="5"><span class="dim">0% shows the whole photo. 100% shows only the crop.</span></div>
+<dialog id="dSet" class="wide" aria-labelledby="hSet">
+ <div class="dh"><h2 id="hSet">Settings</h2></div>
+ <div class="sbody">
+  <nav class="snav" aria-label="Settings sections">
+   <button type="button" data-s="mark">Marking</button><button type="button" data-s="view">Viewing</button><button type="button" data-s="export">Export</button><button type="button" data-s="meta">Metadata</button><button type="button" data-s="cache">Cache</button>
+  </nav>
+  <div class="db spane">
+   <section data-s="mark">
+    <h3 class="sh">Move targets</h3>
+    <p class="dim note">Keys 1–9 mark a photo for a target. A folder that starts with ./ is inside the shoot. A fixed folder starts with ~/ or /.</p>
+    <div class="trow dim thead"><span>Key</span><span>Name</span><span>Folder</span></div><div id="setBody"></div><button type="button" id="tAdd">Add a target</button>
+    <h3 class="sh">After marking</h3>
+    <label class="opt" for="auto"><input type="checkbox" id="auto"> Go to the next photo</label>
+   </section>
+   <section data-s="view">
+    <h3 class="sh">Crop</h3>
+    <div class="fld"><label for="dim">Darkness outside the crop: <span id="dimV"></span></label><input type="range" id="dim" min="0" max="100" step="5"><span class="dim note">0% shows the whole photo. 100% shows only the crop.</span></div>
+    <h3 class="sh">Shot details</h3>
+    <p class="dim note">What the overlay shows. I turns the overlay on and off.</p>
+    <div id="setOv"></div>
+   </section>
+   <section data-s="export">
+    <h3 class="sh">Size presets</h3>
+    <p class="dim note">Long side sets the resolution: how many pixels the photo has. Quality sets the JPEG compression: how much detail is thrown away to make the file smaller. Max MB lowers the quality until the file fits.</p>
+    <div class="prow dim thead"><span>Name</span><span>Long side (px, 0 = full)</span><span>Quality</span><span>Max MB</span></div><div id="setPresets"></div>
+    <h3 class="sh">Where and how files are saved</h3>
+    <div class="two"><div class="fld"><label for="defOut">Output folder</label><input id="defOut"><span class="dim note">./ means inside each photo's own folder.</span></div>
+    <div class="fld"><label for="defName">File names</label><input id="defName"><span class="dim note">{name} {preset} {date} {n}</span></div></div>
+    <label class="opt" for="defNum"><input type="checkbox" id="defNum"> Add a number to the end when file names repeat</label>
+   </section>
+   <section data-s="meta">
+    <h3 class="sh">Remove from exported files</h3>
+    <div id="setMeta"></div>
+    <h3 class="sh">Add to exported files</h3>
+    <div class="fld"><label for="defArtist">Artist</label><input id="defArtist" placeholder="Your name"></div>
+    <div class="fld"><label for="defCopy">Copyright</label><input id="defCopy" placeholder="© 2026 Your name"></div>
+    <p class="dim note">The camera files and sidecars are never changed. These apply only to exported copies.</p>
+   </section>
+   <section data-s="cache">
+    <h3 class="sh">Thumbnail cache</h3>
+    <p class="dim note">Thumbnails and previews are kept here so folders open fast. Deleting the cache loses nothing. It is rebuilt as you browse.</p>
+    <div class="fld"><label for="cDir">Location</label><input id="cDir"></div>
+    <div class="fld"><label for="cGb">Size limit (GB)</label><input id="cGb" type="number" min="1" max="500" step="1"><span class="dim note">The oldest entries go first when the cache is full.</span></div>
+    <p class="dim">In use: 3.4 GB. <button type="button" id="cClear">Clear the cache</button></p>
+   </section>
+  </div>
  </div>
  <div class="df"><button type="button" id="setCancel">Cancel</button><button type="button" id="setDone" class="pri">Save</button></div>
 </dialog>
@@ -397,7 +442,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:10},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in). Panning stops at the photo\'s edges'],['Middle-button drag','Pan when zoomed in, also in crop mode'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 3:4, 16:9 and back to free. A ratio sets the largest box of that shape, and a drag moves it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','3:4','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
@@ -455,7 +500,8 @@ function renderViewer(){
  const lab=x=>esc(x.id)+(x.mark?` · ${esc(markLabel(x.mark))}`:'');
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L);$('#labB').innerHTML=lab(Rt)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
- $('#ov').innerHTML=`<b>${f.id}</b><span>${kindLabel(f)}</span><span>${f.ss} · ${f.ap} · ISO ${f.iso} · 23mm</span><span>${f.film}</span>${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
+ const ovs=S.ov,ex=[ovs.exp&&`${f.ss} · ${f.ap} · ISO ${f.iso}`,ovs.focal&&'23mm'].filter(Boolean).join(' · ');
+ $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderTools();
 }
 function renderStatus(){
@@ -679,15 +725,22 @@ function applyGo(){
 function applyDim(){viewer.style.setProperty('--dim',S.dim/100)}
 $('#dim').addEventListener('input',()=>$('#dimV').textContent=$('#dim').value+'%');
 function openSettings(){
- $('#setBody').innerHTML=T.map((t,i)=>`<div class="trow"><span class="b m">${i+1}</span><input id="tn${i+1}" value="${esc(t.name)}" placeholder="Name" aria-label="Target ${i+1} name"><input id="td${i+1}" value="${esc(t.dir)}" placeholder="./folder or ~/path" aria-label="Target ${i+1} folder"></div>`).join('');
+ const last=T.reduce((m,t,i)=>t.name||t.dir?i+1:m,0);
+ $('#setBody').innerHTML=T.map((t,i)=>`<div class="trow"${i>last?' hidden':''}><span class="b m">${i+1}</span><input id="tn${i+1}" value="${esc(t.name)}" placeholder="Name" aria-label="Target ${i+1} name"><input id="td${i+1}" value="${esc(t.dir)}" placeholder="./folder or ~/path" aria-label="Target ${i+1} folder"></div>`).join('');
  $('#setPresets').innerHTML=P.map((p,i)=>`<div class="prow"><input id="pn${i}" value="${esc(p.name)}" aria-label="Preset ${i+1} name"><input id="pe${i}" type="number" min="0" value="${p.edge}" aria-label="Preset ${i+1} long edge"><input id="pq${i}" type="number" min="50" max="100" value="${p.q}" aria-label="Preset ${i+1} quality"><input id="pm${i}" type="number" min="0" step="0.5" value="${p.mb||''}" placeholder="none" aria-label="Preset ${i+1} maximum file size in MB"></div>`).join('');
  $('#defOut').value=S.exOut;$('#defName').value=S.exName;$('#defNum').checked=S.exNum;$('#defArtist').value=S.artist;$('#defCopy').value=S.copy;
  $('#setMeta').innerHTML=META.map(([k,l])=>`<label class="opt" for="m_${k}"><input type="checkbox" id="m_${k}" ${S.meta[k]?'checked':''}> ${esc(l)}</label>`).join('');
- $('#auto').checked=S.auto;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';$('#dSet').showModal();
+ $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
+ $('#cDir').value=S.cache.dir;$('#cGb').value=S.cache.gb;
+ $('#auto').checked=S.auto;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
+const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['film','Film simulation'],['date','Capture date and time']];
+function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
+function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
+}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(1,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
-const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes (film simulation and other camera settings)']];
+const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};
 const dims=p=>{const e=p.edge||7728,h=Math.round(e*2/3);return `${e} × ${h} px (${Math.round(e*h/1e5)/10} MP)`};
 const qual=p=>p.mb?`quality up to ${p.q}, lowered to fit under ${p.mb} MB`:`quality ${p.q}`;
@@ -760,7 +813,7 @@ $('#mk').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
 $('#cropbar').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)setAspect(b.dataset.a)});
 $('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
-$('#setCancel').onclick=()=>$('#dSet').close();$('#setDone').onclick=saveSettings;
+$('#setCancel').onclick=()=>$('#dSet').close();$('#dSet .snav').onclick=e=>{const b=e.target.closest('[data-s]');if(b)setTab(b.dataset.s)};$('#tAdd').onclick=()=>{const n=$('#setBody .trow[hidden]');if(n){n.hidden=false;n.querySelector('input').focus()}drawAdd()};$('#cClear').onclick=()=>toast('Mockup: the cache would be emptied. Nothing was deleted.');$('#setDone').onclick=saveSettings;
 /* Dialogs close on a click outside them, unless something in them changed */
 for(const d of document.querySelectorAll('dialog')){
  if(d.id==='dSet'||d.id==='dExp'){d.addEventListener('input',()=>d.dataset.dirty='1');d.addEventListener('change',()=>d.dataset.dirty='1')}
