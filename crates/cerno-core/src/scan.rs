@@ -6,15 +6,18 @@ use std::path::Path;
 use crate::pairing::{Photo, pair};
 
 /// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
-/// counts as that file.
+/// counts as that file. A file that disappears during the scan, or a link to nothing, is skipped.
+/// Any other error, such as a folder that can be listed but not opened, is returned.
 pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        // `Path::is_file` follows links, so a link to a file counts and a link to a folder doesn't.
-        if path.is_file() {
-            files.push(path);
+        let path = entry?.path();
+        // `fs::metadata` follows links, so a link to a file counts and a link to a folder doesn't.
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() => files.push(path),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(pair(files))
@@ -105,5 +108,52 @@ mod tests {
             .map(|p| p.base().to_string_lossy().into_owned())
             .collect();
         assert_eq!(bases, ["linked"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path(), &["a.jpg"]);
+        std::os::unix::fs::symlink(
+            tmp.path().join("missing.jpg"),
+            tmp.path().join("broken.jpg"),
+        )
+        .unwrap();
+        let photos = scan_folder(tmp.path()).unwrap();
+        let bases: Vec<_> = photos
+            .iter()
+            .map(|p| p.base().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bases, ["a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_be_listed_but_not_opened_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir(&dir).unwrap();
+        touch(&dir, &["a.raf", "a.jpg"]);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o400)).unwrap();
+        let result = scan_folder(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root can open anything, so the check only holds for other users.
+        if !nix_is_root() {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[cfg(unix)]
+    fn nix_is_root() -> bool {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .map(|l| l.split_whitespace().nth(1) == Some("0"))
+            })
+            .unwrap_or(false)
     }
 }

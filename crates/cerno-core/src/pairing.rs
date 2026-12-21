@@ -66,8 +66,13 @@ enum FileType {
     Xmp,
 }
 
-/// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70).
+/// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70). Names that start with a
+/// dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
+/// are left out (D-73).
 fn file_type(path: &Path) -> Option<FileType> {
+    if path.file_name()?.as_encoded_bytes().starts_with(b".") {
+        return None;
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "raf" => Some(FileType::Raf),
@@ -87,6 +92,9 @@ struct Group {
 /// Groups files into photos. Files pair when they are in the same folder and their base names
 /// match exactly, letter case included (D-71). Other files, and sidecars with no photo, are
 /// left out. Photos come back sorted by folder, then base name.
+///
+/// Paths in one folder must name it the same way: `a.raf` and `./a.jpg` count as two folders.
+/// `scan_folder` always passes them that way.
 pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
     let mut files: Vec<(FileType, PathBuf)> = files
         .into_iter()
@@ -246,7 +254,8 @@ mod tests {
 
     #[test]
     fn jpg_and_jpeg_with_the_same_base_name_are_duplicates_too() {
-        let photos = pair(paths(&["x.jpeg", "x.jpg"]));
+        // Given out of byte order, to show the sort decides which one pairs.
+        let photos = pair(paths(&["x.jpg", "x.jpeg"]));
         assert_eq!(
             summary(&photos),
             [
@@ -255,11 +264,12 @@ mod tests {
             ]
         );
         assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.jpeg")));
+        assert_eq!(photos[1].jpg(), Some(Path::new("/shoot/x.jpg")));
     }
 
     #[test]
     fn a_second_raf_with_the_same_base_name_is_a_duplicate() {
-        let photos = pair(paths(&["x.RAF", "x.raf", "x.jpg"]));
+        let photos = pair(paths(&["x.raf", "x.RAF", "x.jpg", "x.xmp"]));
         assert_eq!(
             summary(&photos),
             [
@@ -267,6 +277,75 @@ mod tests {
                 ("x".into(), Kind::Raf, true)
             ]
         );
+        assert_eq!(photos[0].raf(), Some(Path::new("/shoot/x.RAF")));
+        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/x.xmp")));
+        assert_eq!(photos[1].raf(), Some(Path::new("/shoot/x.raf")));
+        assert_eq!(photos[1].sidecar(), None);
+    }
+
+    #[test]
+    fn duplicate_rafs_and_jpgs_do_not_pair_with_each_other() {
+        let photos = pair(paths(&["x.raf", "x.jpg", "x.RAF", "x.JPG"]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("x".into(), Kind::RafJpg, false),
+                ("x".into(), Kind::Raf, true),
+                ("x".into(), Kind::Jpg, true),
+            ]
+        );
+        assert_eq!(photos[0].raf(), Some(Path::new("/shoot/x.RAF")));
+        assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.JPG")));
+    }
+
+    #[test]
+    fn hidden_files_are_left_out() {
+        let photos = pair(paths(&[
+            "._a.JPG",
+            ".hidden.jpg",
+            "..jpg",
+            "...raf",
+            ".a.xmp",
+            "a.JPG",
+        ]));
+        assert_eq!(summary(&photos), [("a".into(), Kind::Jpg, false)]);
+        assert_eq!(photos[0].sidecar(), None);
+    }
+
+    #[test]
+    fn a_sidecar_must_match_the_base_name_in_case() {
+        let photos = pair(paths(&["DSCF0001.RAF", "dscf0001.xmp"]));
+        assert_eq!(summary(&photos), [("DSCF0001".into(), Kind::Raf, false)]);
+        assert_eq!(photos[0].sidecar(), None);
+    }
+
+    #[test]
+    fn a_sidecar_in_another_folder_does_not_belong() {
+        let photos = pair([
+            PathBuf::from("/b/x.jpg"),
+            PathBuf::from("/a/x.xmp"),
+            PathBuf::from("/a/y.jpg"),
+        ]);
+        let jpgs: Vec<_> = photos
+            .iter()
+            .map(|p| p.jpg().unwrap().to_path_buf())
+            .collect();
+        assert_eq!(jpgs, [PathBuf::from("/a/y.jpg"), PathBuf::from("/b/x.jpg")]);
+        assert!(photos.iter().all(|p| p.sidecar().is_none()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_utf8_still_pair() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = |ext: &[u8]| {
+            PathBuf::from("/shoot")
+                .join(OsStr::from_bytes(&[b"pic_\xff.".as_slice(), ext].concat()))
+        };
+        let photos = pair([name(b"raf"), name(b"jpg")]);
+        assert_eq!(photos.len(), 1);
+        assert_eq!(photos[0].kind(), Kind::RafJpg);
+        assert_eq!(photos[0].base().as_bytes(), b"pic_\xff");
     }
 
     #[test]
