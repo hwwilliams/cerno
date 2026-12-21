@@ -59,6 +59,12 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     }
 }
 
+/// The EXIF orientation of the JPEG at `path`, from 1 to 8, or None when it has none Cerno can
+/// read. Only the JPEG's header is read.
+pub(crate) fn orientation(path: &Path) -> io::Result<Option<u16>> {
+    Ok(Headers::read(&mut BufReader::new(File::open(path)?))?.read_orientation())
+}
+
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
     let jpeg = read_jpeg(path)?;
@@ -88,7 +94,7 @@ fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
 
 /// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
 /// and 88, big-endian.
-fn raf_preview(path: &Path) -> io::Result<Preview> {
+pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
@@ -209,17 +215,17 @@ impl Headers {
 
     /// The EXIF orientation, or 1 (upright) when there is none.
     fn orientation(&self) -> u16 {
-        let Some(tiff) = &self.exif else {
-            return 1;
-        };
-        let Ok(exif) = Reader::new().read_raw(tiff.clone()) else {
-            return 1;
-        };
+        self.read_orientation().unwrap_or(1)
+    }
+
+    /// The EXIF orientation, or None when there's no EXIF, it won't parse, or its orientation is
+    /// missing or out of range.
+    fn read_orientation(&self) -> Option<u16> {
+        let exif = Reader::new().read_raw(self.exif.clone()?).ok()?;
         exif.get_field(Tag::Orientation, In::PRIMARY)
             .and_then(|f| f.value.get_uint(0))
             .and_then(|o| u16::try_from(o).ok())
             .filter(|o| (1..=8).contains(o))
-            .unwrap_or(1)
     }
 
     /// The JPEG in the FlashPix stream `/FUJIFILM/Preview`, or `None` when there's none.

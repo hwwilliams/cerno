@@ -52,11 +52,7 @@ impl Thumbnail {
     pub fn rgb(&self, long: u32) -> io::Result<Rgb> {
         let invalid = |e: Error| io::Error::new(io::ErrorKind::InvalidData, e);
         let (w, h) = (self.width, self.height);
-        let mut d = Decompressor::new().map_err(|e| invalid(e.into()))?;
-        d.set_scan_limit(MOST_SCANS)
-            .map_err(|e| invalid(e.into()))?;
-        d.set_max_memory(Some(MOST_DECODER_BYTES))
-            .map_err(|e| invalid(e.into()))?;
+        let mut d = decompressor().map_err(|e| invalid(e.into()))?;
         let header = d.read_header(&self.jpeg).map_err(|e| invalid(e.into()))?;
         if (header.width, header.height) != (w as usize, h as usize) || w.max(h) > THUMBNAIL_SIZE {
             return Err(invalid("the thumbnail isn't the size it says".into()));
@@ -109,9 +105,7 @@ pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
 }
 
 fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
-    let mut d = Decompressor::new()?;
-    d.set_scan_limit(MOST_SCANS)?;
-    d.set_max_memory(Some(MOST_DECODER_BYTES))?;
+    let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     let (width, height) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
     let (left, top, w, h) = without_bars(width, height, preview.shape);
@@ -121,7 +115,7 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let factor = if barred || header.is_lossless {
         ScalingFactor::ONE
     } else {
-        scale_for(header.width.max(header.height))
+        scale_for(header.width.max(header.height), THUMBNAIL_SIZE)
     };
     let header = header.scaled(factor);
     let count = (header.width)
@@ -160,10 +154,19 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     })
 }
 
-/// The smallest scale libjpeg-turbo offers that keeps a `long` px side at 512 px or more. A
-/// picture smaller than that decodes at full size. The RAF's 4416 px preview decodes at 1/8.
-fn scale_for(long: usize) -> ScalingFactor {
-    let target = THUMBNAIL_SIZE as usize;
+/// A JPEG decoder with limits on passes and memory, for files from anywhere.
+pub(crate) fn decompressor() -> Result<Decompressor, turbojpeg::Error> {
+    let mut d = Decompressor::new()?;
+    d.set_scan_limit(MOST_SCANS)?;
+    d.set_max_memory(Some(MOST_DECODER_BYTES))?;
+    Ok(d)
+}
+
+/// The smallest scale libjpeg-turbo offers that keeps a `long` px side at `target` px or more.
+/// A picture smaller than that decodes at full size. For a 512 px thumbnail, the RAF's 4416 px
+/// preview decodes at 1/8.
+pub(crate) fn scale_for(long: usize, target: u32) -> ScalingFactor {
+    let target = target as usize;
     Decompressor::supported_scaling_factors()
         .into_iter()
         .filter(|f| f.num() <= f.denom() && f.scale(long) >= target)
@@ -173,7 +176,7 @@ fn scale_for(long: usize) -> ScalingFactor {
 
 /// The size of a `w` × `h` picture shrunk to `long` px on its long side, or its own size when
 /// it's smaller.
-fn fit(w: u32, h: u32, long: u32) -> (u32, u32) {
+pub(crate) fn fit(w: u32, h: u32, long: u32) -> (u32, u32) {
     let scale = f64::from(long) / f64::from(w.max(h));
     if scale >= 1.0 {
         return (w, h);
@@ -208,7 +211,12 @@ fn without_bars(width: u32, height: u32, shape: Option<(u32, u32)>) -> (u32, u32
 
 /// Turns RGB pixels upright by an EXIF orientation from 1 to 8. Orientations 5 to 8 swap width
 /// and height.
-fn orient(width: u32, height: u32, pixels: Vec<u8>, orientation: u16) -> (u32, u32, Vec<u8>) {
+pub(crate) fn orient(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    orientation: u16,
+) -> (u32, u32, Vec<u8>) {
     if !(2..=8).contains(&orientation) {
         return (width, height, pixels);
     }
@@ -491,7 +499,7 @@ mod tests {
     #[test]
     fn the_decode_scale_is_the_smallest_that_covers_512_px() {
         let scale = |long| {
-            let f = scale_for(long);
+            let f = scale_for(long, THUMBNAIL_SIZE);
             (f.num(), f.denom())
         };
         assert_eq!(scale(4416), (1, 8));
