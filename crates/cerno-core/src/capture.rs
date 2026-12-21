@@ -123,8 +123,15 @@ fn in_zone<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> DateTime<Utc> {
     match zone.from_local_datetime(&local) {
         LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.with_timezone(&Utc),
         LocalResult::None => {
-            let before = zone.offset_from_utc_datetime(&local).fix();
-            (local - TimeDelta::seconds(before.local_minus_utc().into())).and_utc()
+            // Step back to the last wall-clock time that happened, and take its offset. A gap is
+            // usually an hour, and once was a whole day.
+            let before = (1..=48)
+                .find_map(|h| {
+                    zone.from_local_datetime(&(local - TimeDelta::hours(h)))
+                        .earliest()
+                })
+                .map_or(0, |t| t.offset().fix().local_minus_utc());
+            (local - TimeDelta::seconds(before.into())).and_utc()
         }
     }
 }
@@ -294,6 +301,23 @@ mod tests {
         assert_eq!(
             in_zone(&ny, naive("2026-11-01 01:30:00")),
             utc("2026-11-01T05:30:00Z")
+        );
+    }
+
+    /// East of UTC, the offset before the change has to come from a local time, not a UTC one.
+    #[test]
+    fn a_skipped_time_east_of_utc_uses_the_offset_before_the_change() {
+        // Berlin went from +01:00 to +02:00 at 02:00 on 29 March.
+        let berlin = chrono_tz::Europe::Berlin;
+        assert_eq!(
+            in_zone(&berlin, naive("2026-03-29 02:30:00")),
+            utc("2026-03-29T01:30:00Z")
+        );
+        // Samoa skipped all of 30 December 2011, going from -10:00 to +14:00.
+        let samoa = chrono_tz::Pacific::Apia;
+        assert_eq!(
+            in_zone(&samoa, naive("2011-12-30 12:00:00")),
+            utc("2011-12-30T22:00:00Z")
         );
     }
 
