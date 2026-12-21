@@ -24,7 +24,8 @@ jobs:
       - name: Check the scripts
         run: shellcheck packaging/linux/*.sh packaging/macos/*.sh
       # A tag names the version, and must start with the version in Cargo.toml: v0.1.0, or
-      # v0.1.0-rc.1 for a test build. A pull request uses the version in Cargo.toml.
+      # v0.1.0-rc.1 for a test build. The suffix goes into file names, so it takes letters,
+      # digits, dots and hyphens only. A pull request uses the version in Cargo.toml.
       - id: version
         name: Find the version
         run: |
@@ -32,7 +33,7 @@ jobs:
             jq -r '.packages[] | select(.name == "cerno-app") | .version')
           if [[ $GITHUB_REF_TYPE == tag ]]; then
             version=${GITHUB_REF_NAME#v}
-            if [[ $version != "$cargo_version" && $version != "$cargo_version"-* ]]; then
+            if [[ ! $version =~ ^${cargo_version//./\\.}(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "::error::Tag $GITHUB_REF_NAME doesn't match version $cargo_version in Cargo.toml"
               exit 1
             fi
@@ -88,12 +89,17 @@ jobs:
           path: dist
           merge-multiple: true
       # A draft, published by hand after trying the files. A tag with a suffix, such as
-      # v0.1.0-rc.1, is marked as a pre-release.
+      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the release
+      # the first run made.
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+            exit
+          fi
           flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file packaging/release-notes.md)
           if [[ $VERSION == *-* ]]; then
             flags+=(--prerelease)
