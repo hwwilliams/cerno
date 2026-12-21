@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
+use cerno_core::{Cache, DEFAULT_LIMIT, cache};
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -34,7 +35,20 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
-            Ok(Box::new(App::new(&cc.egui_ctx, given.or(last))))
+            Ok(Box::new(App::new(
+                &cc.egui_ctx,
+                given.or(last),
+                open_cache(),
+            )))
         }),
     )
+}
+
+/// The thumbnail cache in the system's cache folder (D-95). Without one, Cerno still runs and
+/// makes each thumbnail when it's shown.
+fn open_cache() -> Option<Cache> {
+    let path = cache::default_path()?;
+    Cache::open(&path, DEFAULT_LIMIT)
+        .inspect_err(|e| eprintln!("cerno: can't open the cache at {}: {e}", path.display()))
+        .ok()
 }

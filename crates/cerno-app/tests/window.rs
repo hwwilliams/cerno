@@ -27,7 +27,7 @@ fn open(folder: &Path) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
-        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder)));
+        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
         assert!(Instant::now() < deadline, "the scan never ended");

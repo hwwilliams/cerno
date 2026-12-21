@@ -17,6 +17,7 @@ pub struct Row {
     pub subfolder: Option<PathBuf>,
     /// Another file has the same base name, so this one pairs with nothing (D-72).
     pub duplicate: bool,
+    pub photo: Photo,
 }
 
 /// The rows for the folder at `folder`, in view order (D-32). Empty until the scan has read it.
@@ -34,6 +35,7 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
                 duplicate: photo.is_duplicate(),
+                photo: photo.clone(),
             })
         })
         .collect()
@@ -185,6 +187,7 @@ mod tests {
             kind: Kind::RafJpg,
             subfolder: None,
             duplicate: false,
+            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
         };
         assert_eq!(status(&row), "DSCF0001 · RAF+JPG");
         row.subfolder = Some("card2/late".into());

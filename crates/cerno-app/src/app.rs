@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Folder, Scan};
+use cerno_core::{Cache, Folder, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::list::{self, Row};
+use crate::thumbs::{Thumb, Thumbs};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
@@ -14,6 +15,12 @@ pub const LAST_FOLDER: &str = "last_folder";
 /// While a scan streams in, the list is rebuilt at most this often, so a big tree doesn't keep
 /// the window busy rebuilding.
 const REBUILD_EVERY: Duration = Duration::from_millis(100);
+
+/// The box each row's thumbnail fits in, the shape of a 3:2 photo.
+const THUMB_BOX: egui::Vec2 = egui::vec2(72.0, 48.0);
+
+/// The space around a row's thumbnail.
+const ROW_MARGIN: f32 = 4.0;
 
 pub struct App {
     ctx: egui::Context,
@@ -41,10 +48,13 @@ pub struct App {
     /// at the top even when it was shown, and scrolled, before.
     opens: u64,
     picks: u64,
+    thumbs: Thumbs,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>) -> App {
+    /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
+    /// made each time they're shown.
+    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Cache>) -> App {
         let mut app = App {
             ctx: ctx.clone(),
             scan: None,
@@ -60,6 +70,7 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
+            thumbs: Thumbs::new(ctx, cache),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -81,6 +92,7 @@ impl App {
         self.built_at = None;
         self.opens += 1;
         self.picks += 1;
+        self.thumbs.retry_failed();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -221,27 +233,22 @@ impl App {
             ui.centered_and_justified(|ui| ui.weak(text));
             return;
         }
-        // A selectable label is the text plus padding, and at least the interact height.
-        // `show_rows` adds the item spacing itself.
-        let spacing = ui.spacing();
-        let row_height = (ui.text_style_height(&egui::TextStyle::Body)
-            + 2.0 * spacing.button_padding.y)
-            .max(spacing.interact_size.y);
+        let row_height = THUMB_BOX.y + 2.0 * ROW_MARGIN;
         let mut picked = None;
+        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current_index);
         egui::ScrollArea::vertical()
             .id_salt(("list", self.picks))
             .auto_shrink(false)
-            .show_rows(ui, row_height, self.rows.len(), |ui, range| {
-                // Long names are cut short instead of wrapping, so every row has the same height.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for (i, row) in self.rows[range.clone()].iter().enumerate() {
-                    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
-                    if let Some(sub) = &row.subfolder {
-                        text.push_str(&format!("  ·  {}", sub.display()));
-                    }
-                    let on = self.current_index == Some(range.start + i);
-                    if ui.selectable_label(on, text).clicked() {
-                        picked = Some(range.start + i);
+            .show_rows(ui, row_height, rows.len(), |ui, range| {
+                // Only the rows on screen get thumbnails (D-33).
+                thumbs.want(
+                    rows[range.clone()]
+                        .iter()
+                        .map(|r| (r.key.as_path(), &r.photo)),
+                );
+                for (row, i) in rows[range.clone()].iter().zip(range) {
+                    if photo_row(ui, row, row_height, current == Some(i), thumbs).clicked() {
+                        picked = Some(i);
                     }
                 }
             });
@@ -267,6 +274,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.refresh();
+        self.thumbs.poll();
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -299,6 +307,74 @@ impl eframe::App for App {
         }
         self.saved_root = Some(root);
     }
+}
+
+/// One row of the photo list: the thumbnail, then the name, kind and subfolder. Long text is cut
+/// short, so every row has the same height.
+fn photo_row(
+    ui: &mut egui::Ui,
+    row: &Row,
+    height: f32,
+    on: bool,
+    thumbs: &mut Thumbs,
+) -> egui::Response {
+    let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
+    if let Some(sub) = &row.subfolder {
+        text.push_str(&format!("  ·  {}", sub.display()));
+    }
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    // Drawn as egui draws a selectable label.
+    let visuals = ui.style().interact_selectable(&response, on);
+    if on || response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let frame = egui::Rect::from_min_size(rect.min + egui::Vec2::splat(ROW_MARGIN), THUMB_BOX);
+    match thumbs.get(&row.key) {
+        Thumb::Ready(texture) => {
+            // Fitted inside the box, so a portrait photo stands upright in the middle of it.
+            let picture = texture.resolution_vec2();
+            let scale = (THUMB_BOX.x / picture.x).min(THUMB_BOX.y / picture.y);
+            let fitted = egui::Rect::from_center_size(frame.center(), picture * scale);
+            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            ui.painter()
+                .image(texture.id(), fitted, whole, egui::Color32::WHITE);
+        }
+        Thumb::Loading => {
+            ui.painter()
+                .rect_filled(frame, 2.0, ui.visuals().faint_bg_color);
+        }
+        Thumb::Failed => {
+            ui.painter().rect_stroke(
+                frame,
+                2.0,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    let left = frame.right() + 2.0 * ROW_MARGIN;
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (rect.right() - left - ROW_MARGIN).max(0.0),
+        egui::TextStyle::Body,
+    );
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(egui::pos2(left, top), galley, visuals.text_color());
+    response
 }
 
 /// Whether to rebuild the list now, `since` the last rebuild. A picked folder or a finished scan
@@ -420,7 +496,11 @@ mod tests {
     #[test]
     fn opening_a_folder_lists_it_and_its_subfolders() {
         let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().to_path_buf()));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
         settle(&mut app);
         let mut names = names(&app);
         names.sort_unstable();
@@ -431,7 +511,11 @@ mod tests {
     #[test]
     fn picking_a_subfolder_narrows_the_list_and_clears_the_photo() {
         let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().to_path_buf()));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
         settle(&mut app);
         app.current = Some(app.rows[0].key.clone());
         app.current_index = Some(0);
@@ -444,7 +528,11 @@ mod tests {
     #[test]
     fn the_picked_photo_stays_picked_when_the_list_is_rebuilt() {
         let tmp = shoot(&["a.jpg", "x/b.jpg"]);
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().to_path_buf()));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
         settle(&mut app);
         let key = tmp.path().join("x/b.jpg");
         app.current = Some(key.clone());
@@ -459,7 +547,11 @@ mod tests {
     fn opening_another_folder_starts_over() {
         let first = shoot(&["a.jpg"]);
         let second = shoot(&["b.jpg", "c.jpg"]);
-        let mut app = App::new(&egui::Context::default(), Some(first.path().to_path_buf()));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(first.path().to_path_buf()),
+            None,
+        );
         settle(&mut app);
         app.current = Some(app.rows[0].key.clone());
         app.open(second.path().to_path_buf());
@@ -472,7 +564,11 @@ mod tests {
     #[test]
     fn a_missing_folder_shows_its_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().join("gone")));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().join("gone")),
+            None,
+        );
         settle(&mut app);
         assert!(app.scan.as_ref().unwrap().scanned().error().is_some());
         assert!(app.rows.is_empty());
@@ -498,7 +594,11 @@ mod tests {
     #[test]
     fn saves_the_top_folder_once_it_opens() {
         let tmp = shoot(&["a.jpg"]);
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().to_path_buf()));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
         let mut storage = Memory::default();
         settle(&mut app);
         eframe::App::save(&mut app, &mut storage);
@@ -511,7 +611,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut storage = Memory::default();
         storage.set_string(LAST_FOLDER, "/shoots/good".into());
-        let mut app = App::new(&egui::Context::default(), Some(tmp.path().join("typo")));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().join("typo")),
+            None,
+        );
         settle(&mut app);
         eframe::App::save(&mut app, &mut storage);
         assert_eq!(
@@ -530,7 +634,7 @@ mod tests {
         fs::create_dir(&odd).unwrap();
         let mut storage = Memory::default();
         storage.set_string(LAST_FOLDER, "/shoots/older".into());
-        let mut app = App::new(&egui::Context::default(), Some(odd));
+        let mut app = App::new(&egui::Context::default(), Some(odd), None);
         settle(&mut app);
         eframe::App::save(&mut app, &mut storage);
         assert_eq!(storage.get_string(LAST_FOLDER), None);
@@ -540,7 +644,7 @@ mod tests {
     fn the_window_title_names_the_picked_folder() {
         let tmp = shoot(&["a.jpg", "x/b.jpg"]);
         let ctx = egui::Context::default();
-        let mut app = App::new(&ctx, None);
+        let mut app = App::new(&ctx, None, None);
         app.update_window_title(&ctx);
         assert_eq!(app.window_title, "Cerno");
         app.open(tmp.path().to_path_buf());
