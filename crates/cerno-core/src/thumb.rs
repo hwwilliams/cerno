@@ -36,34 +36,62 @@ pub struct Thumbnail {
     pub jpeg: Vec<u8>,
 }
 
+/// A thumbnail's pixels, three bytes each, row by row from the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rgb {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
 impl Thumbnail {
-    /// The thumbnail's pixels, three bytes each, row by row from the top. A JPEG that doesn't
-    /// decode to the thumbnail's own size is an error, so a damaged one can't ask for a huge
-    /// picture.
-    pub fn rgb(&self) -> io::Result<Vec<u8>> {
-        let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
-        let mut d = Decompressor::new().map_err(invalid)?;
-        let header = d.read_header(&self.jpeg).map_err(invalid)?;
-        let (w, h) = (self.width as usize, self.height as usize);
-        if (header.width, header.height) != (w, h) || w.max(h) > THUMBNAIL_SIZE as usize {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the thumbnail isn't the size it says",
-            ));
+    /// The thumbnail's pixels, shrunk to `long` px on the long side if it's bigger. A GPU draws
+    /// a picture much bigger than its space jagged, so it's shrunk here with a proper filter.
+    /// A JPEG that doesn't decode to the thumbnail's own size is an error, so a damaged one
+    /// can't ask for a huge picture.
+    pub fn rgb(&self, long: u32) -> io::Result<Rgb> {
+        let invalid = |e: Error| io::Error::new(io::ErrorKind::InvalidData, e);
+        let (w, h) = (self.width, self.height);
+        let mut d = Decompressor::new().map_err(|e| invalid(e.into()))?;
+        d.set_scan_limit(MOST_SCANS)
+            .map_err(|e| invalid(e.into()))?;
+        d.set_max_memory(Some(MOST_DECODER_BYTES))
+            .map_err(|e| invalid(e.into()))?;
+        let header = d.read_header(&self.jpeg).map_err(|e| invalid(e.into()))?;
+        if (header.width, header.height) != (w as usize, h as usize) || w.max(h) > THUMBNAIL_SIZE {
+            return Err(invalid("the thumbnail isn't the size it says".into()));
         }
-        let mut pixels = vec![0u8; w * h * 3];
+        let mut pixels = vec![0u8; w as usize * h as usize * 3];
         d.decompress(
             &self.jpeg,
             Image {
                 pixels: pixels.as_mut_slice(),
-                width: w,
-                pitch: w * 3,
-                height: h,
+                width: w as usize,
+                pitch: w as usize * 3,
+                height: h as usize,
                 format: PixelFormat::RGB,
             },
         )
-        .map_err(invalid)?;
-        Ok(pixels)
+        .map_err(|e| invalid(e.into()))?;
+        let (out_w, out_h) = fit(w, h, long.max(1));
+        if (out_w, out_h) == (w, h) {
+            return Ok(Rgb {
+                width: w,
+                height: h,
+                pixels,
+            });
+        }
+        let big =
+            Pixels::from_vec_u8(w, h, pixels, PixelType::U8x3).map_err(|e| invalid(e.into()))?;
+        let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
+        Resizer::new()
+            .resize(&big, &mut small, None)
+            .map_err(|e| invalid(e.into()))?;
+        Ok(Rgb {
+            width: out_w,
+            height: out_h,
+            pixels: small.into_vec(),
+        })
     }
 }
 
@@ -121,7 +149,7 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let decoded = Pixels::from_vec_u8(dw, dh, pixels, PixelType::U8x3)?;
     // Resizing the cropped picture keeps the filter from reaching into the bars.
     let photo = CroppedImage::new(&decoded, left, top, w, h)?;
-    let (out_w, out_h) = fit(w, h);
+    let (out_w, out_h) = fit(w, h, THUMBNAIL_SIZE);
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
     let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
@@ -143,10 +171,10 @@ fn scale_for(long: usize) -> ScalingFactor {
         .unwrap_or(ScalingFactor::ONE)
 }
 
-/// The thumbnail's size for a `w` × `h` picture: 512 px on the long side, or its own size when
+/// The size of a `w` × `h` picture shrunk to `long` px on its long side, or its own size when
 /// it's smaller.
-fn fit(w: u32, h: u32) -> (u32, u32) {
-    let scale = f64::from(THUMBNAIL_SIZE) / f64::from(w.max(h));
+fn fit(w: u32, h: u32, long: u32) -> (u32, u32) {
+    let scale = f64::from(long) / f64::from(w.max(h));
     if scale >= 1.0 {
         return (w, h);
     }
@@ -341,30 +369,45 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, [200, 0, 0]))]);
         let t = make_thumbnail(&p).unwrap();
-        let rgb = t.rgb().unwrap();
-        assert_eq!(rgb.len(), 60 * 40 * 3);
-        assert!(
-            rgb.chunks(3)
-                .all(|px| px[0] > 185 && px[1] < 15 && px[2] < 15)
-        );
+        let red = |rgb: &Rgb| {
+            rgb.pixels.len() == (rgb.width * rgb.height * 3) as usize
+                && rgb
+                    .pixels
+                    .chunks(3)
+                    .all(|px| px[0] > 185 && px[1] < 15 && px[2] < 15)
+        };
+        // Smaller than asked for: its own size.
+        let whole = t.rgb(512).unwrap();
+        assert_eq!((whole.width, whole.height), (60, 40));
+        assert!(red(&whole));
+        // Bigger: shrunk, the same shape.
+        let small = t.rgb(30).unwrap();
+        assert_eq!((small.width, small.height), (30, 20));
+        assert!(red(&small));
 
         // A thumbnail whose JPEG is another size than it says, or isn't a JPEG.
         let wrong = Thumbnail {
             width: 40,
             ..t.clone()
         };
-        assert_eq!(wrong.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            wrong.rgb(512).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         let big = Thumbnail {
             jpeg: solid_jpeg(600, 400, [0; 3]),
             width: 600,
             height: 400,
         };
-        assert_eq!(big.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(big.rgb(512).unwrap_err().kind(), io::ErrorKind::InvalidData);
         let junk = Thumbnail {
             jpeg: vec![1, 2, 3],
             ..t
         };
-        assert_eq!(junk.rgb().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            junk.rgb(512).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

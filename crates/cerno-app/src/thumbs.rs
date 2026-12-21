@@ -6,25 +6,32 @@
 //! when there are too many.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
-use cerno_core::{Cache, Photo, make_thumbnail};
+use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, make_thumbnail};
 use eframe::egui;
 
-/// The most thumbnails kept as textures. A 512 px thumbnail takes up to 1 MB of video memory,
-/// and its smaller copies a third more.
-const MOST_TEXTURES: usize = 300;
+/// The most thumbnails kept, as textures or as failures. A thumbnail is shrunk to the size it's
+/// drawn at, so 300 of them take a few tens of MB of video memory.
+const MOST_SLOTS: usize = 300;
 
 /// The thumbnails for the window, made in the background.
 pub struct Thumbs {
     ctx: egui::Context,
     shared: Arc<Shared>,
+    /// Lets a test send what a worker would.
+    #[cfg(test)]
+    send: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
     slots: HashMap<PathBuf, Slot>,
-    /// Counts calls to `poll`, so each texture knows when it was last shown.
+    /// Counts calls to `poll`, so each slot knows when it was last shown.
     frame: u64,
+    /// The list asked for photos since the last `poll`.
+    asked: bool,
+    workers: Vec<JoinHandle<()>>,
 }
 
 /// What the list shows for a photo's thumbnail.
@@ -42,88 +49,120 @@ struct Shared {
 
 #[derive(Default)]
 struct Queue {
-    /// The photos to make, by their key. The next one is last.
-    wanted: Vec<(PathBuf, Photo)>,
-    /// The keys being made now.
+    /// The photos to make. The next one is last.
+    wanted: Vec<Job>,
+    /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
+    /// Goes up each time the window starts over, so thumbnails asked for before are left out.
+    generation: u64,
     stop: bool,
+}
+
+struct Job {
+    key: PathBuf,
+    photo: Photo,
+    generation: u64,
 }
 
 struct Done {
     key: PathBuf,
+    generation: u64,
     image: Option<egui::ColorImage>,
 }
 
-enum Slot {
-    Ready {
-        texture: egui::TextureHandle,
-        shown: u64,
-    },
-    Failed,
+struct Slot {
+    /// None when the thumbnail failed.
+    texture: Option<egui::TextureHandle>,
+    shown: u64,
 }
 
 impl Thumbs {
-    /// Starts a worker on each core. Without a cache, every thumbnail is made from its file.
-    pub fn new(ctx: &egui::Context, cache: Option<Cache>) -> Thumbs {
+    /// Starts a worker on each core. Thumbnails are shrunk to `long` points on the long side,
+    /// the size they're drawn at. Without a cache, every thumbnail is made from its file.
+    pub fn new(ctx: &egui::Context, cache: Option<Cache>, long: f32) -> Thumbs {
         let workers = thread::available_parallelism().map_or(4, |n| n.get());
-        Thumbs::with_workers(ctx, cache, workers)
+        Thumbs::with_workers(ctx, cache, long, workers)
     }
 
-    fn with_workers(ctx: &egui::Context, cache: Option<Cache>, workers: usize) -> Thumbs {
+    fn with_workers(
+        ctx: &egui::Context,
+        cache: Option<Cache>,
+        long: f32,
+        workers: usize,
+    ) -> Thumbs {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
         });
         let cache = Arc::new(cache);
         let (send, done) = mpsc::channel();
-        for i in 0..workers {
-            let (shared, cache, send, ctx) =
-                (shared.clone(), cache.clone(), send.clone(), ctx.clone());
-            thread::Builder::new()
-                .name(format!("thumbnails {i}"))
-                .spawn(move || work(&shared, cache.as_ref().as_ref(), &send, &ctx))
-                .expect("a thread for thumbnails");
-        }
+        let workers = (0..workers)
+            .map(|i| {
+                let (shared, cache, send, ctx) =
+                    (shared.clone(), cache.clone(), send.clone(), ctx.clone());
+                thread::Builder::new()
+                    .name(format!("thumbnails {i}"))
+                    .spawn(move || work(&shared, cache.as_ref().as_ref(), &send, &ctx, long))
+                    .expect("a thread for thumbnails")
+            })
+            .collect();
         Thumbs {
             ctx: ctx.clone(),
             shared,
+            #[cfg(test)]
+            send,
             done,
             slots: HashMap::new(),
             frame: 0,
+            asked: false,
+            workers,
         }
     }
 
-    /// Takes in the thumbnails made since the last frame, and drops textures not shown for
+    /// Takes in the thumbnails made since the last frame, and drops the ones not shown for
     /// longest when there are too many. Call it once a frame, before the list asks for any.
     pub fn poll(&mut self) {
         self.frame += 1;
-        for Done { key, image } in self.done.try_iter() {
-            let slot = match image {
-                Some(image) => Slot::Ready {
-                    texture: self.ctx.load_texture(
-                        format!("thumbnail {}", key.display()),
-                        image,
-                        // Smaller copies, so a 512 px thumbnail drawn small isn't jagged.
-                        egui::TextureOptions::LINEAR
-                            .with_mipmap_mode(Some(egui::TextureFilter::Linear)),
-                    ),
-                    shown: self.frame,
-                },
-                None => Slot::Failed,
-            };
-            self.slots.insert(key, slot);
+        let done: Vec<Done> = self.done.try_iter().collect();
+        let mut queue = lock(&self.shared);
+        // The list didn't ask last frame, so it shows no photos: an empty folder, an error, or a
+        // scan still listing.
+        if !self.asked {
+            queue.wanted.clear();
         }
-        let mut ready: Vec<(u64, &PathBuf)> = self
-            .slots
-            .iter()
-            .filter_map(|(key, slot)| match slot {
-                Slot::Ready { shown, .. } => Some((*shown, key)),
-                Slot::Failed => None,
-            })
-            .collect();
-        if ready.len() > MOST_TEXTURES {
-            ready.sort_unstable();
-            let old: Vec<PathBuf> = ready[..ready.len() - MOST_TEXTURES]
+        self.asked = false;
+        let generation = queue.generation;
+        let added = !done.is_empty();
+        for Done {
+            key,
+            generation: made_for,
+            image,
+        } in done
+        {
+            // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
+            queue.making.remove(&key);
+            if made_for != generation {
+                continue;
+            }
+            let texture = image.map(|image| {
+                self.ctx.load_texture(
+                    format!("thumbnail {}", key.display()),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            let shown = self.frame;
+            self.slots.insert(key, Slot { texture, shown });
+        }
+        drop(queue);
+        if added && self.slots.len() > MOST_SLOTS {
+            let mut shown: Vec<(u64, &PathBuf)> = self
+                .slots
+                .iter()
+                .map(|(key, slot)| (slot.shown, key))
+                .collect();
+            shown.sort_unstable();
+            let old: Vec<PathBuf> = shown[..shown.len() - MOST_SLOTS]
                 .iter()
                 .map(|(_, key)| (*key).clone())
                 .collect();
@@ -135,11 +174,17 @@ impl Thumbs {
 
     /// Asks for the thumbnails of the photos on screen, top first. Photos asked for before and
     /// not now are dropped from the queue.
-    pub fn want<'a>(&self, photos: impl Iterator<Item = (&'a Path, &'a Photo)>) {
-        let mut queue = self.lock();
-        let wanted: Vec<(PathBuf, Photo)> = photos
+    pub fn want<'a>(&mut self, photos: impl Iterator<Item = (&'a Path, &'a Photo)>) {
+        self.asked = true;
+        let mut queue = lock(&self.shared);
+        let generation = queue.generation;
+        let wanted: Vec<Job> = photos
             .filter(|(key, _)| !self.slots.contains_key(*key) && !queue.making.contains(*key))
-            .map(|(key, photo)| (key.to_path_buf(), photo.clone()))
+            .map(|(key, photo)| Job {
+                key: key.to_path_buf(),
+                photo: photo.clone(),
+                generation,
+            })
             .collect();
         queue.wanted = wanted.into_iter().rev().collect();
         if !queue.wanted.is_empty() {
@@ -151,74 +196,94 @@ impl Thumbs {
     pub fn get(&mut self, key: &Path) -> Thumb<'_> {
         match self.slots.get_mut(key) {
             None => Thumb::Loading,
-            Some(Slot::Failed) => Thumb::Failed,
-            Some(Slot::Ready { texture, shown }) => {
-                *shown = self.frame;
-                Thumb::Ready(texture)
+            Some(slot) => {
+                slot.shown = self.frame;
+                slot.texture.as_ref().map_or(Thumb::Failed, Thumb::Ready)
             }
         }
     }
 
-    /// Forgets the photos whose thumbnails failed, so they're tried again. A file being copied in
-    /// may fail once and be whole later.
-    pub fn retry_failed(&mut self) {
-        self.slots
-            .retain(|_, slot| matches!(slot, Slot::Ready { .. }));
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Queue> {
-        lock(&self.shared)
+    /// Starts over, for a folder opened again: every thumbnail is loaded afresh, through the
+    /// cache, so a photo changed since shows as it is now, and one that failed is tried again.
+    /// Thumbnails asked for before are left out when they come.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        let mut queue = lock(&self.shared);
+        queue.wanted.clear();
+        queue.generation += 1;
     }
 }
 
 impl Drop for Thumbs {
     fn drop(&mut self) {
-        // A worker making a thumbnail finishes it, then stops.
-        self.lock().stop = true;
+        {
+            let mut queue = lock(&self.shared);
+            queue.stop = true;
+            queue.wanted.clear();
+        }
         self.shared.wake.notify_all();
+        // A worker making a thumbnail finishes it first, so the cache is left whole.
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
     }
 }
 
 /// A worker: makes the next wanted thumbnail until the window stops.
-fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
+fn work(
+    shared: &Shared,
+    cache: Option<&Cache>,
+    send: &mpsc::Sender<Done>,
+    ctx: &egui::Context,
+    long: f32,
+) {
     loop {
-        let (key, photo) = {
+        let job = {
             let mut queue = lock(shared);
             loop {
                 if queue.stop {
                     return;
                 }
                 if let Some(job) = queue.wanted.pop() {
-                    queue.making.insert(job.0.clone());
+                    queue.making.insert(job.key.clone());
                     break job;
                 }
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let image = image(cache, &photo);
-        // Sent before the key leaves `making`, so `want` never asks for it again in between.
-        let sent = send.send(Done {
-            key: key.clone(),
+        // Pixels, not points, so a thumbnail is sharp on a high-density screen.
+        let px = (long * ctx.pixels_per_point())
+            .ceil()
+            .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
+        // A panic fails this photo, and the worker goes on to the next.
+        let image = catch_unwind(AssertUnwindSafe(|| image(cache, &job.photo, px)))
+            .ok()
+            .flatten();
+        let done = Done {
+            key: job.key,
+            generation: job.generation,
             image,
-        });
-        lock(shared).making.remove(&key);
-        if sent.is_err() {
+        };
+        if send.send(done).is_err() {
             return;
         }
         ctx.request_repaint();
     }
 }
 
-fn image(cache: Option<&Cache>, photo: &Photo) -> Option<egui::ColorImage> {
-    let thumbnail = match cache {
-        Some(cache) => cache.thumbnail(photo),
-        None => make_thumbnail(photo),
+fn image(cache: Option<&Cache>, photo: &Photo, long: u32) -> Option<egui::ColorImage> {
+    let Rgb {
+        width,
+        height,
+        pixels,
+    } = match cache {
+        Some(cache) => cache.rgb(photo, long),
+        None => make_thumbnail(photo).and_then(|t| t.rgb(long)),
     }
     .ok()?;
-    let rgb = thumbnail.rgb().ok()?;
     Some(egui::ColorImage::from_rgb(
-        [thumbnail.width as usize, thumbnail.height as usize],
-        &rgb,
+        [width as usize, height as usize],
+        &pixels,
     ))
 }
 
@@ -242,15 +307,15 @@ mod tests {
         cerno_core::pair([path]).remove(0)
     }
 
-    /// A small red JPEG, 30 × 20.
-    fn jpeg() -> Vec<u8> {
-        let rgb: Vec<u8> = [200, 0, 0].repeat(30 * 20);
+    /// A red JPEG.
+    fn jpeg(width: usize, height: usize) -> Vec<u8> {
+        let rgb: Vec<u8> = [200, 0, 0].repeat(width * height);
         turbojpeg::compress(
             turbojpeg::Image {
                 pixels: rgb.as_slice(),
-                width: 30,
-                pitch: 90,
-                height: 20,
+                width,
+                pitch: width * 3,
+                height,
                 format: turbojpeg::PixelFormat::RGB,
             },
             90,
@@ -264,33 +329,70 @@ mod tests {
         photo.jpg().unwrap()
     }
 
-    /// Polls until no thumbnail is loading.
-    fn settle(thumbs: &mut Thumbs, keys: &[&Path]) {
+    fn thumbs(workers: usize) -> Thumbs {
+        Thumbs::with_workers(&egui::Context::default(), None, 72.0, workers)
+    }
+
+    /// The keys in the queue, next first.
+    fn queued(thumbs: &Thumbs) -> Vec<PathBuf> {
+        let queue = lock(&thumbs.shared);
+        queue.wanted.iter().rev().map(|j| j.key.clone()).collect()
+    }
+
+    /// A thumbnail made for `key`, as a worker sends it.
+    fn done(thumbs: &Thumbs, key: &Path, generation: u64) {
+        let image = egui::ColorImage::filled([2, 2], egui::Color32::RED);
+        thumbs
+            .send
+            .send(Done {
+                key: key.to_path_buf(),
+                generation,
+                image: Some(image),
+            })
+            .unwrap();
+    }
+
+    /// Asks for `photos` and polls until none is loading.
+    fn load(thumbs: &mut Thumbs, photos: &[&Photo]) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while keys.iter().any(|k| matches!(thumbs.get(k), Thumb::Loading)) {
+        loop {
+            thumbs.poll();
+            thumbs.want(photos.iter().map(|p| (key(p), *p)));
+            if photos
+                .iter()
+                .all(|p| !matches!(thumbs.get(key(p)), Thumb::Loading))
+            {
+                return;
+            }
             assert!(Instant::now() < deadline, "the thumbnails never came");
             std::thread::sleep(Duration::from_millis(1));
-            thumbs.poll();
         }
     }
 
     #[test]
     fn the_photos_asked_for_get_their_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
-        let good = photo(tmp.path(), "good", &jpeg());
+        let good = photo(tmp.path(), "good", &jpeg(30, 20));
+        let big = photo(tmp.path(), "big", &jpeg(300, 200));
         let bad = photo(tmp.path(), "bad", b"not a jpeg");
-        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), None, 2);
-        thumbs.want([(key(&good), &good), (key(&bad), &bad)].into_iter());
-        settle(&mut thumbs, &[key(&good), key(&bad)]);
+        let mut thumbs = thumbs(2);
+        load(&mut thumbs, &[&good, &big, &bad]);
+        // Shrunk to the 72 points it's drawn at, or left at its own size when smaller.
         match thumbs.get(key(&good)) {
             Thumb::Ready(texture) => assert_eq!(texture.resolution(), [30, 20]),
             _ => panic!("no thumbnail"),
         }
+        match thumbs.get(key(&big)) {
+            Thumb::Ready(texture) => assert_eq!(texture.resolution(), [72, 48]),
+            _ => panic!("no thumbnail"),
+        }
         assert!(matches!(thumbs.get(key(&bad)), Thumb::Failed));
 
-        // A failed one is tried again when asked.
-        thumbs.retry_failed();
+        // Starting over loads them all again, and tries the failed one again.
+        thumbs.clear();
+        assert!(matches!(thumbs.get(key(&good)), Thumb::Loading));
         assert!(matches!(thumbs.get(key(&bad)), Thumb::Loading));
+        load(&mut thumbs, &[&good, &bad]);
         assert!(matches!(thumbs.get(key(&good)), Thumb::Ready(_)));
     }
 
@@ -298,61 +400,74 @@ mod tests {
     fn photos_scrolled_away_leave_the_queue() {
         let tmp = tempfile::tempdir().unwrap();
         let photos: Vec<Photo> = (0..4)
-            .map(|i| photo(tmp.path(), &i.to_string(), &jpeg()))
+            .map(|i| photo(tmp.path(), &i.to_string(), &jpeg(30, 20)))
             .collect();
         // No workers, so the queue stays as `want` left it.
-        let thumbs = Thumbs::with_workers(&egui::Context::default(), None, 0);
+        let mut thumbs = thumbs(0);
         thumbs.want(photos.iter().map(|p| (key(p), p)));
         thumbs.want(photos[2..].iter().map(|p| (key(p), p)));
-        let queue = thumbs.lock();
-        let next: Vec<&Path> = queue
-            .wanted
-            .iter()
-            .rev()
-            .map(|(k, _)| k.as_path())
-            .collect();
-        assert_eq!(next, [key(&photos[2]), key(&photos[3])]);
+        assert_eq!(queued(&thumbs), [key(&photos[2]), key(&photos[3])]);
     }
 
     #[test]
-    fn photos_loaded_or_being_made_are_not_asked_for_again() {
+    fn the_queue_empties_when_the_list_stops_asking() {
         let tmp = tempfile::tempdir().unwrap();
-        let photos: Vec<Photo> = (0..3)
-            .map(|i| photo(tmp.path(), &i.to_string(), &jpeg()))
-            .collect();
-        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), None, 1);
-        thumbs.want(photos[..1].iter().map(|p| (key(p), p)));
-        settle(&mut thumbs, &[key(&photos[0])]);
-        thumbs.lock().making.insert(key(&photos[1]).to_path_buf());
-        // Stop the worker, so the queue stays as `want` left it.
-        thumbs.lock().stop = true;
-        thumbs.want(photos.iter().map(|p| (key(p), p)));
-        let queue = thumbs.lock();
-        let next: Vec<&Path> = queue.wanted.iter().map(|(k, _)| k.as_path()).collect();
-        assert_eq!(next, [key(&photos[2])]);
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        thumbs.poll();
+        assert_eq!(queued(&thumbs).len(), 1);
+        // A frame with no list, as for an empty folder.
+        thumbs.poll();
+        assert!(queued(&thumbs).is_empty());
     }
 
     #[test]
-    fn the_textures_not_shown_for_longest_are_dropped() {
-        let ctx = egui::Context::default();
-        let mut thumbs = Thumbs::with_workers(&ctx, None, 0);
-        let image = || egui::ColorImage::filled([2, 2], egui::Color32::RED);
-        for i in 0..MOST_TEXTURES + 2 {
-            // One frame each, with no poll, so nothing is dropped yet.
-            thumbs.frame += 1;
-            let texture = ctx.load_texture(i.to_string(), image(), Default::default());
-            thumbs.slots.insert(
-                PathBuf::from(i.to_string()),
-                Slot::Ready {
-                    texture,
-                    shown: thumbs.frame,
-                },
-            );
-        }
-        // Showing the first again keeps it.
-        assert!(matches!(thumbs.get(Path::new("0")), Thumb::Ready(_)));
+    fn a_thumbnail_made_but_not_taken_in_is_not_asked_for_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        // A worker has made it and sent it, and the frame's poll has already run.
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        done(&thumbs, key(&p), 0);
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
         thumbs.poll();
-        assert_eq!(thumbs.slots.len(), MOST_TEXTURES);
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+        assert!(lock(&thumbs.shared).making.is_empty());
+    }
+
+    #[test]
+    fn a_thumbnail_from_before_starting_over_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        done(&thumbs, key(&p), 0);
+        thumbs.clear();
+        thumbs.poll();
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Loading));
+        // It's asked for again, for the new start.
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert_eq!(queued(&thumbs), [key(&p)]);
+    }
+
+    #[test]
+    fn the_thumbnails_not_shown_for_longest_are_dropped() {
+        let mut thumbs = thumbs(0);
+        for i in 0..MOST_SLOTS + 2 {
+            thumbs.poll();
+            done(&thumbs, Path::new(&i.to_string()), 0);
+            // Taken in with no others, so nothing is dropped yet.
+            if i < MOST_SLOTS + 1 {
+                thumbs.poll();
+            }
+            // Showing the first again keeps it.
+            let _ = thumbs.get(Path::new("0"));
+        }
+        thumbs.poll();
+        assert_eq!(thumbs.slots.len(), MOST_SLOTS);
         assert!(matches!(thumbs.get(Path::new("0")), Thumb::Ready(_)));
         assert!(matches!(thumbs.get(Path::new("1")), Thumb::Loading));
         assert!(matches!(thumbs.get(Path::new("2")), Thumb::Loading));
@@ -362,14 +477,27 @@ mod tests {
     #[test]
     fn the_cache_keeps_what_the_workers_make() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = photo(tmp.path(), "a", &jpeg());
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
         let path = tmp.path().join("thumbs.db");
         let cache = Cache::open(&path, cerno_core::DEFAULT_LIMIT).unwrap();
-        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), Some(cache), 1);
-        thumbs.want([(key(&p), &p)].into_iter());
-        settle(&mut thumbs, &[key(&p)]);
+        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), Some(cache), 72.0, 1);
+        load(&mut thumbs, &[&p]);
         drop(thumbs);
         let cache = Cache::open(&path, cerno_core::DEFAULT_LIMIT).unwrap();
         assert!(cache.get(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn dropping_waits_for_the_workers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos: Vec<Photo> = (0..32)
+            .map(|i| photo(tmp.path(), &i.to_string(), &jpeg(300, 200)))
+            .collect();
+        let mut thumbs = thumbs(4);
+        thumbs.want(photos.iter().map(|p| (key(p), p)));
+        let shared = Arc::downgrade(&thumbs.shared);
+        drop(thumbs);
+        // Each worker held the queue until it stopped.
+        assert!(shared.upgrade().is_none());
     }
 }
