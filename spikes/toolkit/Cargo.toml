@@ -1,0 +1,13 @@
+[package]
+name = "toolkit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytemuck = "1.25.2"
+crossbeam-channel = "0.5.17"
+eframe = "0.38"
+egui = { version = "0.38", features = ["bytemuck"] }
+fast_image_resize = "6.2.0"
+iced = { version = "0.14", features = ["image-without-codecs"] }
+turbojpeg = { version = "1.6.0", default-features = false, features = ["pkg-config"] }

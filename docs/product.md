@@ -109,7 +109,9 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 ## Open decisions
 
-None are open. A new question gets the next O-xx number, with a recommendation.
+| ID | Question | Recommendation |
+|---|---|---|
+| O-07 | UI toolkit: egui or iced (D-19) | egui. Both are smooth for the views as designed, which show the 13 MP RAF preview first. egui uses about half the memory and builds only the visible rows of a long grid by itself. Its one weak spot is a dropped frame when a 40 MP photo first shows at 100% zoom. See [Findings](#findings-from-the-sample-files-x100vi). |
 
 ## Findings from the sample files (X100VI)
 
@@ -134,6 +136,13 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - LibRaw 0.22.3: 150 ms to unpack and 1.7 s to develop at full size. At half size the develop takes 46 ms.
   - Neither looks like the camera JPEG. Both lack Fujifilm's tone curve, the extra stop of brightness that DR 200% expects, and the film simulation. rawler's result is also darker than LibRaw's.
 - **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
+- **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
+  - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
+  - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
+  - **Full view with the 13 MP RAF preview:** both kept up, even stepping every 50 ms, and showed 59 of 60 photos. egui had 1–4 slow frames and iced had none.
+  - **Memory:** egui peaked at 570 MB with the preview and 1.15 GB with the full JPEG. iced peaked at 1.05 GB and 1.7 GB.
+  - **First frame:** 270–480 ms after start for both.
+  - **Code:** each test app is about 120 lines. egui's scroll area builds only the visible rows by itself. iced needed that done by hand.
 - **What this means for the design:**
   - Stepping through photos needs preloading: about 160 ms per full JPEG is too slow to do on demand.
   - Thumbnails can come from the camera JPEG's 640 × 480 preview, with the bars cut off. Cerno then reads only the start of each file, not all 25 MB.
