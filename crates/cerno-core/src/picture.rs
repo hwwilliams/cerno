@@ -30,9 +30,10 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Rgb> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     if let Some(raf) = photo.raf() {
         let from_raf = raf_preview(raf).and_then(|mut preview| {
-            // A JPEG whose orientation can't be read leaves the RAF preview's own.
+            // A JPEG whose orientation can't be read, or that has none, leaves the RAF preview's
+            // own.
             if let Some(jpg) = photo.jpg()
-                && let Ok(turned) = orientation(jpg)
+                && let Ok(Some(turned)) = orientation(jpg)
             {
                 preview.orientation = turned;
             }
@@ -132,6 +133,21 @@ mod tests {
             &[
                 ("a.raf", raf_with(&solid_jpeg(600, 400, [200, 0, 0]))),
                 ("a.jpg", jpg),
+            ],
+        );
+        let picture = load_picture(&p, 600).unwrap();
+        assert_eq!((picture.width, picture.height), (400, 600));
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_has_no_orientation_keeps_the_rafs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = camera_jpeg(&solid_jpeg(600, 400, [200, 0, 0]), Some(8), None, 400);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&preview)),
+                ("a.jpg", solid_jpeg(60, 40, [0, 0, 200])),
             ],
         );
         let picture = load_picture(&p, 600).unwrap();
