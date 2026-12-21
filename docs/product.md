@@ -1,0 +1,89 @@
+# Cerno: product
+
+## Purpose
+
+A fast photo browser and culling tool for Linux and macOS (Apple Silicon), built for getting through large shoots of JPEG and Fujifilm raw (RAF) files quickly, with no Adobe software involved.
+
+Cerno stays small and simple. It isn't a raw editor or a library manager: you browse a folder, cull it, crop a few frames and export.
+
+## Why it exists
+
+- FastStone had the right feel (fast, simple, two layouts), but it runs only on Windows.
+- Lightroom is Adobe.
+- darktable does far more than culling, and its size makes it confusing for this job.
+
+## Decisions
+
+| ID | Decision |
+|---|---|
+| D-01 | A RAF and a JPEG with the same base name count as one photo. Marks, moves and deletes apply to both. |
+| D-02 | For speed, show the camera JPEG, or the preview built into the RAF, instead of rendering the raw. Keep a thumbnail cache and preload the neighboring frames. |
+| D-03 | Marks are staged and applied in one step after a review. Deletes go to the system trash, never straight to permanent deletion. |
+| D-04 | Crops don't change the original. They're saved in the XMP sidecar and applied only at export. |
+| D-05 | Marks and crops live in XMP sidecars next to the photos. Any database is only a cache that can be thrown away. Other apps (darktable, Lightroom) should be able to read the marks where a standard field exists. |
+| D-06 | Built in Rust with a GPU-backed UI. The toolkit and imaging libraries get picked after spikes (see open decisions). |
+| D-07 | Cerno is a folder browser with marks. Search, keywords and ratings across the whole library are out of scope for now. |
+| D-08 | The name is Cerno. |
+| D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
+| D-10 | Move targets are user-defined, not one fixed folder. |
+| D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
+| D-12 | Export always strips GPS location. Size, quality, output folder and file naming are set in Settings. |
+| D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
+| D-14 | Cerno has its own key map, not FastStone's. |
+| D-15 | macOS support is Apple Silicon only. |
+| D-16 | One sidecar per pair, named `DSCF1234.xmp` (Adobe's naming). A delete mark is `xmp:Rating -1` (rejected). Move marks go in a `cerno:` namespace. Crops use Lightroom's `crs:Crop*` fields. Cerno never writes into the JPEG itself. darktable won't pick these up without a manual import, which is accepted. |
+| D-17 | Move targets use number keys 1–9. Each key points at a folder set in Settings, either inside the shoot (`./picks`) or a fixed path. |
+| D-18 | After you mark a photo, Cerno moves to the next one. This is on by default, with a setting to turn it off. |
+| D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. |
+| D-20 | Sample files live in `test-photos/`, which git ignores. |
+| D-21 | Applying marks covers the current folder. A checkbox in the apply dialog adds the marks in other folders. |
+| D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno decodes the full raw in the background and swaps it in when it's ready. |
+| D-23 | Export from a RAF+JPEG pair starts from the camera JPEG by default. The camera JPEG keeps the film simulation. Converting the RAF is an option in the export dialog. |
+| D-24 | A and D also step to the previous and next photo. |
+| D-25 | Crop works by drawing. Dragging across the picture draws a new crop box, so the user sizes it in one motion. |
+| D-26 | Side by side shows the two photos selected with Ctrl/Cmd+click in the strip or grid. With no such selection, it shows the current photo and the next. |
+| D-27 | The plan in the apply dialog can be edited before it runs. A whole group or a single photo can be left out, and Cerno neither deletes nor moves what's left out. |
+
+## Scope
+
+| Tier | Feature |
+|---|---|
+| First build | Browser view in both layouts (strip and grid), with the folder tree |
+| First build | Full view; next and previous with preloading; fit and 100% zoom |
+| First build | RAF and JPEG pairing (D-01) |
+| First build | Mark for delete or for a move target; review and edit the plan; apply in one step; trash |
+| First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
+| Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; strip GPS |
+| Next | Crop drawn by dragging, with aspect-ratio presets, saved in XMP, applied at export |
+| Next | Two photos side by side: the next one, or any two selected |
+| Later | Ratings and color labels; filter by mark |
+| Later | Card import |
+| Out of scope | Library-wide catalog and search; raw editing beyond conversion |
+
+## Open decisions
+
+| ID | Question | Recommendation |
+|---|---|---|
+| O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
+| O-07 | Do photos left out of an apply keep their marks? | Yes. They stay marked for a later apply, and 0 clears a mark. The mockup works this way. |
+
+## Findings from the sample files (X100VI)
+
+Measured on 2026-12-20 with command-line tools on the desktop (16 threads). These are rough numbers that include process startup. The spikes will measure inside the app.
+
+- **Sizes:** the full image is 7728 × 5152 (40 MP). The camera JPEG is 15–26 MB and the RAF is 35–53 MB (lossless compressed).
+- **Previews inside the files:**
+  - The RAF holds a 4416 × 2944 JPEG (13 MP) and a 160 × 120 thumbnail.
+  - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail.
+- **Decode times:**
+  - Full camera JPEG: about 180 ms.
+  - Decoding the camera JPEG at 1/8 size barely helps (135 ms), so thumbnails should come from the 640 × 480 preview inside it, with the bars cut off.
+  - The RAF's 13 MP preview: about 45 ms.
+  - Full raw decode with LibRaw (`dcraw_emu`, one thread): about 2 s. Half-size raw decode: about 0.2 s.
+- **What this means for the design:**
+  - Stepping through photos needs preloading: about 180 ms per full JPEG is too slow to do on demand.
+  - Show the RAF preview first and swap in the full JPEG when it's ready, or when you zoom.
+  - Full raw decode is for export, and for zooming in on a photo that has only a RAF (D-22).
+- **Orientation:** portrait shots are tagged "Rotate 270 CW". Cerno must apply the EXIF orientation tag to the picture, thumbnails and crops.
+- **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
+- **GPS:** none of the samples carry GPS. Testing the GPS strip needs a sample that has it.
