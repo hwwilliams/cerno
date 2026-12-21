@@ -632,6 +632,111 @@ fn up_and_down_move_a_row_in_the_grid() {
     harness.get_by_label("p0001 · JPG only");
 }
 
+/// Writes `mark` to the sidecar of the photo whose file is `path`.
+fn mark(path: &Path, mark: cerno_core::Mark) {
+    let photo = cerno_core::pair([path.to_path_buf()]).remove(0);
+    cerno_core::write_mark(&photo, Some(&mark)).unwrap();
+}
+
+#[test]
+fn marks_show_on_the_cells_and_in_the_status_bar() {
+    let tmp = numbered(4);
+    let picks = cerno_core::Mark::Move("./picks".into());
+    mark(&tmp.path().join("p0000.jpg"), cerno_core::Mark::Delete);
+    mark(&tmp.path().join("p0002.jpg"), picks);
+    mark(&tmp.path().join("p0003.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    // The marks are read in the background.
+    wait_for_label(&mut harness, "2 to delete · 1 to move");
+    harness.get_by_label("p0000  ·  JPG only  ·  marked for delete");
+    harness.get_by_label("p0001  ·  JPG only");
+    harness.get_by_label("p0002  ·  JPG only  ·  marked to move to ./picks");
+    harness.get_by_label("p0000 · JPG only · marked for delete");
+    harness.key_press(egui::Key::D);
+    harness.run();
+    harness.get_by_label("p0001 · JPG only");
+}
+
+#[test]
+fn the_counts_cover_only_the_photos_in_view() {
+    let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2), ("x/c.jpg", 3)]);
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Delete);
+    mark(&tmp.path().join("x/b.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "2 to delete");
+    harness.get_by_label("x").click();
+    harness.run();
+    wait_for_label(&mut harness, "1 to delete");
+}
+
+#[test]
+fn a_photo_marked_for_delete_shows_dimmed_with_its_badge() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, minute, w, h) in [
+        ("keep.jpg", 1u64, 300, 200),
+        ("drop.jpg", 2, 300, 200),
+        ("tall.jpg", 3, 200, 300),
+    ] {
+        let path = tmp.path().join(name);
+        fs::write(&path, jpeg(w, h, [220, 0, 0])).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+    mark(&tmp.path().join("drop.jpg"), cerno_core::Mark::Delete);
+    mark(&tmp.path().join("tall.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "drop  ·  JPG only  ·  marked for delete");
+    wait_for_label(&mut harness, "tall  ·  JPG only  ·  marked for delete");
+    let keep = harness.get_by_label("keep  ·  JPG only").rect();
+    let drop = harness.get_by_label_contains("drop  ·").rect();
+    let tall = harness.get_by_label_contains("tall  ·").rect();
+    // The thumbnails fill their 138 × 92 boxes, 4 points in from each cell's corner. The badge
+    // sits in the box's top right corner, so the left of the box is photo.
+    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + 4.0 + x, rect.min.y + 4.0 + y);
+    let checks = [
+        (at(keep, 20.0, 60.0), [220, 0, 0]),
+        // 220 × 100 / 255 ≈ 86.
+        (at(drop, 20.0, 60.0), [86, 0, 0]),
+    ];
+    wait_for_pixels(&mut harness, &checks, |near| {
+        // The badge is drawn on the marked photo only, in its own colour, on the photo's own
+        // corner. The portrait photo is about 61 wide in the middle of its box, so its corner
+        // is about 100 in.
+        !near(at(drop, 126.0, 12.0), [86, 0, 0])
+            && near(at(keep, 126.0, 12.0), [220, 0, 0])
+            && !near(at(tall, 88.0, 12.0), [86, 0, 0])
+            && near(at(tall, 69.0, 60.0), [86, 0, 0])
+    });
+}
+
+#[test]
+fn a_badge_shrinks_to_stay_on_a_thin_panorama() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pano.jpg");
+    fs::write(&path, jpeg(600, 20, [220, 0, 0])).unwrap();
+    mark(&path, cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
+    let cell = harness.get_by_label_contains("pano  ·").rect();
+    let badge = harness
+        .ctx
+        .style_of(harness.ctx.theme())
+        .visuals
+        .error_fg_color;
+    let badge = [badge.r(), badge.g(), badge.b()];
+    // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
+    let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
+    wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
+        // Just under the photo's top right corner, where a badge too big for it would reach.
+        !near(at(132.0, 51.5), badge)
+    });
+}
+
 #[test]
 fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
     // 3,001, so the last row has one photo in it.
