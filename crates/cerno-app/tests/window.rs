@@ -237,3 +237,72 @@ fn renders_the_window_to_a_png() {
     fs::create_dir_all(&out).unwrap();
     image.save(out.join("window.png")).unwrap();
 }
+
+/// A JPEG of one colour.
+fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
+    let pixels: Vec<u8> = rgb.repeat(width * height);
+    turbojpeg::compress(
+        turbojpeg::Image {
+            pixels: pixels.as_slice(),
+            width,
+            pitch: width * 3,
+            height,
+            format: turbojpeg::PixelFormat::RGB,
+        },
+        90,
+        turbojpeg::Subsamp::Sub2x2,
+    )
+    .unwrap()
+    .to_vec()
+}
+
+#[test]
+fn each_row_shows_its_thumbnail_fitted_in_its_box() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A red landscape photo, then a blue portrait one, in time order.
+    for (name, bytes, minute) in [
+        ("land.jpg", jpeg(300, 200, [220, 0, 0]), 1u64),
+        ("tall.jpg", jpeg(200, 300, [0, 0, 220]), 2),
+    ] {
+        let path = tmp.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+    let mut harness = open(tmp.path());
+    let row = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect();
+    let (land, tall) = (
+        row(&harness, "land  ·  JPG only"),
+        row(&harness, "tall  ·  JPG only"),
+    );
+    // The thumbnail box is 72 × 48, 4 points in from the row's corner.
+    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + 4.0 + x, rect.min.y + 4.0 + y);
+    let checks = [
+        // The landscape photo fills its box.
+        (at(land, 4.0, 24.0), [220, 0, 0]),
+        (at(land, 68.0, 24.0), [220, 0, 0]),
+        // The portrait one stands in the middle, 32 wide, with nothing either side.
+        (at(tall, 36.0, 24.0), [0, 0, 220]),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        harness.step();
+        let image = harness.render().unwrap();
+        let near = |(x, y): (f32, f32), rgb: [u8; 3]| {
+            let px = image.get_pixel(x as u32, y as u32).0;
+            (0..3).all(|i| px[i].abs_diff(rgb[i]) < 30)
+        };
+        if checks.iter().all(|&(at_, rgb)| near(at_, rgb)) {
+            assert!(!near(at(tall, 4.0, 24.0), [0, 0, 220]));
+            assert!(!near(at(tall, 68.0, 24.0), [0, 0, 220]));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the thumbnails never showed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

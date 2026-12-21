@@ -70,7 +70,7 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
-            thumbs: Thumbs::new(ctx, cache),
+            thumbs: Thumbs::new(ctx, cache, THUMB_BOX.x),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -92,7 +92,7 @@ impl App {
         self.built_at = None;
         self.opens += 1;
         self.picks += 1;
-        self.thumbs.retry_failed();
+        self.thumbs.clear();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the

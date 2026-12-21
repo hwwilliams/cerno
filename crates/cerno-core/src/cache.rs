@@ -8,12 +8,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::pairing::Photo;
-use crate::thumb::{Thumbnail, make_thumbnail};
+use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
@@ -99,10 +99,23 @@ impl Cache {
         if let Ok(Some(thumbnail)) = self.with_db(|inner| inner.get(&stamp)) {
             return Ok(thumbnail);
         }
+        self.make(photo, &stamp)
+    }
+
+    /// The photo's thumbnail as pixels, shrunk to `long` px on the long side (`Thumbnail::rgb`).
+    /// A cached thumbnail that won't decode is made again, and replaces the one kept.
+    pub fn rgb(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
+        match self.thumbnail(photo)?.rgb(long) {
+            Ok(rgb) => Ok(rgb),
+            Err(_) => self.make(photo, &Stamp::of(photo)?)?.rgb(long),
+        }
+    }
+
+    /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
+    /// changed meanwhile, the next look misses and makes it again.
+    fn make(&self, photo: &Photo, stamp: &Stamp) -> io::Result<Thumbnail> {
         let thumbnail = make_thumbnail(photo)?;
-        // The stamp is from before the thumbnail was made. If the file changed meanwhile, the
-        // next look misses and makes it again.
-        let _ = self.with_db(|inner| inner.put(&stamp, &thumbnail, self.limit));
+        let _ = self.with_db(|inner| inner.put(stamp, &thumbnail, self.limit));
         Ok(thumbnail)
     }
 
@@ -147,9 +160,20 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
     if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
         fs::create_dir_all(folder)?;
     }
-    match Inner::open(path) {
-        Err(e) if damaged(&e) => rebuild(path),
-        other => other.map_err(io_error),
+    // Switching a new file to WAL can fail at once while another Cerno opens it too, without
+    // waiting as other writes do. So the open is tried again for as long as a write would wait.
+    let start = Instant::now();
+    loop {
+        match Inner::open(path) {
+            Err(e) if damaged(&e) => return rebuild(path),
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && start.elapsed() < BUSY_WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other.map_err(io_error),
+        }
     }
 }
 
@@ -503,6 +527,20 @@ mod tests {
             Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
         );
         assert_eq!(path_from(false, vars(&[("HOME", "u")])), None);
+        // macOS has no XDG folders. On Linux, XDG is enough without a home, and an empty one
+        // is ignored.
+        assert_eq!(
+            path_from(true, xdg),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(false, vars(&[("XDG_CACHE_HOME", "/fast/cache")])),
+            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+        );
+        assert_eq!(
+            path_from(false, vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "")])),
+            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+        );
         assert_eq!(path_from(true, vars(&[])), None);
     }
 
@@ -741,6 +779,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cache.thumbnail(&p).unwrap().jpeg, [1, 2]);
+    }
+
+    #[test]
+    fn a_cached_thumbnail_that_wont_decode_is_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let made = cache.thumbnail(&p).unwrap();
+        with(&cache, |i| {
+            i.db.execute("UPDATE thumbs SET jpeg = x'0102'", [])
+        })
+        .unwrap();
+        let rgb = cache.rgb(&p, 32).unwrap();
+        assert_eq!((rgb.width, rgb.height), (32, 24));
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
     #[test]
