@@ -1,0 +1,109 @@
+//! Reads a folder and pairs its files into photos. Walking into subfolders is a separate step.
+
+use std::io;
+use std::path::Path;
+
+use crate::pairing::{Photo, pair};
+
+/// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
+/// counts as that file.
+pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        // `Path::is_file` follows links, so a link to a file counts and a link to a folder doesn't.
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(pair(files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Kind;
+    use std::fs;
+
+    fn touch(dir: &Path, names: &[&str]) {
+        for n in names {
+            fs::write(dir.join(n), b"").unwrap();
+        }
+    }
+
+    #[test]
+    fn pairs_the_files_in_a_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        touch(
+            tmp.path(),
+            &[
+                "DSCF0001.RAF",
+                "DSCF0001.JPG",
+                "DSCF0001.xmp",
+                "DSCF0002.JPG",
+                "notes.txt",
+            ],
+        );
+        let photos = scan_folder(tmp.path()).unwrap();
+        let kinds: Vec<_> = photos
+            .iter()
+            .map(|p| (p.base().to_string_lossy().into_owned(), p.kind()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("DSCF0001".into(), Kind::RafJpg),
+                ("DSCF0002".into(), Kind::Jpg)
+            ]
+        );
+        assert_eq!(
+            photos[0].sidecar(),
+            Some(tmp.path().join("DSCF0001.xmp").as_path())
+        );
+    }
+
+    #[test]
+    fn skips_subfolders_even_when_named_like_photos() {
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path(), &["a.jpg"]);
+        fs::create_dir(tmp.path().join("picks")).unwrap();
+        touch(&tmp.path().join("picks"), &["b.jpg"]);
+        fs::create_dir(tmp.path().join("odd.jpg")).unwrap();
+        let photos = scan_folder(tmp.path()).unwrap();
+        let bases: Vec<_> = photos
+            .iter()
+            .map(|p| p.base().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bases, ["a"]);
+    }
+
+    #[test]
+    fn an_empty_folder_has_no_photos() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_folder(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_folder(&tmp.path().join("gone")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_counts_and_a_link_to_a_folder_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        touch(other.path(), &["real.jpg"]);
+        std::os::unix::fs::symlink(other.path().join("real.jpg"), tmp.path().join("linked.jpg"))
+            .unwrap();
+        std::os::unix::fs::symlink(other.path(), tmp.path().join("folder.jpg")).unwrap();
+        let photos = scan_folder(tmp.path()).unwrap();
+        let bases: Vec<_> = photos
+            .iter()
+            .map(|p| p.base().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bases, ["linked"]);
+    }
+}
