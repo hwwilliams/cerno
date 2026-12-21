@@ -3,11 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Scan};
+use cerno_core::{Cache, Folder, Mark, Scan};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
+use crate::marks::Marks;
 use crate::picture::{Picture, Shown};
 use crate::thumbs::{Thumb, Thumbs};
 
@@ -62,6 +63,7 @@ pub struct App {
     picks: u64,
     thumbs: Thumbs,
     picture: Picture,
+    marks: Marks,
 }
 
 impl App {
@@ -87,6 +89,7 @@ impl App {
             picks: 0,
             thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
             picture: Picture::new(ctx),
+            marks: Marks::new(ctx),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -109,6 +112,7 @@ impl App {
         self.picks += 1;
         self.thumbs.clear();
         self.picture.clear();
+        self.marks.clear();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -132,6 +136,7 @@ impl App {
             self.rows = list::rows(scan.scanned(), selected);
         }
         self.current.find(&self.rows);
+        self.marks.want(&self.rows);
         self.stale = false;
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
@@ -185,19 +190,23 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             match self.current_row() {
-                Some(row) => ui.label(list::status(row)),
+                Some(row) => ui.label(list::status(row, self.marks.get(&row.key))),
                 None => ui.weak("No photo selected"),
             };
             let progress = self.scan.as_ref().and_then(|s| {
                 let scanned = s.scanned();
                 list::progress(scanned.is_listed(), scanned.is_done())
             });
-            if let Some(text) = progress {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(counts) = counts {
+                    ui.label(counts);
+                }
+                if let Some(text) = progress {
                     ui.spinner();
                     ui.weak(text);
-                });
-            }
+                }
+            });
         });
     }
 
@@ -335,7 +344,7 @@ impl App {
             }
         };
         if let Some(texture) = texture {
-            paint_fitted(ui, texture, rect);
+            paint_fitted(ui, texture, rect, egui::Color32::WHITE);
         }
     }
 
@@ -345,7 +354,8 @@ impl App {
         let cell = STRIP_BOX + egui::Vec2::splat(2.0 * CELL_MARGIN);
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
-        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current.index());
+        let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let current = self.current.index();
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
         egui::ScrollArea::horizontal()
@@ -368,7 +378,17 @@ impl App {
                 ui.skip_ahead_auto_ids(first);
                 for (row, i) in shown.iter().zip(first..) {
                     let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(ui, rect, row, current == Some(i), false, thumbs).clicked() {
+                    if photo_cell(
+                        ui,
+                        rect,
+                        row,
+                        marks.get(&row.key),
+                        current == Some(i),
+                        false,
+                        thumbs,
+                    )
+                    .clicked()
+                    {
                         picked = Some(i);
                     }
                 }
@@ -394,7 +414,8 @@ impl App {
         let cell = egui::vec2(cell_width, thumb_height + name_height + 3.0 * CELL_MARGIN);
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
-        let (rows, thumbs, current) = (&self.rows, &mut self.thumbs, self.current.index());
+        let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let current = self.current.index();
         let lines = rows.len().div_ceil(columns);
         egui::ScrollArea::vertical()
             .id_salt(("grid", self.picks))
@@ -418,7 +439,17 @@ impl App {
                 ui.skip_ahead_auto_ids(first);
                 for (row, i) in shown.iter().zip(first..) {
                     let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(ui, rect, row, current == Some(i), true, thumbs).clicked() {
+                    if photo_cell(
+                        ui,
+                        rect,
+                        row,
+                        marks.get(&row.key),
+                        current == Some(i),
+                        true,
+                        thumbs,
+                    )
+                    .clicked()
+                    {
                         picked = Some(i);
                     }
                 }
@@ -509,6 +540,7 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
+        self.marks.poll();
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -550,13 +582,14 @@ fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     row: &Row,
+    mark: Option<&Mark>,
     on: bool,
     named: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
     let response = ui.allocate_rect(rect, egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row))
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row, mark))
     });
     if !ui.is_rect_visible(rect) {
         return response;
@@ -590,8 +623,17 @@ fn photo_cell(
             ui.painter().galley(at, galley, visuals.text_color());
         }
     }
+    // The badge goes on the photo's own corner, which for a portrait photo is inside the box.
+    let mut corner = frame;
     match thumbs.get(&row.key) {
-        Thumb::Ready(texture) => paint_fitted(ui, texture, frame),
+        Thumb::Ready(texture) => {
+            // A photo marked for delete shows dimmed.
+            let tint = match mark {
+                Some(Mark::Delete) => egui::Color32::from_gray(100),
+                _ => egui::Color32::WHITE,
+            };
+            corner = paint_fitted(ui, texture, frame, tint);
+        }
         // A box squeezed to nothing.
         _ if !frame.is_positive() => {}
         Thumb::Loading => {
@@ -607,30 +649,81 @@ fn photo_cell(
             );
         }
     }
+    if let Some(mark) = mark {
+        badge(ui, corner, mark);
+    }
     response.on_hover_text(&row.name)
 }
 
-/// A photo's name, kind and subfolder, as a screen reader says them.
-fn label(row: &Row) -> String {
+/// A marked photo's badge in the top right of its thumbnail: a cross for delete, an arrow for a
+/// move (D-16). Drawn as lines, since egui's fonts have neither sign.
+fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
+    if !frame.is_positive() {
+        return;
+    }
+    // The badge and its inset are 22 points across. On a photo too thin for that, such as a
+    // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
+    let scale = (frame.width().min(frame.height()) / 22.0).min(1.0);
+    let (radius, inset) = (9.0 * scale, 2.0 * scale);
+    let centre = frame.right_top() + egui::vec2(-radius - inset, radius + inset);
+    let fill = match mark {
+        Mark::Delete => ui.visuals().error_fg_color,
+        Mark::Move(_) => ui.visuals().selection.bg_fill,
+    };
+    let painter = ui.painter();
+    painter.circle_filled(centre, radius, fill);
+    let stroke = egui::Stroke::new(2.0 * scale, egui::Color32::WHITE);
+    let d = radius * 0.45;
+    match mark {
+        Mark::Delete => {
+            painter.line_segment(
+                [centre + egui::vec2(-d, -d), centre + egui::vec2(d, d)],
+                stroke,
+            );
+            painter.line_segment(
+                [centre + egui::vec2(-d, d), centre + egui::vec2(d, -d)],
+                stroke,
+            );
+        }
+        // Shows the move target's digit once Settings names the targets.
+        Mark::Move(_) => {
+            let tip = centre + egui::vec2(d, 0.0);
+            painter.line_segment([centre - egui::vec2(d, 0.0), tip], stroke);
+            painter.line_segment([tip, tip + egui::vec2(-d * 0.8, -d * 0.8)], stroke);
+            painter.line_segment([tip, tip + egui::vec2(-d * 0.8, d * 0.8)], stroke);
+        }
+    }
+}
+
+/// A photo's name, kind, subfolder and mark, as a screen reader says them.
+fn label(row: &Row, mark: Option<&Mark>) -> String {
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
     if let Some(sub) = &row.subfolder {
         text.push_str(&format!("  ·  {}", sub.display()));
+    }
+    if let Some(mark) = mark {
+        text.push_str(&format!("  ·  {}", list::mark_label(mark)));
     }
     text
 }
 
 /// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
-/// upright with space either side.
-fn paint_fitted(ui: &egui::Ui, texture: &egui::TextureHandle, frame: egui::Rect) {
+/// upright with space either side. Gives the rect it painted.
+fn paint_fitted(
+    ui: &egui::Ui,
+    texture: &egui::TextureHandle,
+    frame: egui::Rect,
+    tint: egui::Color32,
+) -> egui::Rect {
     let size = texture.resolution_vec2();
     if !frame.is_positive() || size.min_elem() <= 0.0 {
-        return;
+        return frame;
     }
     let scale = (frame.width() / size.x).min(frame.height() / size.y);
     let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    ui.painter()
-        .image(texture.id(), fitted, whole, egui::Color32::WHITE);
+    ui.painter().image(texture.id(), fitted, whole, tint);
+    fitted
 }
 
 /// Whether to rebuild the rows now, `since` the last rebuild. A picked folder or a finished scan

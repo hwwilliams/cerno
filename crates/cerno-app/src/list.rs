@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Kind, Photo, Scanned};
+use cerno_core::{Kind, Mark, Photo, Scanned};
 
 /// One photo in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,8 +63,8 @@ pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The status bar's text for the selected photo.
-pub fn status(row: &Row) -> String {
+/// The status bar's text for the current photo.
+pub fn status(row: &Row, mark: Option<&Mark>) -> String {
     let mut parts = vec![row.name.clone()];
     if let Some(sub) = &row.subfolder {
         parts.push(format!("in {}", sub.display()));
@@ -73,7 +73,34 @@ pub fn status(row: &Row) -> String {
     if row.duplicate {
         parts.push("duplicate name, not paired".to_string());
     }
+    parts.extend(mark.map(mark_label));
     parts.join(" · ")
+}
+
+/// A mark, in words.
+pub fn mark_label(mark: &Mark) -> String {
+    match mark {
+        Mark::Delete => "marked for delete".to_string(),
+        Mark::Move(target) => format!("marked to move to {target}"),
+    }
+}
+
+/// The counts of the marks in view, for the status bar: "3 to delete · 5 to move". Nothing when
+/// no photo in view is marked.
+pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> {
+    let (mut deletes, mut moves) = (0, 0);
+    for mark in marks {
+        match mark {
+            Mark::Delete => deletes += 1,
+            Mark::Move(_) => moves += 1,
+        }
+    }
+    let parts: Vec<String> = [(deletes, "to delete"), (moves, "to move")]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// How far the scan has got, for the status bar. Nothing once it has ended.
@@ -189,13 +216,53 @@ mod tests {
             duplicate: false,
             photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
         };
-        assert_eq!(status(&row), "DSCF0001 · RAF+JPG");
+        assert_eq!(status(&row, None), "DSCF0001 · RAF+JPG");
         row.subfolder = Some("card2/late".into());
         row.kind = Kind::Jpg;
         row.duplicate = true;
         assert_eq!(
-            status(&row),
+            status(&row, None),
             "DSCF0001 · in card2/late · JPG only · duplicate name, not paired"
+        );
+    }
+
+    #[test]
+    fn the_status_names_the_mark() {
+        let row = Row {
+            key: "/s/DSCF0001.JPG".into(),
+            name: "DSCF0001".into(),
+            kind: Kind::RafJpg,
+            subfolder: None,
+            duplicate: false,
+            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
+        };
+        assert_eq!(
+            status(&row, Some(&Mark::Delete)),
+            "DSCF0001 · RAF+JPG · marked for delete"
+        );
+        assert_eq!(
+            status(&row, Some(&Mark::Move("./picks".into()))),
+            "DSCF0001 · RAF+JPG · marked to move to ./picks"
+        );
+    }
+
+    #[test]
+    fn mark_counts_leave_out_what_isnt_there() {
+        let delete = Mark::Delete;
+        let picks = Mark::Move("./picks".into());
+        let rest = Mark::Move("./rest".into());
+        assert_eq!(mark_counts([].into_iter()), None);
+        assert_eq!(
+            mark_counts([&delete, &picks, &delete, &rest].into_iter()).as_deref(),
+            Some("2 to delete · 2 to move")
+        );
+        assert_eq!(
+            mark_counts([&delete].into_iter()).as_deref(),
+            Some("1 to delete")
+        );
+        assert_eq!(
+            mark_counts([&picks].into_iter()).as_deref(),
+            Some("1 to move")
         );
     }
 

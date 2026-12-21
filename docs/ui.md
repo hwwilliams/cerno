@@ -47,7 +47,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │    shoot-b  ├─────────────────────────────────────────┤
 │             │ [ ][ ][■][ ][✕][ ][2][ ]  thumbnails    │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG · 1/250 f/2.8 ISO 400 │ 3 ✕ · 5 →    │
+│ DSCF1234  RAF+JPG · f/2.8 │ 3 to delete · 5 to move   │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -62,11 +62,11 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │   preview   │ [ ] [1] [ ] [ ] [ ] [ ]                 │
 │  (selected) │                                         │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG · 1/250 f/2.8 ISO 400 │ 3 ✕ · 5 →    │
+│ DSCF1234  RAF+JPG · f/2.8 │ 3 to delete · 5 to move   │
 └───────────────────────────────────────────────────────┘
 ```
 
-On each thumbnail, ✕ means marked for delete and a digit means marked for that move target.
+On each thumbnail, ✕ means marked for delete and a digit means marked for that move target. A photo marked for delete shows dimmed. The status bar counts the marks in view in words, such as "3 to delete · 5 to move".
 
 ### Full view
 
