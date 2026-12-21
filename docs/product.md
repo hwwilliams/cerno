@@ -120,6 +120,11 @@ Measured on 2026-12-20 with command-line tools on the desktop (16 threads). Thes
 - **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
 - **GPS:** none of the samples carry GPS. Testing the GPS strip needs a sample that has it.
 - **Colour space:** the camera JPEGs are sRGB.
+- **Film recipe:** read with exiftool on 2026-12-20. The Fujifilm maker notes hold every setting of a film recipe:
+  - film simulation, dynamic range, highlight and shadow tone, colour (saturation), sharpness, noise reduction and clarity
+  - grain effect, colour chrome effect and colour chrome FX blue
+  - white balance and its red and blue shift
+  - The recipe's name is not stored anywhere in the file. All ten samples use the same settings: Classic Chrome, highlight −1, shadow 0, colour +4, colour chrome effect and FX blue Strong, and white balance Auto with a red and blue shift.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
   - Full size at quality 85: 2.7–9.1 MB.
   - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
