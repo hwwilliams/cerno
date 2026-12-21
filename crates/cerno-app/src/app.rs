@@ -72,6 +72,11 @@ impl App {
         }
     }
 
+    /// Whether a scan is still running.
+    pub fn is_scanning(&self) -> bool {
+        self.scan.as_ref().is_some_and(|s| !s.scanned().is_done())
+    }
+
     fn select_folder(&mut self, folder: PathBuf) {
         if self.selected.as_ref() != Some(&folder) {
             self.selected = Some(folder);
