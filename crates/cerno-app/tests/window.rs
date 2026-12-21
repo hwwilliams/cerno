@@ -494,10 +494,80 @@ fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
         "the picture is under the tree"
     );
     assert!(grid_picture.right() < strip_picture.left());
+    // Back to the start in the grid, so the strip, still at the end, has to scroll to it.
+    harness.key_press(egui::Key::Home);
+    harness.run_steps(30);
     harness.key_press(egui::Key::G);
     harness.run_steps(30);
-    harness.get_by_label("p0039 · JPG only");
-    harness.get_by_label_contains("p0039  ·");
+    harness.get_by_label("p0000 · JPG only");
+    harness.get_by_label_contains("p0000  ·");
+    assert!(harness.query_by_label_contains("p0039  ·").is_none());
+}
+
+#[test]
+fn the_tree_keeps_its_open_folders_when_g_switches_the_layout() {
+    let tmp = shoot(&[("a.jpg", 1), ("x/y/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    assert!(harness.query_by_label("y").is_none(), "x starts closed");
+    // Opens x with the arrow left of its name.
+    let x = harness.get_by_label("x").rect();
+    let arrow = egui::pos2(x.left() - 8.0, x.center().y);
+    harness.event(egui::Event::PointerMoved(arrow));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: arrow,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run_steps(10);
+    harness.get_by_label("y");
+    for _ in 0..2 {
+        harness.key_press(egui::Key::G);
+        harness.run_steps(10);
+        harness.get_by_label("y");
+    }
+}
+
+#[test]
+fn g_held_down_switches_once_and_a_move_with_it_takes_a_whole_row() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // G and ↓ in one frame, before the grid has ever been drawn, move down a whole row. Put in
+    // the frame's input directly, since queued events each get a frame of their own.
+    harness.input_mut().events.extend([
+        key(egui::Key::G, true),
+        key(egui::Key::ArrowDown, true),
+        key(egui::Key::G, false),
+        key(egui::Key::ArrowDown, false),
+    ]);
+    harness.run_steps(30);
+    let top = harness.get_by_label_contains("p0000  ·").rect().top();
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == top)
+        })
+        .count();
+    assert!(columns > 1);
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+    // G held down switches to the strip once, and its repeats leave it there, so ↓ does nothing.
+    for pressed in [true, true, false] {
+        harness.event(key(egui::Key::G, pressed));
+        harness.run();
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(30);
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
 }
 
 #[test]
@@ -533,13 +603,14 @@ fn up_and_down_move_a_row_in_the_grid() {
 
 #[test]
 fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
-    let tmp = numbered(3000);
+    // 3,001, so the last row has one photo in it.
+    let tmp = numbered(3001);
     let mut harness = open(tmp.path());
     harness.key_press(egui::Key::G);
     harness.run();
     scroll_to_the_end(&mut harness, "p0000  ·");
 
-    let last = harness.get_by_label("p2999  ·  JPG only").rect();
+    let last = harness.get_by_label("p3000  ·  JPG only").rect();
     let status = harness.get_by_label("p0000 · JPG only").rect();
     let gap = status.top() - last.bottom();
     assert!(
@@ -603,8 +674,19 @@ fn a_narrow_grid_has_one_column() {
 
 fn red_and_blue() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    for (name, rgb) in [("01-red.jpg", [220, 0, 0]), ("02-blue.jpg", [0, 0, 220])] {
-        fs::write(tmp.path().join(name), jpeg(300, 200, rgb)).unwrap();
+    for (minute, (name, rgb)) in [("01-red.jpg", [220, 0, 0]), ("02-blue.jpg", [0, 0, 220])]
+        .into_iter()
+        .enumerate()
+    {
+        let path = tmp.path().join(name);
+        fs::write(&path, jpeg(300, 200, rgb)).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * (minute as u64 + 1));
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
     }
     tmp
 }
