@@ -11,6 +11,7 @@ use crate::list::{self, Row};
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown};
 use crate::thumbs::{Thumb, Thumbs};
+use crate::zoom::Zoom;
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
@@ -32,6 +33,20 @@ const CELL_MARGIN: f32 = 4.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
+/// What a key does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Act {
+    Move(Move),
+    /// G: the strip or the grid.
+    Layout,
+    /// Enter: into or out of full view.
+    FullView,
+    /// Z: fit or 100%.
+    Zoom,
+    /// Esc, when zoomed: back to fit.
+    Fit,
+}
+
 pub struct App {
     ctx: egui::Context,
     scan: Option<Scan>,
@@ -47,6 +62,13 @@ pub struct App {
     columns: usize,
     /// A key moved the current photo, or switched the layout, so the view scrolls to show it.
     reveal: bool,
+    /// Full view shows the current photo alone, filling the window.
+    full_view: bool,
+    /// How full view's picture is zoomed. It stays as photos change, so they compare at the
+    /// same zoom.
+    zoom: Zoom,
+    /// Z was pressed, for full view to zoom about the mouse once it's laid out.
+    zoom_key: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
     /// Another folder was picked, so the rows must be rebuilt at once.
@@ -80,6 +102,9 @@ impl App {
             layout: Layout::default(),
             columns: 1,
             reveal: false,
+            full_view: false,
+            zoom: Zoom::default(),
+            zoom_key: false,
             stale: false,
             picked_folder: false,
             built_at: None,
@@ -348,6 +373,92 @@ impl App {
         }
     }
 
+    /// Full view: the current photo alone, filling the window, fit or zoomed.
+    fn full_view(&mut self, ui: &mut egui::Ui) {
+        if self.keys(&ui.ctx().clone()) {
+            ui.ctx().request_discard("a key acted");
+        }
+        if !self.full_view {
+            return;
+        }
+        let space = ui.max_rect();
+        let Some(row) = self.current_row() else {
+            ui.centered_and_justified(|ui| ui.weak("No photo to show."));
+            return;
+        };
+        let (key, photo, name) = (row.key.clone(), row.photo.clone(), row.name.clone());
+        let ppp = ui.ctx().pixels_per_point();
+        let response = ui.interact(
+            space,
+            ui.make_persistent_id("full view"),
+            egui::Sense::click_and_drag(),
+        );
+        // The photo's size at 100%, or until that's known, the size of what's loaded.
+        let shown = match self.picture.get(&key) {
+            Shown::Ready(texture) => Some(texture.resolution_vec2()),
+            _ => None,
+        };
+        let size = self
+            .picture
+            .full(&key)
+            .map(|[w, h]| egui::vec2(w as f32, h as f32))
+            .or(shown);
+        if let Some(size) = size {
+            let pointer = response.hover_pos().unwrap_or(space.center());
+            if std::mem::take(&mut self.zoom_key) {
+                self.zoom.toggle(size, space, ppp, pointer);
+            }
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if response.hovered() && scroll != 0.0 {
+                // A notch of a wheel, about 50 points, zooms by about a fifth.
+                let factor = 2f32.powf(scroll / 200.0);
+                self.zoom.scroll(factor, size, space, ppp, pointer);
+            }
+            // The middle button pans in every mode, and the left one wherever it doesn't do
+            // something else (D-36).
+            let panning = response.dragged_by(egui::PointerButton::Primary)
+                || response.dragged_by(egui::PointerButton::Middle);
+            if panning && !self.zoom.is_fit() {
+                self.zoom.pan(response.drag_delta(), size, space, ppp);
+            }
+        }
+        let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
+        // Pixels, not points, so the picture is sharp on a high-density screen. Zoomed, it's as
+        // big as it's shown, up to its size at 100%.
+        let long = if self.zoom.is_fit() {
+            space.size().max_elem()
+        } else {
+            rect.size().max_elem()
+        } * ppp;
+        if long >= 1.0 {
+            self.picture.want(&key, &photo, long.ceil() as u32);
+        }
+        let label = match self.picture.get(&key) {
+            Shown::Ready(_) => format!("Picture of {name}"),
+            Shown::Loading => format!("Loading the picture of {name}"),
+            Shown::Failed => format!("Can't show {name}"),
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        let painter = ui.painter().with_clip_rect(space);
+        match self.picture.get(&key) {
+            Shown::Ready(texture) => {
+                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(texture.id(), rect, whole, egui::Color32::WHITE);
+            }
+            Shown::Loading => {
+                if let Thumb::Ready(texture) = self.thumbs.get(&key) {
+                    paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+                }
+            }
+            Shown::Failed => {
+                let text = egui::RichText::new(label).weak();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
+                    ui.centered_and_justified(|ui| ui.label(text));
+                });
+            }
+        }
+    }
+
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
     /// loaded (D-33). A key that moves the current photo scrolls it into view.
     fn strip(&mut self, ui: &mut egui::Ui) {
@@ -468,9 +579,10 @@ impl App {
         if ctx.text_edit_focused() {
             return false;
         }
-        // None for G.
-        let mut steps: Vec<Option<Move>> = Vec::new();
+        let mut steps: Vec<Act> = Vec::new();
         let mut layout = self.layout;
+        let mut full_view = self.full_view;
+        let mut zoomed = !self.zoom.is_fit();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -486,17 +598,30 @@ impl App {
                 if !modifiers.is_none() {
                     return true;
                 }
-                if *key == egui::Key::G {
-                    // Held down, G switches once, rather than back and forth.
-                    if !*repeat {
-                        layout = layout.toggled();
-                        steps.push(None);
-                    }
-                    return false;
+                // Held down, these act once, rather than back and forth.
+                let once = |act| (!*repeat).then_some(act);
+                let act = match key {
+                    egui::Key::G if !full_view => once(Act::Layout),
+                    egui::Key::Enter => once(Act::FullView),
+                    egui::Key::Z if full_view => once(Act::Zoom),
+                    // Esc leaves zoom, then full view.
+                    egui::Key::Escape if zoomed => Some(Act::Fit),
+                    egui::Key::Escape if full_view => Some(Act::FullView),
+                    // ↑ and ↓ have no rows to move through in full view.
+                    _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
+                    _ => Move::for_key(*key, layout).map(Act::Move),
+                };
+                // Kept up to date as the keys go, so the next key acts on what this one made.
+                match act {
+                    Some(Act::Layout) => layout = layout.toggled(),
+                    Some(Act::FullView) => full_view = !full_view,
+                    Some(Act::Zoom) => zoomed = !zoomed,
+                    Some(Act::Fit) => zoomed = false,
+                    _ => {}
                 }
-                let step = Move::for_key(*key, layout);
-                steps.extend(step.map(Some));
-                step.is_none()
+                let consumed = act.is_some() || matches!(key, egui::Key::G | egui::Key::Enter);
+                steps.extend(act);
+                !consumed
             });
         });
         if steps.is_empty() {
@@ -505,17 +630,28 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         for step in steps {
-            let Some(step) = step else {
+            match step {
                 // The current photo stays current, and the new layout scrolls to it.
-                self.layout = self.layout.toggled();
-                continue;
-            };
-            let columns = if self.layout == Layout::Grid {
-                self.columns
-            } else {
-                1
-            };
-            self.current.go(&self.rows, step, columns);
+                Act::Layout => self.layout = self.layout.toggled(),
+                Act::FullView => {
+                    self.full_view = !self.full_view;
+                    self.zoom.fit();
+                    self.zoom_key = false;
+                }
+                Act::Zoom => self.zoom_key = !self.zoom_key,
+                Act::Fit => {
+                    self.zoom.fit();
+                    self.zoom_key = false;
+                }
+                Act::Move(step) => {
+                    let columns = if self.layout == Layout::Grid && !self.full_view {
+                        self.columns
+                    } else {
+                        1
+                    };
+                    self.current.go(&self.rows, step, columns);
+                }
+            }
         }
         // A key that leaves the photo where it is still brings it back into view.
         self.reveal = true;
@@ -550,6 +686,12 @@ impl eframe::App for App {
             storage.flush();
         }
         self.update_window_title(&ui.ctx().clone());
+        if self.full_view {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color))
+                .show(ui, |ui| self.full_view(ui));
+            return;
+        }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("tree")
