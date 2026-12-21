@@ -56,6 +56,8 @@ A photo marked for target 1 with a crop:
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84).
 - **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
+- **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
+- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked (D-92).
 
 ## What happens to it
 
