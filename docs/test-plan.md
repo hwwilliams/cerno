@@ -5,7 +5,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 ## Sample files
 
 - `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. A test that writes, moves or deletes files works on a copy in a temp folder.
-- The set today is twelve RAF+JPG photos from an X100VI, landscape and portrait. DSCF2446 has D-Range Priority and Smooth Skin on, and DSCF2453 has only Smooth Skin on. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
+- The set today is thirteen RAF+JPG photos from an X100VI, landscape and portrait. DSCF2446 has D-Range Priority on and Smooth Skin Weak. DSCF2453 has Smooth Skin Weak, and DSCF2460 has Smooth Skin Strong. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
 - Some cases need files the set doesn't have. Tests make them in a temp folder:
   - **RAF only and JPG only:** copy one file of a pair.
   - **A 3,000-photo shoot:** link the samples under 3,000 file names, spread over a few subfolders.
