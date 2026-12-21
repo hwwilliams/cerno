@@ -1,6 +1,6 @@
 # Cerno: UI
 
-Draft. The key map and layouts get tested in a clickable mockup before any code is written. The mockup is [docs/mockup/index.html](mockup/index.html). A private copy is at https://claude.ai/artifact/SFP1tXKSx1o7UFSAZnK2sr.
+Draft. The key map and layouts get tested in a clickable mockup before any code is written. The mockup is [docs/mockup/index.html](mockup/index.html).
 
 ## Views
 
