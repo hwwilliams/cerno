@@ -98,8 +98,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-78 | Release builds come from GitHub Actions when a version tag such as `v0.1.0` is pushed. The workflow attaches them to a draft GitHub Release. The owner publishes it after trying the files. |
 | D-79 | The Linux build is an AppImage for x86_64. |
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
-| D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
 | D-81 | The README on GitHub describes every feature, with screenshots of the app. It is written at the end of the First build and kept up to date as features land. |
+| D-82 | Cerno's icon is a placeholder until a designed one replaces it. |
 
 ## Scope
 

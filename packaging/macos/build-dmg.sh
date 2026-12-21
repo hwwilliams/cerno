@@ -11,23 +11,33 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
-version=${CERNO_VERSION:-$(cargo metadata --no-deps --format-version 1 |
-    jq -r '.packages[] | select(.name == "cerno-app") | .version')}
+metadata=$(cargo metadata --no-deps --format-version 1)
+version=${CERNO_VERSION:-$(jq -r '.packages[] | select(.name == "cerno-app") | .version' <<<"$metadata")}
+# The version goes into file names, so only a plain version with an optional suffix will do.
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "Not a version Cerno can use in a file name: '$version'" >&2
+    exit 1
+fi
+binary=$(jq -r .target_directory <<<"$metadata")/release/cerno
 out=target/dist/Cerno-$version-arm64.dmg
 work=target/macos
 app=$work/Cerno.app
 
 cargo build --release --locked -p cerno-app
-if [[ $(lipo -archs target/release/cerno) != arm64 ]]; then
-    echo "target/release/cerno isn't an arm64 binary" >&2
+if [[ $(lipo -archs "$binary") != arm64 ]]; then
+    echo "$binary isn't an arm64 binary" >&2
     exit 1
 fi
 
 rm -rf "$work"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 target/release/cerno "$app/Contents/MacOS/cerno"
-sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
-plutil -lint "$app/Contents/Info.plist"
+install -m 755 "$binary" "$app/Contents/MacOS/cerno"
+# CFBundleVersion takes numbers only, so a test build's suffix goes in the short version alone.
+plist=$app/Contents/Info.plist
+cp packaging/macos/Info.plist "$plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+plutil -replace CFBundleVersion -string "${version%%-*}" "$plist"
+plutil -lint "$plist"
 
 # The icon set, scaled down from the 512 px icon. Each size has a double-size @2x copy, except
 # 512, which would need a 1024 px source.
@@ -49,7 +59,7 @@ codesign --verify --strict "$app"
 
 stage=$work/dmg
 mkdir -p "$stage" target/dist
-cp -R "$app" "$stage/"
+mv "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 rm -f "$out"
 hdiutil create -volname "Cerno $version" -srcfolder "$stage" -format UDZO "$out"
