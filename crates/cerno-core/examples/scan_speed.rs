@@ -4,26 +4,26 @@
 
 use std::time::Instant;
 
-use cerno_core::{Scan, Scanned, Update};
+use cerno_core::Scan;
 
 fn main() {
     let root = std::env::args_os()
         .nth(1)
         .expect("usage: scan_speed <folder>");
     let start = Instant::now();
-    let scan = Scan::start(root.into(), || {});
-    let mut scanned = Scanned::default();
-    let (mut first_photos, mut last_folder) = (None, None);
-    for update in scan.wait() {
-        if let Update::Folder(folder) = &update {
-            if !folder.photos().is_empty() {
-                first_photos.get_or_insert(start.elapsed());
-            }
-            last_folder = Some(start.elapsed());
+    let mut scan = Scan::start(root.into(), || {});
+    let (mut first_photos, mut listed) = (None, None);
+    while scan.wait() {
+        let scanned = scan.scanned();
+        if first_photos.is_none() && scanned.tree().is_some_and(|t| t.total_photos() > 0) {
+            first_photos = Some(start.elapsed());
         }
-        scanned.apply(update);
+        if listed.is_none() && scanned.is_listed() {
+            listed = Some(start.elapsed());
+        }
     }
     let done = start.elapsed();
+    let scanned = scan.scanned();
     if let Some(e) = scanned.error() {
         eprintln!("the scan failed: {e}");
         std::process::exit(1);
@@ -35,6 +35,6 @@ fn main() {
         tree.total_subfolders() + 1
     );
     println!("first photos: {:?}", first_photos.unwrap_or_default());
-    println!("every folder: {:?}", last_folder.unwrap_or_default());
+    println!("every folder: {:?}", listed.unwrap_or_default());
     println!("every time:   {done:?}");
 }
