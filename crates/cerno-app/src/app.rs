@@ -466,8 +466,12 @@ impl App {
         }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
         // As big as it's shown, in pixels, not points, so it's sharp on a high-density screen.
-        // Zoomed, that's up to its size at 100%.
-        let long = rect.size().max_elem() * ppp;
+        // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
+        let most = self
+            .picture
+            .full(&key)
+            .map_or(f32::INFINITY, |[w, h]| w.max(h) as f32);
+        let long = (rect.size().max_elem() * ppp).min(most);
         if long >= 1.0 {
             self.picture.want(&key, &photo, long.ceil() as u32);
         }
@@ -484,6 +488,9 @@ impl App {
                 painter.image(texture.id(), rect, whole, egui::Color32::WHITE);
             }
             Shown::Loading => {
+                // Asked for here too, since a photo stepped to in full view may never have
+                // been on screen in the browser.
+                self.thumbs.want(std::iter::once((key.as_path(), &photo)));
                 if let Thumb::Ready(texture) = self.thumbs.get(&key) {
                     paint_fitted(ui, texture, rect, egui::Color32::WHITE);
                 }

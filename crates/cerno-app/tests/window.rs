@@ -1290,11 +1290,13 @@ fn z_on_a_photo_that_cant_show_doesnt_zoom_the_next() {
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
     // It's the picture's label, and the text shown in its place.
+    let deadline = Instant::now() + Duration::from_secs(10);
     while harness
         .query_all_by_label("Can't show 01-junk")
         .next()
         .is_none()
     {
+        assert!(Instant::now() < deadline, "the failure never showed");
         harness.step();
         std::thread::sleep(Duration::from_millis(10));
     }
