@@ -656,16 +656,18 @@ fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
     if !frame.is_positive() {
         return;
     }
-    // Smaller on a photo too thin for the whole badge, such as a panorama, so it stays on it.
-    let radius = (frame.width().min(frame.height()) / 2.0 - 2.0).clamp(4.0, 9.0);
-    let centre = frame.right_top() + egui::vec2(-radius - 2.0, radius + 2.0);
+    // The badge and its inset are 22 points across. On a photo too thin for that, such as a
+    // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
+    let scale = (frame.width().min(frame.height()) / 22.0).min(1.0);
+    let (radius, inset) = (9.0 * scale, 2.0 * scale);
+    let centre = frame.right_top() + egui::vec2(-radius - inset, radius + inset);
     let fill = match mark {
         Mark::Delete => ui.visuals().error_fg_color,
         Mark::Move(_) => ui.visuals().selection.bg_fill,
     };
     let painter = ui.painter();
     painter.circle_filled(centre, radius, fill);
-    let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
+    let stroke = egui::Stroke::new(2.0 * scale, egui::Color32::WHITE);
     let d = radius * 0.45;
     match mark {
         Mark::Delete => {

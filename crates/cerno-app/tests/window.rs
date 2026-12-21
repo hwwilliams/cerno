@@ -684,6 +684,29 @@ fn a_photo_marked_for_delete_shows_dimmed_with_its_badge() {
 }
 
 #[test]
+fn a_badge_shrinks_to_stay_on_a_thin_panorama() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pano.jpg");
+    fs::write(&path, jpeg(600, 20, [220, 0, 0])).unwrap();
+    mark(&path, cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
+    let cell = harness.get_by_label_contains("pano  ·").rect();
+    let badge = harness
+        .ctx
+        .style_of(harness.ctx.theme())
+        .visuals
+        .error_fg_color;
+    let badge = [badge.r(), badge.g(), badge.b()];
+    // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
+    let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
+    wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
+        // Just under the photo's top right corner, where a badge too big for it would reach.
+        !near(at(132.0, 51.5), badge)
+    });
+}
+
+#[test]
 fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
     // 3,001, so the last row has one photo in it.
     let tmp = numbered(3001);
