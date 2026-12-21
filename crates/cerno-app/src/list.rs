@@ -74,14 +74,12 @@ pub fn status(row: &Row) -> String {
     parts.join(" · ")
 }
 
-/// How far the scan has got, for the status bar. Nothing once it has finished.
-pub fn progress(scanned: &Scanned) -> Option<&'static str> {
-    if !scanned.is_listed() && !scanned.is_done() {
-        Some("Listing folders…")
-    } else if !scanned.is_done() {
-        Some("Reading capture times…")
-    } else {
-        None
+/// How far the scan has got, for the status bar. Nothing once it has ended.
+pub fn progress(listed: bool, done: bool) -> Option<&'static str> {
+    match (listed, done) {
+        (_, true) => None,
+        (false, false) => Some("Listing folders…"),
+        (true, false) => Some("Reading capture times…"),
     }
 }
 
@@ -95,37 +93,66 @@ mod tests {
     use cerno_core::Scan;
     use std::fs::{self, File};
 
+    /// Empty photo files, all with the same modified time, so the view sorts them by name and
+    /// then by folder (D-32).
     fn scanned(files: &[&str]) -> (tempfile::TempDir, Scan) {
         let tmp = tempfile::tempdir().unwrap();
         for rel in files {
             let path = tmp.path().join(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            File::create(path).unwrap();
+            File::create(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
         }
         let mut scan = Scan::start(tmp.path().to_path_buf(), || {});
         while scan.wait() {}
         (tmp, scan)
     }
 
-    #[test]
-    fn rows_name_each_photo_its_kind_and_subfolder() {
-        let (tmp, scan) = scanned(&["a.raf", "a.jpg", "x/y/b.raf", "x/c.JPG", "x/c.jpg"]);
-        let mut rows = rows(scan.scanned(), tmp.path());
-        rows.sort_by(|a, b| a.key.cmp(&b.key));
-        let summary: Vec<_> = rows
-            .iter()
+    fn summary(rows: &[Row]) -> Vec<(String, &'static str, Option<String>, bool)> {
+        rows.iter()
             .map(|r| {
                 let sub = r.subfolder.as_deref().map(|s| s.display().to_string());
-                (r.name.as_str(), kind_label(r.kind), sub, r.duplicate)
+                (r.name.clone(), kind_label(r.kind), sub, r.duplicate)
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn rows_name_each_photo_its_kind_and_subfolder_in_view_order() {
+        let (tmp, scan) = scanned(&[
+            "d.raf",
+            "d.jpg",
+            "x/y/b.raf",
+            "x/c.JPG",
+            "x/c.jpg",
+            "z/a.jpg",
+        ]);
+        let rows = rows(scan.scanned(), tmp.path());
+        let s = |v: &str| Some(v.to_string());
         assert_eq!(
-            summary,
+            summary(&rows),
             [
-                ("a", "RAF+JPG", None, false),
-                ("c", "JPG only", Some("x".into()), false),
-                ("c", "JPG only", Some("x".into()), true),
-                ("b", "RAF only", Some("x/y".into()), false),
+                ("a".into(), "JPG only", s("z"), false),
+                ("b".into(), "RAF only", s("x/y"), false),
+                ("c".into(), "JPG only", s("x"), false),
+                ("c".into(), "JPG only", s("x"), true),
+                ("d".into(), "RAF+JPG", None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_of_a_subfolder_name_folders_from_there() {
+        let (tmp, scan) = scanned(&["a.jpg", "x/b.jpg", "x/y/c.jpg"]);
+        let rows = rows(scan.scanned(), &tmp.path().join("x"));
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            summary(&rows),
+            [
+                ("b".into(), "JPG only", None, false),
+                ("c".into(), "JPG only", s("y"), false),
             ]
         );
     }
@@ -170,8 +197,11 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_empty_once_the_scan_ends() {
-        let (_tmp, scan) = scanned(&["a.jpg"]);
-        assert_eq!(progress(scan.scanned()), None);
+    fn progress_follows_the_scan() {
+        assert_eq!(progress(false, false), Some("Listing folders…"));
+        assert_eq!(progress(true, false), Some("Reading capture times…"));
+        assert_eq!(progress(true, true), None);
+        // A scan that failed or was cancelled ends without listing.
+        assert_eq!(progress(false, true), None);
     }
 }
