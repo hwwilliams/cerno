@@ -39,20 +39,8 @@ plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "${version%%-*}" "$plist"
 plutil -lint "$plist"
 
-# The icon set, scaled down from the 512 px icon. Each size has a double-size @2x copy, except
-# 512, which would need a 1024 px source.
-iconset=$work/cerno.iconset
-mkdir -p "$iconset"
-icon() {
-    sips -z "$1" "$1" packaging/cerno.png --out "$iconset/$2" >/dev/null
-}
-for size in 16 32 128 256 512; do
-    icon "$size" "icon_${size}x${size}.png"
-    if ((size < 512)); then
-        icon $((size * 2)) "icon_${size}x${size}@2x.png"
-    fi
-done
-iconutil --convert icns --output "$app/Contents/Resources/cerno.icns" "$iconset"
+# The logo's icon file holds every size macOS uses, up to 1024 px (D-96).
+cp assets/logo/cerno.icns "$app/Contents/Resources/cerno.icns"
 
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
