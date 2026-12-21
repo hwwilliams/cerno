@@ -23,6 +23,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
             .with_app_id("cerno")
+            // The window's icon, where the system takes it from the window (D-96).
+            .with_icon(window_icon())
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
@@ -37,4 +39,21 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new(&cc.egui_ctx, given.or(last))))
         }),
     )
+}
+
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../assets/logo/png/cerno-icon-256.png"
+    ))
+    .expect("the icon is a PNG")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_icon_decodes() {
+        let icon = super::window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
 }
