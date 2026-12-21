@@ -188,7 +188,9 @@ legend{font-weight:600;margin-bottom:6px}
 }
 body.full #thumbs,body.full #tree{display:none}
 .crop.preview{box-shadow:0 0 0 9999px var(--view);outline:1px solid rgba(255,255,255,.3);pointer-events:none}
-#viewer.cropping:not(.free) .pane{cursor:default}
+#viewer.cropping:not(.free) .pane{cursor:grab}
+#viewer.pan.zoomed .pane,#viewer.pan.zoomed .crop{cursor:grab}
+.crop.preview.sliding{box-shadow:0 0 0 9999px rgba(11,11,12,.72)}
 @media (prefers-reduced-motion:reduce){#flash,#toast{transition:none}}
 </style>
 </head>
@@ -361,7 +363,7 @@ const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
 const S={fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
-const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio crops automatically and shows a preview'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
+const KEYS=[['← →  A  D','Previous / next photo'],['↑ ↓','Previous / next row (grid layout)'],['Home  End','First / last photo'],['Enter','Full view on or off (or double-click)'],['Esc','Leave zoom, side by side, or full view'],['G','Strip or grid layout'],['Z','Fit or 100% zoom, centered on the mouse'],['Scroll  drag','Zoom  pan (when zoomed in)'],['Space + drag','Pan when zoomed in, also in crop mode (or drag with the middle button)'],['I','Shot details in full view; saved crop outline'],['X','Mark for delete (again to clear)'],['1–9','Mark for move target (again to clear)'],['0','Clear the mark'],['Ctrl/⌘ Z','Undo the last mark'],['Ctrl/⌘ Enter','Review and apply marks'],['C','Crop, in free mode: drag to draw the box, then drag an edge or corner to resize it or the inside to move it'],['R','In crop mode: step through 3:2, 1:1, 4:5, 16:9 and back to free. A ratio crops automatically and shows a preview. Drag slides the photo under it'],['Enter  Backspace  Esc','In crop mode: save, remove the crop, cancel'],['Ctrl/⌘ click','Select photos in the strip or grid'],['S','Side by side: the two selected photos, or this photo and the next'],['Tab','Side by side: switch the active side (or click it)'],['E','Export'],[',','Settings'],['?','This key map']];
 const ASPECTS=['Free','3:2','1:1','4:5','16:9'];
 const CROPSVG='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg>';
 
@@ -490,13 +492,14 @@ function zoomAt(mx,my,s2){
  if(s2<=1.01)S.z={s:1,x:0,y:0};else{S.z.x=mx-(mx-S.z.x)*(s2/s1);S.z.y=my-(my-S.z.y)*(s2/s1);S.z.s=s2}
  applyZoom();renderCrop();
 }
-function toggleZoom(){if(S.crop||!cur())return;if(S.z.s>1)zoomAt(0,0,1);else{const m=S.mouse||{x:paneA.clientWidth/2,y:paneA.clientHeight/2};zoomAt(m.x,m.y,3.2)}}
+function toggleZoom(){if(!cur())return;if(S.z.s>1)zoomAt(0,0,1);else{const m=S.mouse||{x:paneA.clientWidth/2,y:paneA.clientHeight/2};zoomAt(m.x,m.y,3.2)}}
 function paneXY(e){const p=(e.target.closest&&e.target.closest('.pane'))||paneA,r=p.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
 
 /* Crop */
 const imgAR=f=>f.portrait?2/3:3/2;
 function ratio(a,f){if(a==='Free')return null;const[w,h]=a.split(':').map(Number),r=Math.max(w,h)/Math.min(w,h);return f.portrait?1/r:r}
 function autoCrop(a,f){const R=ratio(a,f),ar=imgAR(f);let w=1,h=ar/R;if(h>1){h=1;w=R/ar}return{x:(1-w)/2,y:(1-h)/2,w,h,a}}
+function imgRectZ(f){const R=imgRect(f),s=S.z.s;return{x:R.x*s+S.z.x,y:R.y*s+S.z.y,w:R.w*s,h:R.h*s}}
 function imgRect(f){const pw=paneA.clientWidth,ph=paneA.clientHeight,ar=imgAR(f);let w=pw,h=pw/ar;if(h>ph){h=ph;w=ph*ar}return{x:(pw-w)/2,y:(ph-h)/2,w,h}}
 function renderCrop(){
  const f=cur(),ed=S.crop,c=ed||(f&&f.crop&&S.info&&S.z.s===1&&!S.cmp?f.crop:null),free=!!ed&&ed.a==='Free';
@@ -504,37 +507,40 @@ function renderCrop(){
  $('#cropbar').hidden=!ed;$('#crophint').hidden=!ed;
  if(ed){
   $$('#cropbar [data-a]').forEach(b=>b.classList.toggle('on',b.dataset.a===ed.a));
-  $('#crophint').textContent=!free?`${ed.a} crop preview · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · drag outside to start over':'Free crop: drag across the picture to draw a box · R crops to a ratio';
+  $('#crophint').textContent=!free?`${ed.a} crop · drag to slide the photo · scroll to zoom · Enter saves · R for the next ratio`:ed.w?'Drag an edge or corner to resize · drag inside to move · scroll to zoom · Space + drag to pan':'Free crop: drag across the picture to draw a box · scroll to zoom · R crops to a ratio';
  }
  applyZoom();
  box.hidden=!c||!c.w;if(box.hidden)return;
- const R=imgRect(f);
+ const R0=imgRect(f),s=S.z.s,R=imgRectZ(f);
  if(ed&&!free){
-  const pw=paneA.clientWidth,ph=paneA.clientHeight,cw=c.w*R.w,ch=c.h*R.h,cx=R.x+c.x*R.w,cy=R.y+c.y*R.h,k=Math.min(pw/cw,ph/ch),left=(pw-cw*k)/2,top=(ph-ch*k)/2;
-  imgA.style.transform=`translate(${left-cx*k}px,${top-cy*k}px) scale(${k})`;
-  Object.assign(box.style,{left:left+'px',top:top+'px',width:cw*k+'px',height:ch*k+'px'});box.className='crop preview';return;
+  const pw=paneA.clientWidth,ph=paneA.clientHeight,cw=c.w*R0.w,ch=c.h*R0.h,cx=R0.x+c.x*R0.w,cy=R0.y+c.y*R0.h,k=Math.min(pw/cw,ph/ch),left=(pw-cw*k)/2,top=(ph-ch*k)/2;
+  S.pk=k;
+  imgA.style.transform=`translate(${S.z.x+s*(left-cx*k)}px,${S.z.y+s*(top-cy*k)}px) scale(${s*k})`;
+  Object.assign(box.style,{left:S.z.x+s*left+'px',top:S.z.y+s*top+'px',width:cw*k*s+'px',height:ch*k*s+'px'});
+  box.className='crop preview'+(cdrag&&cdrag.mode==='slide'?' sliding':'');return;
  }
  Object.assign(box.style,{left:R.x+c.x*R.w+'px',top:R.y+c.y*R.h+'px',width:c.w*R.w+'px',height:c.h*R.h+'px'});
  box.className='crop '+(ed?'edit':'saved');
 }
 function startCrop(){
- const f=cur();if(!f)return;if(S.crop){S.crop=null;renderViewer();return}
+ const f=cur();if(!f)return;if(S.crop){endCrop();return}
  S.z={s:1,x:0,y:0};if(S.cmp){S.cmp=null;renderThumbs()}
  S.crop=f.crop?{...f.crop}:{a:'Free',x:0,y:0,w:0,h:0};renderViewer();
 }
+function endCrop(){S.crop=null;S.z={s:1,x:0,y:0};renderViewer()}
 function setAspect(a){
- const c=S.crop;if(!c)return;
+ const c=S.crop;if(!c)return;S.z={s:1,x:0,y:0};
  if(a==='Free')c.a='Free';else Object.assign(c,autoCrop(a,cur()));
  say(a==='Free'?'Free crop':'Crop '+a);renderCrop();
 }
-function saveCrop(){const f=cur();if(!S.crop.w){S.crop=null;renderViewer();toast('No crop drawn.');return}f.crop={...S.crop};S.crop=null;updThumb(S.i);renderViewer();toast('Crop saved to the sidecar. It applies at export.')}
-function clearCrop(){const f=cur();const had=!!f.crop;f.crop=null;S.crop=null;updThumb(S.i);renderViewer();if(had)toast('Crop removed.')}
+function saveCrop(){const f=cur();if(!S.crop.w){endCrop();toast('No crop drawn.');return}f.crop={...S.crop};updThumb(S.i);endCrop();toast('Crop saved to the sidecar. It applies at export.')}
+function clearCrop(){const f=cur();const had=!!f.crop;f.crop=null;updThumb(S.i);endCrop();if(had)toast('Crop removed.')}
 let cdrag=null,drag=null;
 const capture=e=>{try{viewer.setPointerCapture(e.pointerId)}catch(_){}};
 function cropDown(e){
- const f=cur(),R=imgRect(f),p=paneXY(e),nx=(p.x-R.x)/R.w,ny=(p.y-R.y)/R.h,c=S.crop,hd=e.target.dataset&&e.target.dataset.h;
- if(c.a!=='Free')return;
+ const f=cur(),R=imgRectZ(f),p=paneXY(e),nx=(p.x-R.x)/R.w,ny=(p.y-R.y)/R.h,c=S.crop,hd=e.target.dataset&&e.target.dataset.h;
  capture(e);
+ if(c.a!=='Free'){cdrag={mode:'slide',x:e.clientX,y:e.clientY,c0:{...c}};renderCrop();return}
  if(hd&&c.w)cdrag={mode:'size',dir:hd,c0:{...c}};
  else if(c.w&&nx>=c.x&&nx<=c.x+c.w&&ny>=c.y&&ny<=c.y+c.h)cdrag={mode:'move',nx,ny,c0:{...c}};
  else cdrag={mode:'draw',x0:clamp(nx,0,1),y0:clamp(ny,0,1)};
@@ -552,8 +558,9 @@ function resizeCrop(c0,d,nx,ny,R,ar){
  return{x:has('w')?c0.x+c0.w-w:has('e')?c0.x:cx-w/2,y:has('n')?c0.y+c0.h-h:has('s')?c0.y:cy-h/2,w,h};
 }
 function cropMove(e){
- const f=cur(),R=imgRect(f),r=paneA.getBoundingClientRect(),nx=(e.clientX-r.left-R.x)/R.w,ny=(e.clientY-r.top-R.y)/R.h,c=S.crop;
- if(cdrag.mode==='move'){c.x=clamp(cdrag.c0.x+nx-cdrag.nx,0,1-c.w);c.y=clamp(cdrag.c0.y+ny-cdrag.ny,0,1-c.h)}
+ const f=cur(),R=imgRectZ(f),r=paneA.getBoundingClientRect(),nx=(e.clientX-r.left-R.x)/R.w,ny=(e.clientY-r.top-R.y)/R.h,c=S.crop;
+ if(cdrag.mode==='slide'){const R0=imgRect(f),k=S.pk*S.z.s;c.x=clamp(cdrag.c0.x-(e.clientX-cdrag.x)/(R0.w*k),0,1-c.w);c.y=clamp(cdrag.c0.y-(e.clientY-cdrag.y)/(R0.h*k),0,1-c.h)}
+ else if(cdrag.mode==='move'){c.x=clamp(cdrag.c0.x+nx-cdrag.nx,0,1-c.w);c.y=clamp(cdrag.c0.y+ny-cdrag.ny,0,1-c.h)}
  else if(cdrag.mode==='size')Object.assign(c,resizeCrop(cdrag.c0,cdrag.dir,clamp(nx,0,1),clamp(ny,0,1),ratio(c.a,f),imgAR(f)));
  else{
   const x1=clamp(nx,0,1),y1=clamp(ny,0,1),Rr=ratio(c.a,f),ar=imgAR(f);
@@ -663,36 +670,40 @@ $('#allF').addEventListener('change',drawPlan);
 thumbs.addEventListener('dblclick',e=>{const t=e.target.closest('.t');if(t){select(+t.dataset.i);if(!S.full)toggleFull()}});
 $('#mk').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const m=b.dataset.m;mark(m==='x'?'x':m==='0'?null:+m)});
 $('#cropbar').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)setAspect(b.dataset.a)});
-$('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=()=>{S.crop=null;renderViewer()};$('#cropClear').onclick=clearCrop;
+$('#cropSave').onclick=saveCrop;$('#cropCancel').onclick=endCrop;$('#cropClear').onclick=clearCrop;
 $('#applyBack').onclick=()=>$('#dApply').close();$('#applyGo').onclick=applyGo;
 $('#setCancel').onclick=()=>$('#dSet').close();$('#setDone').onclick=saveSettings;
 $('#exCancel').onclick=()=>$('#dExp').close();$('#exGo').onclick=exportGo;$('#keysDone').onclick=()=>$('#dKeys').close();
 
 viewer.addEventListener('pointerdown',e=>{
  const p=e.target.closest('.pane');
- if(e.button!==0||!p)return;
+ if((e.button!==0&&e.button!==1)||!p)return;
  e.preventDefault();
+ if((S.space||e.button===1)&&S.z.s>1){drag={x:e.clientX,y:e.clientY,zx:S.z.x,zy:S.z.y};capture(e);viewer.classList.add('grabbing');return}
+ if(e.button!==0)return;
  if(S.crop){cropDown(e);return}
  if(S.cmp&&(p===paneA)!==(S.cmp.side==='L'))swapPane();
  if(S.z.s>1){drag={x:e.clientX,y:e.clientY,zx:S.z.x,zy:S.z.y};capture(e);viewer.classList.add('grabbing');return}
  if(S.full&&!S.cmp){const r=viewer.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width;if(fx<.25)select(S.i-1);else if(fx>.75)select(S.i+1)}
 });
 viewer.addEventListener('pointermove',e=>{
- if(drag){S.z.x=drag.zx+e.clientX-drag.x;S.z.y=drag.zy+e.clientY-drag.y;applyZoom();return}
+ if(drag){S.z.x=drag.zx+e.clientX-drag.x;S.z.y=drag.zy+e.clientY-drag.y;applyZoom();renderCrop();return}
  if(cdrag){cropMove(e);return}
  S.mouse=paneXY(e);
 });
-const endDrag=()=>{drag=null;cdrag=null;viewer.classList.remove('grabbing')};
+const endDrag=()=>{const was=cdrag;drag=null;cdrag=null;viewer.classList.remove('grabbing');if(was&&was.mode==='slide')renderCrop()};
 viewer.addEventListener('pointerup',endDrag);viewer.addEventListener('pointercancel',endDrag);
-viewer.addEventListener('wheel',e=>{if(S.crop||!cur())return;e.preventDefault();const m=paneXY(e);zoomAt(m.x,m.y,S.z.s*Math.exp(-e.deltaY*.0015))},{passive:false});
+viewer.addEventListener('wheel',e=>{if(!cur())return;e.preventDefault();const m=paneXY(e);zoomAt(m.x,m.y,S.z.s*Math.exp(-e.deltaY*.0015))},{passive:false});
 viewer.addEventListener('dblclick',e=>{if(S.crop||!e.target.closest('.pane'))return;const r=viewer.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width;if(!S.full||(fx>=.25&&fx<=.75))toggleFull()});
 
 addEventListener('keydown',e=>{
  if(document.querySelector('dialog[open]'))return;
  if(e.target.closest&&e.target.closest('input,select,textarea'))return;
  const k=e.key,mod=e.ctrlKey||e.metaKey;let h=true;
+ if(k===' '){S.space=true;viewer.classList.add('pan');e.preventDefault();return}
  if(S.crop){
-  if(k==='Enter')saveCrop();else if(k==='Escape'){S.crop=null;renderViewer()}else if(k==='Backspace'||k==='Delete')clearCrop();
+  if(k==='Enter')saveCrop();else if(k==='Escape'){if(S.z.s>1)zoomAt(0,0,1);else endCrop()}else if(k==='Backspace'||k==='Delete')clearCrop();
+  else if(k==='z'||k==='Z')toggleZoom();
   else if(k==='r'||k==='R')setAspect(ASPECTS[(ASPECTS.indexOf(S.crop.a)+1)%ASPECTS.length]);else h=false;
   if(h)e.preventDefault();return;
  }
@@ -723,6 +734,7 @@ addEventListener('keydown',e=>{
  if(h)e.preventDefault();
 });
 document.addEventListener('dragstart',e=>e.preventDefault());
+addEventListener('keyup',e=>{if(e.key===' '){S.space=false;viewer.classList.remove('pan')}});
 const ro=new ResizeObserver(()=>renderCrop());ro.observe(viewer);
 
 /* State: restored after a page update, otherwise opens mid-cull */

@@ -47,6 +47,9 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
 | D-30 | A Clear marks button removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
 | D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
+| D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. |
+| D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
+| D-34 | A ratio crop can slide. Dragging moves the photo under the fixed frame, and the size stays the largest that fits. |
 
 ## Scope
 
@@ -69,8 +72,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-08 | Sort order when a view spans several folders | By capture time from EXIF, with the file name as a tiebreak. The mockup sorts by file name, which matches capture time for the sample files. |
-| O-09 | A recursive view of a very large tree, such as all of `~/Pictures` | No hard limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
+| O-10 | Zoom and pan in crop mode | Scrolling and Z zoom, as outside crop mode. Space + drag or a middle-button drag pans, because a plain drag already draws or slides the crop. Esc leaves zoom before it leaves crop mode. The mockup works this way. |
 
 ## Findings from the sample files (X100VI)
 
