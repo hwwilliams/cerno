@@ -37,6 +37,10 @@ pub struct App {
     window_title: String,
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
+    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it starts
+    /// at the top even when it was shown, and scrolled, before.
+    opens: u64,
+    picks: u64,
 }
 
 impl App {
@@ -54,6 +58,8 @@ impl App {
             built_at: None,
             window_title: String::new(),
             saved_root: None,
+            opens: 0,
+            picks: 0,
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -73,6 +79,8 @@ impl App {
         self.stale = false;
         self.picked_folder = true;
         self.built_at = None;
+        self.opens += 1;
+        self.picks += 1;
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -115,6 +123,7 @@ impl App {
             self.current = None;
             self.current_index = None;
             self.picked_folder = true;
+            self.picks += 1;
         }
     }
 
@@ -174,7 +183,7 @@ impl App {
         };
         let mut picked = None;
         egui::ScrollArea::vertical()
-            .id_salt(("tree", &self.root))
+            .id_salt(("tree", self.opens))
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -220,7 +229,7 @@ impl App {
             .max(spacing.interact_size.y);
         let mut picked = None;
         egui::ScrollArea::vertical()
-            .id_salt(("list", &self.selected))
+            .id_salt(("list", self.picks))
             .auto_shrink(false)
             .show_rows(ui, row_height, self.rows.len(), |ui, range| {
                 // Long names are cut short instead of wrapping, so every row has the same height.
