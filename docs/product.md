@@ -69,10 +69,11 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
 | D-53 | In crop mode, C steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. R has no use, so there is one crop key to learn. |
-| D-54 | Settings has five sections, picked from a list on the left: Marking, Viewing, Export, Metadata and Cache. It opens on the section used last. |
+| D-54 | Settings has six sections, picked from a list on the left: Marking, Viewing, Export, Metadata, Recipes and Cache. It opens on the section used last. |
 | D-55 | The cache holds a 512 px thumbnail and the shot details of each photo, with no full-size previews. A 3,000-photo shoot takes about 100–150 MB. The default limit is 1 GB, and the photos viewed longest ago are dropped first when it is full. The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-56 | A photo can have a border, which can hold shot details as text. It is saved in the sidecar and added at export, around the crop if there is one. A border can be added before or after cropping. |
-| D-57 | A border can be any colour, with white and black one click away. Its width runs from 0% to 12% of the long side, 4% by default. Its shape is even, or padded out to 1:1, 4:5 or 3:4. Its text is any of camera, exposure, film simulation, date and file name. Text that doesn't fit on one line wraps onto more, and the bottom border grows to hold it, like a Polaroid. Saving with photos selected gives them all the same border. |
+| D-57 | A border can be any colour, with white and black one click away. Its width runs from 0% to 12% of the long side, 4% by default. Its shape is even, or padded out to 1:1, 4:5 or 3:4. Its text is any of camera, exposure, recipe name, film simulation, recipe settings, date and file name. The camera name has the top line to itself. The other pieces follow with a dot between them and wrap onto more lines, and the bottom border grows to hold them, like a Polaroid. Saving with photos selected gives them all the same border. |
+| D-58 | Settings keeps a list of named film recipes. A recipe is saved from a photo's settings, since the camera doesn't store the name. A photo whose settings match a saved recipe shows its name in the overlay and the border. |
 
 ## Scope
 
@@ -124,7 +125,8 @@ Measured on 2026-12-20 with command-line tools on the desktop (16 threads). Thes
   - film simulation, dynamic range, highlight and shadow tone, colour (saturation), sharpness, noise reduction and clarity
   - grain effect, colour chrome effect and colour chrome FX blue
   - white balance and its red and blue shift
-  - The recipe's name is not stored anywhere in the file. All ten samples use the same settings: Classic Chrome, highlight −1, shadow 0, colour +4, colour chrome effect and FX blue Strong, and white balance Auto with a red and blue shift.
+  - The recipe's name is not stored anywhere in the file. All ten samples use the owner's recipe "LECIA X": Classic Chrome, highlight −1, shadow 0, colour +4, colour chrome effect and FX blue Strong, and white balance Auto with a red and blue shift.
+  - exiftool shows the white balance shift as Red +20, Blue −40. The camera shows the same shift as R+1, B−2, so Cerno divides the stored values by 20.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
   - Full size at quality 85: 2.7–9.1 MB.
   - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
