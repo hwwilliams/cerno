@@ -33,6 +33,10 @@ const CELL_MARGIN: f32 = 4.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
+/// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
+/// (D-62).
+const HIDE_AFTER: f64 = 2.0;
+
 /// What a key does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
@@ -69,6 +73,9 @@ pub struct App {
     zoom: Zoom,
     /// Z was pressed, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
+    /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
+    /// after.
+    moved_at: f64,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
     /// Another folder was picked, so the rows must be rebuilt at once.
@@ -105,6 +112,7 @@ impl App {
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
+            moved_at: 0.0,
             stale: false,
             picked_folder: false,
             built_at: None,
@@ -422,6 +430,31 @@ impl App {
                 self.zoom.pan(response.drag_delta(), size, space, ppp);
             }
         }
+        // At fit, a click on the left or right quarter steps to the previous or next photo. A
+        // double-click in the middle leaves full view.
+        let across = response
+            .interact_pointer_pos()
+            .map(|at| (at.x - space.left()) / space.width());
+        if response.clicked() && self.zoom.is_fit() {
+            let step = match across {
+                Some(x) if x < 0.25 => Some(Move::Previous),
+                Some(x) if x > 0.75 => Some(Move::Next),
+                _ => None,
+            };
+            if let Some(step) = step {
+                self.current.go(&self.rows, step, 1);
+                ui.ctx().request_discard("a click stepped to another photo");
+                return;
+            }
+        }
+        if response.double_clicked() && across.is_some_and(|x| (0.25..=0.75).contains(&x)) {
+            self.leave_full_view(ui);
+            return;
+        }
+        if self.exit_button(ui, space) {
+            self.leave_full_view(ui);
+            return;
+        }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
         // Pixels, not points, so the picture is sharp on a high-density screen. Zoomed, it's as
         // big as it's shown, up to its size at 100%.
@@ -457,6 +490,53 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Back to the browser view, which scrolls to the photo full view was on.
+    fn leave_full_view(&mut self, ui: &egui::Ui) {
+        self.full_view = false;
+        self.zoom.fit();
+        self.reveal = true;
+        ui.ctx().request_discard("full view closed");
+    }
+
+    /// Full view's "Exit full view" button, in its top left corner. It fades out with the
+    /// pointer two seconds after the mouse last moved, and stays while the pointer is on it
+    /// (D-62). Gives whether it was clicked.
+    fn exit_button(&mut self, ui: &mut egui::Ui, space: egui::Rect) -> bool {
+        let now = ui.input(|i| i.time);
+        let moved = ui.input(|i| {
+            i.pointer.delta() != egui::Vec2::ZERO
+                || i.pointer.any_pressed()
+                || i.smooth_scroll_delta != egui::Vec2::ZERO
+        });
+        if moved {
+            self.moved_at = now;
+        }
+        let shown = now - self.moved_at < HIDE_AFTER;
+        let opacity =
+            ui.ctx()
+                .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
+        if opacity <= 0.0 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            return false;
+        }
+        let corner =
+            egui::Rect::from_min_size(space.min, egui::vec2(space.width(), 40.0)).shrink(8.0);
+        let button = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
+                ui.set_opacity(opacity);
+                ui.button("Exit full view")
+            })
+            .inner;
+        if button.hovered() {
+            self.moved_at = now;
+        } else if shown {
+            // Wakes to hide them, if nothing else does first.
+            ui.ctx()
+                .request_repaint_after_secs((HIDE_AFTER - (now - self.moved_at)) as f32);
+        }
+        button.clicked()
     }
 
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
@@ -637,6 +717,8 @@ impl App {
                     self.full_view = !self.full_view;
                     self.zoom.fit();
                     self.zoom_key = false;
+                    // The way out shows at first.
+                    self.moved_at = ctx.input(|i| i.time);
                 }
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
