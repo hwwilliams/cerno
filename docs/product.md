@@ -111,7 +111,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-91 | A sidecar that is a link to a file is written through the link, so the link stays a link. Cerno never deletes a sidecar through a link. When it would delete one it created (D-88), it empties the file instead. A link to a file that isn't there is left alone, and the photo can't be marked. |
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
 | D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
-| D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG and as PNG at several sizes. `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C on its own, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
+| D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C on its own, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
 
 ## Scope
 
