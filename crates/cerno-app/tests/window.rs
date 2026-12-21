@@ -505,6 +505,37 @@ fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
 }
 
 #[test]
+fn a_down_pressed_as_the_window_narrows_moves_by_the_new_row() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    harness.key_press(egui::Key::G);
+    harness.run();
+    // The window narrows and ↓ is pressed, in one frame.
+    harness.set_size(egui::vec2(700.0, 700.0));
+    harness
+        .input_mut()
+        .events
+        .extend([true, false].map(|pressed| egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+    harness.run_steps(30);
+    let top = harness.get_by_label_contains("p0000  ·").rect().top();
+    let columns = (0..40)
+        .filter(|i| {
+            let label = format!("p{i:04}  ·");
+            let cell = harness.query_by_label_contains(&label);
+            cell.is_some_and(|c| c.rect().top() == top)
+        })
+        .count();
+    assert!((2..5).contains(&columns), "{columns} columns");
+    harness.get_by_label(&format!("p{columns:04} · JPG only"));
+}
+
+#[test]
 fn the_tree_keeps_its_open_folders_when_g_switches_the_layout() {
     let tmp = shoot(&[("a.jpg", 1), ("x/y/b.jpg", 2)]);
     let mut harness = open(tmp.path());
