@@ -14,6 +14,8 @@ The tree starts at a top folder picked with the Open folder button or given on t
 - The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.
 - Marking, applying and clearing all work on the photos in view.
+- Selecting a folder returns to the photo last viewed in it (D-104).
+- Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
 
 ### Show (filter)
 
@@ -68,6 +70,16 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 
 On each thumbnail, ✕ means marked for delete and a digit means marked for that move target. A photo marked for delete shows dimmed. The status bar counts the marks in view in words, such as "3 to delete · 5 to move".
 
+Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
+
+### Right-click menu
+
+Right-clicking the picture or a thumbnail opens a menu (D-102):
+- **Open with the default app** opens the file in the app the system uses for its type.
+- **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
+
+Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG.
+
 ### Full view
 
 ```
@@ -80,6 +92,16 @@ On each thumbnail, ✕ means marked for delete and a digit means marked for that
 ```
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
+
+### Focus and highlights
+
+These work in the browser view and in full view.
+- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). Shift+Z zooms to 100% centred on it. A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
+
+### Turning a photo
+
+[ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
 
 ### Side by side
 
@@ -185,12 +207,16 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
+| Shift+Z | Zoom to 100% centred on the focus point (D-98) |
+| H | Show or hide clipped highlights (D-100) |
 | Scroll / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Middle-button drag | Pan when zoomed in, in any mode, including crop mode |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
+| U / Shift+U | Next / previous unmarked photo (D-101) |
+| [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
 | B | Border (see [Border](#border)) |
