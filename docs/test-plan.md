@@ -19,7 +19,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Automated tests
 
-Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. Unit tests sit next to their code. They cover:
+Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux and macOS for every pull request and every push to `main`. Unit tests sit next to their code. They cover:
 
 - **Pairing:** each photo kind, mixed-case extensions, and other files in the folder (#1).
 - **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2). The background scan sends folders before times, and stops when cancelled.
