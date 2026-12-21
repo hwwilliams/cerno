@@ -4,4 +4,4 @@ pub mod pairing;
 pub mod scan;
 
 pub use pairing::{Kind, Photo, pair};
-pub use scan::scan_folder;
+pub use scan::{Folder, scan_folder, scan_tree};
