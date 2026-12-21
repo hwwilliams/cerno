@@ -96,7 +96,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - Once the box is drawn, its edges and corners have handles that resize it.
 - Dragging inside the box moves it. Dragging outside it draws a new box.
 
-**Ratios** set the box for you. R steps from Free through 3:2, 1:1, 4:5 and 16:9, then back to Free.
+**Ratios** set the box for you. R steps from Free through 3:2, 1:1, 4:5, 3:4 and 16:9, then back to Free (D-50).
 - Each ratio sets the largest centered box of that shape. The box has no handles.
 - A drag anywhere moves the box. Its size stays the same.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
@@ -125,15 +125,18 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 E opens the export dialog. Nothing is written until Export is pressed.
 - **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. The selection is chosen first when there is one, then the group the filter shows.
-- **Size:** one of the presets from Settings, or Custom with its own long edge and JPEG quality. The starting presets are still open (O-13).
+- **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
+  - The long side sets the resolution, which is how many pixels the photo has.
+  - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
+  - A preset can also set a maximum file size. Export then lowers the quality until the file fits (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF is always converted. A photo with only a JPEG always uses the JPEG.
 - **Apply crops** is on by default.
-- **Metadata:** a line lists what is removed. GPS location is always removed, and the rest is chosen in Settings (D-12).
+- **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
 - **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (O-14). The export runs in the background with a progress bar in the footer, so culling can go on (D-47).
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47).
 
 ### Clear marks (dialog)
 
@@ -160,7 +163,7 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
 | C | Crop (see [Crop](#crop) for the keys inside crop mode) |
-| R | In crop mode, step through Free, 3:2, 1:1, 4:5 and 16:9 |
+| R | In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 |
 | S | Side by side |
 | Tab | Switch the active side in side by side |
 | E | Export |
@@ -176,9 +179,10 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 - Move targets 1–9 (name and folder)
 - Auto-advance after marking
 - Darkness outside the crop, from 0% to 100% (D-40)
-- Export presets, each with a name, a long edge in pixels and a JPEG quality
+- Export presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size
 - Default export folder and file-name pattern, which the export dialog starts from
 - Whether to add a number to the end when export file names repeat (on by default)
-- Metadata to remove on export, besides GPS: serial numbers of the camera and lens (on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes
+- Metadata to remove on export: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes
+- An artist name and a copyright line to add to exported files
 - Which shot details the overlay shows
 - Cache location and size limit

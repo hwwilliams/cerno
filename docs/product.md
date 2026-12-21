@@ -27,7 +27,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export always strips GPS location. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings. |
+| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
@@ -40,7 +40,7 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno decodes the full raw in the background and swaps it in when it's ready. |
 | D-23 | Export from a RAF+JPEG pair starts from the camera JPEG by default. The camera JPEG keeps the film simulation. Converting the RAF is an option in the export dialog. |
 | D-24 | A and D also step to the previous and next photo. |
-| D-25 | Crop has two kinds that share one view: the whole photo, with the outside of the crop darkened. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 16:9) set the largest centered box of that shape. Enter saves either kind. |
+| D-25 | Crop has two kinds that share one view: the whole photo, with the outside of the crop darkened. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 3:4, 16:9) set the largest centered box of that shape. Enter saves either kind. |
 | D-26 | Side by side shows the two photos selected with Ctrl/Cmd+click in the strip or grid. With no such selection, it shows the current photo and the next. |
 | D-27 | The plan in the apply dialog can be edited before it runs. A whole group or a single photo can be left out, and Cerno neither deletes nor moves what's left out. |
 | D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
@@ -63,6 +63,11 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. |
+| D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits. |
+| D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. R steps through Free, 3:2, 1:1, 4:5, 3:4 and 16:9. |
+| D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
+| D-52 | Settings can add an artist name and a copyright line to exported files. |
 
 ## Scope
 
@@ -73,11 +78,12 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | First build | RAF and JPEG pairing (D-01) |
 | First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
-| Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; strip GPS |
+| Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; remove GPS and other metadata |
 | Next | Crop, free or by ratio, saved in XMP, applied at export |
 | Next | Two photos side by side: the next one, or any two selected |
 | Later | Ratings and color labels |
 | Later | Card import |
+| Later | Export in Adobe RGB or Display P3 (D-51) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
@@ -85,8 +91,6 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
-| O-13 | Export size presets | Start with 24 MP (6000 px long edge, quality 90), Full size (quality 85), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
-| O-14 | Export colour space | Always save sRGB. Display P3 and Adobe RGB show wrong colours wherever a site or app drops the colour profile. |
 
 ## Findings from the sample files (X100VI)
 
