@@ -1,26 +1,121 @@
-//! Reads a folder and pairs its files into photos. Walking into subfolders is a separate step.
+//! Reads folders and pairs their files into photos, one folder at a time or a whole tree.
 
+use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::pairing::{Photo, pair};
 
-/// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
-/// counts as that file. A file that disappears during the scan, or a link to nothing, is skipped.
-/// Any other error, such as a folder that can be listed but not opened, is returned.
-pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        // `fs::metadata` follows links, so a link to a file counts and a link to a folder doesn't.
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => files.push(path),
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+/// A folder in the tree, with its own photos and its subfolders.
+#[derive(Debug)]
+pub struct Folder {
+    path: PathBuf,
+    photos: Vec<Photo>,
+    children: Vec<Folder>,
+    error: Option<io::Error>,
+}
+
+impl Folder {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The photos directly in this folder, sorted by base name.
+    pub fn photos(&self) -> &[Photo] {
+        &self.photos
+    }
+
+    /// The subfolders, sorted by name.
+    pub fn children(&self) -> &[Folder] {
+        &self.children
+    }
+
+    /// Why this folder couldn't be read. It then has no photos and no subfolders.
+    pub fn error(&self) -> Option<&io::Error> {
+        self.error.as_ref()
+    }
+}
+
+/// What a folder holds directly.
+struct Listing {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+fn is_hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+/// Lists a folder. Hidden folders (D-74) and links to folders (D-75) are left out. A link to a
+/// file counts as that file. An entry that can't be read, such as one that disappears during the
+/// listing or a link to nothing, is skipped. An error on the folder itself is returned.
+fn list(dir: &Path) -> io::Result<Listing> {
+    let entries = std::fs::read_dir(dir)?;
+    // Listing a folder needs read permission, but opening anything in it needs search
+    // permission. Looking up `.` inside it needs search permission too, so a folder that can be
+    // listed but not opened fails here instead of reading as files that can't be opened.
+    std::fs::metadata(dir.join("."))?;
+    let mut listing = Listing {
+        files: Vec::new(),
+        dirs: Vec::new(),
+    };
+    for entry in entries {
+        let entry = entry?;
+        // `DirEntry::file_type` doesn't follow links, so a link to a folder is never a folder here.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if !is_hidden(&entry.file_name()) {
+                listing.dirs.push(path);
+            }
+        } else if kind.is_file()
+            // `fs::metadata` follows the link, so a link to a file counts.
+            || (kind.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
+        {
+            listing.files.push(path);
         }
     }
-    Ok(pair(files))
+    listing.dirs.sort();
+    Ok(listing)
+}
+
+/// The photos directly in `dir`, sorted by base name. Subfolders are skipped. A link to a file
+/// counts as that file. A file that disappears during the scan, or a link to nothing, is skipped.
+/// An error on the folder itself, such as one that can be listed but not opened, is returned.
+pub fn scan_folder(dir: &Path) -> io::Result<Vec<Photo>> {
+    Ok(pair(list(dir)?.files))
+}
+
+/// Reads `root` and every folder under it (D-31). An error on `root` is returned. A subfolder that
+/// can't be read is kept in the tree with its error, and the rest of the tree is still read. A
+/// subfolder removed during the scan is left out.
+pub fn scan_tree(root: &Path) -> io::Result<Folder> {
+    let listing = list(root)?;
+    Ok(Folder {
+        path: root.to_path_buf(),
+        photos: pair(listing.files),
+        children: listing
+            .dirs
+            .iter()
+            .filter_map(|d| scan_subtree(d))
+            .collect(),
+        error: None,
+    })
+}
+
+fn scan_subtree(dir: &Path) -> Option<Folder> {
+    match scan_tree(dir) {
+        Ok(folder) => Some(folder),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => Some(Folder {
+            path: dir.to_path_buf(),
+            photos: Vec::new(),
+            children: Vec::new(),
+            error: Some(e),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -140,17 +235,145 @@ mod tests {
         let result = scan_folder(&dir);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         // Root can open anything, so the check only holds for other users.
-        if !nix_is_root() {
+        if !is_root() {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_be_listed_but_not_opened_fails_even_with_only_subfolders() {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o400)).unwrap();
+        let result = scan_tree(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_or_a_link_into_a_locked_folder_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path(), &["ok.jpg"]);
+        std::os::unix::fs::symlink("loop.jpg", tmp.path().join("loop.jpg")).unwrap();
+        let locked = tempfile::tempdir().unwrap();
+        touch(locked.path(), &["x.jpg"]);
+        std::os::unix::fs::symlink(locked.path().join("x.jpg"), tmp.path().join("x.jpg")).unwrap();
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_tree(tmp.path());
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let tree = result.unwrap();
+        let bases: Vec<_> = tree
+            .photos()
+            .iter()
+            .map(|p| p.base().to_string_lossy().into_owned())
+            .collect();
+        // Root can follow the link into the locked folder.
+        if is_root() {
+            assert_eq!(bases, ["ok", "x"]);
+        } else {
+            assert_eq!(bases, ["ok"]);
+        }
+    }
+
+    #[test]
+    fn a_subfolder_removed_during_the_scan_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_subtree(&tmp.path().join("gone")).is_none());
     }
 
     /// Whether the tests run as root, which can open any folder. A new file belongs to the
     /// user who made it, so its owner gives the user on both Linux and macOS.
     #[cfg(unix)]
-    fn nix_is_root() -> bool {
+    fn is_root() -> bool {
         use std::os::unix::fs::MetadataExt;
         let file = tempfile::tempfile().unwrap();
         file.metadata().unwrap().uid() == 0
+    }
+
+    fn names(folders: &[Folder]) -> Vec<String> {
+        folders
+            .iter()
+            .map(|f| f.path().file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn reads_every_folder_in_the_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        touch(root, &["top.jpg"]);
+        for d in ["morning", "evening", "evening/late"] {
+            fs::create_dir(root.join(d)).unwrap();
+        }
+        touch(&root.join("morning"), &["a.raf", "a.jpg"]);
+        touch(&root.join("evening/late"), &["b.jpg"]);
+        let tree = scan_tree(root).unwrap();
+        assert_eq!(tree.photos().len(), 1);
+        assert_eq!(names(tree.children()), ["evening", "morning"]);
+        let evening = &tree.children()[0];
+        assert!(evening.photos().is_empty());
+        assert_eq!(names(evening.children()), ["late"]);
+        assert_eq!(evening.children()[0].photos()[0].kind(), Kind::Jpg);
+        assert_eq!(tree.children()[1].photos()[0].kind(), Kind::RafJpg);
+    }
+
+    #[test]
+    fn skips_hidden_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        for d in [".thumbnails", ".Trash-1000", "picks"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+            touch(&tmp.path().join(d), &["a.jpg"]);
+        }
+        assert_eq!(names(scan_tree(tmp.path()).unwrap().children()), ["picks"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_follow_links_to_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("real")).unwrap();
+        touch(&tmp.path().join("real"), &["a.jpg"]);
+        std::os::unix::fs::symlink(tmp.path(), tmp.path().join("real/loop")).unwrap();
+        let tree = scan_tree(tmp.path()).unwrap();
+        assert_eq!(names(tree.children()), ["real"]);
+        assert!(tree.children()[0].children().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_subfolder_is_kept_with_its_error() {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["a", "b", "c"] {
+            fs::create_dir(tmp.path().join(d)).unwrap();
+            touch(&tmp.path().join(d), &["x.jpg"]);
+        }
+        let locked = tmp.path().join("b");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let tree = scan_tree(tmp.path());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let tree = tree.unwrap();
+        assert_eq!(names(tree.children()), ["a", "b", "c"]);
+        let b = &tree.children()[1];
+        assert_eq!(b.error().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        assert!(b.photos().is_empty());
+        assert_eq!(tree.children()[2].photos().len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_top_folder_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_tree(&tmp.path().join("gone")).is_err());
     }
 }
