@@ -6,3 +6,4 @@ pub mod list;
 pub mod marks;
 pub mod picture;
 pub mod thumbs;
+pub mod zoom;
