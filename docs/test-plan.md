@@ -26,6 +26,8 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - **Marks:** each key's effect on the sidecar, and undo (#10).
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
 
+Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
+
 ## Speed targets
 
 Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
