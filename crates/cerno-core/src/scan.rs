@@ -409,16 +409,13 @@ mod tests {
         );
     }
 
+    /// Whether the tests run as root, which can open any folder. A new file belongs to the
+    /// user who made it, so its owner gives the user on both Linux and macOS.
     #[cfg(unix)]
     fn is_root() -> bool {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("Uid:"))
-                    .map(|l| l.split_whitespace().nth(1) == Some("0"))
-            })
-            .unwrap_or(false)
+        use std::os::unix::fs::MetadataExt;
+        let file = tempfile::tempfile().unwrap();
+        file.metadata().unwrap().uid() == 0
     }
 
     fn names(folders: &[Folder]) -> Vec<String> {
