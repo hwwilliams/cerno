@@ -110,6 +110,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-90 | When Cerno declares the `xmp:` namespace for its rating, it records that in `cerno:AddedXmp`. Clearing the mark removes only a declaration Cerno added, so another app's stays. |
 | D-91 | A sidecar that is a link to a file is written through the link, so the link stays a link. Cerno never deletes a sidecar through a link. When it would delete one it created (D-88), it empties the file instead. A link to a file that isn't there is left alone, and the photo can't be marked. |
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
+| D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
 
 ## Scope
 
@@ -138,11 +139,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 ## Open decisions
 
-A new question gets the next O-xx number, with a recommendation.
-
-| ID | Question | Recommendation |
-|---|---|---|
-| O-07 | On a disk that ignores letter case, `DSCF0001.xmp` and `dscf0001.xmp` are one file. Two photos whose base names differ only in case would then share a sidecar (D-71). What should Cerno do? | Refuse to mark the second photo, so the first one's marks stay. This is the same rule on Linux and macOS. Only the disk decides when it applies, and a memory card formatted as exFAT ignores case on both. |
+None are open. A new question gets the next O-xx number, with a recommendation.
 
 ## Findings from the sample files (X100VI)
 
