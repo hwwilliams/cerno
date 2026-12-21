@@ -6,6 +6,8 @@ A fast photo browser and culling tool for Linux and macOS (Apple Silicon), built
 
 Cerno stays small and simple. It isn't a raw editor or a library manager: you browse a folder, cull it, crop a few frames and export.
 
+The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test plan](test-plan.md). The stories are [GitHub issues](https://github.com/hwwilliams/cerno/issues).
+
 ## Why it exists
 
 - FastStone had the right feel (fast, simple, two layouts), but it runs only on Windows.

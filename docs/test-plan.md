@@ -1,0 +1,50 @@
+# Cerno: Test plan
+
+How Cerno is checked: the sample files, the automated tests, the speed targets, and the checks done by hand on each platform. The stories are the GitHub issues in the [First build milestone](https://github.com/hwwilliams/cerno/milestone/1). Each one lists its own "Done when" checks, and this page covers what they share.
+
+## Sample files
+
+- `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. A test that writes, moves or deletes files works on a copy in a temp folder.
+- The set today is eleven RAF+JPG photos from an X100VI, landscape and portrait. One of them (DSCF2446) has D-Range Priority on. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
+- Some cases need files the set doesn't have. Tests make them in a temp folder:
+  - **RAF only and JPG only:** copy one file of a pair.
+  - **A 3,000-photo shoot:** link the samples under 3,000 file names, spread over a few subfolders.
+  - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
+- Still to collect:
+  - A photo with GPS, to test removing it at export.
+  - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
+
+## Automated tests
+
+`cargo test` runs on every step, with `cargo fmt --check` and `cargo clippy` (see the `cerno-feature-stack` skill). Unit tests sit next to their code. They cover:
+
+- **Pairing:** each photo kind, mixed-case extensions, and other files in the folder (#1).
+- **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2).
+- **Sidecars:** a mark written and read back, fields from other apps kept, and the rule for deleting an empty sidecar (#3, D-42).
+- **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4).
+- **Orientation:** portrait photos and their previews come out upright (#4).
+- **Marks:** each key's effect on the sidecar, and undo (#10).
+- **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
+
+## Speed targets
+
+Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are proposals, checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
+
+| What | Target |
+|---|---|
+| Step to the next photo at a steady pace | The photo shows with no visible wait. |
+| Open a 3,000-photo folder with an empty cache | The first screen of thumbnails within 1 s. Every thumbnail within 30 s. |
+| Open the same folder again | The first screen of thumbnails within 0.5 s. |
+| Scroll 3,000 thumbnails | Smooth, with no dropped frames at 60 Hz. |
+| Zoom to 100% on a RAF+JPG photo | The full camera JPEG within 0.2 s. |
+
+The measured decode times behind these targets are under [Findings](product.md#findings-from-the-sample-files-x100vi). A story that touches one of these paths records its numbers, with the date, in its pull request.
+
+## Checks by hand
+
+Run on Linux and on macOS (Apple Silicon, D-15) before each release:
+
+- **Trash:** photos sent to the trash by Apply show up in the system trash and can be restored, with RAF, JPEG and sidecar together.
+- **Keys:** every key in the [key map](ui.md#key-map-draft) works. Ctrl on Linux is Cmd on macOS.
+- **Displays:** thumbnails and text are sharp on a high-density display.
+- **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
