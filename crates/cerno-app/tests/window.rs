@@ -25,8 +25,11 @@ fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
 /// Opens the window on `folder` and draws frames until the scan has ended.
 fn open(folder: &Path) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
+    // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
+    // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
+        .with_max_steps(30)
         .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
