@@ -4,6 +4,8 @@ description = "Cerno's window: the folder tree, the photo list and the bars arou
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "cerno"
