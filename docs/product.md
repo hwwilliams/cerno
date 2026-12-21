@@ -23,7 +23,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-03 | Marks are staged and applied in one step after a review. Deletes go to the system trash, never straight to permanent deletion. |
 | D-04 | Crops don't change the original. They're saved in the XMP sidecar and applied only at export. |
 | D-05 | Marks and crops live in XMP sidecars next to the photos. Any database is only a cache that can be thrown away. Other apps (darktable, Lightroom) should be able to read the marks where a standard field exists. |
-| D-06 | Built in Rust with a GPU-backed UI. The toolkit and imaging libraries get picked after spikes (see open decisions). |
+| D-06 | Built in Rust with a GPU-backed UI. A spike picks the UI toolkit (D-19). A spike picked the imaging libraries (D-66). |
 | D-07 | Cerno is a folder browser with marks. Search, keywords and ratings across the whole library are out of scope for now. |
 | D-08 | The name is Cerno. |
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
@@ -39,7 +39,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-19 | The UI toolkit is chosen by a spike that runs egui and iced on the same test: scroll 3,000 thumbnails, then step through full-size frames. |
 | D-20 | Sample files live in `test-photos/`, which git ignores. |
 | D-21 | Applying marks covers the photos in view, which includes subfolders (D-31). A checkbox in the apply dialog adds the marks in other folders. |
-| D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno decodes the full raw in the background and swaps it in when it's ready. |
+| D-22 | Zooming in on a photo that has only a RAF shows the RAF's built-in preview right away. Cerno develops the full raw in the background and swaps it in when it's ready (D-67). |
 | D-23 | Export from a RAF+JPEG pair starts from the camera JPEG by default. The camera JPEG keeps the film simulation. Converting the RAF is an option in the export dialog. |
 | D-24 | A and D also step to the previous and next photo. |
 | D-25 | Crop has two kinds that share one view: the whole photo, with the outside of the crop darkened. Free is the default and the only kind drawn by hand. A drag sizes the box in one motion, and then its edges and corners resize it. The fixed ratios (3:2, 1:1, 4:5, 3:4, 16:9) set the largest centered box of that shape. Enter saves either kind. |
@@ -83,6 +83,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-63 | Border text has a fourth layout, Bottom bar, in the style of the Leica frames on Xiaomi phones. It is a two-line bar that never grows: camera name over date and file name on the left, exposure over recipe name and film on the right. It leaves out the recipe settings. |
 | D-64 | Border text comes in two sizes in every layout. The camera name and exposure are full size, and everything else is smaller and lighter. |
 | D-65 | Borders carry no brand logos. The camera name is plain text. |
+| D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust and develops 2.5 times faster than LibRaw. The spike's numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added. The developed raw has no film simulation. |
 
 ## Scope
 
@@ -107,10 +109,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 
 ## Open decisions
 
-| ID | Question | Recommendation |
-|---|---|---|
-| O-05 | Imaging libraries | The spike is done (see [Findings](#findings-from-the-sample-files-x100vi)). Use libjpeg-turbo to decode and encode JPEGs and fast_image_resize to resize them, with no libvips. Use rawler for raw decode, since it is written in Rust and develops 2.5 times faster than LibRaw. |
-| O-06 | How a photo with only a RAF looks when zoomed in or exported | A developed raw looks flat and dark next to the camera's preview, and has no film simulation. Export such a photo from its 4416 px preview when the chosen size is no larger, which covers every preset except Full size and 24 MP. Develop the raw only for bigger sizes and for zooming past the preview, with a tone curve and the DR brightness added. |
+None are open. A new question gets the next O-xx number, with a recommendation.
 
 ## Findings from the sample files (X100VI)
 
@@ -122,7 +121,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - The camera JPEG holds a 640 × 480 preview, which has black bars because it is 4:3, and a 160 × 120 thumbnail. The preview is a 36–44 KB JPEG near the start of the file, in a FlashPix block named `/FUJIFILM/Preview`.
   - The RAF preview is sRGB and carries the same orientation tag as the file. At 1200 px it matches the camera JPEG (PSNR 35–48 dB).
   - The 640 × 480 preview has no tags of its own and is stored unrotated. Cerno rotates it by the file's orientation tag.
-- **Decode times:** measured inside a Rust program on 2026-12-21 (the O-05 spike in `spikes/imaging`), one thread, files already in memory. Medians over the eleven samples:
+- **Decode times:** measured inside a Rust program on 2026-12-21 (the imaging spike in `spikes/imaging`, D-66), one thread, files already in memory. Medians over the eleven samples:
   - Full camera JPEG with libjpeg-turbo: 156 ms. zune-jpeg, a decoder written in Rust: 150 ms.
   - The camera JPEG at 1/2, 1/4 and 1/8 size: 135, 121 and 110 ms. Scaled decoding saves little, because most of the time goes to reading the 25 MB of compressed data.
   - The camera JPEG's 640 × 480 preview: 0.5 ms (Pillow with libjpeg-turbo).
@@ -139,7 +138,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - Stepping through photos needs preloading: about 160 ms per full JPEG is too slow to do on demand.
   - Thumbnails can come from the camera JPEG's 640 × 480 preview, with the bars cut off. Cerno then reads only the start of each file, not all 25 MB.
   - For a RAF+JPEG pair, the RAF preview shows five times faster than the camera JPEG and looks the same. Show it first, and swap in the full JPEG when it's ready or when you zoom.
-  - Full raw decode is for export, and for zooming in on a photo that has only a RAF (D-22).
+  - Full raw decode is for exports above 4416 px, and for zooming in on a photo that has only a RAF (D-22, D-67).
 - **Orientation:** portrait shots are tagged "Rotate 270 CW". Cerno must apply the EXIF orientation tag to the picture, thumbnails and crops.
 - **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
 - **GPS:** none of the samples carry GPS. Testing the GPS strip needs a sample that has it.
