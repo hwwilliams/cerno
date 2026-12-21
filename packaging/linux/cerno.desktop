@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cerno
+GenericName=Photo culling
+Comment=Sort through JPEG and Fujifilm RAF shoots
+Exec=cerno %f
+Icon=cerno
+Terminal=false
+Categories=Graphics;Photography;
