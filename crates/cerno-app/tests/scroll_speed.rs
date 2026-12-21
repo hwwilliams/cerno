@@ -1,4 +1,7 @@
-//! Measures CPU frame times while scrolling the grid. It does not measure GPU rendering.
+//! Measures CPU frame times while scrolling the grid. Each frame's time covers egui's UI pass and
+//! the AccessKit update, not tessellation or GPU rendering. The photos are 300 × 200 JPEGs of one
+//! colour each, with no thumbnail cache, and 4 seconds at 2,400 pt/s scrolls past about 500 of
+//! the 3,000.
 //! Run with `cargo test --release -p cerno-app --test scroll_speed -- --ignored --nocapture`.
 //! This test is ignored because it needs a release build and a quiet machine.
 
@@ -146,6 +149,11 @@ fn scrolling_3000_thumbnails_keeps_up() {
     println!(
         "Last frame: {loaded}/{visible} visible cells had thumbnails ({:.1}%)",
         loaded as f64 / visible as f64 * 100.0,
+    );
+    // Thumbnails that stopped loading would make every frame look fast.
+    assert!(
+        loaded * 2 >= visible,
+        "only {loaded} of {visible} cells had thumbnails"
     );
     assert!(p99 < Duration::from_millis(16), "p99 was {p99:?}");
     assert!(

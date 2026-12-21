@@ -213,15 +213,24 @@ impl App {
     /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
     /// it.
     fn side(&mut self, ui: &mut egui::Ui) {
-        if self.layout == Layout::Grid && self.current.index().is_some() {
-            let space = ui.available_rect_before_wrap();
-            let height = (space.width() * 2.0 / 3.0).min(space.height() / 2.0);
-            let preview = space.with_min_y(space.bottom() - height);
-            let tree = space.with_max_y(preview.top() - ui.spacing().item_spacing.y);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
+        let space = ui.available_rect_before_wrap();
+        let preview = (self.layout == Layout::Grid && self.current.index().is_some()).then(|| {
+            let height = (space.width() * 2.0 / 3.0)
+                .min(space.height() / 2.0)
+                .max(0.0);
+            space.with_min_y(space.bottom() - height)
+        });
+        let tree = match preview {
+            Some(preview) => {
+                space.with_max_y((preview.top() - ui.spacing().item_spacing.y).max(space.top()))
+            }
+            None => space,
+        };
+        // In a scope either way, so the tree keeps its scroll and open folders when the preview
+        // comes and goes.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
+        if let Some(preview) = preview {
             self.picture(ui, preview);
-        } else {
-            self.tree(ui);
         }
     }
 
@@ -232,6 +241,8 @@ impl App {
         let mut picked = None;
         egui::ScrollArea::vertical()
             .id_salt(("tree", self.opens))
+            // Never taller than its space, so it stays off the preview under it.
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -246,6 +257,8 @@ impl App {
 
     /// The browser view, in the strip layout or the grid (D-13).
     fn browser(&mut self, ui: &mut egui::Ui) {
+        // Kept for every layout, so ↑/↓ pressed with the G that opens the grid move a whole row.
+        self.columns = browse::columns(ui.available_width(), GRID_CELL_WIDTH);
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
             return;
@@ -385,10 +398,13 @@ impl App {
     /// view.
     fn grid(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width();
-        let columns = browse::columns(width, GRID_CELL_WIDTH);
-        self.columns = columns;
+        // Too narrow to show anything, as in a window squeezed narrow.
+        if width < 1.0 {
+            return;
+        }
+        let columns = self.columns;
         let cell_width = (width / columns as f32).floor();
-        let thumb_height = ((cell_width - 2.0 * CELL_MARGIN) * 2.0 / 3.0).round();
+        let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
         let name_height = ui.text_style_height(&egui::TextStyle::Body);
         let cell = egui::vec2(cell_width, thumb_height + name_height + 3.0 * CELL_MARGIN);
         let reveal = std::mem::take(&mut self.reveal);
@@ -455,6 +471,7 @@ impl App {
                 let egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat,
                     modifiers,
                     ..
                 } = event
@@ -465,8 +482,11 @@ impl App {
                     return true;
                 }
                 if *key == egui::Key::G {
-                    layout = layout.toggled();
-                    steps.push(None);
+                    // Held down, G switches once, rather than back and forth.
+                    if !*repeat {
+                        layout = layout.toggled();
+                        steps.push(None);
+                    }
                     return false;
                 }
                 let step = Move::for_key(*key, layout);
@@ -593,7 +613,10 @@ fn photo_cell(
             rect.center().x - galley.size().x / 2.0,
             frame.bottom() + CELL_MARGIN,
         );
-        ui.painter().galley(at, galley, visuals.text_color());
+        // A cell too narrow for even "…" leaves the name out rather than spill past its edge.
+        if galley.size().x <= rect.width() {
+            ui.painter().galley(at, galley, visuals.text_color());
+        }
     }
     // The badge goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
@@ -606,6 +629,8 @@ fn photo_cell(
             };
             corner = paint_fitted(ui, texture, frame, tint);
         }
+        // A box squeezed to nothing.
+        _ if !frame.is_positive() => {}
         Thumb::Loading => {
             ui.painter()
                 .rect_filled(frame, 2.0, ui.visuals().faint_bg_color);
