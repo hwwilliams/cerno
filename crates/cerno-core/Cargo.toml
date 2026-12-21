@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 kamadak-exif = "0.6.2"
+quick-xml = "0.43.0"
 
 [dev-dependencies]
 chrono-tz = "0.10.4"
