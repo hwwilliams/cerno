@@ -201,7 +201,7 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | , | Settings |
 | ? | Key map |
 
-In full view, a click on the left or right quarter of the picture goes to the previous or next photo. A double-click in the middle leaves full view.
+In full view at fit, a click on the left or right quarter of the picture goes to the previous or next photo, and a double-click in the middle leaves full view. Zoomed in, the left button only pans.
 
 When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by move targets.
 
