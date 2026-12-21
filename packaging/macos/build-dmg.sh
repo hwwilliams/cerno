@@ -39,15 +39,8 @@ plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "${version%%-*}" "$plist"
 plutil -lint "$plist"
 
-# The icon set, from the logo's own PNG at each size (D-96). Each size has a double-size @2x
-# copy.
-iconset=$work/cerno.iconset
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-    cp "assets/logo/png/cerno-icon-$size.png" "$iconset/icon_${size}x${size}.png"
-    cp "assets/logo/png/cerno-icon-$((size * 2)).png" "$iconset/icon_${size}x${size}@2x.png"
-done
-iconutil --convert icns --output "$app/Contents/Resources/cerno.icns" "$iconset"
+# The logo's icon file holds every size macOS uses, up to 1024 px (D-96).
+cp assets/logo/cerno.icns "$app/Contents/Resources/cerno.icns"
 
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
