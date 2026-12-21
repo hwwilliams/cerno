@@ -2,6 +2,7 @@
 //! D-97).
 
 use std::io;
+use std::path::Path;
 
 use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
@@ -37,45 +38,58 @@ pub struct Picture {
 /// still fills `long`, then shrunk to it with a proper filter.
 pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
-    if let Some(raf) = photo.raf() {
-        // A JPEG whose header can't be read leaves the RAF's preview as it is.
-        let header = photo.jpg().and_then(|jpg| jpeg_header(jpg).ok());
-        let jpg_long = header.as_ref().and_then(|h| h.size).map(|(w, h)| w.max(h));
-        let from_raf = raf_preview(raf).and_then(|mut preview| {
-            let (w, h) = size(&preview).map_err(invalid)?;
-            if jpg_long.is_some_and(|jpg| long > w.max(h) && jpg > w.max(h)) {
-                return Err(invalid("the camera JPEG is bigger".into()));
-            }
-            if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
-                preview.orientation = turned;
-            }
-            let rgb = picture(&preview, long).map_err(invalid)?;
-            let raf_full = if preview.orientation >= 5 {
-                (h, w)
-            } else {
-                (w, h)
-            };
-            let full = match header.as_ref().and_then(|h| h.size) {
-                Some(jpg) if jpg.0.max(jpg.1) > w.max(h) => jpg,
-                _ => raf_full,
-            };
-            Ok(Picture { rgb, full })
-        });
-        match (from_raf, photo.jpg()) {
-            (Err(_), Some(_)) => {}
-            (from_raf, _) => return from_raf,
-        }
+    let whole = |jpg: &Path| -> io::Result<Picture> {
+        let jpeg = whole_jpeg(jpg)?;
+        let rgb = picture(&jpeg, long).map_err(invalid)?;
+        let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
+        Ok(Picture { rgb, full })
+    };
+    let Some(raf) = photo.raf() else {
+        return whole(photo.jpg().expect("a photo has a RAF or a JPEG"));
+    };
+    let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
+    let ((w, h), mut preview) = match (read, photo.jpg()) {
+        (Ok(read), _) => read,
+        (Err(_), Some(jpg)) => return whole(jpg),
+        (Err(e), None) => return Err(e),
+    };
+    // A JPEG whose header can't be read leaves the RAF's preview as it is.
+    let header = photo.jpg().and_then(|jpg| jpeg_header(jpg).ok());
+    if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
+        preview.orientation = turned;
     }
-    let jpg = photo.jpg().expect("a photo has a RAF or a JPEG");
-    let jpeg = whole_jpeg(jpg)?;
-    let rgb = picture(&jpeg, long).map_err(invalid)?;
-    let (w, h) = size(&jpeg).map_err(invalid)?;
-    let full = if jpeg.orientation >= 5 {
+    // The camera JPEG, when it's bigger than the preview and of a size a picture can have.
+    let bigger = header
+        .and_then(|h| h.size)
+        .filter(|&(jw, jh)| jw.max(jh) > w.max(h))
+        .filter(|&(jw, jh)| (jw as usize).saturating_mul(jh as usize) <= MOST_PIXELS);
+    // More than the preview holds shows the JPEG, or the preview if the JPEG won't load.
+    if let (Some(_), Some(jpg)) = (bigger, photo.jpg())
+        && long > w.max(h)
+        && let Ok(picture) = whole(jpg)
+    {
+        return Ok(picture);
+    }
+    let rgb = match (picture(&preview, long), photo.jpg()) {
+        (Ok(rgb), _) => rgb,
+        (Err(_), Some(jpg)) => return whole(jpg),
+        (Err(e), None) => return Err(invalid(e)),
+    };
+    // The JPEG's size when it would load at 100%, turned as the preview is.
+    let full = match (bigger, long > w.max(h)) {
+        (Some(jpg), false) => upright(jpg, preview.orientation),
+        _ => upright((w, h), preview.orientation),
+    };
+    Ok(Picture { rgb, full })
+}
+
+/// A width and height as stored, turned by an EXIF orientation.
+fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
+    if (5..=8).contains(&orientation) {
         (h, w)
     } else {
         (w, h)
-    };
-    Ok(Picture { rgb, full })
+    }
 }
 
 /// A JPEG's width and height, as stored.
@@ -188,6 +202,8 @@ mod tests {
         );
         let picture = load_picture(&p, 600).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (400, 600));
+        // The JPEG is smaller than the preview, so 100% is the preview's size, turned.
+        assert_eq!(load_picture(&p, 600).unwrap().full, (400, 600));
     }
 
     #[test]
@@ -202,8 +218,93 @@ mod tests {
         );
         let picture = load_picture(&p, 600).unwrap().rgb;
         assert!(all(&picture, [200, 0, 0]));
+        // Asked for more than the preview holds, too.
+        let big = load_picture(&p, 1200).unwrap();
+        assert!(all(&big.rgb, [200, 0, 0]));
+        assert_eq!(big.full, (600, 400));
         std::fs::remove_file(p.jpg().unwrap()).unwrap();
         assert!(all(&load_picture(&p, 600).unwrap().rgb, [200, 0, 0]));
+    }
+
+    #[test]
+    fn a_bigger_jpeg_that_wont_decode_leaves_the_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Its header says 600 × 400, but its picture is cut off.
+        let mut cut = solid_jpeg(600, 400, [0, 0, 200]);
+        let scan = cut.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        cut.truncate(scan + 20);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&solid_jpeg(300, 200, [200, 0, 0]))),
+                ("a.jpg", cut),
+            ],
+        );
+        let picture = load_picture(&p, 600).unwrap();
+        assert!(all(&picture.rgb, [200, 0, 0]));
+        assert_eq!(picture.full, (300, 200), "100% is as big as the preview");
+        // At fit, the JPEG's size is still what 100% would try.
+        assert_eq!(load_picture(&p, 300).unwrap().full, (600, 400));
+    }
+
+    #[test]
+    fn a_jpeg_no_bigger_than_the_preview_leaves_the_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&solid_jpeg(300, 200, [200, 0, 0]))),
+                ("a.jpg", solid_jpeg(300, 200, [0, 0, 200])),
+            ],
+        );
+        let picture = load_picture(&p, 600).unwrap();
+        assert!(all(&picture.rgb, [200, 0, 0]));
+        assert_eq!(picture.full, (300, 200));
+    }
+
+    #[test]
+    fn a_jpeg_claiming_no_size_or_too_big_a_size_leaves_the_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut no_height = solid_jpeg(600, 400, [0, 0, 200]);
+        let sof = no_height
+            .windows(2)
+            .position(|w| w == [0xFF, 0xC0])
+            .unwrap();
+        no_height[sof + 5..sof + 7].copy_from_slice(&[0, 0]);
+        for (name, jpg) in [("a", no_height), ("b", claims_size(60_000))] {
+            let p = photo(
+                tmp.path(),
+                &[
+                    (
+                        &format!("{name}.raf"),
+                        raf_with(&solid_jpeg(300, 200, [200, 0, 0])),
+                    ),
+                    (&format!("{name}.jpg"), jpg),
+                ],
+            );
+            assert_eq!(load_picture(&p, 300).unwrap().full, (300, 200), "{name}");
+            assert!(
+                all(&load_picture(&p, 600).unwrap().rgb, [200, 0, 0]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_full_size_is_turned_as_the_picture_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The preview is turned by its own orientation, since the JPEG has none.
+        let turned = camera_jpeg(&solid_jpeg(300, 200, [200, 0, 0]), Some(6), None, 400);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&turned)),
+                ("a.jpg", solid_jpeg(600, 400, [0, 0, 200])),
+            ],
+        );
+        let picture = load_picture(&p, 300).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (200, 300));
+        assert_eq!(picture.full, (400, 600));
     }
 
     #[test]
