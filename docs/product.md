@@ -78,6 +78,8 @@ Cerno stays small and simple. It isn't a raw editor or a library manager: you br
 | ID | Question | Recommendation |
 |---|---|---|
 | O-05 | Imaging libraries | libjpeg-turbo plus fast_image_resize instead of libvips; LibRaw or rawler for RAF, after a spike. |
+| O-11 | What a move mark stores in the sidecar | The target's folder as written in Settings (`./picks`), not its key number. Then changing the keys in Settings later doesn't send old marks to a different folder. |
+| O-12 | What happens to a sidecar when its last mark or crop is cleared | Cerno removes its own fields. If Cerno created the file and nothing else is left in it, Cerno deletes the file. A sidecar another app wrote is never deleted. |
 
 ## Findings from the sample files (X100VI)
 
