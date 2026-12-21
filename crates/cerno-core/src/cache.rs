@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::pairing::Photo;
 use crate::thumb::{Thumbnail, make_thumbnail};
@@ -27,19 +27,31 @@ const PRUNE_TO_PERCENT: u64 = 90;
 /// How long to wait for another Cerno that is writing to the cache.
 const BUSY_WAIT: Duration = Duration::from_secs(5);
 
+/// Views are written in batches of this many, so reading thumbnails is not a write each.
+const VIEWS_PER_WRITE: usize = 64;
+
+/// The byte count is taken again from the database after this many new thumbnails, in case
+/// another Cerno is adding to the same cache.
+const PUTS_PER_COUNT: u32 = 256;
+
 /// A thumbnail cache, safe to share between threads.
 pub struct Cache {
     path: PathBuf,
     limit: u64,
-    inner: Mutex<Inner>,
+    /// None after the database failed and couldn't be made again. The next call tries again.
+    inner: Mutex<Option<Inner>>,
 }
 
 struct Inner {
     db: Connection,
     /// The bytes the thumbnails take up, as of the last count.
     total: u64,
-    /// The number the next view gets. A bigger number means a later view.
-    next_view: i64,
+    /// The time of the last view, in microseconds since 1970. Each view is later than the last.
+    last_view: i64,
+    /// Views not written yet: the path and the time of each.
+    views: Vec<(Vec<u8>, i64)>,
+    /// New thumbnails since the bytes were last counted.
+    puts: u32,
 }
 
 /// The file a thumbnail was made from, as it was when the thumbnail was made.
@@ -53,21 +65,10 @@ impl Cache {
     /// Opens the cache at `path`, making it and its folder if needed. Past `limit` bytes, the
     /// photos viewed longest ago are dropped first.
     pub fn open(path: &Path, limit: u64) -> io::Result<Cache> {
-        if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
-            fs::create_dir_all(folder)?;
-        }
-        let inner = match Inner::open(path) {
-            Err(e) if damaged(&e) => {
-                remove_database(path)?;
-                Inner::open(path)
-            }
-            other => other,
-        }
-        .map_err(io_error)?;
         Ok(Cache {
             path: path.to_owned(),
             limit,
-            inner: Mutex::new(inner),
+            inner: Mutex::new(Some(open_or_rebuild(path)?)),
         })
     }
 
@@ -90,98 +91,148 @@ impl Cache {
     /// view.
     pub fn get(&self, photo: &Photo) -> io::Result<Option<Thumbnail>> {
         let stamp = Stamp::of(photo)?;
-        self.with_db(|inner| inner.get(&stamp)).map_err(io_error)
+        self.with_db(|inner| inner.get(&stamp))
     }
 
-    /// Runs `f` on the database. A database found damaged is thrown away and made again.
-    fn with_db<T>(&self, f: impl FnOnce(&mut Inner) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-        let mut inner = self.lock();
-        let result = f(&mut inner);
+    /// Runs `f` on the database, opening it first if an earlier failure closed it. A database
+    /// found damaged is thrown away and made again.
+    fn with_db<T>(&self, f: impl FnOnce(&mut Inner) -> rusqlite::Result<T>) -> io::Result<T> {
+        let mut slot = self.lock();
+        if slot.is_none() {
+            *slot = Some(open_or_rebuild(&self.path)?);
+        }
+        let Some(inner) = slot.as_mut() else {
+            unreachable!("the database was just opened")
+        };
+        let result = f(inner);
         if let Err(e) = &result
             && damaged(e)
         {
-            // Close the damaged database before removing it.
-            inner.db = Connection::open_in_memory()?;
-            if remove_database(&self.path).is_ok()
-                && let Ok(fresh) = Inner::open(&self.path)
-            {
-                *inner = fresh;
-            }
+            // Close the damaged database before removing it. If it can't be made again now,
+            // the next call tries.
+            *slot = None;
+            *slot = rebuild(&self.path).ok();
         }
-        result
+        result.map_err(io_error)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Option<Inner>> {
         // A thread that panicked holding the lock leaves nothing half done: each change to the
         // database is one transaction.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+/// Opens the database at `path`, making its folder if needed. A damaged one is made again.
+fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
+    if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
+        fs::create_dir_all(folder)?;
+    }
+    match Inner::open(path) {
+        Err(e) if damaged(&e) => rebuild(path),
+        other => other.map_err(io_error),
+    }
+}
+
+/// Removes the database at `path` and makes an empty one.
+fn rebuild(path: &Path) -> io::Result<Inner> {
+    remove_database(path)?;
+    Inner::open(path).map_err(io_error)
+}
+
 impl Inner {
     fn open(path: &Path) -> rusqlite::Result<Inner> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(BUSY_WAIT)?;
-        // Set before the first table, or it has no effect. It lets pruning give space back.
+        // Set before the first table, or it has no effect until a VACUUM. It lets pruning give
+        // space back.
         db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         // A crash can lose the last few thumbnails, which is fine for a cache, and no write
         // waits for the disk.
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        let tx = db.transaction()?;
+        // Takes the write lock at the start, so another Cerno laying out the same new file
+        // makes this one wait rather than fail.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version != SCHEMA {
+        let laid_out = version != SCHEMA;
+        if laid_out {
+            // The JPEG comes last, so the other columns are read without it. Views have a table
+            // of their own, so a view doesn't write the whole thumbnail again.
             tx.execute_batch(
                 "DROP TABLE IF EXISTS thumbs;
+                 DROP TABLE IF EXISTS views;
                  CREATE TABLE thumbs (
                      path BLOB PRIMARY KEY,
                      size INTEGER NOT NULL,
                      modified INTEGER NOT NULL,
                      width INTEGER NOT NULL,
                      height INTEGER NOT NULL,
-                     jpeg BLOB NOT NULL,
                      bytes INTEGER NOT NULL,
-                     viewed INTEGER NOT NULL
+                     jpeg BLOB NOT NULL
                  );
-                 CREATE INDEX thumbs_viewed ON thumbs (viewed);",
+                 CREATE TABLE views (
+                     path BLOB PRIMARY KEY,
+                     viewed INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE INDEX views_viewed ON views (viewed);",
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         tx.commit()?;
-        let (total, last_view) = db.query_row(
-            "SELECT COALESCE(SUM(bytes), 0), COALESCE(MAX(viewed), 0) FROM thumbs",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )?;
-        Ok(Inner {
+        // A database made by something else may not have given space back. Emptied, it is
+        // quick to rebuild.
+        let vacuum: i64 = db.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+        if laid_out && vacuum != 2 {
+            db.execute_batch("VACUUM;")?;
+        }
+        let last_view = db.query_row("SELECT COALESCE(MAX(viewed), 0) FROM views", [], |r| {
+            r.get(0)
+        })?;
+        let mut inner = Inner {
             db,
-            total: total.try_into().unwrap_or(0),
-            next_view: last_view + 1,
-        })
+            total: 0,
+            last_view,
+            views: Vec::new(),
+            puts: 0,
+        };
+        inner.total = inner.count()?;
+        Ok(inner)
     }
 
     fn get(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<Thumbnail>> {
-        let view = self.view();
-        self.db
+        let found = self
+            .db
             .prepare_cached(
-                "UPDATE thumbs SET viewed = ?1
-                 WHERE path = ?2 AND size = ?3 AND modified = ?4
-                 RETURNING width, height, jpeg",
+                "SELECT width, height, jpeg FROM thumbs
+                 WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?
-            .query_row(params![view, stamp.path, stamp.size, stamp.modified], |r| {
+            .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
                 Ok(Thumbnail {
                     width: r.get(0)?,
                     height: r.get(1)?,
                     jpeg: r.get(2)?,
                 })
             })
-            .optional()
+            .optional()?;
+        if found.is_some() {
+            let view = self.view();
+            self.views.push((stamp.path.clone(), view));
+            if self.views.len() >= VIEWS_PER_WRITE {
+                // A cache on a full or read-only disk still gives its thumbnails. The views are
+                // lost then, and only change which photos a prune drops.
+                let _ = self.write_views();
+            }
+        }
+        Ok(found)
     }
 
     fn put(&mut self, stamp: &Stamp, thumbnail: &Thumbnail, limit: u64) -> rusqlite::Result<()> {
         let view = self.view();
         let bytes = row_bytes(stamp, thumbnail);
-        let tx = self.db.transaction()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old: Option<i64> = tx
             .query_row(
                 "SELECT bytes FROM thumbs WHERE path = ?1",
@@ -190,57 +241,119 @@ impl Inner {
             )
             .optional()?;
         tx.execute(
-            "INSERT OR REPLACE INTO thumbs
-                 (path, size, modified, width, height, jpeg, bytes, viewed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT OR REPLACE INTO thumbs (path, size, modified, width, height, bytes, jpeg)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 stamp.path,
                 stamp.size,
                 stamp.modified,
                 thumbnail.width,
                 thumbnail.height,
-                thumbnail.jpeg,
                 bytes,
-                view
+                thumbnail.jpeg
             ],
         )?;
+        self.views.push((stamp.path.clone(), view));
+        save_views(&tx, &self.views)?;
         tx.commit()?;
+        self.views.clear();
         let old = old.and_then(|b| u64::try_from(b).ok()).unwrap_or(0);
-        self.total = (self.total + bytes.unsigned_abs()).saturating_sub(old);
+        self.total = self
+            .total
+            .saturating_add(bytes.unsigned_abs())
+            .saturating_sub(old);
+        self.puts += 1;
+        if self.puts >= PUTS_PER_COUNT {
+            self.total = self.count()?;
+            self.puts = 0;
+        }
         if self.total > limit {
-            self.prune(limit / 100 * PRUNE_TO_PERCENT)?;
+            let target = u128::from(limit) * u128::from(PRUNE_TO_PERCENT) / 100;
+            self.prune(u64::try_from(target).unwrap_or(u64::MAX))?;
         }
         Ok(())
     }
 
-    /// Drops the photos viewed longest ago until the thumbnails take up at most `target` bytes.
+    /// Drops the photos viewed longest ago until the thumbnails take up at most `target` bytes,
+    /// and gives the space back to the disk.
     fn prune(&mut self, target: u64) -> rusqlite::Result<()> {
         let target = i64::try_from(target).unwrap_or(i64::MAX);
-        self.db.execute(
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        save_views(&tx, &self.views)?;
+        tx.execute(
             "DELETE FROM thumbs WHERE path IN (
                  SELECT path FROM (
-                     SELECT path, SUM(bytes) OVER (ORDER BY viewed DESC, rowid DESC) AS kept
-                     FROM thumbs
+                     SELECT t.path, SUM(t.bytes) OVER (
+                         ORDER BY COALESCE(v.viewed, 0) DESC, t.rowid DESC
+                     ) AS kept
+                     FROM thumbs t LEFT JOIN views v ON v.path = t.path
                  )
                  WHERE kept > ?1
              )",
             [target],
         )?;
-        self.db.execute_batch("PRAGMA incremental_vacuum;")?;
+        tx.execute(
+            "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs)",
+            [],
+        )?;
+        tx.commit()?;
+        self.views.clear();
+        self.total = self.count()?;
+        // Each freed page is a row of the pragma's result, so it runs until no rows are left.
+        self.db
+            .pragma_query(None, "incremental_vacuum", |_| Ok(()))?;
+        // Moves the WAL into the database and empties it, so neither file keeps the space. A
+        // reader in another Cerno can stop it; the next prune tries again.
+        let _ = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+
+    /// Writes the views not written yet.
+    fn write_views(&mut self) -> rusqlite::Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        save_views(&tx, &self.views)?;
+        tx.commit()?;
+        self.views.clear();
+        Ok(())
+    }
+
+    /// The bytes the thumbnails take up, counted in the database.
+    fn count(&self) -> rusqlite::Result<u64> {
         let total: i64 =
             self.db
                 .query_row("SELECT COALESCE(SUM(bytes), 0) FROM thumbs", [], |r| {
                     r.get(0)
                 })?;
-        self.total = total.try_into().unwrap_or(0);
-        Ok(())
+        Ok(total.try_into().unwrap_or(0))
     }
 
+    /// The time for a new view: now, or just after the last view if the clock says otherwise.
     fn view(&mut self) -> i64 {
-        let view = self.next_view;
-        self.next_view += 1;
-        view
+        let now = nanos(SystemTime::now()) / 1000;
+        self.last_view = now.max(self.last_view + 1);
+        self.last_view
     }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.write_views();
+    }
+}
+
+fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite::Result<()> {
+    let mut save =
+        tx.prepare_cached("INSERT OR REPLACE INTO views (path, viewed) VALUES (?1, ?2)")?;
+    for (path, viewed) in views {
+        save.execute(params![path, viewed])?;
+    }
+    Ok(())
 }
 
 impl Stamp {
@@ -285,9 +398,9 @@ fn damaged(e: &rusqlite::Error) -> bool {
     )
 }
 
-/// Removes the database and the two files SQLite keeps beside it.
+/// Removes the database and the files SQLite keeps beside it.
 fn remove_database(path: &Path) -> io::Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
         match fs::remove_file(&name) {
@@ -311,12 +424,22 @@ mod tests {
         Cache::open(path, DEFAULT_LIMIT).unwrap()
     }
 
+    /// Runs `f` on the open database.
+    fn with<T>(cache: &Cache, f: impl FnOnce(&mut Inner) -> T) -> T {
+        f(cache.lock().as_mut().expect("the cache is open"))
+    }
+
     fn rows(cache: &Cache) -> i64 {
-        cache
-            .lock()
-            .db
-            .query_row("SELECT COUNT(*) FROM thumbs", [], |r| r.get(0))
-            .unwrap()
+        with(cache, |i| {
+            i.db.query_row("SELECT COUNT(*) FROM thumbs", [], |r| r.get(0))
+                .unwrap()
+        })
+    }
+
+    fn size(path: &Path, suffix: &str) -> u64 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        fs::metadata(name).map_or(0, |m| m.len())
     }
 
     #[test]
@@ -355,13 +478,7 @@ mod tests {
         assert_ne!(new, old);
         assert_eq!(rows(&cache), 1);
         // The old thumbnail's bytes no longer count.
-        let inner = cache.lock();
-        let counted: i64 = inner
-            .db
-            .query_row("SELECT SUM(bytes) FROM thumbs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(inner.total, counted as u64);
-        drop(inner);
+        with(&cache, |i| assert_eq!(i.total, i.count().unwrap()));
 
         // A file that grew.
         fs::write(jpg, solid_jpeg(80, 60, [0, 200, 0])).unwrap();
@@ -395,7 +512,7 @@ mod tests {
         let one = {
             let cache = open(&tmp.path().join("measure.db"));
             cache.thumbnail(&photos[0]).unwrap();
-            cache.lock().total
+            with(&cache, |i| i.total)
         };
         let cache = Cache::open(&tmp.path().join("thumbs.db"), one * 3 + one / 2).unwrap();
         for p in &photos[..3] {
@@ -410,7 +527,7 @@ mod tests {
             .map(|p| cache.get(p).unwrap().is_some())
             .collect();
         assert_eq!(kept, [true, false, true, true]);
-        assert_eq!(cache.lock().total, one * 3);
+        assert_eq!(with(&cache, |i| i.total), one * 3);
     }
 
     #[test]
@@ -418,19 +535,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("thumbs.db");
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
-        let (made, total, next_view) = {
+        let (made, total, last_view) = {
             let cache = open(&path);
             let made = cache.thumbnail(&p).unwrap();
             cache.get(&p).unwrap();
-            let inner = cache.lock();
-            (made, inner.total, inner.next_view)
+            with(&cache, |i| i.write_views().unwrap());
+            (
+                made,
+                with(&cache, |i| i.total),
+                with(&cache, |i| i.last_view),
+            )
         };
         let cache = open(&path);
-        {
-            // The views go on from where they were, so the old ones still count as older.
-            let inner = cache.lock();
-            assert_eq!((inner.total, inner.next_view), (total, next_view));
-        }
+        // The views go on from where they were, so the old ones still count as older.
+        assert_eq!(with(&cache, |i| (i.total, i.last_view)), (total, last_view));
         assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
@@ -452,11 +570,10 @@ mod tests {
         let cache = open(&path);
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         cache.thumbnail(&p).unwrap();
-        cache
-            .lock()
-            .db
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
+        with(&cache, |i| {
+            i.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        })
+        .unwrap();
 
         // Scribble over everything after the database's first page.
         let size = fs::metadata(&path).unwrap().len();
@@ -466,7 +583,7 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         // A fresh connection, so nothing comes from SQLite's memory of the pages: as in a Cerno
         // that has been running while something else damaged the file.
-        cache.lock().db = Connection::open(&path).unwrap();
+        with(&cache, |i| i.db = Connection::open(&path).unwrap());
 
         // The first look fails and throws the database away. The thumbnail is made again.
         let made = cache.thumbnail(&p).unwrap();
@@ -489,6 +606,12 @@ mod tests {
         }
         let cache = open(&path);
         assert_eq!(rows(&cache), 0);
+        // The old file didn't give space back. The new layout does.
+        let vacuum: i64 = with(&cache, |i| {
+            i.db.pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap()
+        });
+        assert_eq!(vacuum, 2);
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
         assert_eq!(cache.get(&p).unwrap(), Some(made));
@@ -540,5 +663,127 @@ mod tests {
             }
         });
         assert_eq!(rows(&cache), 8);
+    }
+
+    #[test]
+    fn a_thumbnail_in_the_cache_is_not_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        cache.thumbnail(&p).unwrap();
+        // Something no thumbnail could be, so it can only come from the cache.
+        with(&cache, |i| {
+            i.db.execute("UPDATE thumbs SET jpeg = x'0102'", [])
+        })
+        .unwrap();
+        assert_eq!(cache.thumbnail(&p).unwrap().jpeg, [1, 2]);
+    }
+
+    #[test]
+    fn a_pair_is_kept_by_its_jpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let raf = crate::preview::tests::raf_with(&solid_jpeg(96, 64, [0, 0, 200]));
+        let jpg = solid_jpeg(64, 48, [200, 0, 0]);
+        let p = photo(tmp.path(), &[("a.raf", raf.clone()), ("a.jpg", jpg)]);
+        cache.thumbnail(&p).unwrap();
+        // A changed RAF leaves the thumbnail as it was. A changed JPEG doesn't.
+        fs::write(p.raf().unwrap(), [raf.as_slice(), &[0]].concat()).unwrap();
+        assert!(cache.get(&p).unwrap().is_some());
+        fs::write(p.jpg().unwrap(), solid_jpeg(80, 60, [0, 200, 0])).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+    }
+
+    #[test]
+    fn pruning_gives_the_space_back_to_the_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("thumbs.db");
+        let cache = open(&path);
+        for i in 0..200u8 {
+            let dir = tmp.path().join(i.to_string());
+            fs::create_dir(&dir).unwrap();
+            let p = photo(&dir, &[("a.jpg", solid_jpeg(400, 300, [i, 0, 0]))]);
+            cache.thumbnail(&p).unwrap();
+        }
+        with(&cache, |i| {
+            i.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap()
+        });
+        let before = size(&path, "");
+        with(&cache, |i| i.prune(0)).unwrap();
+        assert_eq!(rows(&cache), 0);
+        assert!(
+            size(&path, "") < before / 4,
+            "{} of {before}",
+            size(&path, "")
+        );
+        assert_eq!(size(&path, "-wal"), 0);
+    }
+
+    #[test]
+    fn reading_thumbnails_keeps_the_wal_small() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("thumbs.db");
+        let cache = open(&path);
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(400, 300, [200, 0, 0]))]);
+        cache.thumbnail(&p).unwrap();
+        for _ in 0..5000 {
+            assert!(cache.get(&p).unwrap().is_some());
+        }
+        // SQLite moves the WAL into the database at about 4 MB.
+        assert!(size(&path, "-wal") < 4_300_000, "{}", size(&path, "-wal"));
+    }
+
+    #[test]
+    fn a_read_only_cache_still_gives_its_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let made = cache.thumbnail(&p).unwrap();
+        // Every write fails now, as on a full or read-only disk, so the views can't be written.
+        with(&cache, |i| i.db.pragma_update(None, "query_only", true)).unwrap();
+        for _ in 0..VIEWS_PER_WRITE * 3 {
+            assert_eq!(cache.get(&p).unwrap(), Some(made.clone()));
+        }
+    }
+
+    #[test]
+    fn a_cache_that_failed_opens_again_on_the_next_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("cache");
+        let path = folder.join("thumbs.db");
+        let cache = open(&path);
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        // As if it had failed and couldn't be made again, and then the folder went.
+        *cache.lock() = None;
+        fs::remove_dir_all(&folder).unwrap();
+        cache.thumbnail(&p).unwrap();
+        assert!(cache.lock().is_some());
+        assert!(cache.get(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn two_cernos_can_share_a_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("thumbs.db");
+        let photos: Vec<Photo> = (0..16u8)
+            .map(|i| {
+                let dir = tmp.path().join(i.to_string());
+                fs::create_dir(&dir).unwrap();
+                photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [i * 10, 0, 0]))])
+            })
+            .collect();
+        std::thread::scope(|s| {
+            for half in photos.chunks(8) {
+                let path = &path;
+                s.spawn(move || {
+                    let cache = open(path);
+                    for p in half {
+                        cache.thumbnail(p).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(rows(&open(&path)), 16);
     }
 }
