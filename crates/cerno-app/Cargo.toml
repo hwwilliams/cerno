@@ -10,7 +10,7 @@ name = "cerno"
 path = "src/main.rs"
 
 [dependencies]
-cerno-core = { version = "0.1.0", path = "../cerno-core" }
+cerno-core = { path = "../cerno-core" }
 eframe = { version = "0.38", features = ["persistence"] }
 rfd = "0.18.0"
 
