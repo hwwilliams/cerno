@@ -312,15 +312,15 @@ impl Inner {
         Ok(())
     }
 
-    /// Writes the views not written yet.
+    /// Writes the views not written yet. They're dropped if the write fails, so a full or
+    /// read-only disk doesn't keep them piling up.
     fn write_views(&mut self) -> rusqlite::Result<()> {
+        let views = std::mem::take(&mut self.views);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        save_views(&tx, &self.views)?;
-        tx.commit()?;
-        self.views.clear();
-        Ok(())
+        save_views(&tx, &views)?;
+        tx.commit()
     }
 
     /// The bytes the thumbnails take up, counted in the database.
@@ -347,9 +347,13 @@ impl Drop for Inner {
     }
 }
 
+/// Saves views. A view never moves a photo's time back: another Cerno sharing the cache may
+/// write a later view first.
 fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite::Result<()> {
-    let mut save =
-        tx.prepare_cached("INSERT OR REPLACE INTO views (path, viewed) VALUES (?1, ?2)")?;
+    let mut save = tx.prepare_cached(
+        "INSERT INTO views (path, viewed) VALUES (?1, ?2)
+         ON CONFLICT (path) DO UPDATE SET viewed = MAX(viewed, excluded.viewed)",
+    )?;
     for (path, viewed) in views {
         save.execute(params![path, viewed])?;
     }
@@ -366,11 +370,19 @@ impl Stamp {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))?;
         let meta = fs::metadata(path)?;
         Ok(Stamp {
-            path: path.as_os_str().as_encoded_bytes().to_vec(),
+            path: key(path)?,
             size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
             modified: nanos(meta.modified()?),
         })
     }
+}
+
+/// The key for a file: its full path, so a path relative to one folder never matches the same
+/// path relative to another.
+fn key(path: &Path) -> io::Result<Vec<u8>> {
+    Ok(std::path::absolute(path)?
+        .into_os_string()
+        .into_encoded_bytes())
 }
 
 /// The bytes a thumbnail's row takes up, near enough.
@@ -745,6 +757,34 @@ mod tests {
         for _ in 0..VIEWS_PER_WRITE * 3 {
             assert_eq!(cache.get(&p).unwrap(), Some(made.clone()));
         }
+        // The views that couldn't be written are dropped, not kept to try again on each read.
+        assert!(with(&cache, |i| i.views.len()) < VIEWS_PER_WRITE);
+    }
+
+    #[test]
+    fn an_older_view_written_late_doesnt_move_a_photo_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("thumbs.db"));
+        let viewed = with(&cache, |i| {
+            let tx = i.db.transaction().unwrap();
+            save_views(&tx, &[(b"a".to_vec(), 300), (b"a".to_vec(), 100)]).unwrap();
+            let viewed: i64 = tx
+                .query_row("SELECT viewed FROM views WHERE path = x'61'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            viewed
+        });
+        assert_eq!(viewed, 300);
+    }
+
+    #[test]
+    fn a_relative_path_is_kept_by_its_full_path() {
+        let full = std::env::current_dir().unwrap().join("a.jpg");
+        assert_eq!(
+            key(Path::new("a.jpg")).unwrap(),
+            full.as_os_str().as_encoded_bytes()
+        );
     }
 
     #[test]
