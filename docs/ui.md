@@ -96,7 +96,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - Once the box is drawn, its edges and corners have handles that resize it.
 - Dragging inside the box moves it. Dragging outside it draws a new box.
 
-**Ratios** set the box for you. R steps from Free through 3:2, 1:1, 4:5, 3:4 and 16:9, then back to Free (D-50).
+**Ratios** set the box for you. In crop mode, C steps from Free through 3:2, 1:1, 4:5, 3:4 and 16:9, then back to Free (D-50, D-53).
 - Each ratio sets the largest centered box of that shape. The box has no handles.
 - A drag anywhere moves the box. Its size stays the same.
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
@@ -162,8 +162,7 @@ The Clear marks button in the title bar removes every mark from the photos in vi
 | 0 | Clear the mark |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
-| C | Crop (see [Crop](#crop) for the keys inside crop mode) |
-| R | In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 |
+| C | Crop. In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 (see [Crop](#crop)) |
 | S | Side by side |
 | Tab | Switch the active side in side by side |
 | E | Export |
@@ -176,7 +175,7 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-Settings opens on the section used last. A list on the left switches between five sections:
+Settings opens on the section used last. A list on the left switches between five sections (D-54):
 
 | Section | What it holds |
 |---|---|
@@ -184,4 +183,4 @@ Settings opens on the section used last. A list on the left switches between fiv
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, film simulation, and capture date and time. |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
-| Cache | Where the thumbnail cache lives, its size limit, how much it holds now, and a button that empties it (D-05). |
+| Cache | Where the cache lives, its size limit, how much it holds now, and a button that empties it (D-05). What it holds and the default limit are still open (O-15). |
