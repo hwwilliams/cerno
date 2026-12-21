@@ -156,7 +156,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - The long side sets the resolution, which is how many pixels the photo has.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits (D-49).
-- **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF is always converted. A photo with only a JPEG always uses the JPEG.
+- **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
 - **Apply crops** and **Add borders** are on by default.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.

@@ -28,7 +28,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Speed targets
 
-Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are proposals, checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
+Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
 
 | What | Target |
 |---|---|
