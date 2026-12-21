@@ -1,17 +1,15 @@
 //! When a photo was taken, for sorting a view (D-32). Only the start of each file is read.
 
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{
+    DateTime, FixedOffset, Local, LocalResult, NaiveDateTime, Offset, TimeDelta, TimeZone, Utc,
+};
 use exif::{In, Reader, Tag, Value};
 
 use crate::pairing::Photo;
-
-/// EXIF sits in one segment of at most 64 KB near the start of a JPEG. Reading twice that covers
-/// any segment in front of it.
-const HEAD: u64 = 128 * 1024;
 
 /// The capture time from the photo's EXIF, as an instant. The JPEG is read first. A photo with
 /// only a RAF, or whose JPEG has no EXIF, uses the EXIF in the RAF's built-in preview.
@@ -21,8 +19,7 @@ const HEAD: u64 = 128 * 1024;
 pub fn capture_time(photo: &Photo) -> Option<DateTime<Utc>> {
     photo
         .jpg()
-        .and_then(|p| read_at(p, 0, HEAD).ok())
-        .and_then(|head| exif_time(&head))
+        .and_then(jpeg_time)
         .or_else(|| photo.raf().and_then(raf_time))
 }
 
@@ -34,34 +31,72 @@ pub fn sort_time(photo: &Photo) -> DateTime<Utc> {
         .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
+/// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read.
 fn modified(photo: &Photo) -> Option<DateTime<Utc>> {
-    let path = photo.jpg().or(photo.raf())?;
-    Some(std::fs::metadata(path).ok()?.modified().ok()?.into())
+    photo
+        .jpg()
+        .into_iter()
+        .chain(photo.raf())
+        .find_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+        .map(Into::into)
 }
 
-fn read_at(path: &Path, offset: u64, len: u64) -> io::Result<Vec<u8>> {
-    let mut f = File::open(path)?;
-    f.seek(SeekFrom::Start(offset))?;
-    let mut buf = Vec::new();
-    f.take(len).read_to_end(&mut buf)?;
-    Ok(buf)
+fn jpeg_time(path: &Path) -> Option<DateTime<Utc>> {
+    exif_time(exif_segment(&mut BufReader::new(File::open(path).ok()?))?)
 }
 
-/// A RAF starts with `FUJIFILMCCD-RAW`. The offset and length of its built-in JPEG preview sit at
-/// bytes 84 and 88, big-endian.
+/// A RAF starts with `FUJIFILMCCD-RAW`. The offset of its built-in JPEG preview sits at byte 84,
+/// big-endian.
 fn raf_time(path: &Path) -> Option<DateTime<Utc>> {
-    let head = read_at(path, 0, 92).ok()?;
-    if head.len() < 92 || !head.starts_with(b"FUJIFILMCCD-RAW") {
+    let mut r = BufReader::new(File::open(path).ok()?);
+    let mut head = [0u8; 88];
+    r.read_exact(&mut head).ok()?;
+    if !head.starts_with(b"FUJIFILMCCD-RAW") {
         return None;
     }
-    let be = |i: usize| u32::from_be_bytes(head[i..i + 4].try_into().unwrap()) as u64;
-    exif_time(&read_at(path, be(84), be(88).min(HEAD)).ok()?)
+    let offset = u32::from_be_bytes(head[84..88].try_into().unwrap());
+    r.seek(SeekFrom::Start(offset.into())).ok()?;
+    exif_time(exif_segment(&mut r)?)
 }
 
-fn exif_time(jpeg: &[u8]) -> Option<DateTime<Utc>> {
-    let exif = Reader::new()
-        .read_from_container(&mut Cursor::new(jpeg))
-        .ok()?;
+/// Walks a JPEG's segments to its EXIF, skipping the others unread. It stops where the image
+/// data starts, so only the headers at the front of the file are read.
+fn exif_segment(r: &mut BufReader<File>) -> Option<Vec<u8>> {
+    let mut b = [0u8; 2];
+    r.read_exact(&mut b).ok()?;
+    if b != [0xFF, 0xD8] {
+        return None;
+    }
+    loop {
+        r.read_exact(&mut b[..1]).ok()?;
+        if b[0] != 0xFF {
+            return None;
+        }
+        // A marker may follow any number of 0xFF fill bytes.
+        while b[0] == 0xFF {
+            r.read_exact(&mut b[..1]).ok()?;
+        }
+        let marker = b[0];
+        // Start of scan: the image data follows, and EXIF never comes after it.
+        if marker == 0xDA {
+            return None;
+        }
+        r.read_exact(&mut b).ok()?;
+        let len = u16::from_be_bytes(b).checked_sub(2)?;
+        if marker == 0xE1 {
+            let mut seg = Vec::with_capacity(len.into());
+            r.by_ref().take(len.into()).read_to_end(&mut seg).ok()?;
+            if let Some(tiff) = seg.strip_prefix(b"Exif\0\0") {
+                return Some(tiff.to_vec());
+            }
+        } else {
+            r.seek_relative(len.into()).ok()?;
+        }
+    }
+}
+
+fn exif_time(tiff: Vec<u8>) -> Option<DateTime<Utc>> {
+    let exif = Reader::new().read_raw(tiff).ok()?;
     let ascii = |tag: Tag| match &exif.get_field(tag, In::PRIMARY)?.value {
         Value::Ascii(v) => v
             .first()
@@ -73,17 +108,25 @@ fn exif_time(jpeg: &[u8]) -> Option<DateTime<Utc>> {
     if let Some(nanos) = ascii(Tag::SubSecTimeOriginal).and_then(|s| subsec_nanos(&s)) {
         local += TimeDelta::nanoseconds(nanos);
     }
-    let instant = match ascii(Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
-        Some(offset) => offset
-            .from_local_datetime(&local)
-            .single()?
-            .with_timezone(&Utc),
-        None => Local
-            .from_local_datetime(&local)
-            .earliest()?
-            .with_timezone(&Utc),
-    };
-    Some(instant)
+    Some(
+        match ascii(Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
+            Some(offset) => in_zone(&offset, local),
+            None => in_zone(&Local, local),
+        },
+    )
+}
+
+/// The instant a wall-clock time in `zone` names. A time repeated when clocks go back is read as
+/// the first one. A time skipped when clocks go forward, which a camera left on the old time can
+/// still write, is read with the offset in force before the change.
+fn in_zone<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> DateTime<Utc> {
+    match zone.from_local_datetime(&local) {
+        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.with_timezone(&Utc),
+        LocalResult::None => {
+            let before = zone.offset_from_utc_datetime(&local).fix();
+            (local - TimeDelta::seconds(before.local_minus_utc().into())).and_utc()
+        }
+    }
 }
 
 /// `SubSecTimeOriginal` holds the digits after the decimal point: "93" is 0.93 s.
@@ -99,16 +142,27 @@ fn subsec_nanos(digits: &str) -> Option<i64> {
     nine.parse().ok()
 }
 
-/// `OffsetTimeOriginal` looks like "-04:00".
+/// `OffsetTimeOriginal` is always "+HH:MM" or "-HH:MM". Anything else counts as no offset.
 fn parse_offset(s: &str) -> Option<FixedOffset> {
-    let (sign, rest) = match s.as_bytes().first()? {
-        b'+' => (1, &s[1..]),
-        b'-' => (-1, &s[1..]),
+    let b = s.as_bytes();
+    if b.len() != 6 || b[3] != b':' {
+        return None;
+    }
+    let sign = match b[0] {
+        b'+' => 1,
+        b'-' => -1,
         _ => return None,
     };
-    let (h, m) = rest.split_once(':')?;
-    let secs = h.parse::<i32>().ok()? * 3600 + m.parse::<i32>().ok()? * 60;
-    FixedOffset::east_opt(sign * secs)
+    let two = |d: &[u8]| -> Option<i32> {
+        d.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| i32::from(d[0] - b'0') * 10 + i32::from(d[1] - b'0'))
+    };
+    let (h, m) = (two(&b[1..3])?, two(&b[4..6])?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
 }
 
 #[cfg(test)]
@@ -117,6 +171,7 @@ mod tests {
     use crate::pair;
     use exif::Field;
     use exif::experimental::Writer;
+    use std::io::Cursor;
     use std::path::PathBuf;
 
     /// A minimal JPEG holding only an EXIF segment with the given text fields.
@@ -173,6 +228,19 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn naive(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    fn set_modified(path: &Path, when: DateTime<Utc>) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(when.into())
+            .unwrap();
+    }
+
     #[test]
     fn reads_the_time_and_offset_from_a_jpeg() {
         let tmp = tempfile::tempdir().unwrap();
@@ -201,14 +269,68 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let jpeg = jpeg_with(&[(Tag::DateTimeOriginal, "2026:06:01 12:00:00")]);
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
-        let local =
-            NaiveDateTime::parse_from_str("2026-06-01 12:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
-        let expected = Local
-            .from_local_datetime(&local)
-            .earliest()
-            .unwrap()
-            .with_timezone(&Utc);
+        let expected = in_zone(&Local, naive("2026-06-01 12:00:00"));
         assert_eq!(capture_time(&p), Some(expected));
+    }
+
+    /// Uses a fixed zone, so the result doesn't depend on this computer's zone.
+    #[test]
+    fn local_times_follow_the_zone_and_its_clock_changes() {
+        let ny = chrono_tz::America::New_York;
+        assert_eq!(
+            in_zone(&ny, naive("2026-06-01 12:00:00")),
+            utc("2026-06-01T16:00:00Z")
+        );
+        assert_eq!(
+            in_zone(&ny, naive("2026-01-01 12:00:00")),
+            utc("2026-01-01T17:00:00Z")
+        );
+        // Clocks went forward at 02:00 on 8 March, so 02:30 never happened there.
+        assert_eq!(
+            in_zone(&ny, naive("2026-03-08 02:30:00")),
+            utc("2026-03-08T07:30:00Z")
+        );
+        // Clocks went back at 02:00 on 1 November, so 01:30 happened twice.
+        assert_eq!(
+            in_zone(&ny, naive("2026-11-01 01:30:00")),
+            utc("2026-11-01T05:30:00Z")
+        );
+    }
+
+    #[test]
+    fn finds_exif_behind_large_segments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exif = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 13:25:48"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        // Two full 64 KB segments, such as an ICC profile, then the EXIF: more than 128 KB in.
+        let mut jpeg = vec![0xFF, 0xD8];
+        for _ in 0..2 {
+            jpeg.extend([0xFF, 0xE2, 0xFF, 0xFF]);
+            jpeg.extend(vec![0u8; 0xFFFF - 2]);
+        }
+        jpeg.extend(&exif[2..]);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        assert_eq!(capture_time(&p), Some(utc("2026-12-20T13:25:48Z")));
+    }
+
+    #[test]
+    fn the_jpeg_time_wins_over_the_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jpeg = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 10:00:00"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        let preview = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 11:00:00"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        let p = photo(
+            tmp.path(),
+            &[("a.jpg", jpeg), ("a.raf", raf_with(&preview))],
+        );
+        assert_eq!(capture_time(&p), Some(utc("2026-12-20T10:00:00Z")));
     }
 
     #[test]
@@ -244,13 +366,42 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
         let when = utc("2025-03-04T05:06:07Z");
-        File::options()
-            .write(true)
-            .open(p.jpg().unwrap())
-            .unwrap()
-            .set_modified(when.into())
-            .unwrap();
+        set_modified(p.jpg().unwrap(), when);
         assert_eq!(capture_time(&p), None);
+        assert_eq!(sort_time(&p), when);
+    }
+
+    #[test]
+    fn sorts_by_the_capture_time_over_the_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jpeg = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 13:25:48"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        set_modified(p.jpg().unwrap(), utc("2025-03-04T05:06:07Z"));
+        assert_eq!(sort_time(&p), utc("2026-12-20T13:25:48Z"));
+    }
+
+    #[test]
+    fn a_raf_without_exif_uses_its_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.raf", b"not a raf".to_vec())]);
+        let when = utc("2025-03-04T05:06:07Z");
+        set_modified(p.raf().unwrap(), when);
+        assert_eq!(sort_time(&p), when);
+    }
+
+    #[test]
+    fn a_missing_jpeg_falls_back_to_the_raf_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[("a.jpg", Vec::new()), ("a.raf", b"not a raf".to_vec())],
+        );
+        let when = utc("2025-03-04T05:06:07Z");
+        set_modified(p.raf().unwrap(), when);
+        std::fs::remove_file(p.jpg().unwrap()).unwrap();
         assert_eq!(sort_time(&p), when);
     }
 
@@ -274,6 +425,17 @@ mod tests {
         );
         assert_eq!(parse_offset("-04:00"), FixedOffset::east_opt(-4 * 3600));
         assert_eq!(parse_offset("04:00"), None);
+        for bad in [
+            "+999999:00",
+            "+01:-30",
+            "--04:00",
+            "+00:90",
+            "+24:00",
+            "Z",
+            "+0400",
+        ] {
+            assert_eq!(parse_offset(bad), None, "{bad}");
+        }
         assert_eq!(subsec_nanos("93"), Some(930_000_000));
         assert_eq!(subsec_nanos("5"), Some(500_000_000));
         assert_eq!(subsec_nanos(""), None);
