@@ -43,7 +43,7 @@ pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
 }
 
 fn jpeg_preview(path: &Path) -> io::Result<Preview> {
-    let headers = Headers::read(&mut BufReader::new(File::open(path)?))?;
+    let headers = Headers::read(&mut BufReader::new(File::open(path)?), true)?;
     let orientation = headers.orientation();
     match headers.flashpix_preview() {
         Some(jpeg) => Ok(Preview {
@@ -63,25 +63,24 @@ fn jpeg_preview(path: &Path) -> io::Result<Preview> {
 pub(crate) struct JpegHeader {
     /// Its EXIF orientation, from 1 to 8, or None when it has none Cerno can read.
     pub orientation: Option<u16>,
-    /// Its width and height, upright, or None when its frame header is missing.
+    /// Its width and height as stored, before any turn, or None when its frame header is
+    /// missing or gives no size.
     pub size: Option<(u32, u32)>,
 }
 
 /// What the header of the JPEG at `path` says of its picture. Only the header is read.
 pub(crate) fn jpeg_header(path: &Path) -> io::Result<JpegHeader> {
-    let headers = Headers::read(&mut BufReader::new(File::open(path)?))?;
-    let orientation = headers.read_orientation();
-    let size = headers.size.map(|(w, h)| match orientation {
-        Some(5..=8) => (h, w),
-        _ => (w, h),
-    });
-    Ok(JpegHeader { orientation, size })
+    let headers = Headers::read(&mut BufReader::new(File::open(path)?), false)?;
+    Ok(JpegHeader {
+        orientation: headers.read_orientation(),
+        size: headers.size.filter(|&(w, h)| w > 0 && h > 0),
+    })
 }
 
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
     let jpeg = read_jpeg(path)?;
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
     Ok(Preview {
         jpeg,
         shape: None,
@@ -126,7 +125,7 @@ pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     if jpeg.len() != len as usize {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg))?.orientation();
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
     Ok(Preview {
         jpeg,
         shape: None,
@@ -166,7 +165,9 @@ struct Headers {
 }
 
 impl Headers {
-    fn read(r: &mut impl Read) -> io::Result<Headers> {
+    /// Reads the headers, and the FlashPix blocks only when `flashpix` asks for them, since they
+    /// can run to megabytes.
+    fn read(r: &mut impl Read, flashpix: bool) -> io::Result<Headers> {
         let mut b = [0u8; 2];
         r.read_exact(&mut b)?;
         if b != [0xFF, 0xD8] {
@@ -208,7 +209,10 @@ impl Headers {
                     let rest = usize::from(len) - 5;
                     flashpix_bytes += rest;
                     // Past the most a preview may hold, the blocks are a damaged file's.
-                    if name == b"FPXR\0" && flashpix_bytes <= MOST_PREVIEW_BYTES + (1 << 20) {
+                    if flashpix
+                        && name == b"FPXR\0"
+                        && flashpix_bytes <= MOST_PREVIEW_BYTES + (1 << 20)
+                    {
                         headers.flashpix.push(read_n(r, rest)?);
                     } else {
                         skip(r, rest)?;
