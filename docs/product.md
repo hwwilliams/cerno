@@ -106,6 +106,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-86 | A duplicate (D-72) can't be marked, since it has no sidecar of its own. The UI says why. |
 | D-87 | When a sidecar holds both `xmp:Rating -1` and a move target, Cerno shows the move mark, since applying a move loses nothing. Setting a new mark clears both. |
 | D-88 | A sidecar that Cerno creates carries `cerno:Created="True"`. That field is how Cerno knows it may delete the file (D-42). |
+| D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
+| D-90 | When Cerno declares the `xmp:` namespace for its rating, it records that in `cerno:AddedXmp`. Clearing the mark removes only a declaration Cerno added, so another app's stays. |
 
 ## Scope
 
