@@ -5,7 +5,7 @@ use std::io;
 
 use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
-use turbojpeg::{Image, PixelFormat};
+use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::pairing::Photo;
 use crate::preview::{Preview, orientation, raf_preview, whole_jpeg};
@@ -14,6 +14,11 @@ use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
 const MOST_PIXELS: usize = 8192 * 8192;
+
+/// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
+/// 65,535 px a side, which even at 1/8 would fill `MOST_PIXELS`, so a small file made to use up
+/// memory is refused here instead. The biggest camera JPEGs, about 100 MP, fit with room to spare.
+const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -25,8 +30,11 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Rgb> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     if let Some(raf) = photo.raf() {
         let from_raf = raf_preview(raf).and_then(|mut preview| {
-            if let Some(jpg) = photo.jpg() {
-                preview.orientation = orientation(jpg)?;
+            // A JPEG whose orientation can't be read leaves the RAF preview's own.
+            if let Some(jpg) = photo.jpg()
+                && let Ok(turned) = orientation(jpg)
+            {
+                preview.orientation = turned;
             }
             picture(&preview, long).map_err(invalid)
         });
@@ -42,7 +50,15 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Rgb> {
 fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
-    let factor = scale_for(header.width.max(header.height), long);
+    if header.width.saturating_mul(header.height) > MOST_JPEG_PIXELS {
+        return Err("the picture is too big to show".into());
+    }
+    // libjpeg-turbo can't scale a lossless JPEG.
+    let factor = if header.is_lossless {
+        ScalingFactor::ONE
+    } else {
+        scale_for(header.width.max(header.height), long)
+    };
     let header = header.scaled(factor);
     let count = (header.width)
         .checked_mul(header.height)
@@ -123,6 +139,42 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_whose_jpeg_wont_read_shows_its_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&solid_jpeg(600, 400, [200, 0, 0]))),
+                ("a.jpg", b"not a jpeg".to_vec()),
+            ],
+        );
+        let picture = load_picture(&p, 600).unwrap();
+        assert!(all(&picture, [200, 0, 0]));
+        std::fs::remove_file(p.jpg().unwrap()).unwrap();
+        assert!(all(&load_picture(&p, 600).unwrap(), [200, 0, 0]));
+    }
+
+    #[test]
+    fn a_lossless_jpeg_decodes_whole_then_shrinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rgb = [0u8, 0, 200].repeat(400 * 200);
+        let mut c = turbojpeg::Compressor::new().unwrap();
+        c.set_lossless(true).unwrap();
+        let image = Image {
+            pixels: rgb.as_slice(),
+            width: 400,
+            pitch: 400 * 3,
+            height: 200,
+            format: PixelFormat::RGB,
+        };
+        let jpeg = c.compress_to_vec(image).unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        let picture = load_picture(&p, 100).unwrap();
+        assert_eq!((picture.width, picture.height), (100, 50));
+        assert!(all(&picture, [0, 0, 200]));
+    }
+
+    #[test]
     fn a_pair_whose_raf_is_damaged_shows_its_jpeg() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(
@@ -173,9 +225,12 @@ mod tests {
         );
         // A header that claims 60,000 × 60,000 pixels.
         let huge = photo(tmp.path(), &[("b.jpg", claims_size(60_000))]);
-        let e = load_picture(&huge, 60_000).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
-        assert!(e.to_string().contains("too big"), "{e}");
+        // Refused at a screen's size too, where 1/8 would still be 7,500 px a side.
+        for long in [1600, 60_000] {
+            let e = load_picture(&huge, long).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+            assert!(e.to_string().contains("too big"), "{e}");
+        }
     }
 
     #[test]
@@ -183,10 +238,11 @@ mod tests {
         // 16,384 px square is too many pixels at full size, but 2,048 px at 1/8 fits.
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", claims_size(16_384))]);
-        if let Err(e) = load_picture(&p, 300) {
-            assert!(!e.to_string().contains("too big"), "{e}");
-        }
-        assert!(load_picture(&p, 16_384).is_err());
+        // The 8 px of data run out either way, but only the full size is refused for its size.
+        let scaled = load_picture(&p, 300).unwrap_err();
+        assert!(!scaled.to_string().contains("too big"), "{scaled}");
+        let whole = load_picture(&p, 16_384).unwrap_err();
+        assert!(whole.to_string().contains("too big"), "{whole}");
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
