@@ -43,7 +43,6 @@ impl Folder {
 pub struct Entry<'a> {
     photo: &'a Photo,
     folder: &'a Path,
-    time: DateTime<Utc>,
 }
 
 impl<'a> Entry<'a> {
@@ -55,11 +54,6 @@ impl<'a> Entry<'a> {
     pub fn folder(&self) -> &'a Path {
         self.folder
     }
-
-    /// The time the view sorted by.
-    pub fn time(&self) -> DateTime<Utc> {
-        self.time
-    }
 }
 
 /// The photos shown for one folder of the tree.
@@ -69,21 +63,17 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// Builds the view for `folder`. `time` gives each photo's sort time, normally
-    /// [`crate::sort_time`]. It is called once per photo.
+    /// Builds the view for `folder`.
     ///
     /// A view of one folder keeps the folder's base-name order. When the view spans several
-    /// folders, photos sort by time, then by file name, then by folder (D-32).
-    pub fn new(folder: &'a Folder, time: impl Fn(&Photo) -> DateTime<Utc>) -> Self {
+    /// folders, photos sort by time, then by file name, then by folder (D-32). `time` gives each
+    /// photo's sort time, normally [`crate::sort_time`]. It is called once per photo, and only
+    /// when the view spans several folders.
+    pub fn new(folder: &'a Folder, mut time: impl FnMut(&Photo) -> DateTime<Utc>) -> Self {
         let mut entries = Vec::with_capacity(folder.total_photos());
-        collect(folder, &time, &mut entries);
-        if folder.total_subfolders() > 0 {
-            entries.sort_by(|a, b| {
-                a.time
-                    .cmp(&b.time)
-                    .then_with(|| a.photo.base().cmp(b.photo.base()))
-                    .then_with(|| a.folder.cmp(b.folder))
-            });
+        collect(folder, &mut entries);
+        if !folder.children().is_empty() {
+            entries.sort_by_cached_key(|e| (time(e.photo), e.photo.base(), e.folder));
         }
         View { folder, entries }
     }
@@ -110,18 +100,15 @@ impl<'a> View<'a> {
     }
 }
 
-fn collect<'a>(
-    folder: &'a Folder,
-    time: &impl Fn(&Photo) -> DateTime<Utc>,
-    out: &mut Vec<Entry<'a>>,
-) {
+/// The photos of `folder` and every folder under it. Folders come in path order, so photos with
+/// the same time and name are already in folder order.
+fn collect<'a>(folder: &'a Folder, out: &mut Vec<Entry<'a>>) {
     out.extend(folder.photos().iter().map(|p| Entry {
         photo: p,
         folder: folder.path(),
-        time: time(p),
     }));
     for child in folder.children() {
-        collect(child, time, out);
+        collect(child, out);
     }
 }
 
@@ -180,11 +167,12 @@ mod tests {
 
     #[test]
     fn a_view_spanning_folders_sorts_by_time_then_name() {
+        // d is collected before c, so only the name puts c first.
         let (_tmp, root) = tree(&[
-            (".", "c.jpg"),
+            (".", "d.jpg"),
             ("x", "a.jpg"),
             ("x/y", "b.jpg"),
-            ("z", "d.jpg"),
+            ("z", "c.jpg"),
         ]);
         let view = View::new(&root, minutes(&[("a", 3), ("b", 1), ("c", 2), ("d", 2)]));
         assert_eq!(bases(&view), ["b", "c", "d", "a"]);
@@ -213,10 +201,25 @@ mod tests {
 
     #[test]
     fn a_subfolder_narrows_the_view() {
-        let (_tmp, root) = tree(&[(".", "a.jpg"), ("x", "b.jpg"), ("x/y", "c.jpg")]);
+        let (_tmp, root) = tree(&[(".", "a.jpg"), ("x", "b.jpg"), ("x/y/z", "c.jpg")]);
         let x = root.find(&root.path().join("x")).unwrap();
         let view = View::new(x, minutes(&[("b", 2), ("c", 1)]));
         assert_eq!(bases(&view), ["c", "b"]);
+        let subs: Vec<_> = view
+            .entries()
+            .iter()
+            .map(|e| view.subfolder_of(e).map(Path::to_path_buf))
+            .collect();
+        assert_eq!(subs, [Some(PathBuf::from("y/z")), None]);
+    }
+
+    #[test]
+    fn find_goes_deep_and_tells_similar_names_apart() {
+        let (_tmp, root) = tree(&[("a/b/c", "x.jpg"), ("a/bc", "y.jpg")]);
+        let c = root.path().join("a/b/c");
+        assert_eq!(root.find(&c).unwrap().path(), c);
+        let bc = root.path().join("a/bc");
+        assert_eq!(root.find(&bc).unwrap().photos()[0].base(), "y");
     }
 
     #[test]
@@ -240,13 +243,19 @@ mod tests {
     }
 
     #[test]
-    fn the_time_function_runs_once_per_photo() {
+    fn the_time_function_runs_once_per_photo_and_only_when_sorting() {
         let (_tmp, root) = tree(&[(".", "a.jpg"), ("x", "b.jpg"), ("x", "c.raf")]);
-        let calls = std::cell::Cell::new(0);
+        let mut calls = 0;
         View::new(&root, |_| {
-            calls.set(calls.get() + 1);
+            calls += 1;
             DateTime::UNIX_EPOCH
         });
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls, 3);
+        calls = 0;
+        View::new(&root.children()[0], |_| {
+            calls += 1;
+            DateTime::UNIX_EPOCH
+        });
+        assert_eq!(calls, 0);
     }
 }
