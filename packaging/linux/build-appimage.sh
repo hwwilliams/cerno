@@ -49,11 +49,15 @@ chmod +x "$tools/appimagetool"
 cargo build --release --locked -p cerno-app
 
 rm -rf "$appdir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
-    "$appdir/usr/share/icons/hicolor/512x512/apps"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications"
 install -m 755 "$binary" "$appdir/usr/bin/cerno"
 install -m 644 packaging/linux/cerno.desktop "$appdir/usr/share/applications/cerno.desktop"
-install -m 644 packaging/cerno.png "$appdir/usr/share/icons/hicolor/512x512/apps/cerno.png"
+# The icon at each standard size, and as SVG for any other (D-96).
+icons=$appdir/usr/share/icons/hicolor
+for size in 16 32 48 64 128 256 512; do
+    install -D -m 644 "assets/logo/png/cerno-icon-$size.png" "$icons/${size}x${size}/apps/cerno.png"
+done
+install -D -m 644 assets/logo/svg/cerno-icon.svg "$icons/scalable/apps/cerno.svg"
 # appimagetool wants the desktop entry and icon at the top, and AppRun as the entry point.
 ln -s usr/share/applications/cerno.desktop "$appdir/cerno.desktop"
 ln -s usr/share/icons/hicolor/512x512/apps/cerno.png "$appdir/cerno.png"
