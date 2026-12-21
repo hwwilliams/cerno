@@ -1,5 +1,5 @@
 # Builds the release files (D-78). A version tag such as v0.1.0 builds them and attaches them to
-# a draft GitHub Release. A pull request that changes the packaging builds them as workflow
+# a draft GitHub Release. A pull request that changes the packaging or the logo builds them as workflow
 # artifacts only, so the builds are tested before a tag exists.
 name: Release
 
@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "packaging/**"
+      - "assets/logo/**"
       - ".github/workflows/release.yml"
 
 permissions:
