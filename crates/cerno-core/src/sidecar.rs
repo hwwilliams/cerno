@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::file::{self, Target, folder_of, sync_folder};
+use crate::file::{self, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
 use crate::scan::scan_folder;
 use crate::xmp::{self, Mark};
@@ -60,7 +60,7 @@ pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
             "a duplicate has no sidecar of its own, so it can't be marked",
         ));
     }
-    let target = Target::of(&sidecar_for_write(photo)?)?;
+    let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
     for _ in 0..TRIES {
         if write_once(&target, mark)? {
             return Ok(());
@@ -161,15 +161,6 @@ fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
         .and_then(|p| p.sidecar().map(Path::to_owned)))
 }
 
-/// Whether anything is at `path`, a link to nothing included.
-fn exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// A sidecar as Cerno read it.
 struct Sidecar {
     text: String,
@@ -178,7 +169,7 @@ struct Sidecar {
 
 /// The sidecar at `path`, or `None` when there's no file.
 fn read(path: &Path) -> io::Result<Option<Sidecar>> {
-    let Some((bytes, permissions)) = file::read(path)? else {
+    let Some((bytes, permissions)) = file::read(path, "the sidecar")? else {
         return Ok(None);
     };
     let text = String::from_utf8(bytes)
@@ -604,7 +595,7 @@ pub(crate) mod tests {
     /// Whether the tests run as root, which can write to any folder. A new file belongs to the
     /// user who made it, so its owner gives the user on both Linux and macOS.
     #[cfg(unix)]
-    fn is_root() -> bool {
+    pub(crate) fn is_root() -> bool {
         use std::os::unix::fs::MetadataExt;
         let file = tempfile::tempfile().unwrap();
         file.metadata().unwrap().uid() == 0
