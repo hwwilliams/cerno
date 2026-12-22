@@ -141,6 +141,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-121 | A move target that is changed or removed in Settings leaves its marks as they were. A marked photo whose folder no target has then shows that folder in the line under its thumbnail, as it was saved, such as `./picks`. No key comes with it. |
 | D-122 | In full view, a pinch on a trackpad zooms around the pointer, within the same limits as the mouse wheel. Scrolling with Ctrl or Cmd held zooms too. On macOS, moving two fingers across the trackpad pans a zoomed photo and does nothing at fit. A Magic Mouse does the same, because Cerno can't tell the two apart. On Linux, Cerno can't tell a trackpad from a mouse wheel, so scrolling with either one zooms. |
 | D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Toggle Full Screen (Ctrl+Cmd+F). Closing the window quits Cerno, which has only one window. |
+| D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
 
 ## Scope
 
