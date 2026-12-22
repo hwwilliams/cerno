@@ -33,7 +33,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Developed raws:** sharpened only when Settings says so. A save that changes it develops the current photo's raw again, and pictures made from JPEGs stay (#54).
 - **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
-- **Marks:** each key's effect on the sidecar, and undo (#10).
+- **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
 - **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet (#46).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
