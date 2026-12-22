@@ -98,7 +98,7 @@ impl Open {
 
         ui.add_space(16.0);
         ui.label(look::bold_text("After marking"));
-        ui.checkbox(&mut self.draft.go_to_next, "Go to the next photo");
+        look::checkbox(ui, &mut self.draft.go_to_next, "Go to the next photo");
         clicked
     }
 
@@ -367,6 +367,18 @@ mod tests {
             harness.state_mut().open();
             harness.run();
         }
+    }
+
+    #[test]
+    fn a_checkbox_has_an_outline() {
+        let (_tmp, _file, mut harness) = open("");
+        let row = harness.get_by_label("Go to the next photo").rect();
+        let image = harness.render().unwrap();
+        // Across the middle of the box, which is at the left of the row.
+        let y = row.center().y as u32;
+        let across = (row.left() as u32..row.left() as u32 + 20).map(|x| image.get_pixel(x, y).0);
+        let edge = look::EDGE.to_array();
+        assert!(across.filter(|pixel| *pixel == edge).count() >= 2);
     }
 
     #[test]

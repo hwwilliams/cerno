@@ -199,6 +199,18 @@ pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
     response
 }
 
+/// Adds a checkbox to `ui`, with an outline that shows where it is, as a text box has (D-120).
+pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [&mut widgets.inactive, &mut widgets.hovered] {
+            widget.bg_stroke = Stroke::new(1.0, EDGE);
+        }
+        ui.checkbox(on, text)
+    })
+    .inner
+}
+
 /// Tells a screen reader that a control is called `name`, for one whose own text doesn't say which
 /// it is.
 pub fn name_for_readers(control: &egui::Response, name: String) {
