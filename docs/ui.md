@@ -37,7 +37,7 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 
 - The title bar and the status bar name the filter while it's on.
 - Navigation, side by side and full view step only through the photos shown.
-- A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
+- A photo whose mark changes stays in view until you change the filter or the folder, also when another app changed it. That way a photo doesn't vanish while you're looking at it.
 - Apply marks and Clear all act only on the photos shown (D-38).
 
 ### Dragging in the picture

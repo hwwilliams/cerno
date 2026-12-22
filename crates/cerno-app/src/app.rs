@@ -23,6 +23,7 @@ use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
+use crate::show::{Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
@@ -124,8 +125,12 @@ pub struct App {
     root: Option<PathBuf>,
     /// The folder picked in the tree. The browser view shows it and its subfolders (D-31).
     selected: Option<PathBuf>,
-    /// The photos in view, in order.
+    /// The photos shown, in order: those of the folder picked that the filter lets through. What
+    /// acts on the photos in view acts on these (D-38). One marked since the filter was picked may
+    /// not match it any more.
     rows: Vec<Row>,
+    /// Every photo of the folder picked, and the filter.
+    show: Show,
     /// The width of the file name's slot in the status bar, once it's drawn for these rows.
     name_slot: Option<f32>,
     current: Current,
@@ -171,8 +176,8 @@ pub struct App {
     window_title: String,
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
-    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it doesn't
-    /// open scrolled to where it was left.
+    /// Counts the folders opened, and the folders and filters picked. Each one gets a new scroll
+    /// area id, so it doesn't open scrolled to where it was left.
     opens: u64,
     picks: u64,
     /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
@@ -207,6 +212,7 @@ impl App {
             root: None,
             selected: None,
             rows: Vec::new(),
+            show: Show::default(),
             name_slot: None,
             current: Current::default(),
             layout: Layout::default(),
@@ -320,11 +326,10 @@ impl App {
             return;
         }
         let began = Instant::now();
-        let index = self.current.index();
         if let Some(selected) = &self.selected {
-            let rows = list::rows(scan.scanned(), selected);
-            self.current.rebuilt(&self.rows, &rows);
-            self.rows = rows;
+            for gone in self.show.set_photos(list::rows(scan.scanned(), selected)) {
+                self.marks.forget(&gone);
+            }
             self.name_slot = None;
         }
         for key in self.changed.drain() {
@@ -332,21 +337,32 @@ impl App {
             self.picture.renew(&key);
             self.details.renew(&key);
         }
-        if done {
-            self.current.stay();
-        }
-        // The photo may have come into the rows only now, or moved as the scan sorts them. The view
-        // stays with it, unless it was scrolled away.
-        self.jump |= self.in_view && self.current.index() != index;
-        if self.rows.is_empty() {
-            // Nothing shows a picture, so nothing else lets go of the last folder's.
-            self.picture.want(&[]);
-        }
-        self.marks.want(&self.rows);
+        self.marks.want(self.show.photos());
         self.stale = false;
         self.picked_folder = false;
+        self.update_rows();
         self.built_at = Some(Instant::now());
         self.rebuild_after = REBUILD_EVERY.max(4 * began.elapsed());
+    }
+
+    /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
+    fn update_rows(&mut self) {
+        let targets = &self.settings.in_use.targets;
+        if let Some(rows) = self.show.update(&self.marks, targets) {
+            let before = self.current.index();
+            self.current.rebuilt(&self.rows, &rows);
+            self.rows = rows;
+            // The photo may have come into the rows only now, or moved as the scan sorts them. The
+            // view stays with it, unless it was scrolled away.
+            self.jump |= self.in_view && self.current.index() != before;
+            if self.rows.is_empty() {
+                // Nothing shows a picture, so nothing else lets go of the last one's.
+                self.picture.want(&[]);
+            }
+        }
+        if !self.is_scanning() && !self.stale && self.show.is_settled() {
+            self.current.stay();
+        }
     }
 
     fn changing(&self) -> Changing<'_> {
@@ -354,6 +370,19 @@ impl App {
             scan: self.scan.as_ref(),
             changed: &self.changed,
         }
+    }
+
+    /// Shows only the photos that `filter` lets through. The current photo stays when it's one of
+    /// them. Otherwise the first of them is current.
+    fn pick_filter(&mut self, filter: Filter) {
+        if *self.show.filter() == filter {
+            return;
+        }
+        self.show.pick(filter);
+        self.current.start_over();
+        self.in_view = true;
+        self.picks += 1;
+        self.update_rows();
     }
 
     /// Whether a scan is still running.
@@ -371,6 +400,7 @@ impl App {
     fn show_folder(&mut self, folder: PathBuf) {
         // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
         self.rows.clear();
+        self.show.start_over();
         let last = self.last_photos.get(&folder).map(Path::to_path_buf);
         self.current.start_at(last);
         self.selected = Some(folder);
@@ -422,7 +452,8 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
         let name_slot = *self.name_slot.get_or_insert_with(|| {
-            let names = self.rows.iter().map(|row| row.name.as_str());
+            // Of the hidden photos too, so the slot stays as wide while a filter's photos come in.
+            let names = self.show.photos().iter().map(|row| row.name.as_str());
             slots::widest(ui, names, &bold, NAME_SLOT_MAX)
         });
         let slots = StatusSlots::new(ui, name_slot);
@@ -439,7 +470,8 @@ impl App {
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
-            let room = room_for_keys(ui, &slots, self.rows.len());
+            // For every photo in the folder, so the keys stay as they are when a filter is picked.
+            let room = room_for_keys(ui, &slots, self.show.photos().len());
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
             if !counts.is_empty() {
@@ -1351,9 +1383,15 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.refresh();
-        // Before the pictures come in, so one from before a turn is left out.
+        // First, so the rows are built once with all that came in, and a picture from before a turn is
+        // left out.
         self.poll_marks();
+        if !(self.show.filter()).is_offered(&self.settings.in_use.targets) {
+            // Its target was changed or removed in Settings.
+            self.pick_filter(Filter::All);
+        }
+        self.refresh();
+        self.update_rows();
         self.thumbs.poll();
         self.poll_picture();
         for failure in self.other_apps.poll() {
@@ -1503,7 +1541,7 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for the `photos` in view, so the keys stay as they are while stepping and
+/// leave at their widest for this many `photos`, so the keys stay as they are while stepping and
 /// marking.
 fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize) -> mark_keys::Room {
     let counts = count_status(ui, &list::counts(photos, photos));
@@ -1940,6 +1978,180 @@ mod tests {
         assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
     }
 
+    /// The window's app on photos a to f, of which b, c and e are marked for delete. Target 1 is
+    /// `./picks`. The filter is on Delete.
+    fn deletes_shown() -> (tempfile::TempDir, App) {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"]);
+        for name in ["b", "c", "e"] {
+            let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
+            cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
+        }
+        let mut app = with_picks(tmp.path());
+        app.pick_filter(Filter::Delete);
+        read_marks(&mut app);
+        (tmp, app)
+    }
+
+    /// The window's app on `folder`, with `./picks` as target 1.
+    fn with_picks(folder: &Path) -> App {
+        let mut settings = Settings::default();
+        settings.targets[0].folder = "./picks".into();
+        let app = App::new(&egui::Context::default(), Some(folder.to_path_buf()), None);
+        let mut app = app.with_settings(None, settings, None);
+        settle(&mut app);
+        app
+    }
+
+    /// Gives the photo a sidecar with no mark that can't be written to.
+    fn make_read_only(row: &Row) {
+        crate::marks::tests::write_other_sidecar(row);
+        let sidecar = row.key.with_extension("xmp");
+        let mut permissions = fs::metadata(&sidecar).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&sidecar, permissions).unwrap();
+    }
+
+    /// Takes in marks, as frames would, until `done`.
+    fn poll_marks_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(app) {
+            assert!(Instant::now() < deadline, "the marks never came");
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_marks();
+            app.update_rows();
+        }
+    }
+
+    fn read_marks(app: &mut App) {
+        poll_marks_until(app, |app| !app.show.is_reading());
+    }
+
+    /// The names of the photos shown, with the current one's in capitals.
+    fn shown(app: &App) -> String {
+        let current = app.current.index();
+        let names = names(app).into_iter().enumerate();
+        let name = |(i, name): (usize, &str)| match current == Some(i) {
+            true => name.to_uppercase(),
+            false => name.to_owned(),
+        };
+        names.map(name).collect()
+    }
+
+    #[test]
+    fn with_a_filter_on_a_marked_photo_stays_and_the_next_one_is_the_next_shown() {
+        let (_tmp, mut app) = deletes_shown();
+        assert_eq!(shown(&app), "Bce");
+        for (key, expected) in [
+            (MarkKey::Target(0), "bCe"),
+            (MarkKey::Clear, "bCe"),
+            (MarkKey::Delete, "bcE"),
+            (MarkKey::Clear, "bcE"),
+        ] {
+            app.mark(key);
+            app.update_rows();
+            assert_eq!(shown(&app), expected, "after {key:?}");
+        }
+        app.pick_filter(Filter::Target("./picks".into()));
+        assert_eq!(shown(&app), "B");
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "adEf");
+    }
+
+    #[test]
+    fn a_mark_that_cant_be_written_leaves_the_photos_shown_as_they_are() {
+        let (tmp, mut app) = deletes_shown();
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "Adf");
+        for i in [0, 1] {
+            make_read_only(&app.rows[i]);
+        }
+        let wait_for_no_mark = |app: &mut App, name: &str| {
+            let key = tmp.path().join(name);
+            poll_marks_until(app, |app| app.marks.known(&key) == Some(Ok(None)));
+        };
+        app.mark(MarkKey::Delete);
+        app.update_rows();
+        assert_eq!(shown(&app), "aDf");
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "Abce");
+        wait_for_no_mark(&mut app, "a.jpg");
+        assert_eq!(shown(&app), "Abce");
+        app.pick_filter(Filter::Unmarked);
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Delete);
+        wait_for_no_mark(&mut app, "d.jpg");
+        assert_eq!(shown(&app), "adF");
+    }
+
+    #[test]
+    fn a_photo_that_comes_while_a_filter_is_on_takes_neither_the_view_nor_its_place() {
+        let tmp = shoot(&["b.jpg", "c.jpg", "e.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "Ce");
+        let poll_until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !there(app) {
+                assert!(Instant::now() < deadline, "it never came: {}", shown(app));
+                std::thread::sleep(Duration::from_millis(1));
+                app.poll_marks();
+                app.refresh();
+                app.update_rows();
+            }
+        };
+        let wait_for = |app: &mut App, expected: &str| {
+            poll_until(app, &|app| shown(app) == expected);
+        };
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        wait_for(&mut app, "aCe");
+        // One marked elsewhere stays in view until another filter is picked.
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        cerno_core::write_mark(&a, Some(&Mark::Delete)).unwrap();
+        poll_until(&mut app, &|app| {
+            app.marks.get(&tmp.path().join("a.jpg")) == Some(&Mark::Delete)
+        });
+        assert_eq!(shown(&app), "aCe");
+        // Another photo comes by its name, without a mark.
+        for file in ["a.jpg", "a.xmp"] {
+            fs::remove_file(tmp.path().join(file)).unwrap();
+        }
+        wait_for(&mut app, "Ce");
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        wait_for(&mut app, "aCe");
+        // The next one that shows takes the place of one that goes.
+        fs::remove_file(tmp.path().join("c.jpg")).unwrap();
+        wait_for(&mut app, "aE");
+        // The photo that was current before the filter was picked is current again.
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "B");
+        app.pick_filter(Filter::All);
+        assert_eq!(shown(&app), "abE");
+    }
+
+    #[test]
+    fn a_filter_stays_on_in_another_folder_and_goes_with_its_target() {
+        let tmp = shoot(&["a.jpg", "x/b.jpg", "x/c.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Target(0));
+        app.current.pick(&app.rows, 2);
+        app.mark(MarkKey::Target(0));
+        app.pick_filter(Filter::Target("./picks".into()));
+        assert_eq!(shown(&app), "aC");
+        app.select_folder(tmp.path().join("x"));
+        app.refresh();
+        assert_eq!(shown(&app), "C");
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let app = harness.state_mut();
+        app.settings.in_use.targets[0].folder = "./other".into();
+        harness.step();
+        let app = harness.state();
+        assert_eq!(app.show.filter(), &Filter::All);
+        assert_eq!(shown(app), "bC");
+    }
+
     #[test]
     fn a_photo_marked_or_cleared_stays_current_as_the_scan_goes_on() {
         for key in [MarkKey::Delete, MarkKey::Clear] {
@@ -2374,8 +2586,11 @@ mod tests {
             let app = harness.state_mut();
             app.current.start_at(Some(tmp.path().join("180.jpg")));
             app.current.find(&app.rows);
+            // The rest is on its way.
+            app.stale = true;
+            (app.built_at, app.rebuild_after) = (Some(Instant::now()), Duration::MAX);
             assert!(on_screen(&mut harness));
-            harness.state_mut().stale = true;
+            harness.state_mut().rebuild_after = Duration::ZERO;
             assert!(on_screen(&mut harness));
             assert_eq!(harness.state().current.index(), Some(180));
         }
