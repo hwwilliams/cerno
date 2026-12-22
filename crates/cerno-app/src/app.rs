@@ -79,9 +79,16 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
-    /// Comma: opens Settings.
+    /// Opens a dialog, which takes the keys after this one.
+    Open(Dialog),
+}
+
+/// A dialog that a key opens over the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dialog {
+    /// Comma.
     Settings,
-    /// ?: opens the key list.
+    /// ?
     KeyList,
 }
 
@@ -848,8 +855,8 @@ impl App {
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
-                    egui::Key::Comma => once(Act::Settings),
-                    egui::Key::Questionmark => once(Act::KeyList),
+                    egui::Key::Comma => once(Act::Open(Dialog::Settings)),
+                    egui::Key::Questionmark => once(Act::Open(Dialog::KeyList)),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
@@ -874,7 +881,7 @@ impl App {
                     }
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
-                    Some(Act::Settings | Act::KeyList) => dialog = true,
+                    Some(Act::Open(_)) => dialog = true,
                     _ => {}
                 }
                 let consumed =
@@ -890,7 +897,7 @@ impl App {
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
         // leaves the view as it is.
-        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Settings | Act::KeyList));
+        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Open(_)));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -907,8 +914,8 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
-                Act::Settings => self.settings.open(),
-                Act::KeyList => self.key_list.open(),
+                Act::Open(Dialog::Settings) => self.settings.open(),
+                Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {
                     let columns = if self.layout == Layout::Grid && !self.full_view {
                         self.columns
