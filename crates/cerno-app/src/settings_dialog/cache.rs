@@ -98,6 +98,12 @@ impl Held {
         emptied
     }
 
+    /// Waits for the cache to empty, if it is. Gives whether it was emptied.
+    pub(super) fn finish(&mut self) -> bool {
+        let result = self.task.as_mut().filter(|_| self.emptying);
+        matches!(result.and_then(Task::wait), Some(Ok((_, None))))
+    }
+
     /// Draws how much the cache holds, and the button that empties it. Gives whether that was
     /// clicked.
     fn show(&self, ui: &mut egui::Ui) -> bool {

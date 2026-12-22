@@ -784,6 +784,7 @@ impl App {
         });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+            self.in_view = true;
         }
     }
 
@@ -858,6 +859,7 @@ impl App {
         });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+            self.in_view = true;
         }
     }
 
@@ -1022,6 +1024,16 @@ impl App {
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
+        // have been written to it since.
+        if self.settings.finish() {
+            self.last_photos.clear();
         }
     }
 }
@@ -1456,7 +1468,7 @@ mod tests {
     use super::*;
     use eframe::Storage;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use std::fs::{self, File};
     use std::time::{Duration, Instant};
 
@@ -1883,6 +1895,27 @@ mod tests {
     }
 
     #[test]
+    fn the_view_stays_with_a_photo_clicked_after_the_current_one_was_scrolled_away() {
+        for (_tmp, mut harness) in found(200) {
+            let app = harness.state_mut();
+            app.rows.reverse();
+            app.current.pick(&app.rows, 150);
+            harness.run_steps(5);
+            // Scrolled away from, since nothing brought it into view.
+            harness.state_mut().in_view = false;
+            let name = harness.state().rows[1].name.clone();
+            harness.get_by_label_contains(&format!("{name}  ·")).click();
+            // Until the click counts, and no further.
+            while harness.state().current.index() != Some(1) {
+                harness.step();
+            }
+            harness.state_mut().stale = true;
+            assert!(on_screen(&mut harness));
+            assert_eq!(harness.state().current.index(), Some(198));
+        }
+    }
+
+    #[test]
     fn the_view_stays_at_a_last_photo_far_past_the_rows_found_before_it() {
         for (tmp, mut harness) in found(30) {
             let app = harness.state_mut();
@@ -2006,6 +2039,58 @@ mod tests {
             harness.run_ok();
         }
         wait(&mut harness, &|_| cache.size().unwrap() > 0);
+    }
+
+    #[test]
+    fn closing_the_window_as_the_cache_empties_or_moves_forgets_the_photo_viewed_meanwhile() {
+        for button in ["Empty the cache", "Save"] {
+            let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg"]);
+            let [shoot, old, new] = ["shoot", "old", "new"].map(|name| tmp.path().join(name));
+            let cache = Arc::new(Cache::new(&old, 1_000_000_000));
+            cache.set_last_photo(&shoot, &shoot.join("a.jpg")).unwrap();
+            let file = tmp.path().join("settings.toml");
+            let mut harness = {
+                let (cache, new) = (cache.clone(), new.clone());
+                Harness::builder().build_eframe(move |cc| {
+                    let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
+                    let mut app = app.with_settings(Some(file), Settings::default(), None);
+                    app.settings.default_folder = None;
+                    app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
+                    app.settings.section = Section::Cache;
+                    app
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let wait = || {
+                assert!(Instant::now() < deadline, "it never happened");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            while harness.state().rows.len() < 2 {
+                harness.step();
+                wait();
+            }
+            harness.key_press(egui::Key::Comma);
+            harness.run_ok();
+            harness.get_by_label("Browse…").click();
+            harness.run_ok();
+            // Emptying waits for the first count.
+            while harness.get_by_label(button).accesskit_node().is_disabled() {
+                harness.step();
+                wait();
+            }
+            harness.get_by_label(button).click();
+            harness.step();
+            // No frame from here on.
+            while !cache.last_photos().unwrap().is_empty() {
+                wait();
+            }
+            let app = harness.state_mut();
+            app.current.go(&app.rows, Move::Last, 1);
+            app.keep_viewed();
+            drop(harness);
+            assert_eq!(cache.folder(), if button == "Save" { new } else { old });
+            assert!(cache.last_photos().unwrap().is_empty(), "after {button}");
+        }
     }
 
     #[test]

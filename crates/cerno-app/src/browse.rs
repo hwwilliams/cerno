@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use cerno_core::Kind;
 use eframe::egui::Key;
 
 use crate::list::Row;
@@ -207,15 +208,22 @@ impl Current {
     }
 }
 
-/// The row of the photo that `path` is a file of. A photo that lost its JPEG has only the RAF now,
-/// with the same base name (D-01).
+/// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
+/// other one, a RAF for a JPEG or a JPEG for a RAF, with the same base name (D-01). A second file of
+/// the same kind is another photo (D-72).
 fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
+    let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
     let has = |row: &Row| [row.photo.jpg(), row.photo.raf()].contains(&Some(path));
-    rows.iter().position(has).or_else(|| {
-        rows.iter()
-            .position(|row| (row.key.parent(), row.key.file_stem()) == wanted)
-    })
+    let other = |row: &Row| {
+        !row.duplicate
+            && row.kind != Kind::RafJpg
+            && row.kind != kind
+            && (row.key.parent(), row.key.file_stem()) == wanted
+    };
+    rows.iter()
+        .position(has)
+        .or_else(|| rows.iter().position(other))
 }
 
 #[cfg(test)]
@@ -469,6 +477,10 @@ mod tests {
         let a = rows(&["a", "b"]);
         current.find(&a);
         assert_eq!(name(&current, &a), Some("b"));
+        // A second JPEG with its base name is another photo (D-72).
+        let mut current = last("b.jpeg");
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("a"));
         // One got a JPEG since. The other has the same base name, and pairs with nothing (D-72).
         let mut b = rows(&["a", "b", "b"]);
         b[1].photo = cerno_core::pair(["/s/b.raf".into()]).remove(0);
