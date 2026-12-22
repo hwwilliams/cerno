@@ -1,0 +1,157 @@
+//! Writes a file whole or not at all, so a crash never leaves half of one. Sidecars and settings
+//! are both written this way.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The folder that holds `path`. A bare file name is in the current folder.
+pub(crate) fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
+
+/// Where a write goes: the file, or the one it links to, so the link stays a link.
+pub(crate) struct Target {
+    pub(crate) path: PathBuf,
+    pub(crate) linked: bool,
+}
+
+impl Target {
+    pub(crate) fn of(path: &Path) -> io::Result<Target> {
+        let linked = match fs::symlink_metadata(path) {
+            Ok(meta) => meta.file_type().is_symlink(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        if !linked {
+            return Ok(Target {
+                path: path.to_owned(),
+                linked,
+            });
+        }
+        match fs::canonicalize(path) {
+            Ok(path) => Ok(Target { path, linked }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "it's a link to a file that isn't there",
+            )),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Replaces the file at `path` with `contents`. They go to a hidden file in the same folder
+/// first, which is then renamed over the old one, so a crash leaves either the old file or the
+/// new one. Hidden files never count as photos or sidecars (D-73). The new file gets
+/// `permissions`, those of the file it replaces, if there is one.
+///
+/// `still_wanted` is asked last, just before the rename. When it says no, nothing is written, and
+/// the result is `false`.
+pub(crate) fn replace(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let (mut temp, mut file) = TempFile::new(folder_of(path), permissions.is_some())?;
+    file.write_all(contents)?;
+    if let Some(permissions) = permissions {
+        copy_permissions(&file, permissions);
+    }
+    file.sync_all()?;
+    drop(file);
+    if !still_wanted()? {
+        return Ok(false);
+    }
+    fs::rename(&temp.path, path)?;
+    temp.renamed = true;
+    sync_folder(path);
+    Ok(true)
+}
+
+/// Gives the new file the old one's permissions. Some disks, such as FAT ones, can't keep them,
+/// and the write goes on without.
+fn copy_permissions(file: &File, permissions: &fs::Permissions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(permissions.mode() & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = (file, permissions);
+}
+
+/// A hidden file a write puts its text in. It's deleted unless it was renamed into place.
+struct TempFile {
+    path: PathBuf,
+    renamed: bool,
+}
+
+/// Counts the temp files this run has made, so each gets a name of its own.
+static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
+
+impl TempFile {
+    /// Makes a new temp file in `folder`. Its name is short, so it fits wherever the file's
+    /// name fits, and never one that's there already, so two writes never share one. When
+    /// `private`, only its owner can read it until it gets the old file's permissions.
+    fn new(folder: &Path, private: bool) -> io::Result<(TempFile, File)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        loop {
+            let n = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(".cerno-{}-{n}.tmp", std::process::id()));
+            match options.open(&path) {
+                Ok(file) => {
+                    let temp = TempFile {
+                        path,
+                        renamed: false,
+                    };
+                    return Ok((temp, file));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Makes sure a rename or a delete in the file's folder reaches the disk. This is a best
+/// effort: the change is made already, and some file systems can't sync a folder.
+pub(crate) fn sync_folder(path: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = File::open(folder_of(path)) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_file_name_is_in_the_current_folder() {
+        assert_eq!(folder_of(Path::new("a.xmp")), Path::new("."));
+        assert_eq!(folder_of(Path::new("/shoot/a.xmp")), Path::new("/shoot"));
+    }
+}
