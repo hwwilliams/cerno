@@ -250,7 +250,10 @@ pub(crate) struct Stamp {
 impl Stamp {
     /// The stamp of the file at `path`. A link or a folder is an error.
     pub(crate) fn of(path: &Path) -> io::Result<Stamp> {
-        let meta = fs::symlink_metadata(path)?;
+        Stamp::from_meta(&fs::symlink_metadata(path)?)
+    }
+
+    fn from_meta(meta: &fs::Metadata) -> io::Result<Stamp> {
         if !meta.is_file() {
             let why = "it isn't a file any more";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
@@ -282,7 +285,9 @@ pub(crate) fn remove_unchanged(path: &Path, stamp: Stamp) -> io::Result<()> {
     if Stamp::of(path)? != stamp {
         return Err(io::Error::other("it changed in the meantime"));
     }
-    fs::remove_file(path)
+    remove_if(path, |meta| {
+        Stamp::from_meta(meta).is_ok_and(|now| now == stamp)
+    })
 }
 
 /// What a system says when the disk has no way to rename without replacing.
@@ -413,25 +418,37 @@ impl Identity {
     }
 }
 
-/// Deletes the name `path`, as long as it's still a name of `file`. It first gets a hidden name that no
-/// other app knows, so what another app saves as `path` in the meantime is never deleted.
+/// Deletes the name `path`, as long as it's still a name of `file`.
 fn remove_only(path: &Path, file: Identity) -> io::Result<()> {
+    remove_if(path, |meta| Identity::of(meta) == file)
+}
+
+/// Deletes the file at `path` when `is_it` says that it's the one to delete. The file first gets a
+/// hidden name that no other app knows, so what another app saves as `path` in the meantime is never
+/// deleted.
+fn remove_if(path: &Path, is_it: impl FnOnce(&fs::Metadata) -> bool) -> io::Result<()> {
     let hidden = TempFile::name(folder_of(path));
     match fs::rename(path, &hidden) {
         // A share that dropped for a moment can say this of a rename it has done.
         Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden)? => {}
         result => result?,
     }
-    if Identity::of(&fs::symlink_metadata(&hidden)?) == file {
-        return fs::remove_file(&hidden);
+    let why = if is_it(&fs::symlink_metadata(&hidden)?) {
+        match fs::remove_file(&hidden) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => e,
+            _ => return Ok(()),
+        }
+    } else {
+        io::Error::other("another app changed it in the meantime")
+    };
+    // It gets its name back, unless that is taken again.
+    match fs::hard_link(&hidden, path).and_then(|()| fs::remove_file(&hidden)) {
+        Ok(()) => Err(why),
+        Err(_) => {
+            let where_to = format!("{why}, and it's now {}", hidden.display());
+            Err(io::Error::new(why.kind(), where_to))
+        }
     }
-    // It's another app's, so it gets its name back, unless that is taken again.
-    let changed = "another app changed it in the meantime";
-    let back = fs::hard_link(&hidden, path).and_then(|()| fs::remove_file(&hidden));
-    Err(io::Error::other(match back {
-        Ok(()) => changed.to_owned(),
-        Err(_) => format!("{changed}, and it's now {}", hidden.display()),
-    }))
 }
 
 /// Copies the file at `from` into `file`, a new and empty one, safely onto the disk. Its permissions, the
@@ -669,6 +686,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "another");
         remove_unchanged(&file, Stamp::of(&file).unwrap()).unwrap();
         assert!(!exists(&file).unwrap());
+    }
+
+    #[test]
+    fn a_file_saved_while_the_old_one_is_deleted_is_never_lost() {
+        for round in 0..500 {
+            let tmp = tempfile::tempdir().unwrap();
+            let (file, theirs) = (tmp.path().join("a"), tmp.path().join("theirs"));
+            fs::write(&file, "old").unwrap();
+            fs::write(&theirs, "theirs").unwrap();
+            let stamp = Stamp::of(&file).unwrap();
+            let start = std::sync::Barrier::new(2);
+            let removed = std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    // Another app saves as Cerno does.
+                    fs::rename(&theirs, &file).unwrap();
+                });
+                start.wait();
+                remove_unchanged(&file, stamp)
+            });
+            let now = fs::read_to_string(&file);
+            assert_eq!(now.unwrap(), "theirs", "round {round}, {removed:?}");
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
