@@ -1,0 +1,431 @@
+//! What applying the marks will do, as the user sees it before anything changes (D-21, D-28). Kept
+//! apart from drawing and from the files, so it can be tested.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use cerno_core::{Mark, MoveTarget};
+
+use crate::list::{self, Row};
+use crate::marks::Marks;
+
+/// The photos that applying the marks will move or trash, in groups.
+#[derive(Default)]
+pub struct Plan {
+    groups: Vec<Group>,
+    /// The photos left out this time, by their rows' keys. They keep their marks.
+    left_out: HashSet<PathBuf>,
+    /// The photos in other folders are in the plan too.
+    pub with_others: bool,
+    others: usize,
+    unread: usize,
+    others_unread: usize,
+}
+
+/// The photos of one folder that the same thing happens to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The folder they're in now.
+    pub folder: PathBuf,
+    pub action: Action,
+    pub photos: Vec<Planned>,
+}
+
+/// A photo in the plan, with the mark the plan was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub row: Row,
+    pub mark: Mark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Trash,
+    Move {
+        /// The folder as the target has it, or as the mark does when no target has it.
+        folder: String,
+        /// The target's key and what it's called. None for a folder that isn't a target any more.
+        target: Option<(usize, String)>,
+    },
+}
+
+/// How much of a group is in the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Included {
+    All,
+    Some,
+    None,
+}
+
+/// What puts photos in one group, in the order the groups come in.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Trash,
+    /// By the target's key.
+    Target(usize),
+    Folder(PathBuf),
+}
+
+/// The photos to choose from, and what's needed to tell what happens to them.
+pub struct Source<'a> {
+    /// The photos the list shows (D-38).
+    pub shown: &'a [Row],
+    /// Every photo in view, whether the filter lets it through or not.
+    pub in_view: &'a [Row],
+    /// Every photo in the open folder and all the folders in it.
+    pub all: &'a [Row],
+    pub marks: &'a Marks,
+    pub targets: &'a [MoveTarget],
+    pub home: Option<&'a Path>,
+}
+
+impl Source<'_> {
+    /// Whether two move folders are one, also when only one of them starts with `~/`.
+    fn same(&self, a: &str, b: &str) -> bool {
+        full(a, self.home) == full(b, self.home)
+    }
+
+    /// What this mark does, and where its group goes.
+    fn action(&self, mark: &Mark) -> (Place, Action) {
+        let Mark::Move(folder) = mark else {
+            return (Place::Trash, Action::Trash);
+        };
+        let target = (1..)
+            .zip(self.targets)
+            .find(|(_, target)| !target.folder.is_empty() && self.same(&target.folder, folder));
+        match target {
+            Some((key, target)) => (
+                Place::Target(key),
+                Action::Move {
+                    folder: target.folder.clone(),
+                    target: Some((key, list::target_name(key, target))),
+                },
+            ),
+            None => (
+                Place::Folder(full(folder, self.home)),
+                Action::Move {
+                    folder: folder.clone(),
+                    target: None,
+                },
+            ),
+        }
+    }
+}
+
+/// A move folder with `~/` written out.
+fn full(folder: &str, home: Option<&Path>) -> PathBuf {
+    match (folder.strip_prefix("~/"), home) {
+        // A second `/` would make what's joined a full path of its own.
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+        _ => folder.into(),
+    }
+}
+
+impl Plan {
+    /// Makes the groups again from the photos and marks as they are now. What was left out stays out.
+    pub fn update(&mut self, source: &Source) {
+        let in_view: HashSet<&Path> = (source.in_view.iter()).map(|row| &*row.key).collect();
+        let others = (source.all.iter()).filter(|row| !in_view.contains(&*row.key));
+        let mut groups = BTreeMap::new();
+        (self.others, self.unread, self.others_unread) = (0, 0, 0);
+        let rows = (source.shown.iter().map(|row| (row, false))).chain(others.map(|r| (r, true)));
+        for (row, other) in rows {
+            let mark = match source.marks.known(&row.key) {
+                None if other => {
+                    self.others_unread += 1;
+                    continue;
+                }
+                None => {
+                    self.unread += 1;
+                    continue;
+                }
+                // One whose sidecar can't be read has no mark to apply.
+                Some(Ok(None) | Err(_)) => continue,
+                Some(Ok(Some(mark))) => mark,
+            };
+            self.others += usize::from(other);
+            if other && !self.with_others {
+                continue;
+            }
+            let folder = row.key.parent().unwrap_or(Path::new("")).to_path_buf();
+            let (place, action) = source.action(mark);
+            let group = groups
+                .entry((folder.clone(), place))
+                .or_insert_with(|| Group {
+                    folder,
+                    action,
+                    photos: Vec::new(),
+                });
+            group.photos.push(Planned {
+                row: row.clone(),
+                mark: mark.clone(),
+            });
+        }
+        self.groups = groups.into_values().collect();
+    }
+
+    /// The groups, by folder. In each, the trash comes first and then the targets in order.
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+
+    /// Whether the photos are in more than one folder, so each group has to name its own.
+    pub fn spans_folders(&self) -> bool {
+        (self.groups.windows(2)).any(|two| two[0].folder != two[1].folder)
+    }
+
+    /// How many photos in other folders have a mark.
+    pub fn others(&self) -> usize {
+        self.others
+    }
+
+    /// Whether marks are still being read that the plan may need.
+    pub fn is_reading(&self) -> bool {
+        self.unread > 0 || (self.with_others && self.others_unread > 0)
+    }
+
+    /// Whether marks in other folders are still being read, so `others` may go up.
+    pub fn is_reading_others(&self) -> bool {
+        self.others_unread > 0
+    }
+
+    pub fn has(&self, photo: &Planned) -> bool {
+        !self.left_out.contains(&photo.row.key)
+    }
+
+    /// The photos that the marks will be applied to.
+    pub fn included(&self) -> impl Iterator<Item = &Planned> {
+        let photos = self.groups.iter().flat_map(|group| &group.photos);
+        photos.filter(|photo| self.has(photo))
+    }
+
+    /// How many of the group's photos are in the plan, and how many files they have. Their sidecars
+    /// aren't counted.
+    pub fn count(&self, group: &Group) -> (usize, usize) {
+        let photos = group.photos.iter().filter(|photo| self.has(photo));
+        photos.fold((0, 0), |(photos, files), photo| {
+            (photos + 1, files + photo.row.photo.files().count())
+        })
+    }
+
+    pub fn included_of(&self, group: &Group) -> Included {
+        match self.count(group).0 {
+            0 => Included::None,
+            n if n == group.photos.len() => Included::All,
+            _ => Included::Some,
+        }
+    }
+
+    /// Whether a photo was left out, so a click outside the dialog doesn't close it (D-39).
+    pub fn is_changed(&self) -> bool {
+        (self.groups.iter()).any(|group| self.included_of(group) != Included::All)
+    }
+
+    /// Leaves the photo with this row's key out, or takes it in again.
+    pub fn toggle(&mut self, key: &Path) {
+        if !self.left_out.remove(key) {
+            self.left_out.insert(key.to_path_buf());
+        }
+    }
+
+    /// Leaves the whole group out when all of it is in the plan, and takes all of it in otherwise.
+    pub fn toggle_group(&mut self, group: usize) {
+        let Some(group) = self.groups.get(group) else {
+            return;
+        };
+        let out = self.included_of(group) == Included::All;
+        for photo in &group.photos {
+            if out {
+                self.left_out.insert(photo.row.key.clone());
+            } else {
+                self.left_out.remove(&photo.row.key);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::marks::tests::{move_to, rows};
+
+    struct Shoot {
+        _tmp: tempfile::TempDir,
+        rows: Vec<Row>,
+        marks: Marks,
+        targets: Vec<MoveTarget>,
+        plan: Plan,
+    }
+
+    /// Photos in the folders `day1` and `day2`, with these marks. `a` is in the first one, `b` in the
+    /// second, and so on in turn. All the marks have been read.
+    fn shoot(marks: &[Option<Mark>], targets: &[(&str, &str)]) -> Shoot {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut all = Vec::new();
+        for (i, (mark, name)) in marks.iter().zip(["a", "b", "c", "d", "e", "f"]).enumerate() {
+            let folder = tmp.path().join(["day1", "day2"][i % 2]);
+            std::fs::create_dir_all(&folder).unwrap();
+            let row = rows(&folder, &[name]).remove(0);
+            if mark.is_some() {
+                cerno_core::write_mark(&row.photo, mark.as_ref()).unwrap();
+            }
+            all.push(row);
+        }
+        let mut marks = Marks::new(&eframe::egui::Context::default());
+        for row in &all {
+            marks.read_now(row);
+        }
+        let targets = targets.iter().map(|(name, folder)| MoveTarget {
+            name: (*name).into(),
+            folder: (*folder).into(),
+        });
+        Shoot {
+            _tmp: tmp,
+            rows: all,
+            marks,
+            targets: targets.collect(),
+            plan: Plan::default(),
+        }
+    }
+
+    impl Shoot {
+        /// Makes the plan with the photos `shown` and `in_view`, by their names.
+        fn update(&mut self, shown: &str, in_view: &str) {
+            let pick = |names: &str| -> Vec<Row> {
+                let rows = self.rows.iter().filter(|row| names.contains(&row.name));
+                rows.cloned().collect()
+            };
+            self.plan.update(&Source {
+                shown: &pick(shown),
+                in_view: &pick(in_view),
+                all: &self.rows,
+                marks: &self.marks,
+                targets: &self.targets,
+                home: Some(Path::new("/home/u")),
+            });
+        }
+
+        /// Each group's folder, what happens to it, and its photos. Those left out are in brackets.
+        fn groups(&self) -> Vec<String> {
+            let group = |group: &Group| {
+                let folder = group.folder.file_name().unwrap().to_str().unwrap();
+                let action = match &group.action {
+                    Action::Trash => "trash".to_owned(),
+                    Action::Move { folder, target } => match target {
+                        Some((key, name)) => format!("{key} {name}"),
+                        None => folder.clone(),
+                    },
+                };
+                let photos = group.photos.iter().map(|photo| match self.plan.has(photo) {
+                    true => photo.row.name.clone(),
+                    false => format!("({})", photo.row.name),
+                });
+                format!("{folder}: {action}: {}", photos.collect::<String>())
+            };
+            self.plan.groups().iter().map(group).collect()
+        }
+
+        fn key(&self, name: &str) -> PathBuf {
+            let row = self.rows.iter().find(|row| row.name == name);
+            row.unwrap().key.clone()
+        }
+    }
+
+    #[test]
+    fn photos_are_grouped_by_folder_and_then_by_what_happens() {
+        let marks = [
+            move_to("~/family"),
+            move_to("./gone"),
+            move_to("./picks/"),
+            Some(Mark::Delete),
+            Some(Mark::Delete),
+            None,
+        ];
+        let targets = [("", "./picks"), ("", ""), ("Family", "/home/u/family/")];
+        let mut shoot = shoot(&marks, &targets);
+        shoot.update("abcdef", "abcdef");
+        assert_eq!(
+            shoot.groups(),
+            [
+                "day1: trash: e",
+                "day1: 1 Target 1: c",
+                "day1: 3 Family: a",
+                "day2: trash: d",
+                "day2: ./gone: b",
+            ]
+        );
+        assert!(shoot.plan.spans_folders());
+        // Each photo keeps the mark as it was written, which is what its sidecar has to hold.
+        let included: Vec<_> = (shoot.plan.included())
+            .map(|photo| photo.mark.clone())
+            .collect();
+        assert_eq!(included[1..3], [2, 0].map(|i| marks[i].clone().unwrap()));
+    }
+
+    #[test]
+    fn one_folder_written_two_ways_is_one_group() {
+        let marks = [move_to("~/best"), None, move_to("/home/u/best/")];
+        let mut shoot = shoot(&marks, &[]);
+        shoot.update("abc", "abc");
+        assert_eq!(shoot.groups(), ["day1: ~/best: ac"]);
+        assert!(!shoot.plan.spans_folders());
+    }
+
+    #[test]
+    fn marks_in_other_folders_join_only_when_asked_for() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete.clone(), delete.clone(), delete], &[]);
+        // The filter hides c, which is in view all the same, so it isn't in another folder.
+        shoot.update("a", "ac");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        assert_eq!(shoot.plan.others(), 1);
+        shoot.plan.with_others = true;
+        shoot.update("a", "ac");
+        assert_eq!(shoot.groups(), ["day1: trash: a", "day2: trash: b"]);
+    }
+
+    #[test]
+    fn photos_and_groups_can_be_left_out_and_taken_in_again() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete.clone(), move_to("./picks"), delete], &[]);
+        shoot.update("abc", "abc");
+        assert!(!shoot.plan.is_changed());
+        shoot.plan.toggle(&shoot.key("a"));
+        assert_eq!(shoot.groups(), ["day1: trash: (a)c", "day2: ./picks: b"]);
+        let group = shoot.plan.groups()[0].clone();
+        assert_eq!(shoot.plan.included_of(&group), Included::Some);
+        assert_eq!(shoot.plan.count(&group), (1, 1));
+        assert!(shoot.plan.is_changed());
+        // It stays out as the plan is made again.
+        shoot.update("abc", "abc");
+        assert_eq!(shoot.plan.included().count(), 2);
+        // Part of a group first becomes all of it.
+        for (included, count) in [(Included::All, 3), (Included::None, 1), (Included::All, 3)] {
+            shoot.plan.toggle_group(0);
+            assert_eq!(shoot.plan.included_of(&group), included);
+            assert_eq!(shoot.plan.included().count(), count);
+        }
+        assert!(!shoot.plan.is_changed());
+    }
+
+    #[test]
+    fn the_plan_waits_for_the_marks_it_needs() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete.clone(), delete.clone(), delete], &[]);
+        shoot.marks.forget(&HashSet::from([shoot.key("b")]));
+        shoot.update("ac", "ac");
+        assert!(!shoot.plan.is_reading());
+        assert!(shoot.plan.is_reading_others());
+        shoot.plan.with_others = true;
+        assert!(shoot.plan.is_reading());
+        shoot.plan.with_others = false;
+        shoot.update("abc", "abc");
+        assert!(shoot.plan.is_reading());
+        // A sidecar that can't be read is no reason to wait.
+        std::fs::write(shoot.key("b").with_extension("xmp"), b"\xff").unwrap();
+        shoot.marks.read_now(&shoot.rows[1]);
+        shoot.update("abc", "abc");
+        assert!(!shoot.plan.is_reading());
+        assert_eq!(shoot.groups(), ["day1: trash: ac"]);
+    }
+}
