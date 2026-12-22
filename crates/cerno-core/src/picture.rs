@@ -15,7 +15,7 @@ use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
-const MOST_PIXELS: usize = 8192 * 8192;
+pub const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The most pixels a JPEG may have before it's scaled. A JPEG's header can claim up to
 /// 65,535 px a side, which even at 1/8 would fill `MOST_PIXELS`, so a small file made to use up
@@ -23,6 +23,37 @@ const MOST_PIXELS: usize = 8192 * 8192;
 const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// How big a picture to make: as big as fits in `within`, a width and height in pixels, and at most
+/// `scale` times the photo's size at 100%. Never bigger than that size itself. The view asks by the
+/// space and the zoom, since a photo's shape isn't known until its file is read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub within: [u32; 2],
+    pub scale: f32,
+}
+
+impl Size {
+    /// At most `long` px on its long side, whichever way the photo is turned.
+    pub fn long_side(long: u32) -> Size {
+        Size {
+            within: [long; 2],
+            scale: 1.0,
+        }
+    }
+
+    /// The long side of the picture, for a photo `full` in size at 100%. At least 1.
+    pub fn long(&self, (width, height): (u32, u32)) -> u32 {
+        let [within_width, within_height] = self.within.map(f64::from);
+        let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let scale = f64::from(self.scale)
+            .min(within_width / width)
+            .min(within_height / height)
+            .min(1.0);
+        // Rounded up, so it's never short of the space, but not for a rounding error.
+        ((width.max(height) * scale - 0.001).ceil() as u32).max(1)
+    }
+}
 
 /// A photo's picture, and how big a picture of it Cerno can show.
 #[derive(Debug)]
@@ -36,24 +67,23 @@ pub struct Picture {
     pub preview: Option<u32>,
 }
 
-/// The photo's picture, upright, at most `long` px on its long side. A smaller picture stays
-/// its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
+/// The photo's picture, upright, at the `wanted` size. A smaller picture stays its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
 /// orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
 /// as at 100%, and when the preview won't load. A photo with only a RAF shows no more than its
 /// preview here, since the raw is slow to develop (D-22). A JPEG is decoded at the smallest scale
-/// that still fills `long`, then shrunk to it with a proper filter.
-pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
+/// that still fills that size, then shrunk to it with a proper filter.
+pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let Some(raf) = photo.raf() else {
         return whole(
             photo.jpg().expect("a photo has a RAF or a JPEG"),
             None,
-            long,
+            wanted,
         );
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), mut preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => return whole(jpg, None, long),
+        (Err(_), Some(jpg)) => return whole(jpg, None, wanted),
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
@@ -69,18 +99,19 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     }
     .filter(|&size| is_bigger(size, (w, h)));
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
+    let long = wanted.long(full);
     // More than the preview holds shows the camera JPEG, or the preview if that won't load. It's
     // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
     if let Some(jpg) = photo.jpg()
         && bigger.is_some()
         && long > w.max(h)
-        && let Ok(picture) = whole(jpg, Some(preview.orientation), long)
+        && let Ok(picture) = whole(jpg, Some(preview.orientation), wanted)
     {
         return Ok(picture);
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg, None, long),
+        (Err(_), Some(jpg)) => return whole(jpg, None, wanted),
         (Err(e), None) => return Err(invalid(e)),
     };
     let raw_only = photo.jpg().is_none() && bigger.is_some();
@@ -91,28 +122,28 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     })
 }
 
-/// The developed raw of a photo with only a RAF, at most `long` px on its long side (D-106). It
-/// takes about a second, and is for more than the preview holds (`Picture::preview`).
-pub fn develop_picture(raf: &Path, long: u32) -> io::Result<Picture> {
+/// The developed raw of a photo with only a RAF, at the `wanted` size (D-106). It takes about a second, and is for more than the preview holds (`Picture::preview`).
+pub fn develop_picture(raf: &Path, wanted: Size) -> io::Result<Picture> {
     let preview = raf_preview(raf)?;
     let (w, h) = size(&preview).map_err(invalid)?;
-    let rgb = develop_raw(raf, &preview, (w, h), long)?;
     let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
+    let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
+    let rgb = develop_raw(raf, &preview, (w, h), wanted.long(full))?;
     Ok(Picture {
         rgb,
-        full: upright(bigger.unwrap_or((w, h)), preview.orientation),
+        full,
         preview: bigger.map(|_| w.max(h)),
     })
 }
 
 /// The JPEG's picture, turned by its own orientation, or by `turned` when it's given.
-fn whole(jpg: &Path, turned: Option<u16>, long: u32) -> io::Result<Picture> {
+fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     let mut jpeg = whole_jpeg(jpg)?;
     if let Some(turned) = turned {
         jpeg.orientation = turned;
     }
-    let rgb = picture(&jpeg, long).map_err(invalid)?;
     let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
+    let rgb = picture(&jpeg, wanted.long(full)).map_err(invalid)?;
     Ok(Picture {
         rgb,
         full,
@@ -205,6 +236,54 @@ mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
 
+    fn px(long: u32) -> Size {
+        Size::long_side(long)
+    }
+
+    #[test]
+    fn a_size_is_worked_out_from_the_photos_shape() {
+        let fit = Size {
+            within: [3000, 1000],
+            scale: 1.0,
+        };
+        // A wide space is filled by its height, whichever way the photo is turned.
+        assert_eq!(fit.long((7728, 5152)), 1500);
+        assert_eq!(fit.long((5152, 7728)), 1000);
+        assert_eq!(fit.long((9000, 1000)), 3000);
+        assert_eq!(fit.long((600, 400)), 600, "never bigger than 100%");
+        // Rounded up to whole pixels.
+        assert_eq!(fit.long((4416, 2945)), 1500);
+        let zoomed = Size {
+            within: [8192; 2],
+            scale: 0.5,
+        };
+        assert_eq!(zoomed.long((7728, 5152)), 3864);
+        assert_eq!(zoomed.long((4000, 6000)), 3000, "by each photo's own size");
+        assert_eq!(zoomed.long((20_000, 100)), 8192);
+        // The long side asked for comes back exactly.
+        for long in 1..=7728 {
+            assert_eq!(px(long).long((7728, 5152)), long);
+        }
+        assert_eq!(px(0).long((7728, 5152)), 1);
+        assert_eq!(px(100).long((0, 0)), 1);
+    }
+
+    #[test]
+    fn a_portrait_photo_loads_at_the_size_its_space_shows_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let turned = camera_jpeg(&solid_jpeg(600, 400, [0; 3]), Some(6), None, 400);
+        let wide = Size {
+            within: [500, 150],
+            scale: 1.0,
+        };
+        let jpg = photo(tmp.path(), &[("a.jpg", turned.clone())]);
+        let raf = photo(tmp.path(), &[("b.raf", raf_with(&turned))]);
+        for p in [jpg, raf] {
+            let rgb = load_picture(&p, wide).unwrap().rgb;
+            assert_eq!((rgb.width, rgb.height), (100, 150));
+        }
+    }
+
     /// Whether every pixel is near `rgb`.
     fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
         picture.pixels.len() == (picture.width * picture.height * 3) as usize
@@ -224,7 +303,7 @@ mod tests {
                 ("a.jpg", solid_jpeg(300, 200, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, 300).unwrap().rgb;
+        let picture = load_picture(&p, px(300)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (300, 200));
         assert!(all(&picture, [200, 0, 0]));
     }
@@ -240,7 +319,7 @@ mod tests {
                 ("a.jpg", jpg),
             ],
         );
-        let picture = load_picture(&p, 600).unwrap().rgb;
+        let picture = load_picture(&p, px(600)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (400, 600));
     }
 
@@ -255,10 +334,10 @@ mod tests {
                 ("a.jpg", solid_jpeg(60, 40, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, 600).unwrap().rgb;
+        let picture = load_picture(&p, px(600)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (400, 600));
         // The JPEG is smaller than the preview, so 100% is the preview's size, turned.
-        assert_eq!(load_picture(&p, 600).unwrap().full, (400, 600));
+        assert_eq!(load_picture(&p, px(600)).unwrap().full, (400, 600));
     }
 
     #[test]
@@ -271,14 +350,14 @@ mod tests {
                 ("a.jpg", b"not a jpeg".to_vec()),
             ],
         );
-        let picture = load_picture(&p, 600).unwrap().rgb;
+        let picture = load_picture(&p, px(600)).unwrap().rgb;
         assert!(all(&picture, [200, 0, 0]));
         // Asked for more than the preview holds, too.
-        let big = load_picture(&p, 1200).unwrap();
+        let big = load_picture(&p, px(1200)).unwrap();
         assert!(all(&big.rgb, [200, 0, 0]));
         assert_eq!(big.full, (600, 400));
         std::fs::remove_file(p.jpg().unwrap()).unwrap();
-        assert!(all(&load_picture(&p, 600).unwrap().rgb, [200, 0, 0]));
+        assert!(all(&load_picture(&p, px(600)).unwrap().rgb, [200, 0, 0]));
     }
 
     #[test]
@@ -295,11 +374,11 @@ mod tests {
                 ("a.jpg", cut),
             ],
         );
-        let picture = load_picture(&p, 600).unwrap();
+        let picture = load_picture(&p, px(600)).unwrap();
         assert!(all(&picture.rgb, [200, 0, 0]));
         // 100% stays the same size at every zoom, so the photo doesn't jump.
         assert_eq!(picture.full, (600, 400));
-        assert_eq!(load_picture(&p, 300).unwrap().full, (600, 400));
+        assert_eq!(load_picture(&p, px(300)).unwrap().full, (600, 400));
     }
 
     #[test]
@@ -312,7 +391,7 @@ mod tests {
                 ("a.jpg", solid_jpeg(300, 200, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, 600).unwrap();
+        let picture = load_picture(&p, px(600)).unwrap();
         assert!(all(&picture.rgb, [200, 0, 0]));
         assert_eq!(picture.full, (300, 200));
     }
@@ -337,9 +416,13 @@ mod tests {
                     (&format!("{name}.jpg"), jpg),
                 ],
             );
-            assert_eq!(load_picture(&p, 300).unwrap().full, (300, 200), "{name}");
+            assert_eq!(
+                load_picture(&p, px(300)).unwrap().full,
+                (300, 200),
+                "{name}"
+            );
             assert!(
-                all(&load_picture(&p, 600).unwrap().rgb, [200, 0, 0]),
+                all(&load_picture(&p, px(600)).unwrap().rgb, [200, 0, 0]),
                 "{name}"
             );
         }
@@ -357,11 +440,11 @@ mod tests {
                 ("a.jpg", solid_jpeg(600, 400, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, 300).unwrap();
+        let picture = load_picture(&p, px(300)).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (200, 300));
         assert_eq!(picture.full, (400, 600));
         // The JPEG, shown at 100%, is turned as the preview was.
-        let whole = load_picture(&p, 600).unwrap();
+        let whole = load_picture(&p, px(600)).unwrap();
         assert!(all(&whole.rgb, [0, 0, 200]));
         assert_eq!((whole.rgb.width, whole.rgb.height), (400, 600));
         assert_eq!(whole.full, (400, 600));
@@ -382,7 +465,7 @@ mod tests {
         };
         let jpeg = c.compress_to_vec(image).unwrap();
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
-        let picture = load_picture(&p, 100).unwrap().rgb;
+        let picture = load_picture(&p, px(100)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (100, 50));
         assert!(all(&picture, [0, 0, 200]));
     }
@@ -397,7 +480,7 @@ mod tests {
                 ("a.jpg", solid_jpeg(300, 200, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, 300).unwrap().rgb;
+        let picture = load_picture(&p, px(300)).unwrap().rgb;
         assert!(all(&picture, [0, 0, 200]));
     }
 
@@ -408,9 +491,9 @@ mod tests {
             tmp.path(),
             &[("a.raf", raf_with(&solid_jpeg(600, 400, [200, 0, 0])))],
         );
-        assert!(all(&load_picture(&raf, 600).unwrap().rgb, [200, 0, 0]));
+        assert!(all(&load_picture(&raf, px(600)).unwrap().rgb, [200, 0, 0]));
         let jpg = photo(tmp.path(), &[("b.jpg", solid_jpeg(600, 400, [0, 0, 200]))]);
-        assert!(all(&load_picture(&jpg, 600).unwrap().rgb, [0, 0, 200]));
+        assert!(all(&load_picture(&jpg, px(600)).unwrap().rgb, [0, 0, 200]));
     }
 
     #[test]
@@ -421,10 +504,10 @@ mod tests {
             &[("a.jpg", solid_jpeg(2000, 1000, [0, 0, 200]))],
         );
         // Decoded at 1/4, 500 × 250, then shrunk to fit.
-        let small = load_picture(&p, 300).unwrap().rgb;
+        let small = load_picture(&p, px(300)).unwrap().rgb;
         assert_eq!((small.width, small.height), (300, 150));
         assert!(all(&small, [0, 0, 200]));
-        let whole = load_picture(&p, 5000).unwrap().rgb;
+        let whole = load_picture(&p, px(5000)).unwrap().rgb;
         assert_eq!((whole.width, whole.height), (2000, 1000));
     }
 
@@ -433,14 +516,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let junk = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
         assert_eq!(
-            load_picture(&junk, 300).unwrap_err().kind(),
+            load_picture(&junk, px(300)).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         // A header that claims 60,000 × 60,000 pixels.
         let huge = photo(tmp.path(), &[("b.jpg", claims_size(60_000))]);
         // Refused at a screen's size too, where 1/8 would still be 7,500 px a side.
         for long in [1600, 60_000] {
-            let e = load_picture(&huge, long).unwrap_err();
+            let e = load_picture(&huge, px(long)).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidData);
             assert!(e.to_string().contains("too big"), "{e}");
         }
@@ -452,9 +535,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", claims_size(16_384))]);
         // The 8 px of data run out either way, but only the full size is refused for its size.
-        let scaled = load_picture(&p, 300).unwrap_err();
+        let scaled = load_picture(&p, px(300)).unwrap_err();
         assert!(!scaled.to_string().contains("too big"), "{scaled}");
-        let whole = load_picture(&p, 16_384).unwrap_err();
+        let whole = load_picture(&p, px(16_384)).unwrap_err();
         assert!(whole.to_string().contains("too big"), "{whole}");
     }
 
@@ -468,10 +551,10 @@ mod tests {
                 ("a.jpg", solid_jpeg(600, 400, [0, 0, 200])),
             ],
         );
-        let fit = load_picture(&p, 300).unwrap();
+        let fit = load_picture(&p, px(300)).unwrap();
         assert!(all(&fit.rgb, [200, 0, 0]), "the preview, while it's enough");
         assert_eq!(fit.full, (600, 400), "the JPEG's size, at 100%");
-        let whole = load_picture(&p, 600).unwrap();
+        let whole = load_picture(&p, px(600)).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), (600, 400));
         assert!(all(&whole.rgb, [0, 0, 200]));
     }
@@ -481,9 +564,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let turned = camera_jpeg(&solid_jpeg(60, 40, [0; 3]), Some(6), None, 400);
         let jpg = photo(tmp.path(), &[("a.jpg", turned.clone())]);
-        assert_eq!(load_picture(&jpg, 10).unwrap().full, (40, 60));
+        assert_eq!(load_picture(&jpg, px(10)).unwrap().full, (40, 60));
         let raf = photo(tmp.path(), &[("b.raf", raf_with(&turned))]);
-        assert_eq!(load_picture(&raf, 10).unwrap().full, (40, 60));
+        assert_eq!(load_picture(&raf, px(10)).unwrap().full, (40, 60));
         // A pair turned by its JPEG, which is bigger than its preview.
         let big = camera_jpeg(&solid_jpeg(120, 80, [0; 3]), Some(6), None, 400);
         let pair = photo(
@@ -493,7 +576,7 @@ mod tests {
                 ("c.jpg", big),
             ],
         );
-        let picture = load_picture(&pair, 60).unwrap();
+        let picture = load_picture(&pair, px(60)).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (40, 60));
         assert_eq!(picture.full, (80, 120));
     }
@@ -506,10 +589,10 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
         let files = ["jpg", "raf"].map(|ext| dir.join(format!("2026-12-20_0001.{ext}")));
         let p = crate::pairing::pair(files).remove(0);
-        let fit = load_picture(&p, 1600).unwrap();
+        let fit = load_picture(&p, px(1600)).unwrap();
         let full = fit.full.0.max(fit.full.1);
         assert_eq!(full, 7728);
-        let whole = load_picture(&p, full).unwrap();
+        let whole = load_picture(&p, px(full)).unwrap();
         assert_eq!(whole.rgb.width.max(whole.rgb.height), 7728);
         assert_eq!((whole.rgb.width, whole.rgb.height), whole.full);
     }
@@ -519,17 +602,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let turned = camera_jpeg(&solid_jpeg(300, 200, [200, 0, 0]), Some(6), None, 400);
         let p = photo(tmp.path(), &[("a.raf", raf_claiming(&turned, 900, 600))]);
-        let fit = load_picture(&p, 300).unwrap();
+        let fit = load_picture(&p, px(300)).unwrap();
         assert_eq!((fit.rgb.width, fit.rgb.height), (200, 300));
         assert_eq!(fit.full, (600, 900), "the raw's size, turned");
         assert_eq!(fit.preview, Some(300), "more comes from the raw");
         // Asked for more, the preview shows at its own size.
-        let more = load_picture(&p, 900).unwrap();
+        let more = load_picture(&p, px(900)).unwrap();
         assert!(all(&more.rgb, [200, 0, 0]));
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
         // It has no raw data.
-        assert!(develop_picture(p.raf().unwrap(), 900).is_err());
+        assert!(develop_picture(p.raf().unwrap(), px(900)).is_err());
     }
 
     #[test]
@@ -546,7 +629,7 @@ mod tests {
             ),
         ] {
             let p = photo(tmp.path(), &files);
-            assert_eq!(load_picture(&p, 300).unwrap().preview, None, "{name}");
+            assert_eq!(load_picture(&p, px(300)).unwrap().preview, None, "{name}");
         }
     }
 
@@ -555,7 +638,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let square = solid_jpeg(200, 200, [200, 0, 0]);
         let p = photo(tmp.path(), &[("a.raf", raf_claiming(&square, 900, 600))]);
-        assert_eq!(load_picture(&p, 200).unwrap().full, (600, 600));
+        assert_eq!(load_picture(&p, px(200)).unwrap().full, (600, 600));
     }
 
     /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
@@ -565,13 +648,13 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
         // The RAF alone, as if it had no JPEG.
         let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
-        let fit = load_picture(&p, 1600).unwrap();
+        let fit = load_picture(&p, px(1600)).unwrap();
         assert_eq!(fit.rgb.width.max(fit.rgb.height), 1600);
         assert_eq!(fit.full.0.max(fit.full.1), 7728);
         assert_eq!(fit.preview, Some(4416));
-        let most = load_picture(&p, 7728).unwrap().rgb;
+        let most = load_picture(&p, px(7728)).unwrap().rgb;
         assert_eq!(most.width.max(most.height), 4416);
-        let whole = develop_picture(p.raf().unwrap(), 7728).unwrap();
+        let whole = develop_picture(p.raf().unwrap(), px(7728)).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
         assert_eq!(whole.full, fit.full);
     }

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, Scan};
+use cerno_core::{Cache, Folder, Mark, Scan, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -94,6 +94,9 @@ pub struct App {
     picks: u64,
     thumbs: Thumbs,
     picture: Picture,
+    /// The photo whose picture has been on screen, or that has none to show. A held key waits for
+    /// it to be the current one.
+    drawn: Option<PathBuf>,
     marks: Marks,
 }
 
@@ -125,6 +128,7 @@ impl App {
             picks: 0,
             thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
             picture: Picture::new(ctx),
+            drawn: None,
             marks: Marks::new(ctx),
         };
         if let Some(folder) = folder {
@@ -141,6 +145,7 @@ impl App {
         self.root = Some(folder);
         self.rows.clear();
         self.current.clear();
+        self.drawn = None;
         self.stale = false;
         self.picked_folder = true;
         self.built_at = None;
@@ -191,6 +196,7 @@ impl App {
         if self.selected.as_ref() != Some(&folder) {
             self.selected = Some(folder);
             self.current.clear();
+            self.drawn = None;
             self.picked_folder = true;
             self.picks += 1;
         }
@@ -302,7 +308,11 @@ impl App {
         // Read here, once this frame's width is known, so a ↓ pressed while the window resizes
         // moves by the new row. The panels drawn before this are drawn again to match.
         if self.keys(&ui.ctx().clone()) {
-            ui.ctx().request_discard("a key moved the photo");
+            ui.ctx().request_discard("a key acted");
+        }
+        // Enter opened full view, which draws in the frame's next pass.
+        if self.full_view {
+            return;
         }
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
@@ -345,21 +355,17 @@ impl App {
 
     /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads.
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
+            self.set_drawn(true);
+            return;
+        }
+        self.want_near(rect, ui.ctx().pixels_per_point());
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        // Too small to show anything, as in a window squeezed short or narrow.
-        if rect.width() < 1.0 || rect.height() < 1.0 {
-            return;
-        }
-        // Pixels, not points, so the picture is sharp on a high-density screen.
-        let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        self.picture.want(&[Wanted {
-            key: &row.key,
-            photo: &row.photo,
-            long: long.ceil() as u32,
-        }]);
         let shown = self.picture.get(&row.key);
+        self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
             Shown::Loading => format!("Loading the picture of {}", row.name),
@@ -427,7 +433,7 @@ impl App {
         let size = self
             .picture
             .full(&key)
-            .map(|[w, h]| egui::vec2(w as f32, h as f32))
+            .map(|(w, h)| egui::vec2(w as f32, h as f32))
             .or(shown);
         if let Some(size) = size {
             let pointer = response.hover_pos().unwrap_or(space.center());
@@ -473,20 +479,12 @@ impl App {
             return;
         }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
-        // As big as it's shown, in pixels, not points, so it's sharp on a high-density screen.
-        // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
-        let most = self
-            .picture
-            .full(&key)
-            .map_or(f32::INFINITY, |[w, h]| w.max(h) as f32);
-        let long = (rect.size().max_elem() * ppp).min(most);
-        if long >= 1.0 {
-            self.picture.want(&[Wanted {
-                key: &key,
-                photo: &photo,
-                long: long.ceil() as u32,
-            }]);
+        // Too small to show anything, as in a window squeezed short or narrow.
+        let room = space.size().min_elem().min(rect.size().max_elem()) * ppp >= 1.0;
+        if room {
+            self.want_near(space, ppp);
         }
+        self.set_drawn(!room || !matches!(self.picture.get(&key), Shown::Loading));
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
             Shown::Loading => format!("Loading the picture of {name}"),
@@ -518,6 +516,40 @@ impl App {
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
         }
+    }
+
+    /// Whether the current photo's picture is on screen, or has nothing to wait for: it failed, or
+    /// there's no room to show it.
+    fn set_drawn(&mut self, drawn: bool) {
+        self.drawn = self.current.key().filter(|_| drawn).map(Path::to_path_buf);
+    }
+
+    /// Asks for the picture of the current photo, shown in `space`, and of those that may show
+    /// next. In full view, the one on each side loads at the same zoom as the current photo. The
+    /// others load at fit (D-107).
+    fn want_near(&mut self, space: egui::Rect, ppp: f32) {
+        // In pixels, not points, so the picture is sharp on a high-density screen.
+        let fit = Size {
+            within: [space.width(), space.height()].map(|side| (side * ppp).ceil() as u32),
+            scale: 1.0,
+        };
+        // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
+        let zoomed = self.zoom.scale().map_or(fit, |scale| Size {
+            within: [u32::MAX; 2],
+            scale: scale.min(1.0),
+        });
+        let near = self.current.near(self.rows.len()).map(|(i, steps)| {
+            let Row { key, photo, .. } = &self.rows[i];
+            let size = match steps {
+                // The current photo loads at fit first, since that shows soonest.
+                0 if self.picture.full(key).is_none() => fit,
+                0 | 1 => zoomed,
+                _ => fit,
+            };
+            Wanted { key, photo, size }
+        });
+        let near: Vec<_> = near.collect();
+        self.picture.want(&near);
     }
 
     /// Back to the browser view, which scrolls to the photo full view was on.
@@ -685,7 +717,9 @@ impl App {
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
-    /// for each repeat. Only keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
+    /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
+    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
+    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
     /// free for other commands. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // A text field takes its own keys.
@@ -696,6 +730,9 @@ impl App {
         let mut layout = self.layout;
         let mut full_view = self.full_view;
         let mut zoomed = !self.zoom.is_fit();
+        // Whether the current photo's picture has been on screen. That of a photo stepped to now
+        // hasn't.
+        let mut drawn = self.current.key() == self.drawn.as_deref();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -726,6 +763,13 @@ impl App {
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
                 };
+                if let Some(Act::Move(_)) = act {
+                    if *repeat && !drawn && (full_view || layout == Layout::Strip) {
+                        // Still the view's key, though it doesn't act.
+                        return false;
+                    }
+                    drawn = false;
+                }
                 // Kept up to date as the keys go, so the next key acts on what this one made.
                 match act {
                     Some(Act::Layout) => layout = layout.toggled(),
@@ -1093,6 +1137,7 @@ fn display_name(path: &Path) -> String {
 mod tests {
     use super::*;
     use eframe::Storage;
+    use egui_kittest::Harness;
     use std::fs::{self, File};
     use std::time::{Duration, Instant};
 
@@ -1190,6 +1235,245 @@ mod tests {
         assert_eq!(app.root.as_deref(), Some(second.path()));
     }
 
+    /// A folder of `count` JPEGs, 400 × 300, open in the window.
+    fn open_jpegs(count: usize) -> (tempfile::TempDir, App) {
+        open_shapes(&vec![[400, 300]; count])
+    }
+
+    /// A folder with a JPEG of each width and height, open in the window.
+    fn open_shapes(shapes: &[[usize; 2]]) -> (tempfile::TempDir, App) {
+        let files: Vec<String> = (0..shapes.len()).map(|i| format!("{i}.jpg")).collect();
+        let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        for (file, &[width, height]) in files.iter().zip(shapes) {
+            let image = turbojpeg::Image {
+                pixels: vec![200; width * height * 3],
+                width,
+                pitch: width * 3,
+                height,
+                format: turbojpeg::PixelFormat::RGB,
+            };
+            let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Sub2x2);
+            fs::write(tmp.path().join(file), &*jpeg.unwrap()).unwrap();
+        }
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        (tmp, app)
+    }
+
+    #[test]
+    fn neighbours_of_any_shape_load_once_at_the_size_theyre_shown() {
+        let shapes = [[400, 300], [300, 400], [900, 600], [200, 800], [640, 640]];
+        let (_tmp, mut app) = open_shapes(&shapes);
+        // More than twice as wide as it's high.
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0));
+        // Waits until each photo has its picture and none is loading, and gives the sizes they came
+        // in.
+        let load = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut came = vec![Vec::new(); shapes.len()];
+            while came.iter().any(Vec::is_empty) || !app.picture.is_idle() {
+                assert!(Instant::now() < deadline, "loaded {came:?}");
+                std::thread::sleep(Duration::from_millis(1));
+                app.picture.poll();
+                app.want_near(space, 1.0);
+                for (row, came) in app.rows.iter().zip(&mut came) {
+                    if let Shown::Ready(texture) = app.picture.get(&row.key)
+                        && came.last() != Some(&texture.resolution())
+                    {
+                        came.push(texture.resolution());
+                    }
+                }
+            }
+            came
+        };
+        app.current.pick(&app.rows, 1);
+        let fit = [[267, 200], [150, 200], [300, 200], [50, 200], [200, 200]];
+        assert_eq!(load(&mut app), fit.map(|size| vec![size]));
+        // Zoomed, from one photo to a pair of others that haven't loaded.
+        let size = egui::vec2(300.0, 400.0);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        app.picture.clear();
+        let mut whole = fit.map(|size| vec![size]);
+        whole[0] = vec![shapes[0]];
+        whole[2] = vec![shapes[2]];
+        // The current photo loads at fit first, which shows soonest.
+        whole[1] = vec![fit[1], shapes[1]];
+        assert_eq!(load(&mut app), whole);
+    }
+
+    #[test]
+    fn full_view_loads_the_neighbours_and_the_nearest_at_the_same_zoom() {
+        let (_tmp, mut app) = open_jpegs(6);
+        app.current.pick(&app.rows, 1);
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let size = egui::vec2(400.0, 300.0);
+        // The long side of each photo's picture, once they've all come to `expected`.
+        let wait = |app: &mut App, expected: [Option<usize>; 6]| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.want_near(space, 1.0);
+                app.picture.poll();
+                let loaded: Vec<_> = app
+                    .rows
+                    .iter()
+                    .map(|row| match app.picture.get(&row.key) {
+                        Shown::Ready(texture) => texture.resolution().into_iter().max(),
+                        _ => None,
+                    })
+                    .collect();
+                if loaded == expected {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "loaded {loaded:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let fit = Some(100);
+        wait(&mut app, [fit, fit, fit, fit, fit, None]);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        let whole = Some(400);
+        wait(&mut app, [whole, whole, whole, fit, fit, None]);
+        // Going back, the photos before the current one matter more.
+        app.current.pick(&app.rows, 5);
+        app.current.go(&app.rows, Move::Previous, 1);
+        wait(&mut app, [None, fit, fit, whole, whole, whole]);
+    }
+
+    /// Holds → for one frame, for `repeats` more presses, and gives the current photo after it.
+    /// egui counts the first press since the key was let go as a press, and the rest as repeats.
+    fn hold(harness: &mut Harness<'_, App>, repeats: usize) -> usize {
+        // Into the input itself, since the harness draws a frame for each event it's given.
+        let events = std::iter::repeat_n(right(true), repeats);
+        harness.input_mut().events.extend(events);
+        harness.step();
+        harness.state().current.index().unwrap()
+    }
+
+    fn right(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_held_key_steps_once_a_frame_and_waits_for_the_picture() {
+        for full_view in [false, true] {
+            let (_tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            // The harness has drawn a frame already, which may have shown the picture.
+            app.drawn = None;
+            harness.step();
+            // With a picture that doesn't come, a press steps, and holding the key doesn't.
+            assert_eq!(hold(&mut harness, 3), 1);
+            assert_eq!(hold(&mut harness, 3), 1);
+            harness.input_mut().events.push(right(false));
+            assert_eq!(hold(&mut harness, 1), 2);
+            // Once they come, each photo is on screen for a frame, however fast the key repeats.
+            let app = harness.state_mut();
+            app.picture = Picture::new(&app.ctx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut at = 2;
+            while at < 8 {
+                let before = harness.state().drawn.clone();
+                let now = hold(&mut harness, 3);
+                let rows = &harness.state().rows;
+                assert!(now <= at + 1, "stepped past a photo");
+                if now > at {
+                    assert_eq!(before.as_ref(), Some(&rows[at].key), "not shown yet");
+                }
+                at = now;
+                assert!(Instant::now() < deadline, "stuck at {at}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_key_waits_for_a_photo_whose_picture_was_let_go() {
+        for full_view in [false, true] {
+            let (tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            let first = app.rows[0].key.clone();
+            // Its picture was on screen, and is gone when the photo comes back.
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            app.drawn = Some(first.clone());
+            assert_eq!(hold(&mut harness, 1), 1);
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 0);
+            assert_eq!(hold(&mut harness, 1), 0);
+            // Gone too when its folder is opened again.
+            let app = harness.state_mut();
+            app.drawn = Some(first.clone());
+            app.open(tmp.path().to_path_buf());
+            settle(app);
+            assert_eq!(hold(&mut harness, 1), 0);
+            // Or picked again in the tree.
+            let app = harness.state_mut();
+            app.selected = Some(tmp.path().join("other"));
+            app.drawn = Some(first);
+            app.select_folder(tmp.path().to_path_buf());
+            assert_eq!(hold(&mut harness, 1), 0);
+        }
+    }
+
+    #[test]
+    fn a_held_key_goes_past_a_photo_that_wont_load() {
+        for full_view in [false, true] {
+            let (tmp, app) = open_jpegs(5);
+            for file in ["1.jpg", "2.jpg"] {
+                fs::write(tmp.path().join(file), b"not a jpeg").unwrap();
+            }
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::new(&app.ctx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while hold(&mut harness, 1) < 4 {
+                assert!(Instant::now() < deadline, "stuck");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_key_doesnt_wait_in_the_grid_or_with_no_room_for_a_picture() {
+        for (layout, full_view, size) in [
+            (Layout::Grid, false, egui::vec2(600.0, 400.0)),
+            (Layout::Strip, false, egui::vec2(600.0, 60.0)),
+            (Layout::Strip, true, egui::vec2(600.0, 0.5)),
+            (Layout::Strip, true, egui::vec2(0.5, 400.0)),
+        ] {
+            let (_tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.layout = layout;
+            app.full_view = full_view;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            harness.step();
+            for at in 1..6 {
+                assert_eq!(hold(&mut harness, 1), at, "{layout:?}, {size:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_folder_with_no_photos_lets_go_of_the_last_ones_pictures() {
         let tmp = shoot(&["a.jpg", "x/notes.txt"]);
@@ -1201,7 +1485,7 @@ mod tests {
         app.picture.want(&[Wanted {
             key: &key,
             photo: &photo,
-            long: 100,
+            size: Size::long_side(100),
         }]);
         let deadline = Instant::now() + Duration::from_secs(10);
         // An empty file has no picture to load.
