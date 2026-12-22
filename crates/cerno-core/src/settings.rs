@@ -138,22 +138,8 @@ impl Settings {
             return None;
         }
         let folder = target.folder.as_str();
-        if folder.trim().is_empty() {
-            return Some(TargetProblem::NoFolder);
-        }
-        if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
-            return Some(TargetProblem::BadCharacter);
-        }
-        if let Some(inside) = folder.strip_prefix("./") {
-            let mut parts = Path::new(inside).components();
-            let names = parts
-                .clone()
-                .any(|part| matches!(part, Component::Normal(_)));
-            if !names || parts.any(|part| part == Component::ParentDir) {
-                return Some(TargetProblem::NotInside);
-            }
-        } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
-            return Some(TargetProblem::NotFull);
+        if let Some(problem) = folder_problem(folder) {
+            return Some(problem);
         }
         // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
         // paths, since "./picks/" is "./picks" too.
@@ -483,6 +469,29 @@ impl MoveTarget {
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.folder.is_empty()
     }
+}
+
+/// Why photos can't be moved to `folder`, whichever target has it. A mark in a sidecar may name one
+/// that Settings never had.
+pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
+    if folder.trim().is_empty() {
+        return Some(TargetProblem::NoFolder);
+    }
+    if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
+        return Some(TargetProblem::BadCharacter);
+    }
+    if let Some(inside) = folder.strip_prefix("./") {
+        let mut parts = Path::new(inside).components();
+        let names = parts
+            .clone()
+            .any(|part| matches!(part, Component::Normal(_)));
+        if !names || parts.any(|part| part == Component::ParentDir) {
+            return Some(TargetProblem::NotInside);
+        }
+    } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
+        return Some(TargetProblem::NotFull);
+    }
+    None
 }
 
 /// Why a move target can't be used.
