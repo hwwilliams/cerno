@@ -27,8 +27,11 @@ fn samples() -> Vec<Photo> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let samples =
         std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
-    let photos = fs::canonicalize(samples).and_then(|path| scan_folder(&path));
-    let mut photos = photos.unwrap_or_default();
+    let mut photos = match fs::canonicalize(&samples).and_then(|path| scan_folder(&path)) {
+        Ok(photos) => photos,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => panic!("could not read samples at {}: {err}", samples.display()),
+    };
     photos.retain(|photo| photo.kind() == Kind::RafJpg);
     photos
 }
@@ -103,7 +106,10 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
         };
         let (took, copied) = copying.join().unwrap();
         times.sort_unstable();
-        let at = |part: f64| times[((times.len() - 1) as f64 * part) as usize].as_secs_f64() * 1e3;
+        let at = |part: f64| {
+            let count = (times.len() as f64 * part).ceil() as usize;
+            times[count.max(1) - 1].as_secs_f64() * 1e3
+        };
         println!(
             "{}: {PHOTOS} photos copied in {:.1} s, all shown {:.1} s later. {} frames: median \
              {:.1} ms, p99 {:.1} ms, worst {:.1} ms",
