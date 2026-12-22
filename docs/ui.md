@@ -255,13 +255,15 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-Settings opens on the section used last. A list on the left switches between six sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114).
+Settings opens on the section used last. A list on the left switches between six sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
 
 | Section | What it holds |
 |---|---|
-| Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
+| Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether to sharpen developed raws, on by default (D-108). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails and shot details. |
+
+A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
