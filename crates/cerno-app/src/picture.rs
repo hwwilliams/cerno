@@ -138,6 +138,8 @@ struct Image {
     full: (u32, u32),
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
+    /// The EXIF orientation it was turned by.
+    orientation: u16,
 }
 
 struct Loaded {
@@ -150,6 +152,8 @@ struct Loaded {
     full: (u32, u32),
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
+    /// The EXIF orientation it was turned by.
+    orientation: u16,
     /// A picture of another size failed, so this one serves any size until the window starts
     /// over, instead of the other being tried again each frame.
     settled: bool,
@@ -262,6 +266,7 @@ impl Picture {
                             texture: None,
                             full: (0, 0),
                             preview: None,
+                            orientation: 1,
                             settled: false,
                         };
                         self.loaded.insert(key, failed);
@@ -301,6 +306,7 @@ impl Picture {
                 texture: Some(texture),
                 full: image.full,
                 preview: image.preview,
+                orientation: image.orientation,
                 settled: false,
             };
             self.loaded.insert(key, loaded);
@@ -422,6 +428,12 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.full)
     }
 
+    /// The EXIF orientation the photo's picture was turned by, by its key, once one has loaded.
+    pub fn orientation(&self, key: &Path) -> Option<u16> {
+        let loaded = self.loaded.get(key)?;
+        loaded.texture.is_some().then_some(loaded.orientation)
+    }
+
     /// The photo's picture, by its key.
     pub fn get(&self, key: &Path) -> Shown<'_> {
         match self.loaded.get(key) {
@@ -512,6 +524,7 @@ fn image(job: &Job) -> Option<Image> {
         pixels: clipped::see_through(size, &picture.rgb.pixels),
         full: picture.full,
         preview: picture.preview,
+        orientation: picture.orientation,
     })
 }
 
@@ -621,6 +634,7 @@ mod tests {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
             full: (4000, 3000),
             preview,
+            orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
@@ -1228,6 +1242,7 @@ mod tests {
                 pixels: egui::ColorImage::filled([long, 2], egui::Color32::RED),
                 full: (full, 2),
                 preview,
+                orientation: 1,
             });
             picture.send.send(Done { asked, image }).unwrap();
             picture.poll();
@@ -1322,6 +1337,7 @@ mod tests {
             pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
             full: (30_000, 30_000),
             preview: Some(4),
+            orientation: 1,
         };
         let image = Some(image);
         picture.send.send(Done { asked, image }).unwrap();
@@ -1394,6 +1410,7 @@ mod tests {
             pixels: egui::ColorImage::filled([80, 60], egui::Color32::RED),
             full: (80, 60),
             preview: None,
+            orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();

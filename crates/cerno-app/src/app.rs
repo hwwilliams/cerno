@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
+use cerno_core::{
+    Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, orient_point,
+};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::details::Details;
+use crate::focus;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
@@ -519,6 +522,7 @@ impl App {
                 let ppp = ui.ctx().pixels_per_point();
                 let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
                 texture.paint(ui.painter(), fitted, self.show_clipped);
+                self.focus_square(ui, rect, fitted);
             }
             Shown::Loading => {
                 if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
@@ -528,6 +532,23 @@ impl App {
             Shown::Failed => look::warn_in(ui, rect, &label),
         }
         self.overlay(ui, rect);
+    }
+
+    /// Where the camera focused on the current photo, as parts of the width and height of its picture.
+    /// None until both its details and its picture have loaded, and when there's no focus point.
+    fn focus_point(&self) -> Option<egui::Vec2> {
+        let key = &self.current_row()?.key;
+        let stored = self.details.get(key)?.focus?;
+        let upright = orient_point(stored, self.picture.orientation(key)?);
+        Some(upright.map(|part| part as f32).into())
+    }
+
+    /// A small square where the camera focused, on the current photo's picture, unless I has turned
+    /// the shot details off (D-98). The picture is drawn in `picture`, and shows in `space`.
+    fn focus_square(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
+        if let Some(at) = self.focus_point().filter(|_| self.show_details) {
+            focus::show(ui, space, picture.lerp_inside(at));
+        }
     }
 
     /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
@@ -666,6 +687,7 @@ impl App {
         match self.picture.get(&key) {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
+                self.focus_square(ui, space, rect);
             }
             Shown::Loading => {
                 // Asked for here too, since a photo stepped to in full view may never have
