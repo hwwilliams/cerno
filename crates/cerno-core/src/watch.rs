@@ -16,6 +16,7 @@ use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::file::Stamp;
+use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, is_hidden, list, walk_files};
 use crate::stream::{Out, Update, key, send_times};
@@ -44,6 +45,8 @@ pub struct Change {
 /// Why Cerno can't see every change in the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unwatched {
+    /// The tree is on a network drive. The system tells only what this computer changes there.
+    Network,
     /// The system won't watch some or all of the folders, and why.
     Failed(String),
 }
@@ -341,7 +344,7 @@ impl<'a> Follower<'a> {
             return false;
         }
         self.out.send(Update::Listed)
-            && self.say_unwatched()
+            && self.say_unwatched(is_network(root))
             && self.send_times(Vec::new())
             && self.out.send(Update::Done)
     }
@@ -471,7 +474,7 @@ impl<'a> Follower<'a> {
             && updates.into_iter().all(|update| self.out.send(update))
             && (changes.is_empty() || self.out.send(Update::Changed(changes)))
             && self.send_unsettled()
-            && self.say_unwatched()
+            && self.say_unwatched(false)
     }
 
     /// Sorts what was heard into files to look at and folders to read again.
@@ -617,8 +620,9 @@ impl<'a> Follower<'a> {
     }
 
     /// Says, once, that not every change can be seen.
-    fn say_unwatched(&mut self) -> bool {
-        let Some(why) = self.watching.failed.clone().map(Unwatched::Failed) else {
+    fn say_unwatched(&mut self, network: bool) -> bool {
+        let failed = self.watching.failed.clone().map(Unwatched::Failed);
+        let Some(why) = failed.or(network.then_some(Unwatched::Network)) else {
             return true;
         };
         std::mem::replace(&mut self.said, true) || self.out.send(Update::Unwatched(why))
