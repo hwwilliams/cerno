@@ -345,20 +345,14 @@ impl App {
 
     /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads.
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
+        self.want_near(None, rect, ui.ctx().pixels_per_point());
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        // Too small to show anything, as in a window squeezed short or narrow.
-        if rect.width() < 1.0 || rect.height() < 1.0 {
-            return;
-        }
-        // Pixels, not points, so the picture is sharp on a high-density screen.
-        let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        self.picture.want(&[Wanted {
-            key: &row.key,
-            photo: &row.photo,
-            long: long.ceil() as u32,
-        }]);
         let shown = self.picture.get(&row.key);
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -473,19 +467,9 @@ impl App {
             return;
         }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
-        // As big as it's shown, in pixels, not points, so it's sharp on a high-density screen.
-        // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
-        let most = self
-            .picture
-            .full(&key)
-            .map_or(f32::INFINITY, |[w, h]| w.max(h) as f32);
-        let long = (rect.size().max_elem() * ppp).min(most);
-        if long >= 1.0 {
-            self.picture.want(&[Wanted {
-                key: &key,
-                photo: &photo,
-                long: long.ceil() as u32,
-            }]);
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if rect.size().max_elem() * ppp >= 1.0 {
+            self.want_near(size, space, ppp);
         }
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
@@ -518,6 +502,38 @@ impl App {
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
         }
+    }
+
+    /// Asks for the picture of the current photo, shown in `space`, and of those that may show
+    /// next. `size` is the current photo's, as far as it's known. In full view, the one on each
+    /// side loads at the same zoom as the current photo. The others load at fit (D-107).
+    fn want_near(&mut self, size: Option<egui::Vec2>, space: egui::Rect, ppp: f32) {
+        let near = self.current.near(self.rows.len()).map(|(i, steps)| {
+            let Row { key, photo, .. } = &self.rows[i];
+            let zoom = if steps <= 1 {
+                self.zoom
+            } else {
+                Zoom::default()
+            };
+            let full = self.picture.full(key);
+            let full = full.map(|[w, h]| egui::vec2(w as f32, h as f32));
+            // A neighbour whose size isn't known yet counts as the current photo's size when
+            // zoomed. At fit it may be turned the other way, so it gets enough to fill the space.
+            let long = match full.or(size.filter(|_| steps == 0 || !zoom.is_fit())) {
+                // As big as it's shown, in pixels, not points, so it's sharp on a high-density
+                // screen. Zoomed past 100%, no bigger than at 100%, which is all the detail there
+                // is.
+                Some(size) => {
+                    let shown = zoom.rect(size, space, ppp).size().max_elem() * ppp;
+                    shown.min(size.max_elem())
+                }
+                None => space.size().max_elem() * ppp,
+            };
+            let long = long.ceil() as u32;
+            Wanted { key, photo, long }
+        });
+        let near: Vec<_> = near.collect();
+        self.picture.want(&near);
     }
 
     /// Back to the browser view, which scrolls to the photo full view was on.
@@ -1188,6 +1204,65 @@ mod tests {
         assert_eq!(names(&app), ["b", "c"]);
         assert_eq!(app.current_row().unwrap().name, "b");
         assert_eq!(app.root.as_deref(), Some(second.path()));
+    }
+
+    /// A folder of `count` JPEGs, 400 × 300, open in the window.
+    fn open_jpegs(count: usize) -> (tempfile::TempDir, App) {
+        let files: Vec<String> = (0..count).map(|i| format!("{i}.jpg")).collect();
+        let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        let image = turbojpeg::Image {
+            pixels: vec![200; 400 * 300 * 3],
+            width: 400,
+            pitch: 400 * 3,
+            height: 300,
+            format: turbojpeg::PixelFormat::RGB,
+        };
+        let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Sub2x2).unwrap();
+        for file in files {
+            fs::write(tmp.path().join(file), &*jpeg).unwrap();
+        }
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        (tmp, app)
+    }
+
+    #[test]
+    fn full_view_loads_the_neighbours_and_the_nearest_at_the_same_zoom() {
+        let (_tmp, mut app) = open_jpegs(6);
+        app.current.pick(&app.rows, 1);
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let size = egui::vec2(400.0, 300.0);
+        // The long side of each photo's picture, once they've all come to `expected`.
+        let wait = |app: &mut App, expected: [Option<usize>; 6]| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.want_near(Some(size), space, 1.0);
+                app.picture.poll();
+                let loaded: Vec<_> = app
+                    .rows
+                    .iter()
+                    .map(|row| match app.picture.get(&row.key) {
+                        Shown::Ready(texture) => texture.resolution().into_iter().max(),
+                        _ => None,
+                    })
+                    .collect();
+                if loaded == expected {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "loaded {loaded:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let fit = Some(100);
+        wait(&mut app, [fit, fit, fit, fit, fit, None]);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        let whole = Some(400);
+        wait(&mut app, [whole, whole, whole, fit, fit, None]);
+        // Going back, the photos before the current one matter more.
+        app.current.pick(&app.rows, 5);
+        app.current.go(&app.rows, Move::Previous, 1);
+        wait(&mut app, [None, fit, fit, whole, whole, whole]);
     }
 
     #[test]
