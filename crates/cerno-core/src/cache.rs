@@ -37,8 +37,7 @@ fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<Pa
     cerno_folder(macos, "Library/Caches", ".cache", "XDG_CACHE_HOME", var)
 }
 
-/// The layout of the thumbnails and their views. A database with any other number is emptied and
-/// laid out again.
+/// The cache's layout. A database with any other number is emptied and laid out again.
 const SCHEMA: i64 = 2;
 
 /// When the cache passes its limit, it drops photos until it's this share of the limit, so it
@@ -158,7 +157,7 @@ impl Cache {
         self.with_db(|inner, _| inner.get(&stamp))
     }
 
-    /// The last photo viewed in each folder, by the folder's path (D-104).
+    /// The last photo viewed in each folder, by the folder's full path (D-104).
     pub fn last_photos(&self) -> io::Result<HashMap<PathBuf, PathBuf>> {
         self.with_db(|inner, _| inner.last_photos())
     }
@@ -430,34 +429,35 @@ impl Inner {
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let laid_out = version != SCHEMA;
         if laid_out {
-            // The JPEG comes last, so the other columns are read without it. Views have a table
-            // of their own, so a view doesn't write the whole thumbnail again.
             tx.execute_batch(
                 "DROP TABLE IF EXISTS thumbs;
                  DROP TABLE IF EXISTS views;
-                 DROP TABLE IF EXISTS last_photos;
-                 CREATE TABLE thumbs (
-                     path BLOB PRIMARY KEY,
-                     size INTEGER NOT NULL,
-                     modified INTEGER NOT NULL,
-                     width INTEGER NOT NULL,
-                     height INTEGER NOT NULL,
-                     bytes INTEGER NOT NULL,
-                     jpeg BLOB NOT NULL
-                 );
-                 CREATE TABLE views (
-                     path BLOB PRIMARY KEY,
-                     viewed INTEGER NOT NULL
-                 ) WITHOUT ROWID;
-                 CREATE INDEX views_viewed ON views (viewed);",
+                 DROP TABLE IF EXISTS last_photos;",
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
-        // Added to a cache from before this table too, which keeps its thumbnails. The layout's
-        // number stays the same, so an older Cerno can still share the cache. A row is tiny, so it
-        // doesn't count towards the size limit.
+        // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
+        // photos. Adding a table leaves SCHEMA as it is, so that Cerno can still use the cache.
+        //
+        // The JPEG comes last, so the other columns are read without it. Views have a table of
+        // their own, so a view doesn't write the whole thumbnail again. A last photo's row is tiny,
+        // so it doesn't count towards the size limit.
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS last_photos (
+            "CREATE TABLE IF NOT EXISTS thumbs (
+                 path BLOB PRIMARY KEY,
+                 size INTEGER NOT NULL,
+                 modified INTEGER NOT NULL,
+                 width INTEGER NOT NULL,
+                 height INTEGER NOT NULL,
+                 bytes INTEGER NOT NULL,
+                 jpeg BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS views (
+                 path BLOB PRIMARY KEY,
+                 viewed INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS views_viewed ON views (viewed);
+             CREATE TABLE IF NOT EXISTS last_photos (
                  folder BLOB PRIMARY KEY,
                  photo BLOB NOT NULL
              ) WITHOUT ROWID;",
@@ -555,9 +555,9 @@ impl Inner {
 
     fn last_photos(&self) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
         let mut select = self.db.prepare("SELECT folder, photo FROM last_photos")?;
-        let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let paths = rows.map(|row| row.map(|(folder, photo)| Some((path(folder)?, path(photo)?))));
-        paths.filter_map(Result::transpose).collect()
+        select
+            .query_map([], |r| Ok((path(r.get(0)?), path(r.get(1)?))))?
+            .collect()
     }
 
     fn set_last_photo(&mut self, folder: &[u8], photo: &[u8]) -> rusqlite::Result<()> {
@@ -716,16 +716,16 @@ fn key(path: &Path) -> io::Result<Vec<u8>> {
         .into_encoded_bytes())
 }
 
-/// The path that `key` made these bytes from. None when they don't make one on this system.
-fn path(key: Vec<u8>) -> Option<PathBuf> {
+/// The path that `key` made these bytes from.
+fn path(key: Vec<u8>) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
-        Some(OsString::from_vec(key).into())
+        OsString::from_vec(key).into()
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8(key).ok().map(PathBuf::from)
+        String::from_utf8_lossy(&key).into_owned().into()
     }
 }
 
@@ -1058,7 +1058,12 @@ mod tests {
         assert_eq!(cache.get(&p).unwrap(), Some(made));
     }
 
-    /// The last photo viewed in `folder`.
+    fn set_last_photo(cache: &Cache, folder: &str, photo: &str) {
+        cache
+            .set_last_photo(Path::new(folder), Path::new(photo))
+            .unwrap();
+    }
+
     fn last_photo(cache: &Cache, folder: &str) -> Option<PathBuf> {
         cache.last_photos().unwrap().remove(Path::new(folder))
     }
@@ -1069,15 +1074,9 @@ mod tests {
         {
             let cache = open(tmp.path());
             assert!(cache.last_photos().unwrap().is_empty());
-            for (folder, photo) in [
-                ("/s", "/s/a.jpg"),
-                ("/s/x", "/s/x/b.raf"),
-                ("/s", "/s/c.jpg"),
-            ] {
-                cache
-                    .set_last_photo(Path::new(folder), Path::new(photo))
-                    .unwrap();
-            }
+            set_last_photo(&cache, "/s", "/s/a.jpg");
+            set_last_photo(&cache, "/s/x", "/s/x/b.raf");
+            set_last_photo(&cache, "/s", "/s/c.jpg");
         }
         let cache = open(tmp.path());
         assert_eq!(last_photo(&cache, "/s"), Some("/s/c.jpg".into()));
@@ -1110,9 +1109,7 @@ mod tests {
         };
         let cache = open(tmp.path());
         assert_eq!(cache.get(&p).unwrap(), Some(made));
-        cache
-            .set_last_photo(Path::new("/s"), Path::new("/s/a.jpg"))
-            .unwrap();
+        set_last_photo(&cache, "/s", "/s/a.jpg");
         assert_eq!(last_photo(&cache, "/s"), Some("/s/a.jpg".into()));
     }
 
@@ -1120,15 +1117,14 @@ mod tests {
     fn emptying_or_moving_the_cache_forgets_the_last_photos_and_pruning_doesnt() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(&tmp.path().join("old"));
-        let set = || cache.set_last_photo(Path::new("/s"), Path::new("/s/a.jpg"));
         cache.thumbnail(&photos(tmp.path(), 1)[0]).unwrap();
-        set().unwrap();
+        set_last_photo(&cache, "/s", "/s/a.jpg");
         cache.set_limit(0).unwrap();
         assert_eq!(rows(&cache), 0);
         assert_eq!(last_photo(&cache, "/s"), Some("/s/a.jpg".into()));
         cache.empty().unwrap();
         assert_eq!(last_photo(&cache, "/s"), None);
-        set().unwrap();
+        set_last_photo(&cache, "/s", "/s/a.jpg");
         cache.move_to(&tmp.path().join("new")).unwrap();
         assert_eq!(last_photo(&cache, "/s"), None);
     }
