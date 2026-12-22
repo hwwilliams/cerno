@@ -41,7 +41,7 @@ struct Shown {
     number: u64,
     text: String,
     warning: bool,
-    /// When it goes, in egui's time, once it has been drawn.
+    /// When it goes, in egui's time. None while it isn't drawn.
     until: Option<f64>,
 }
 
@@ -75,20 +75,30 @@ impl Notice {
         });
     }
 
-    /// Draws the messages, the newest at the bottom. Call it last in the frame, so they're over
-    /// everything else.
+    /// Draws the messages, the newest at the bottom. When the window has no room for them all, the
+    /// older ones wait until there is. Call it last in the frame, so they're over everything else.
     pub fn show(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        self.shown.retain_mut(|shown| {
-            let stays = if shown.warning { WARNING_STAYS } else { STAYS };
-            *shown.until.get_or_insert(now + stays) > now
-        });
+        self.shown
+            .retain(|shown| shown.until.is_none_or(|until| until > now));
         let window = ctx.content_rect();
         let mut above = ABOVE_BOTTOM;
-        for shown in self.shown.iter().rev() {
-            let left = shown.until.map_or(0.0, |until| until - now);
+        let mut full = false;
+        for shown in self.shown.iter_mut().rev() {
+            let id = egui::Id::unique("notice").with(shown.number);
+            // egui doesn't show an area in the pass that first measures it, so one that turns out
+            // not to fit is never seen.
+            let size = egui::AreaState::load(ctx, id).and_then(|state| state.size);
+            let top = above + size.map_or(0.0, |size| size.y);
+            full |= above > ABOVE_BOTTOM && top > window.height();
+            if full {
+                shown.until = None;
+                continue;
+            }
+            let stays = if shown.warning { WARNING_STAYS } else { STAYS };
+            let left = *shown.until.get_or_insert(now + stays) - now;
             // Over a dialog too, since a write can fail while one is open.
-            let area = egui::Area::new(egui::Id::unique("notice").with(shown.number))
+            let area = egui::Area::new(id)
                 .order(egui::Order::Tooltip)
                 .interactable(false)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -above])
@@ -199,6 +209,41 @@ mod tests {
         for text in ["Two", "Three", "Said", "Four"] {
             harness.get_by_label(text);
         }
+    }
+
+    #[test]
+    fn warnings_with_no_room_wait_until_there_is() {
+        let texts = ["1", "2", "3"].map(|n| {
+            format!("Can't save the mark of {n}: the sidecar kept changing while Cerno wrote it")
+        });
+        let mut harness = window([260.0, 200.0]);
+        for text in &texts {
+            harness.state_mut().warn(text.as_str());
+        }
+        let mut seen = std::collections::HashSet::new();
+        harness.run_steps(5);
+        assert!(harness.query_by_label(&texts[2]).is_some(), "the newest");
+        assert!(harness.query_by_label(&texts[0]).is_none());
+        for _ in 0..4 {
+            let shown = (texts.iter().rev())
+                .filter_map(|text| Some((text, harness.query_by_label(text)?.rect())));
+            let shown: Vec<_> = shown.collect();
+            for (text, rect) in &shown {
+                assert!(
+                    rect.top() > 0.0 && rect.bottom() < 200.0,
+                    "{text}: {rect:?}"
+                );
+                seen.insert(text.to_string());
+            }
+            assert!(
+                shown
+                    .windows(2)
+                    .all(|two| two[1].1.bottom() < two[0].1.top())
+            );
+            wait(&mut harness, WARNING_STAYS);
+            harness.run_steps(5);
+        }
+        assert_eq!(seen.len(), 3, "each has its turn");
     }
 
     #[test]
