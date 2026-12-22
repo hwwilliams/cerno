@@ -45,6 +45,10 @@ const PRUNE_TO_PERCENT: u64 = 90;
 /// How long to wait for another Cerno that is writing to the cache.
 const BUSY_WAIT: Duration = Duration::from_secs(5);
 
+/// How long to wait before trying again to open a database that couldn't be opened. Each try can
+/// take as long as `BUSY_WAIT`, and every thumbnail waits for it.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+
 /// Views are written in batches of this many, so reading thumbnails is not a write each.
 const VIEWS_PER_WRITE: usize = 64;
 
@@ -55,6 +59,8 @@ const PUTS_PER_COUNT: u32 = 256;
 /// A thumbnail cache, safe to share between threads.
 pub struct Cache {
     state: Mutex<State>,
+    /// Held through a move, so two can't cross.
+    moving: Mutex<()>,
 }
 
 struct State {
@@ -62,8 +68,9 @@ struct State {
     path: PathBuf,
     limit: u64,
     /// None until the database is first used, and after it failed and couldn't be made again.
-    /// The next call tries again.
     inner: Option<Inner>,
+    /// When the database last couldn't be opened.
+    failed: Option<Instant>,
 }
 
 struct Inner {
@@ -94,12 +101,16 @@ impl Cache {
                 path: folder.join(FILE_NAME),
                 limit,
                 inner: None,
+                failed: None,
             }),
+            moving: Mutex::new(()),
         }
     }
 
-    /// Opens the database if it isn't open. The error says why the folder can't be used.
+    /// Opens the database if it isn't open, however lately it failed. The error says why the
+    /// folder can't be used.
     pub fn open(&self) -> io::Result<()> {
+        self.lock().failed = None;
         self.with_db(|_, _| Ok(()))
     }
 
@@ -140,6 +151,7 @@ impl Cache {
 
     /// The bytes the cache holds now, counted the way its limit is.
     pub fn size(&self) -> io::Result<u64> {
+        self.open()?;
         self.with_db(|inner, _| inner.recount())
     }
 
@@ -147,6 +159,7 @@ impl Cache {
     /// are dropped now. That can take a while on a big cache.
     pub fn set_limit(&self, limit: u64) -> io::Result<()> {
         self.lock().limit = limit;
+        self.open()?;
         self.with_db(|inner, limit| {
             inner.recount()?;
             inner.keep_to(limit)
@@ -156,9 +169,8 @@ impl Cache {
     /// Drops every thumbnail (D-116). They're made again as they're shown. That can take a while
     /// on a big cache.
     pub fn empty(&self) -> io::Result<()> {
-        // A damaged database fails the first time, and is then made again.
+        self.open()?;
         self.with_db(|inner, _| inner.empty())
-            .or_else(|_| self.with_db(|inner, _| inner.empty()))
     }
 
     /// Moves the cache to `folder`. It starts empty there, and the old one's files are deleted
@@ -167,38 +179,60 @@ impl Cache {
     ///
     /// Gives the old database's file when it couldn't be deleted. The cache has moved then too.
     pub fn move_to(&self, folder: &Path) -> io::Result<Option<PathBuf>> {
+        let _moving = self.moving.lock().unwrap_or_else(|e| e.into_inner());
         let path = folder.join(FILE_NAME);
-        // Opened before the lock, so thumbnails go on loading from the old cache meanwhile.
+        // Thumbnails go on loading from the old cache until the new one is ready.
         let mut new = open_or_rebuild(&path)?;
-        let mut state = self.lock();
-        if same_file(&path, &state.path) {
+        if same_file(&path, &self.lock().path) {
             return Ok(None);
         }
         // One from an earlier time may be there.
         new.empty().map_err(io_error)?;
+        let (old, old_path) = {
+            let mut state = self.lock();
+            state.failed = None;
+            (
+                state.inner.replace(new),
+                std::mem::replace(&mut state.path, path),
+            )
+        };
         // The old database closes before its files go.
-        state.inner = Some(new);
-        let old = std::mem::replace(&mut state.path, path);
-        Ok(remove_database(&old).err().map(|_| old))
+        drop(old);
+        Ok(remove_database(&old_path).err().map(|_| old_path))
     }
 
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
-    /// One found damaged is thrown away and made again.
-    fn with_db<T>(&self, f: impl FnOnce(&mut Inner, u64) -> rusqlite::Result<T>) -> io::Result<T> {
+    /// One found damaged is thrown away and made again, and `f` runs once more.
+    fn with_db<T>(
+        &self,
+        mut f: impl FnMut(&mut Inner, u64) -> rusqlite::Result<T>,
+    ) -> io::Result<T> {
         let mut state = self.lock();
-        let State { path, limit, inner } = &mut *state;
+        let State {
+            path,
+            limit,
+            inner,
+            failed,
+        } = &mut *state;
         let db = match inner {
             Some(db) => db,
-            None => inner.insert(open_or_rebuild(path)?),
+            None => {
+                if failed.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
+                    return Err(io::Error::other("the cache couldn't be opened just now"));
+                }
+                let opened = open_or_rebuild(path);
+                *failed = opened.is_err().then(Instant::now);
+                inner.insert(opened?)
+            }
         };
         let result = f(db, *limit);
         if let Err(e) = &result
             && damaged(e)
         {
-            // Close the damaged database before removing it. If it can't be made again now,
-            // the next call tries.
+            // Close the damaged database before removing it. If it can't be made again now, a
+            // later call tries.
             *inner = None;
-            *inner = rebuild(path).ok();
+            return f(inner.insert(rebuild(path)?), *limit).map_err(io_error);
         }
         result.map_err(io_error)
     }
@@ -767,6 +801,22 @@ mod tests {
         assert_eq!(open(tmp.path()).get(&p).unwrap(), Some(made));
     }
 
+    /// Damages the database at `path`, which `cache` has open.
+    fn damage(cache: &Cache, path: &Path) {
+        with(cache, |i| {
+            i.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        })
+        .unwrap();
+        // Scribble over everything after the database's first page.
+        let mut bytes = fs::read(path).unwrap();
+        assert!(bytes.len() > 4096);
+        bytes[4096..].fill(0x5a);
+        fs::write(path, bytes).unwrap();
+        // A fresh connection, so nothing comes from SQLite's memory of the pages: as in a Cerno
+        // that has been running while something else damaged the file.
+        with(cache, |i| i.db = Connection::open(path).unwrap());
+    }
+
     #[test]
     fn a_database_damaged_while_open_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
@@ -774,20 +824,7 @@ mod tests {
         let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         cache.thumbnail(&p).unwrap();
-        with(&cache, |i| {
-            i.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        })
-        .unwrap();
-
-        // Scribble over everything after the database's first page.
-        let size = fs::metadata(&path).unwrap().len();
-        assert!(size > 4096);
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[4096..].fill(0x5a);
-        fs::write(&path, bytes).unwrap();
-        // A fresh connection, so nothing comes from SQLite's memory of the pages: as in a Cerno
-        // that has been running while something else damaged the file.
-        with(&cache, |i| i.db = Connection::open(&path).unwrap());
+        damage(&cache, &path);
 
         // The first look fails and throws the database away. The thumbnail is made again.
         let made = cache.thumbnail(&p).unwrap();
@@ -854,13 +891,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(tmp.path());
-        let photos: Vec<Photo> = (0..8)
-            .map(|i| {
-                let dir = tmp.path().join(i.to_string());
-                fs::create_dir(&dir).unwrap();
-                photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [i * 20, 0, 0]))])
-            })
-            .collect();
+        let photos = photos(tmp.path(), 8);
         std::thread::scope(|s| {
             for p in &photos {
                 s.spawn(|| cache.thumbnail(p).unwrap());
@@ -918,10 +949,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(FILE_NAME);
         let cache = open(tmp.path());
-        for i in 0..200u8 {
-            let dir = tmp.path().join(i.to_string());
-            fs::create_dir(&dir).unwrap();
-            let p = photo(&dir, &[("a.jpg", solid_jpeg(400, 300, [i, 0, 0]))]);
+        for p in photos(tmp.path(), 200) {
             cache.thumbnail(&p).unwrap();
         }
         with(&cache, |i| {
@@ -995,30 +1023,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_that_failed_opens_again_on_the_next_call() {
-        let tmp = tempfile::tempdir().unwrap();
-        let folder = tmp.path().join("cache");
-        let cache = open(&folder);
-        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
-        // As if it had failed and couldn't be made again, and then the folder went.
-        cache.lock().inner = None;
-        fs::remove_dir_all(&folder).unwrap();
-        cache.thumbnail(&p).unwrap();
-        assert!(cache.lock().inner.is_some());
-        assert!(cache.get(&p).unwrap().is_some());
-    }
-
-    #[test]
     fn two_cernos_can_share_a_cache() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path();
-        let photos: Vec<Photo> = (0..16u8)
-            .map(|i| {
-                let dir = tmp.path().join(i.to_string());
-                fs::create_dir(&dir).unwrap();
-                photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [i * 10, 0, 0]))])
-            })
-            .collect();
+        let photos = photos(tmp.path(), 16);
         std::thread::scope(|s| {
             for half in photos.chunks(8) {
                 s.spawn(move || {
@@ -1050,8 +1058,11 @@ mod tests {
         assert!(cache.open().is_err());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
-        // It opens once the folder can be used.
+        // Once the folder can be used, it opens on the first call after the wait.
         fs::remove_file(&folder).unwrap();
+        cache.thumbnail(&p).unwrap();
+        assert!(!folder.exists());
+        cache.lock().failed = Instant::now().checked_sub(RETRY_AFTER);
         cache.thumbnail(&p).unwrap();
         assert_eq!(rows(&cache), 1);
     }
@@ -1067,29 +1078,15 @@ mod tests {
             .collect()
     }
 
-    /// Loads the thumbnails of `photos` over and over on two threads, while `f` runs.
-    fn while_loading(cache: &Cache, photos: &[Photo], f: impl FnOnce()) {
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let stop = &stop;
+    /// Loads the thumbnails of `photos` over and over while `f` runs on another thread.
+    fn while_loading(cache: &Cache, photos: &[Photo], f: impl FnOnce() + Send) {
         std::thread::scope(|s| {
-            for _ in 0..2 {
-                s.spawn(move || {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        for p in photos {
-                            assert_eq!(cache.thumbnail(p).unwrap().width, 400);
-                        }
-                    }
-                });
-            }
-            // Stops the threads even when `f` panics, or the test would never end.
-            struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
-            impl Drop for Stop<'_> {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            let work = s.spawn(f);
+            while !work.is_finished() {
+                for p in photos {
+                    assert_eq!(cache.thumbnail(p).unwrap().width, 400);
                 }
             }
-            let _stop = Stop(stop);
-            f();
         });
     }
 
@@ -1128,17 +1125,9 @@ mod tests {
     #[test]
     fn emptying_a_damaged_cache_makes_it_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(FILE_NAME);
         let cache = open(tmp.path());
         cache.thumbnail(&photos(tmp.path(), 1)[0]).unwrap();
-        with(&cache, |i| {
-            i.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        })
-        .unwrap();
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[4096..].fill(0x5a);
-        fs::write(&path, bytes).unwrap();
-        with(&cache, |i| i.db = Connection::open(&path).unwrap());
+        damage(&cache, &tmp.path().join(FILE_NAME));
         cache.empty().unwrap();
         assert_eq!(cache.size().unwrap(), 0);
     }
