@@ -1,0 +1,432 @@
+//! Applies marks through the window, on photos in a temp folder and with a trash of the test's own.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use cerno_app::app::App;
+use cerno_app::run::Places;
+use cerno_core::{Mark, Settings, Trash, pair, read_mark, write_mark};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+const PLAN: &str = "Apply marks";
+
+/// A folder with a photo for each path, and its mark. They sort in this order. A name with no ending
+/// is a pair.
+struct Shoot {
+    tmp: tempfile::TempDir,
+}
+
+fn delete() -> Option<Mark> {
+    Some(Mark::Delete)
+}
+
+fn move_to(folder: &str) -> Option<Mark> {
+    Some(Mark::Move(folder.into()))
+}
+
+fn shoot(photos: &[(&str, Option<Mark>)]) -> Shoot {
+    let tmp = tempfile::tempdir().unwrap();
+    for (minute, (path, mark)) in (1..).zip(photos) {
+        let path = tmp.path().join("shoot").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let files: Vec<PathBuf> = match path.extension() {
+            Some(_) => vec![path],
+            None => ["jpg", "raf"].map(|ext| path.with_extension(ext)).into(),
+        };
+        for file in &files {
+            // A colour of its own, so a picture of the dialog tells the photos apart.
+            let shade = (minute * 37 % 200) as u8;
+            let jpeg = jpeg(
+                [240, 160][minute % 2],
+                [160, 240][minute % 2],
+                [shade, 120, 200 - shade],
+            );
+            fs::write(file, jpeg).unwrap();
+            let when = UNIX_EPOCH + Duration::from_secs(60 * minute as u64);
+            fs::File::open(file).unwrap().set_modified(when).unwrap();
+        }
+        if mark.is_some() {
+            write_mark(&pair(files).remove(0), mark.as_ref()).unwrap();
+        }
+    }
+    Shoot { tmp }
+}
+
+fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
+    let pixels = rgb.repeat(width * height);
+    let image = turbojpeg::Image {
+        pixels: pixels.as_slice(),
+        width,
+        pitch: 3 * width,
+        height,
+        format: turbojpeg::PixelFormat::RGB,
+    };
+    (turbojpeg::compress(image, 90, turbojpeg::Subsamp::Sub2x2).unwrap()).to_vec()
+}
+
+impl Shoot {
+    fn folder(&self) -> PathBuf {
+        self.tmp.path().join("shoot")
+    }
+
+    /// Every file in the folder and those in it, apart from sidecars.
+    fn photos(&self) -> Vec<String> {
+        self.under("shoot", |name| !name.ends_with(".xmp"))
+    }
+
+    /// Every file in the trash.
+    fn trashed(&self) -> Vec<String> {
+        self.under("Trash/files", |_| true)
+    }
+
+    fn under(&self, folder: &str, takes: impl Fn(&str) -> bool) -> Vec<String> {
+        let top = self.tmp.path().join(folder);
+        let (mut names, mut folders) = (Vec::new(), vec![top.clone()]);
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(&top).unwrap().to_str().unwrap();
+                    names.extend(takes(name).then(|| name.to_owned()));
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn mark(&self, file: &str) -> Option<Mark> {
+        read_mark(&pair([self.folder().join(file)]).remove(0)).unwrap()
+    }
+
+    /// The window on the folder, with `./picks` as the first target, and `Best` as the second.
+    fn open(&self) -> Harness<'static, App> {
+        let places = Places {
+            trash: Some(Trash::in_folder(self.tmp.path().join("Trash"))),
+            home: Some(self.tmp.path().join("home")),
+        };
+        self.open_with(places)
+    }
+
+    fn open_with(&self, places: Places) -> Harness<'static, App> {
+        let mut settings = Settings::default();
+        settings.targets[0].folder = "./picks".into();
+        settings.targets[1].name = "Best".into();
+        settings.targets[1].folder = self.tmp.path().join("best").to_str().unwrap().into();
+        let folder = self.folder();
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 700.0])
+            .with_max_steps(30)
+            .build_eframe(move |cc| {
+                App::new(&cc.egui_ctx, Some(folder), None)
+                    .with_settings(None, settings, None)
+                    .with_places(places)
+            });
+        wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+        harness
+    }
+}
+
+/// Draws frames until `done`.
+fn wait(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(harness) {
+        assert!(Instant::now() < deadline, "{what} never came");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
+    wait(harness, label, |h| h.query_by_label(label).is_some());
+}
+
+/// Opens the plan, and waits until its button says `apply`.
+fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    wait_for(harness, apply);
+}
+
+fn is_open(harness: &Harness<'_, App>) -> bool {
+    harness.query_by_label(PLAN).is_some()
+}
+
+/// The names of the photos in the plan that shows, with those left out in brackets.
+fn planned(harness: &Harness<'_, App>) -> String {
+    let photos = harness.get_all_by_role(egui::accesskit::Role::CheckBox);
+    let names = photos.filter_map(|node| {
+        let node = node.accesskit_node();
+        let name = node.label().unwrap_or_default();
+        let ticked = node.toggled() == Some(egui::accesskit::Toggled::True);
+        (name.len() == 1).then(|| if ticked { name } else { format!("({name})") })
+    });
+    names.collect()
+}
+
+#[test]
+fn apply_trashes_and_moves_the_photos_and_leaves_out_what_was_clicked() {
+    let shoot = shoot(&[
+        ("a", delete()),
+        ("b.jpg", None),
+        ("c.jpg", move_to("./picks")),
+        ("d.jpg", delete()),
+    ]);
+    let mut harness = shoot.open();
+    open_plan(&mut harness, "Apply 3 marks");
+    harness.get_by_label("Move to the trash, 2 photos, 3 files");
+    harness.get_by_label("Move to Target 1, ./picks, 1 photo, 1 file");
+    assert_eq!(planned(&harness), "adc");
+    harness.get_by_label("d").click();
+    harness.run();
+    harness.get_by_label("Move to the trash, 1 of 2 photos, 2 files");
+    assert_eq!(planned(&harness), "a(d)c");
+    assert_eq!(
+        shoot.photos(),
+        ["a.jpg", "a.raf", "b.jpg", "c.jpg", "d.jpg"]
+    );
+
+    harness.get_by_label("Apply 2 marks").click();
+    wait_for(
+        &mut harness,
+        "Done: 1 to the trash (2 files), 1 to Target 1. 1 still marked.",
+    );
+    assert!(!is_open(&harness));
+    assert_eq!(shoot.photos(), ["b.jpg", "d.jpg", "picks/c.jpg"]);
+    assert_eq!(shoot.trashed(), ["a.jpg", "a.raf", "a.xmp"]);
+    assert_eq!(shoot.mark("d.jpg"), delete());
+    assert_eq!(shoot.mark("picks/c.jpg"), None);
+    // The list has the photos where they are now, and there's nothing of them to undo.
+    wait_for(&mut harness, "c  ·  JPG only  ·  picks");
+    assert!(harness.query_by_label_contains("a  ·  RAF+JPG").is_none());
+}
+
+#[test]
+fn holding_the_keys_that_open_the_plan_never_applies_it() {
+    let shoot = shoot(&[("a.jpg", delete())]);
+    let mut harness = shoot.open();
+    let press = |harness: &mut Harness<'_, App>, pressed, modifiers| {
+        let event = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        harness.input_mut().events.push(event);
+        harness.step();
+    };
+    press(&mut harness, true, egui::Modifiers::COMMAND);
+    wait_for(&mut harness, "Apply 1 mark");
+    for _ in 0..5 {
+        press(&mut harness, true, egui::Modifiers::COMMAND);
+        // Ctrl let go first.
+        press(&mut harness, true, egui::Modifiers::NONE);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    harness.run();
+    assert!(is_open(&harness));
+    assert_eq!(shoot.photos(), ["a.jpg"]);
+
+    // Let go and pressed again, Enter applies the plan, since Apply has the focus.
+    press(&mut harness, false, egui::Modifiers::NONE);
+    harness.key_press(egui::Key::Enter);
+    wait_for(&mut harness, "Done: 1 to the trash (1 file).");
+    assert_eq!(shoot.trashed(), ["a.jpg", "a.xmp"]);
+}
+
+#[test]
+fn a_click_outside_closes_the_plan_only_when_it_wasnt_changed() {
+    let shoot = shoot(&[("a.jpg", delete()), ("b.jpg", delete())]);
+    let mut harness = shoot.open();
+    let outside = egui::pos2(5.0, 350.0);
+    let click = |harness: &mut Harness<'_, App>| {
+        harness.hover_at(outside);
+        harness.drag_at(outside);
+        harness.drop_at(outside);
+        harness.run();
+    };
+    open_plan(&mut harness, "Apply 2 marks");
+    click(&mut harness);
+    assert!(!is_open(&harness));
+
+    open_plan(&mut harness, "Apply 2 marks");
+    harness.get_by_label("a").click();
+    harness.run();
+    click(&mut harness);
+    let ask = "You changed the plan. Apply it, or press Back.";
+    harness.get_by_label(ask);
+    // Taken in again, nothing is changed.
+    harness.get_by_label("a").click();
+    harness.run();
+    assert!(harness.query_by_label(ask).is_none());
+    harness.get_by_label("a").click();
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!is_open(&harness));
+    // Opened again, it starts afresh.
+    open_plan(&mut harness, "Apply 2 marks");
+    harness.get_by_label("Back").click();
+    harness.run();
+    assert!(!is_open(&harness));
+    assert_eq!(shoot.photos(), ["a.jpg", "b.jpg"]);
+}
+
+#[test]
+fn a_group_and_the_marks_in_other_folders_can_be_ticked() {
+    let shoot = shoot(&[
+        ("day1/a.jpg", delete()),
+        ("day1/b.jpg", move_to("./picks")),
+        ("day2/c.jpg", delete()),
+    ]);
+    let mut harness = shoot.open();
+    harness.get_by_label("day1").click();
+    harness.run();
+    open_plan(&mut harness, "Apply 2 marks");
+    harness
+        .get_by_label("Include marks in other folders (1)")
+        .click();
+    wait_for(&mut harness, "Apply 3 marks");
+    harness.get_by_label("Move to the trash, day2, 1 photo, 1 file");
+    harness
+        .get_by_label("Move to the trash, day1, 1 photo, 1 file")
+        .click();
+    harness.run();
+    assert_eq!(planned(&harness), "(a)bc");
+    harness.get_by_label("Apply 2 marks").click();
+    wait_for(
+        &mut harness,
+        "Done: 1 to the trash (1 file), 1 to Target 1. 1 still marked.",
+    );
+    assert_eq!(shoot.photos(), ["day1/a.jpg", "day1/picks/b.jpg"]);
+    // It stays in the folder that was picked.
+    wait_for(&mut harness, "b  ·  JPG only  ·  picks");
+}
+
+#[test]
+fn photos_that_fail_stay_and_one_message_says_so() {
+    let shoot = shoot(&[
+        ("a.jpg", delete()),
+        ("b.jpg", delete()),
+        ("c.jpg", move_to("./picks")),
+        ("picks/c.jpg", None),
+    ]);
+    // With no trash either.
+    let mut harness = shoot.open_with(Places::default());
+    open_plan(&mut harness, "Apply 3 marks");
+    harness.get_by_label("Apply 3 marks").click();
+    wait(&mut harness, "the message", |h| {
+        h.query_by_label_contains("Can't apply the marks of 3 photos. The first is a:")
+            .is_some()
+    });
+    assert_eq!(shoot.photos(), ["a.jpg", "b.jpg", "c.jpg", "picks/c.jpg"]);
+    assert_eq!(shoot.mark("a.jpg"), delete());
+    assert_eq!(shoot.mark("c.jpg"), move_to("./picks"));
+}
+
+#[test]
+fn with_nothing_marked_the_plan_says_so() {
+    let shoot = shoot(&[("a.jpg", None)]);
+    let mut harness = shoot.open();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    wait_for(&mut harness, "Nothing is marked in this folder.");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!is_open(&harness), "Back has the focus");
+}
+
+#[test]
+fn a_mark_made_just_before_is_in_the_plan() {
+    let shoot = shoot(&[("a.jpg", None)]);
+    let mut harness = shoot.open();
+    harness.key_press(egui::Key::X);
+    open_plan(&mut harness, "Apply 1 mark");
+    harness.get_by_label("Apply 1 mark").click();
+    wait_for(&mut harness, "Done: 1 to the trash (1 file).");
+    assert_eq!(shoot.trashed(), ["a.jpg", "a.xmp"]);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    wait_for(&mut harness, "Nothing to undo.");
+    assert!(shoot.under("shoot", |_| true).is_empty());
+}
+
+#[test]
+fn the_photo_keys_do_nothing_while_the_plan_is_open() {
+    let shoot = shoot(&[("a.jpg", delete()), ("b.jpg", None)]);
+    let mut harness = shoot.open();
+    open_plan(&mut harness, "Apply 1 mark");
+    for key in [egui::Key::Num0, egui::Key::Num1, egui::Key::ArrowRight] {
+        harness.key_press(key);
+        harness.run();
+    }
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.get_by_label("Apply 1 mark");
+    assert_eq!(shoot.mark("a.jpg"), delete());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Nothing to undo.").is_none());
+    // The first photo is still the current one.
+    harness.key_press(egui::Key::Num0);
+    wait(&mut harness, "the cleared mark", |_| {
+        shoot.mark("a.jpg").is_none()
+    });
+}
+
+#[test]
+fn the_plan_and_its_buttons_fit_in_a_small_window() {
+    let names: Vec<String> = (0..30).map(|i| format!("{i:02}.jpg")).collect();
+    let photos: Vec<_> = names.iter().map(|name| (name.as_str(), delete())).collect();
+    let shoot = shoot(&photos);
+    let mut harness = shoot.open();
+    harness.set_size(egui::vec2(420.0, 360.0));
+    open_plan(&mut harness, "Apply 30 marks");
+    harness.run();
+    for label in [PLAN, "Back", "Apply 30 marks"] {
+        let rect = harness.get_by_label(label).rect();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 360.0));
+        assert!(window.contains_rect(rect), "{label} is at {rect:?}");
+    }
+}
+
+/// Draws the dialog to `target/ui-shots`, to look at.
+#[test]
+#[ignore]
+fn renders_the_plan_to_pngs() {
+    let names: Vec<String> = (0..34).map(|i| format!("DSCF{i:04}.jpg")).collect();
+    let marks = [
+        delete(),
+        move_to("./picks"),
+        move_to("./old/keepers"),
+        delete(),
+    ];
+    let photos: Vec<(&str, Option<Mark>)> = (names.iter().enumerate())
+        .map(|(i, name)| (name.as_str(), marks[(i / 5) % 4].clone()))
+        .collect();
+    let shoot = shoot(&photos);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots");
+    fs::create_dir_all(&out).unwrap();
+    let mut harness = shoot.open();
+    open_plan(&mut harness, "Apply 34 marks");
+    let save = |harness: &mut Harness<'_, App>, name: &str| {
+        // The thumbnails take a moment.
+        for _ in 0..60 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.render().unwrap().save(out.join(name)).unwrap();
+    };
+    save(&mut harness, "apply.png");
+    harness.get_by_label("DSCF0001").click();
+    harness.run();
+    harness.hover_at(egui::pos2(5.0, 350.0));
+    harness.drag_at(egui::pos2(5.0, 350.0));
+    harness.drop_at(egui::pos2(5.0, 350.0));
+    save(&mut harness, "apply-changed.png");
+    harness.set_size(egui::vec2(420.0, 360.0));
+    save(&mut harness, "apply-small.png");
+}
