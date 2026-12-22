@@ -37,6 +37,19 @@ pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
     find(photo)?.map_or(Ok(None), |sidecar| xmp::mark(&sidecar.text))
 }
 
+/// The photo's mark and its orientation, as `read_mark` and `read_orientation` give them, from one look
+/// at its sidecar. An orientation that can't be read counts as none, so the photo still shows.
+pub fn read_sidecar(photo: &Photo) -> (io::Result<Option<Mark>>, Option<u16>) {
+    match find(photo) {
+        Ok(None) => (Ok(None), None),
+        Ok(Some(sidecar)) => {
+            let orientation = xmp::orientation(&sidecar.text).ok().flatten();
+            (xmp::mark(&sidecar.text), orientation)
+        }
+        Err(error) => (Err(error), None),
+    }
+}
+
 /// The photo's EXIF orientation in its sidecar, from 1 to 8, whichever app wrote it. The photo shows
 /// turned by it in place of its file's own (D-105). None when the sidecar has none.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
@@ -84,15 +97,19 @@ pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
-/// change. A duplicate can't be turned, for the reason it can't be marked (`write_mark`).
-pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
+/// change. Gives the orientation the sidecar has now. A duplicate can't be turned, for the reason it
+/// can't be marked (`write_mark`).
+pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
     refuse_duplicate(photo)?;
     let camera = camera_orientation(photo)?;
+    let mut has = None;
     write(photo, |old| {
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
-        xmp::with_orientation(old, (new != camera).then_some(new))
-    })
+        has = (new != camera).then_some(new);
+        xmp::with_orientation(old, has)
+    })?;
+    Ok(has)
 }
 
 /// Writes the photo's sidecar, unless it's a duplicate (D-86). `edit` gives its new text from its
@@ -371,6 +388,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_mark_and_a_turn_are_read_in_one_look() {
+        let tmp = folder(&[]);
+        let a = turnable(tmp.path(), Some(1));
+        let look = || {
+            let (mark, orientation) = read_sidecar(&a);
+            (mark.ok(), orientation)
+        };
+        assert_eq!(look(), (Some(None), None));
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(look(), (Some(Some(Mark::Delete)), Some(6)));
+        fs::write(tmp.path().join("a.xmp"), b"\xff\xfe").unwrap();
+        assert_eq!(look(), (None, None));
+    }
+
+    #[test]
     fn four_turns_the_same_way_remove_the_field() {
         for orientation in [None, Some(1), Some(6), Some(2)] {
             for turn in [Turn::Left, Turn::Right] {
@@ -395,9 +428,9 @@ pub(crate) mod tests {
             r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="3""#,
         );
         fs::write(tmp.path().join("a.xmp"), theirs).unwrap();
-        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(turn_photo(&a, Turn::Right).unwrap(), Some(8));
         assert_eq!(read_orientation(&a).unwrap(), Some(8));
-        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(turn_photo(&a, Turn::Right).unwrap(), None);
         assert_eq!(read_orientation(&a).unwrap(), None);
         let left = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
         assert!(left.contains("harbour"), "{left}");
@@ -432,7 +465,7 @@ pub(crate) mod tests {
         let tmp = folder(&[]);
         let a = turnable(tmp.path(), Some(1));
         std::thread::scope(|s| {
-            s.spawn(|| (0..41).for_each(|_| turn_photo(&a, Turn::Right).unwrap()));
+            s.spawn(|| (0..41).for_each(|_| _ = turn_photo(&a, Turn::Right).unwrap()));
             for i in 0..41 {
                 let picks = |on: bool| on.then(|| moved("./picks"));
                 let before = write_mark(&a, picks(i % 2 == 0).as_ref()).unwrap();

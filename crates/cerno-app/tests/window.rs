@@ -824,6 +824,77 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     assert_eq!(lit_keys(&harness), [""; 0]);
 }
 
+#[test]
+fn a_mark_and_a_turn_from_another_app_show() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.jpg");
+    put(tmp.path(), "a.jpg", &split_jpeg(RED, BLUE));
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::I);
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    // Another app writes a rating of -1, which is a delete mark (D-16).
+    put(tmp.path(), "a.xmp", rated(-1).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
+    put(tmp.path(), "a.xmp", rated(3).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    // The picture and the thumbnail turn. The red half was on the left.
+    let photo = cerno_core::pair([file]).remove(0);
+    cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
+    let cell = thumbnail(&harness, "a  ·").center();
+    let picture = harness.get_by_label("Picture of a").rect().center();
+    let halves = [cell, picture].map(|at| {
+        let above = ((at.x, at.y - 15.0), RED);
+        [above, ((at.x, at.y + 15.0), BLUE)]
+    });
+    wait_for_pixels(&mut harness, halves.as_flattened(), |_| true);
+}
+
+/// A sidecar as another app writes it, with this rating.
+fn rated(rating: i32) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}"/>
+ </rdf:RDF>
+</x:xmpmeta>"#
+    )
+}
+
+#[test]
+fn a_photo_that_takes_the_name_of_a_marked_one_has_no_mark() {
+    let tmp = shoot(&[("sub/a.jpg", 1), (".other/a.jpg", 2)]);
+    let sub = tmp.path().join("sub");
+    mark(&sub.join("a.jpg"), cerno_core::Mark::Delete);
+    // Long enough ago that Cerno doesn't keep an eye on it.
+    let sidecar = File::options().write(true).open(sub.join("a.xmp"));
+    (sidecar.unwrap().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    let mut harness = open(tmp.path());
+    let label = "a  ·  JPG only  ·  sub";
+    wait_for_label(&mut harness, &format!("{label}  ·  marked for delete"));
+    // Another folder takes the place of its own, so nothing happens to the sidecar itself.
+    fs::rename(&sub, tmp.path().join(".gone")).unwrap();
+    fs::rename(tmp.path().join(".other"), &sub).unwrap();
+    wait_for_label(&mut harness, label);
+}
+
+#[test]
+fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
+    let tmp = shoot(&[("sub/a.raf", 1), ("sub/b.jpg", 2)]);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(
+        &tmp.path().join("sub/a.raf"),
+        Some(cerno_core::Mark::Delete),
+    );
+    put(&tmp.path().join("sub"), "a.jpg", b"");
+    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    press_undo(&mut harness);
+    harness.get_by_label("Mark undone.");
+    // The top folder is still the one in view.
+    harness.get_by_label_contains("a · RAF+JPG · in sub");
+    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub");
+}
+
 /// A mark key in the status bar.
 #[derive(Debug, PartialEq)]
 struct MarkKey {

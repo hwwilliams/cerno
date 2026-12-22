@@ -1,6 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -158,9 +158,9 @@ pub struct App {
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
-    /// The keys of the photos whose files changed since the rows were built. They load again once the
-    /// rows have them as they are now.
-    changed: HashSet<PathBuf>,
+    /// The photos whose files changed since the rows were built, by their keys. They load again once
+    /// the rows have them as they are now.
+    changed: HashMap<PathBuf, Photo>,
     /// Another folder was picked, so the rows must be rebuilt at once.
     picked_folder: bool,
     /// When the rows were last rebuilt.
@@ -222,7 +222,7 @@ impl App {
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
-            changed: HashSet::new(),
+            changed: HashMap::new(),
             picked_folder: false,
             built_at: None,
             rebuild_after: REBUILD_EVERY,
@@ -294,10 +294,16 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
-        let changes = scan.take_changes();
-        let files = changes.iter().filter(|change| change.files);
-        self.changed
-            .extend(files.filter_map(|change| Some(change.photo.key()?.to_path_buf())));
+        for change in scan.take_changes() {
+            let Some(key) = change.photo.key() else {
+                continue;
+            };
+            if change.files {
+                self.changed.insert(key.to_path_buf(), change.photo);
+            } else {
+                self.marks.renew(key, &change.photo);
+            }
+        }
         if let Some(why) = scan.take_unwatched() {
             self.notice.warn(list::unwatched(&why));
         }
@@ -320,10 +326,12 @@ impl App {
             self.rows = rows;
             self.name_slot = None;
         }
-        for key in self.changed.drain() {
+        for (key, photo) in self.changed.drain() {
             self.thumbs.renew(&key);
             self.picture.renew(&key);
             self.details.renew(&key);
+            // It may be another photo with the same name, which has marks of its own.
+            self.marks.renew(&key, &photo);
         }
         if done {
             self.current.stay();
@@ -1257,7 +1265,12 @@ impl App {
         let Some(row) = self.marks.undo() else {
             return self.notice.say("Nothing to undo.");
         };
-        if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
+        if let Some(i) = browse::row_of(&self.rows, &row.key) {
+            let now = &self.rows[i];
+            // It got or lost a JPEG since, and its mark is kept by its new key.
+            if now.key != row.key {
+                self.marks.renew(&now.key, &now.photo);
+            }
             self.current.pick(&self.rows, i);
         } else if let Some(folder) = row.key.parent() {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
@@ -1738,14 +1751,14 @@ fn rebuild_now(picked_folder: bool, just_done: bool, wait: Duration) -> bool {
 #[derive(Clone, Copy)]
 struct Changing<'a> {
     scan: Option<&'a Scan>,
-    changed: &'a HashSet<PathBuf>,
+    changed: &'a HashMap<PathBuf, Photo>,
 }
 
 impl Changing<'_> {
     /// Whether another app may still be writing the photo, or it's about to load again. Then it's no
     /// wonder when it can't be shown.
     fn has(self, key: &Path, photo: &Photo) -> bool {
-        self.changed.contains(key)
+        self.changed.contains_key(key)
             || (self.scan).is_some_and(|scan| scan.scanned().is_unsettled(photo))
     }
 }
