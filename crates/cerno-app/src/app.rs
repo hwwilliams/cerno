@@ -12,11 +12,15 @@ use crate::list::{self, Row};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
+use crate::settings_dialog::{Section, SettingsDialog};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
+
+/// The storage key for the section Settings showed last, so it opens there again (D-54).
+pub const LAST_SECTION: &str = "last_settings_section";
 
 /// While a scan streams in, the list is rebuilt at most this often, so a big tree doesn't keep
 /// the window busy rebuilding.
@@ -57,6 +61,8 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// Comma: opens Settings.
+    Settings,
 }
 
 pub struct App {
@@ -106,11 +112,12 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    settings: SettingsDialog,
 }
 
 impl App {
     /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
-    /// made each time they're shown.
+    /// made each time they're shown. Settings can't be saved until `with_settings` says where.
     pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
         look::apply(ctx);
         let mut app = App {
@@ -135,15 +142,29 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
-            thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
+            thumbs: Thumbs::new(ctx, cache.clone(), THUMB_LONG),
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            settings: SettingsDialog::new(None, cache),
         };
         if let Some(folder) = folder {
             app.open(folder);
         }
         app
+    }
+
+    /// Keeps the settings in `file`, and opens Settings on the section `storage` last held.
+    pub fn with_settings(
+        mut self,
+        file: Option<PathBuf>,
+        storage: Option<&dyn eframe::Storage>,
+    ) -> App {
+        self.settings.file = file;
+        if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
+            self.settings.section = Section::from_key(&key);
+        }
+        self
     }
 
     /// Makes `folder` the top of the tree and starts scanning it. A scan already running stops.
@@ -585,7 +606,10 @@ impl App {
             ui.ctx()
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            // Settings, over full view, needs the pointer.
+            if !self.settings.is_open() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
             return false;
         }
         let corner =
@@ -722,10 +746,10 @@ impl App {
     /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
-    /// free for other commands. Gives whether any key acted.
+    /// free for other commands. None acts while Settings is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // A text field takes its own keys.
-        if ctx.text_edit_focused() {
+        if self.settings.is_open() || ctx.text_edit_focused() {
             return false;
         }
         let mut steps: Vec<Act> = Vec::new();
@@ -735,6 +759,7 @@ impl App {
         // Whether the current photo's picture has been on screen. That of a photo stepped to now
         // hasn't.
         let mut drawn = self.current.key() == self.drawn.as_deref();
+        let mut settings = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -747,7 +772,8 @@ impl App {
                 else {
                     return true;
                 };
-                if !modifiers.is_none() {
+                // A key pressed after the comma is for the dialog.
+                if settings || !modifiers.is_none() {
                     return true;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
@@ -757,6 +783,7 @@ impl App {
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
+                    egui::Key::Comma => once(Act::Settings),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
@@ -781,6 +808,7 @@ impl App {
                     }
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
+                    Some(Act::Settings) => settings = true,
                     _ => {}
                 }
                 let consumed =
@@ -810,6 +838,7 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
+                Act::Settings => self.settings.open(),
                 Act::Move(step) => {
                     let columns = if self.layout == Layout::Grid && !self.full_view {
                         self.columns
@@ -862,7 +891,7 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
-        if enter && !ctx.text_edit_focused() {
+        if enter && !self.settings.is_open() && !ctx.text_edit_focused() {
             ctx.memory_mut(|memory| {
                 if let Some(id) = memory.focused() {
                     memory.surrender_focus(id);
@@ -873,6 +902,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
+            self.settings.show(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -887,9 +917,11 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
+        self.settings.show(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
         let Some(root) = self.opened_root().map(Path::to_path_buf) else {
             return;
         };
@@ -1586,6 +1618,17 @@ mod tests {
         eframe::App::save(&mut app, &mut storage);
         let saved = storage.get_string(LAST_FOLDER);
         assert_eq!(saved.as_deref(), tmp.path().to_str());
+    }
+
+    #[test]
+    fn saves_the_settings_section_even_with_no_folder_open() {
+        let ctx = egui::Context::default();
+        let mut storage = Memory::default();
+        let mut app = App::new(&ctx, None, None).with_settings(None, Some(&storage));
+        assert_eq!(app.settings.section, Section::default());
+        eframe::App::save(&mut app, &mut storage);
+        let saved = storage.get_string(LAST_SECTION).unwrap();
+        assert_eq!(Section::from_key(&saved), app.settings.section);
     }
 
     #[test]

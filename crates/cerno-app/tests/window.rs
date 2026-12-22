@@ -1458,3 +1458,107 @@ fn full_view_with_no_photo_still_has_its_exit_button() {
     harness.run();
     harness.get_by_label("Open folder");
 }
+
+fn press(harness: &mut Harness<'_, App>, key: egui::Key) {
+    harness.key_press(key);
+    harness.run();
+}
+
+#[test]
+fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    for full_view in [false, true] {
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        press(&mut harness, egui::Key::Comma);
+        harness.get_by_label("Size limit (MB)");
+        for key in [
+            egui::Key::ArrowRight,
+            egui::Key::D,
+            egui::Key::End,
+            egui::Key::G,
+            egui::Key::Z,
+            egui::Key::Comma,
+        ] {
+            press(&mut harness, key);
+            harness.get_by_label("Size limit (MB)");
+            let picture = harness.get_by_role(egui::accesskit::Role::Image);
+            let label = picture.accesskit_node().label().unwrap();
+            assert!(label.ends_with("p0000"), "after {key:?}: {label}");
+        }
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label("Size limit (MB)").is_none());
+        // Esc closed the dialog alone, so the view behind it is still the same one.
+        assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
+        press(&mut harness, egui::Key::ArrowRight);
+        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        assert!(picture.accesskit_node().label().unwrap().ends_with("p0001"));
+        press(&mut harness, egui::Key::ArrowLeft);
+    }
+}
+
+#[test]
+fn enter_on_a_settings_button_clicks_it_and_leaves_the_view() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Cancel").focus();
+    harness.run();
+    press(&mut harness, egui::Key::Enter);
+    assert!(harness.query_by_label("Cancel").is_none());
+    harness.get_by_label("Open folder");
+}
+
+#[test]
+fn a_key_pressed_right_after_the_comma_leaves_the_photo_alone() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Both in one frame.
+    let keys = [key(egui::Key::Comma), key(egui::Key::End)];
+    harness.input_mut().events.extend(keys);
+    harness.run();
+    harness.get_by_label("Size limit (MB)");
+    harness.get_by_label("p0000 · JPG only");
+}
+
+#[test]
+fn a_click_outside_settings_closes_it_and_doesnt_step_the_photo() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    press(&mut harness, egui::Key::Comma);
+    // On the right quarter, where a click in full view goes to the next photo.
+    let edge = egui::pos2(995.0, 350.0);
+    harness.hover_at(edge);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(pointer_button(edge, egui::PointerButton::Primary, pressed));
+        harness.run();
+    }
+    assert!(harness.query_by_label("Size limit (MB)").is_none());
+    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    assert!(picture.accesskit_node().label().unwrap().ends_with("p0000"));
+}
+
+#[test]
+fn the_pointer_shows_over_settings_in_full_view() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    // Long enough for full view to hide the pointer.
+    harness.run_steps(200);
+    let cursor = |harness: &Harness<'_, App>| harness.output().platform_output.cursor_icon;
+    assert_eq!(cursor(&harness), egui::CursorIcon::None);
+    press(&mut harness, egui::Key::Comma);
+    harness.run_steps(200);
+    assert_ne!(cursor(&harness), egui::CursorIcon::None);
+}
