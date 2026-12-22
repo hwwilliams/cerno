@@ -240,7 +240,7 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
 }
 
 /// The photo's sidecar as its folder holds it now, by the rules a scan finds it by.
-fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
+pub(crate) fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
     file_named(folder_of(&new_path(photo)), photo.base(), "xmp")
 }
 
@@ -274,7 +274,7 @@ pub(crate) struct Sidecar {
 }
 
 /// The sidecar at `path`, or `None` when there's no file.
-fn read(path: &Path) -> io::Result<Option<Sidecar>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<Sidecar>> {
     let Some((bytes, permissions)) = file::read(path, "the sidecar")? else {
         return Ok(None);
     };
@@ -296,11 +296,27 @@ fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
 
 /// Replaces the photo's sidecar, at `path`, with `contents`, as long as it's still as Cerno read it
 /// (`old`). `false` means the sidecar changed, so nothing was written. Another Cerno may move the photo
-/// away at any moment, so that's looked at last too.
+/// away at any moment, so that's looked at just before the write, and again after it.
 fn replace(photo: &Photo, path: &Path, old: Option<&Sidecar>, contents: &[u8]) -> io::Result<bool> {
-    file::replace(path, old.map(|o| &o.permissions), contents, || {
+    let written = file::replace(path, old.map(|o| &o.permissions), contents, || {
         refuse_gone(photo)?;
         unchanged(path, old)
+    })?;
+    if written {
+        take_back_if_gone(photo, path, contents)?;
+    }
+    Ok(written)
+}
+
+/// Gives an error when the photo has gone, and deletes the sidecar just written at `path` with
+/// `contents`. One that another app has changed since stays.
+fn take_back_if_gone(photo: &Photo, path: &Path, contents: &[u8]) -> io::Result<()> {
+    refuse_gone(photo).inspect_err(|_| {
+        if let Ok(Some(now)) = read(path)
+            && now.text.as_bytes() == contents
+        {
+            let _ = remove(path, &now);
+        }
     })
 }
 
@@ -595,6 +611,20 @@ pub(crate) mod tests {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
             assert!(names(tmp.path()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_sidecar_written_just_after_its_photo_went_is_taken_back() {
+        let tmp = folder(&[("a.jpg", ""), ("a.xmp", "mine")]);
+        let a = photo(tmp.path(), "a");
+        let path = tmp.path().join("a.xmp");
+        take_back_if_gone(&a, &path, b"mine").unwrap();
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+        fs::remove_file(tmp.path().join("a.jpg")).unwrap();
+        take_back_if_gone(&a, &path, b"not what is there").unwrap_err();
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        take_back_if_gone(&a, &path, b"mine").unwrap_err();
+        assert!(names(tmp.path()).is_empty());
     }
 
     #[test]
