@@ -86,7 +86,7 @@ fn clicking_a_subfolder_narrows_the_list() {
 fn the_status_bar_names_the_first_photo_then_the_one_clicked() {
     let tmp = shoot(&[("a.jpg", 3), ("x/y/c.raf", 1)]);
     let mut harness = open(tmp.path());
-    harness.get_by_label("c · in x/y · RAF only");
+    harness.get_by_label("c · RAF only · in x/y");
     harness.get_by_label("a  ·  JPG only").click();
     harness.run();
     harness.get_by_label("a · JPG only");
@@ -670,6 +670,33 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     harness.key_press(egui::Key::D);
     harness.run();
     harness.get_by_label("p0001 · JPG only");
+}
+
+#[test]
+fn stepping_leaves_the_text_after_the_file_name_where_it_was() {
+    // The typeface's 1 is much narrower than its 0. The last name is too long to have a slot.
+    let long = format!("{}.jpg", "long".repeat(20));
+    let tmp = shoot(&[("DSCF0000.jpg", 1), ("DSCF1111.jpg", 2), (&long, 3)]);
+    let mut harness = open(tmp.path());
+    // The status bar's pixels, from the middle of the kind on.
+    let after_the_name = |harness: &mut Harness<'_, App>, label: &str| {
+        let text = harness.get_by_label(label).rect();
+        let image = harness.render().unwrap();
+        let (left, top) = (text.left() as u32 + 100, text.top() as u32);
+        (top..text.bottom() as u32)
+            .flat_map(|y| (left..left + 80).map(move |x| (x, y)))
+            .map(|(x, y)| image.get_pixel(x, y).0)
+            .collect::<Vec<_>>()
+    };
+    let first = after_the_name(&mut harness, "DSCF0000 · JPG only");
+    harness.key_press(egui::Key::D);
+    harness.run();
+    let second = after_the_name(&mut harness, "DSCF1111 · JPG only");
+    assert!(first == second, "the text moved");
+    harness.key_press(egui::Key::D);
+    harness.run();
+    let long = after_the_name(&mut harness, &format!("{} · JPG only", "long".repeat(20)));
+    assert!(first != long, "the long name isn't there");
 }
 
 #[test]
