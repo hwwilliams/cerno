@@ -1751,13 +1751,7 @@ mod tests {
 
     #[test]
     fn u_reads_the_marks_that_havent_come_in_yet() {
-        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
-        let mut app = App::new(
-            &egui::Context::default(),
-            Some(tmp.path().to_path_buf()),
-            None,
-        );
-        settle(&mut app);
+        let (_tmp, mut app) = open_jpegs(4);
         for row in &app.rows[1..3] {
             cerno_core::write_mark(&row.photo, Some(&Mark::Delete)).unwrap();
         }

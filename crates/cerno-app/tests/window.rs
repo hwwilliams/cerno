@@ -758,15 +758,12 @@ fn u_skips_marked_photos_in_both_layouts_and_in_full_view() {
             harness.key_press_modifiers(modifiers, egui::Key::U);
             harness.run();
             assert_eq!(pictured(&harness), name, "{opens:?}");
-            for text in [after, before] {
-                let shown = harness.query_by_label(text).is_some();
-                // An earlier message may still show.
-                assert!(shown || message != Some(text), "{opens:?}: {text}");
+            if let Some(text) = message {
+                assert!(harness.query_by_label(text).is_some(), "{opens:?}: {text}");
             }
         }
         // The mark goes to the photo that U went to, even in the same frame.
-        let keys = [egui::Key::U, egui::Key::X].map(|k| key(k, true, next));
-        harness.input_mut().events.extend(keys);
+        press_in_one_frame(&mut harness, &[(egui::Key::U, next), X]);
         harness.run();
         wait_for_mark(
             &tmp.path().join("p0004.jpg"),
