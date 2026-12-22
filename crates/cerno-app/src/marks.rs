@@ -14,10 +14,88 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cerno_core::settings::TARGETS;
 use cerno_core::{Mark, Photo, read_mark, write_mark};
 use eframe::egui;
 
 use crate::list::Row;
+
+/// What a mark key marks the current photo for (D-28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKey {
+    /// X.
+    Delete,
+    /// 1–9: a move target, counted from 0.
+    Target(usize),
+    /// 0: no mark.
+    Clear,
+}
+
+/// The keys for the move targets.
+const TARGET_KEYS: [egui::Key; TARGETS] = {
+    use egui::Key::*;
+    [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
+};
+
+/// What some digit keys type on keyboards that need Shift for a digit, such as 4 and 6 on a French
+/// one. The others there type what egui has no key for, and it gives the digit for those itself.
+const TYPED_BY_DIGITS: [egui::Key; 4] = {
+    use egui::Key::*;
+    [Quote, Minus, Exclamationmark, Plus]
+};
+
+fn is_digit(key: egui::Key) -> bool {
+    key == egui::Key::Num0 || TARGET_KEYS.contains(&key)
+}
+
+impl MarkKey {
+    /// What `key` stands for. `physical` is where it sits on a US keyboard. That counts only for the
+    /// signs above, since the number pad without Num Lock has Home and the arrows on its digits.
+    pub fn for_key(key: egui::Key, physical: Option<egui::Key>) -> Option<MarkKey> {
+        let typed = TYPED_BY_DIGITS.contains(&key);
+        match physical.filter(|&k| typed && is_digit(k)).unwrap_or(key) {
+            egui::Key::X => Some(MarkKey::Delete),
+            egui::Key::Num0 => Some(MarkKey::Clear),
+            key => (TARGET_KEYS.iter().position(|&k| k == key)).map(MarkKey::Target),
+        }
+    }
+}
+
+/// The digit keys held down: where each one sits, and what it came down as. With Shift pressed or let
+/// go in between, a key comes up as another one, such as a 1 as a !. egui would then hold on to the 1
+/// and take the next one for a repeat.
+#[derive(Default)]
+pub struct HeldDigits(HashSet<(egui::Key, egui::Key)>);
+
+impl HeldDigits {
+    /// Lets go of the digit keys released this frame. Call it once a frame.
+    pub fn update(&mut self, input: &mut egui::InputState) {
+        for event in &input.events {
+            let (key, physical, pressed) = match event {
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(physical),
+                    pressed,
+                    ..
+                } if is_digit(*physical) => (*key, *physical, *pressed),
+                // egui lets go of every key then.
+                egui::Event::WindowFocused(false) => {
+                    self.0.clear();
+                    continue;
+                }
+                _ => continue,
+            };
+            if pressed {
+                self.0.insert((physical, key));
+                input.keys_down.insert(key);
+            } else {
+                for (_, down) in self.0.extract_if(|(sits, _)| *sits == physical) {
+                    input.keys_down.remove(&down);
+                }
+            }
+        }
+    }
+}
 
 /// How long the worker reads before it sends back what it has, so a big folder wakes the window
 /// a few times a second rather than once for each photo.
@@ -244,7 +322,7 @@ impl Drop for Marks {
         // The window is gone, so it can't say so.
         for Failed { photo, error } in self.poll() {
             let name = photo.base().to_string_lossy();
-            eprintln!("cerno: can't save the mark of {name}: {error}");
+            eprintln!("cerno: can't change the mark of {name}: {error}");
         }
     }
 }
@@ -321,12 +399,15 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     }
 }
 
-/// The photo's mark. A sidecar that can't be read, or that panics the reader, counts as no mark.
+/// The photo's mark. A sidecar that can't be read counts as no mark.
 fn read(photo: &Photo) -> Option<Mark> {
+    try_read(photo).ok().flatten()
+}
+
+/// The photo's mark, or why its sidecar can't be read.
+pub fn try_read(photo: &Photo) -> io::Result<Option<Mark>> {
     catch_unwind(AssertUnwindSafe(|| read_mark(photo)))
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
+        .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't read the sidecar")))
 }
 
 fn write_now(write: &Write) -> io::Result<()> {

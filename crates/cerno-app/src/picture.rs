@@ -561,7 +561,7 @@ fn image(job: &Job) -> Option<Image> {
     let wanted = job.asked.size;
     let picture = match job.asked.kind {
         Kind::Load => load_picture(&job.photo, wanted),
-        Kind::Develop => develop_picture(job.photo.raf()?, wanted, job.asked.sharpen),
+        Kind::Develop => develop_picture(&job.photo, wanted, job.asked.sharpen),
     }
     .ok()?;
     let size = [picture.rgb.width as usize, picture.rgb.height as usize];

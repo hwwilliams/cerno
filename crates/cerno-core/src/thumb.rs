@@ -7,7 +7,8 @@ use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
 use crate::pairing::Photo;
-use crate::preview::{Preview, preview, whole_jpeg};
+use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
+use crate::sidecar::shown_orientation;
 
 /// A thumbnail's long side, in pixels (D-55).
 pub const THUMBNAIL_SIZE: u32 = 512;
@@ -92,13 +93,22 @@ impl Thumbnail {
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
-/// are cut off, and the thumbnail is turned by the photo's EXIF orientation. A picture smaller
-/// than 512 px stays its own size.
+/// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size.
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
-    let preview = preview(photo)?;
+    make_turned(photo, shown_orientation(photo))
+}
+
+/// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
+/// the camera's when that's None.
+pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
+    let turned = turned.or_else(|| camera_orientation(photo).ok());
+    let preview = preview(photo)?.turned_by(turned);
     let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
-        (Err(_), Some(jpg)) if preview.shape.is_some() => thumbnail(&whole_jpeg(jpg)?),
+        (Err(_), Some(jpg)) if preview.shape.is_some() => {
+            thumbnail(&whole_jpeg(jpg)?.turned_by(turned))
+        }
         (made, _) => made,
     };
     made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -243,6 +253,40 @@ pub(crate) fn orient(
     (out_w as u32, out_h as u32, out)
 }
 
+/// Which way to turn a photo by 90° (D-105).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Left,
+    Right,
+}
+
+/// The EXIF orientation, from 1 to 8, that shows a photo turned by `turn` from how `orientation`
+/// shows it.
+pub(crate) fn turned(orientation: u16, turn: Turn) -> u16 {
+    // What each orientation becomes, from 1 to 8. A mirrored photo stays mirrored.
+    let next: [u16; 8] = match turn {
+        Turn::Left => [8, 5, 6, 7, 4, 1, 2, 3],
+        Turn::Right => [6, 7, 8, 5, 2, 3, 4, 1],
+    };
+    next[usize::from(orientation) - 1]
+}
+
+/// Turns a point of a photo upright by an EXIF orientation from 1 to 8, as the photo's pixels are
+/// turned. The point is given as parts of the photo's width and height, from (0, 0) at its top left
+/// to (1, 1) at its bottom right.
+pub fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
+    match orientation {
+        2 => [1.0 - x, y],
+        3 => [1.0 - x, 1.0 - y],
+        4 => [x, 1.0 - y],
+        5 => [y, x],
+        6 => [1.0 - y, x],
+        7 => [1.0 - y, 1.0 - x],
+        8 => [y, 1.0 - x],
+        _ => [x, y],
+    }
+}
+
 fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::Error> {
     let mut c = Compressor::new()?;
     c.set_quality(QUALITY)?;
@@ -259,31 +303,13 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg};
     use std::path::Path;
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
     const BLUE: [u8; 3] = [30, 30, 220];
     const BLACK: [u8; 3] = [0, 0, 0];
-
-    /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
-    fn jpeg(width: usize, height: usize, colour: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
-        let pixels: Vec<u8> = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .flat_map(|(x, y)| colour(x, y))
-            .collect();
-        let mut c = Compressor::new().unwrap();
-        c.set_quality(95).unwrap();
-        let image = Image {
-            pixels: pixels.as_slice(),
-            width,
-            pitch: width * 3,
-            height,
-            format: PixelFormat::RGB,
-        };
-        c.compress_to_vec(image).unwrap()
-    }
 
     /// The pixel at (x, y) of a thumbnail.
     fn at(t: &Thumbnail, x: u32, y: u32) -> [u8; 3] {
@@ -342,6 +368,30 @@ mod tests {
         assert_eq!((t.width, t.height), (341, 512));
         assert!(shows(&t, 170, 10, BLUE) && shows(&t, 170, 500, RED));
         assert!(shows(&t, 0, 0, BLUE) && shows(&t, 340, 511, RED));
+    }
+
+    #[test]
+    fn a_turn_in_the_sidecar_turns_the_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = camera_photo(tmp.path(), 8);
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        // Upside down from the camera's way up, so the picture's left side goes on top.
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (341, 512));
+        assert!(shows(&t, 170, 10, RED) && shows(&t, 170, 500, BLUE));
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_has_no_orientation_is_turned_by_its_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raf = raf_with(&camera_jpeg(&solid_jpeg(60, 40, RED), Some(8), None, 0));
+        let p = photo(
+            tmp.path(),
+            &[("a.raf", raf), ("a.jpg", solid_jpeg(60, 40, RED))],
+        );
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (40, 60));
     }
 
     #[test]
@@ -526,6 +576,36 @@ mod tests {
         assert_eq!(upright(6), (2, 3, vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(upright(7), (2, 3, vec![6, 3, 5, 2, 4, 1]));
         assert_eq!(upright(8), (2, 3, vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn a_turned_orientation_shows_the_upright_picture_turned() {
+        let px: Vec<u8> = (1..=6).flat_map(|v| [v; 3]).collect();
+        for o in 1..=8 {
+            let (w, h, upright) = orient(3, 2, px.clone(), o);
+            // 6 turns a picture 90° to the right, and 8 to the left.
+            for (turn, by) in [(Turn::Right, 6), (Turn::Left, 8)] {
+                let expected = orient(w, h, upright.clone(), by);
+                assert_eq!(orient(3, 2, px.clone(), turned(o, turn)), expected, "{o}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_turns_with_the_pixel_its_on() {
+        // A 4 × 2 picture, black but for the pixel at (3, 0), its top right.
+        let mut px = vec![0; 4 * 2 * 3];
+        px[3 * 3] = 255;
+        for o in 0..=9 {
+            let (w, h, out) = orient(4, 2, px.clone(), o);
+            let i = out.iter().position(|&v| v == 255).unwrap() / 3;
+            let (x, y) = (i % w as usize, i / w as usize);
+            let middle = [
+                (x as f64 + 0.5) / f64::from(w),
+                (y as f64 + 0.5) / f64::from(h),
+            ];
+            assert_eq!(orient_point([3.5 / 4.0, 0.5 / 2.0], o), middle, "{o}");
+        }
     }
 
     #[test]
