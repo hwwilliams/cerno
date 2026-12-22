@@ -50,12 +50,20 @@ fn show_with(
 ) -> io::Result<()> {
     match select(file) {
         Ok(()) => Ok(()),
-        // The file manager was asked, and may still show the file. The folder would be a second
-        // window.
-        Err(zbus::Error::InputOutput(e)) if e.kind() == io::ErrorKind::TimedOut => {
-            Err(io::Error::other("the file manager didn't answer"))
-        }
+        // It may still show the file, and the folder would be a second window.
+        Err(e) if is_unanswered(&e) => Err(io::Error::other("the file manager didn't answer")),
         Err(_) => open_folder(file.parent().unwrap_or(file)),
+    }
+}
+
+/// Whether `e` says that the file manager was asked and gave no answer. Either Cerno stopped waiting,
+/// or the bus did.
+#[cfg(not(target_os = "macos"))]
+fn is_unanswered(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::InputOutput(e) => e.kind() == io::ErrorKind::TimedOut,
+        zbus::Error::MethodError(name, ..) => *name == "org.freedesktop.DBus.Error.NoReply",
+        _ => false,
     }
 }
 
@@ -168,11 +176,29 @@ mod tests {
         assert_eq!(show(Ok(())), (Ok(()), None));
         let folder = Some("/shoot".into());
         assert_eq!(show(Err(zbus::Error::Unsupported)), (Ok(()), folder));
-        // One that was asked may still answer.
+        assert_eq!(
+            show(Err(refusal("org.freedesktop.DBus.Error.ServiceUnknown"))),
+            (Ok(()), Some("/shoot".into()))
+        );
+        // One that was asked may still show it.
         let late = Arc::new(io::ErrorKind::TimedOut.into());
-        let (shown, opened) = show(Err(zbus::Error::InputOutput(late)));
-        assert_eq!(shown.unwrap_err(), "the file manager didn't answer");
-        assert_eq!(opened, None);
+        for unanswered in [
+            zbus::Error::InputOutput(late),
+            refusal("org.freedesktop.DBus.Error.NoReply"),
+        ] {
+            let (shown, opened) = show(Err(unanswered));
+            assert_eq!(shown.unwrap_err(), "the file manager didn't answer");
+            assert_eq!(opened, None);
+        }
+    }
+
+    /// The error called `name`, as an answer to a call.
+    #[cfg(not(target_os = "macos"))]
+    fn refusal(name: &'static str) -> zbus::Error {
+        let call = zbus::Message::method_call("/", "ShowItems").unwrap();
+        let call = call.build(&()).unwrap();
+        let answer = zbus::Message::error(&call.header(), name).unwrap();
+        answer.build(&()).unwrap().into()
     }
 
     #[test]
