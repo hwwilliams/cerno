@@ -1719,6 +1719,7 @@ mod tests {
                 let mut app = app.with_settings(Some(file), None);
                 app.settings.default_folder = None;
                 app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
+                app.settings.section = Section::Cache;
                 app
             })
         };

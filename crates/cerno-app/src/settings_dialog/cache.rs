@@ -189,7 +189,7 @@ impl Open {
         held: Option<&Held>,
     ) -> Option<Click> {
         let mut clicked = None;
-        ui.label(egui::RichText::new("Thumbnail cache").family(look::bold()));
+        ui.label(look::bold_text("Thumbnail cache"));
         ui.weak(
             "Holds a thumbnail of each photo, so folders open fast. Emptying it loses nothing. \
              Thumbnails are made again as you browse.",

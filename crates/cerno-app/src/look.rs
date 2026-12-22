@@ -79,6 +79,11 @@ pub fn bold() -> FontFamily {
     FontFamily::Name(BOLD.into())
 }
 
+/// `text` in the typeface's bold.
+pub fn bold_text(text: &str) -> egui::RichText {
+    egui::RichText::new(text).family(bold())
+}
+
 /// The typeface, before egui's own fonts, which have the letters and signs it lacks. Its licence
 /// is `OFL.txt` beside the font files.
 fn fonts() -> FontDefinitions {
@@ -194,9 +199,16 @@ pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
     response
 }
 
+/// Tells a screen reader that a control is called `name`, for one whose own text doesn't say which
+/// it is.
+pub fn name_for_readers(control: &egui::Response, name: String) {
+    let ctx = &control.ctx;
+    ctx.accesskit_node_builder(control.id, |node| node.set_label(name));
+}
+
 /// The button that finishes a dialog, which stands out from the others.
 pub fn finish_button(text: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(ON_FINISH)).fill(FINISH)
+    egui::Button::new(bold_text(text).color(ON_FINISH)).fill(FINISH)
 }
 
 fn visuals() -> Visuals {
