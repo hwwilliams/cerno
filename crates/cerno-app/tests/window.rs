@@ -673,30 +673,68 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
 }
 
 #[test]
-fn stepping_leaves_the_text_after_the_file_name_where_it_was() {
-    // The typeface's 1 is much narrower than its 0. The last name is too long to have a slot.
-    let long = format!("{}.jpg", "long".repeat(20));
-    let tmp = shoot(&[("DSCF0000.jpg", 1), ("DSCF1111.jpg", 2), (&long, 3)]);
+fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
+    // The typeface's 1 is much narrower than its 0. The longer names are too wide for a shared
+    // slot.
+    for before in ["DSCF", "20261222_Smith-Wedding_DSCF"] {
+        let name = |digits: &str, kind: &str| format!("x/{before}{digits}.{kind}");
+        let tmp = shoot(&[
+            (&name("0000", "jpg"), 1),
+            (&name("1111", "raf"), 2),
+            (&name("7171", "jpg"), 3),
+            (&name("7171", "raf"), 3),
+        ]);
+        let mut harness = open(tmp.path());
+        // The line ends with the subfolder, which is the same for all of them.
+        let ends = [
+            ("0000", "JPG only"),
+            ("1111", "RAF only"),
+            ("7171", "RAF+JPG"),
+        ]
+        .map(|(digits, kind)| {
+            let text = format!("{before}{digits} · {kind} · in x");
+            let end = harness.get_by_label(&text).rect().right();
+            harness.key_press(egui::Key::D);
+            harness.run();
+            end
+        });
+        assert!((ends[0] - ends[1]).abs() < 0.1, "{before}: {ends:?}");
+        assert!((ends[0] - ends[2]).abs() < 0.1, "{before}: {ends:?}");
+    }
+}
+
+#[test]
+fn a_long_status_is_cut_short_before_the_counts() {
+    let subfolder = "a folder with quite a long name";
+    let tmp = shoot(&[(&format!("{subfolder}/a.jpg"), 1)]);
+    mark(
+        &tmp.path().join(subfolder).join("a.jpg"),
+        cerno_core::Mark::Delete,
+    );
     let mut harness = open(tmp.path());
-    // The status bar's pixels, from the middle of the kind on.
-    let after_the_name = |harness: &mut Harness<'_, App>, label: &str| {
-        let text = harness.get_by_label(label).rect();
-        let image = harness.render().unwrap();
-        let (left, top) = (text.left() as u32 + 100, text.top() as u32);
-        (top..text.bottom() as u32)
-            .flat_map(|y| (left..left + 80).map(move |x| (x, y)))
-            .map(|(x, y)| image.get_pixel(x, y).0)
-            .collect::<Vec<_>>()
-    };
-    let first = after_the_name(&mut harness, "DSCF0000 · JPG only");
-    harness.key_press(egui::Key::D);
+    let status = format!("a · JPG only · in {subfolder} · marked for delete");
+    wait_for_label(&mut harness, &status);
+    let whole = harness.get_by_label(&status).rect().width();
+    harness.set_size(egui::vec2(320.0, 300.0));
     harness.run();
-    let second = after_the_name(&mut harness, "DSCF1111 · JPG only");
-    assert!(first == second, "the text moved");
-    harness.key_press(egui::Key::D);
+    let (photo, counts) = (
+        harness.get_by_label(&status).rect(),
+        harness.get_by_label("1 to delete").rect(),
+    );
+    assert!(photo.width() < whole, "it isn't cut short");
+    assert!(photo.right() <= counts.left(), "{photo:?} meets {counts:?}");
+    assert!(counts.right() <= 320.0, "{counts:?}");
+}
+
+#[test]
+fn the_picked_folders_name_is_bold() {
+    let tmp = shoot(&[("a.jpg", 1), ("morning/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    let width = |harness: &Harness<'_, App>| harness.get_by_label("morning").rect().width();
+    let regular = width(&harness);
+    harness.get_by_label("morning").click();
     harness.run();
-    let long = after_the_name(&mut harness, &format!("{} · JPG only", "long".repeat(20)));
-    assert!(first != long, "the long name isn't there");
+    assert!(width(&harness) > regular + 1.0);
 }
 
 #[test]
