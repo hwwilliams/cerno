@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Detail, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -13,7 +13,7 @@ use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
-use crate::overlay::{self, Part};
+use crate::overlay::{self, Tag};
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
@@ -498,28 +498,22 @@ impl App {
         };
         let settings = &self.settings.in_use;
         let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
-        let mut parts: Vec<Part> = (texts.into_iter())
-            .map(|(detail, text)| {
-                let look = match detail {
-                    Detail::FileName => overlay::Look::Name,
-                    _ => overlay::Look::Detail,
-                };
-                Part { text, look }
-            })
-            .collect();
-        parts.extend(self.marks.get(&row.key).map(|mark| {
-            match list::tag_texts(mark, &settings.targets).and_then(|mut texts| texts.next()) {
-                Some(text) => Part {
-                    text,
-                    look: overlay::Look::Tag(look::MOVE, look::ON_MOVE),
-                },
-                None => Part {
-                    text: "Delete".to_owned(),
-                    look: overlay::Look::Tag(look::DELETE, look::ON_DELETE),
-                },
-            }
-        }));
-        overlay::show(ui, space, &parts);
+        let tag =
+            self.marks
+                .get(&row.key)
+                .map(|mark| match list::tag_texts(mark, &settings.targets) {
+                    Some(texts) => Tag {
+                        texts,
+                        fill: look::MOVE,
+                        ink: look::ON_MOVE,
+                    },
+                    None => Tag {
+                        texts: Box::new(std::iter::once("Delete".to_owned())),
+                        fill: look::DELETE,
+                        ink: look::ON_DELETE,
+                    },
+                });
+        overlay::show(ui, space, &texts, tag);
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
@@ -1255,15 +1249,8 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
         return;
     };
     let room = line.right() - left - 2.0 * TAG_PADDING;
-    let lay_out = |text: String| {
-        let text = egui::RichText::new(text).family(look::bold());
-        let truncate = Some(egui::TextWrapMode::Truncate);
-        egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
-    };
-    // With no room for any of them, the tag has no text. A single character is never `elided`.
-    let text = tag
-        .map(lay_out)
-        .find(|text| !text.elided && text.size().x <= room);
+    // With no room for any of them, the tag has no text.
+    let text = look::first_that_fits(ui, tag, room, &egui::TextStyle::Small);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     let painter = ui.painter_at(line);

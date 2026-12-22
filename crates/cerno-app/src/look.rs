@@ -83,6 +83,21 @@ pub fn bold() -> FontFamily {
     FontFamily::Name(BOLD.into())
 }
 
+/// The first of a tag's `texts` that fits in `room`, laid out in bold, or None when none does.
+pub fn first_that_fits(
+    ui: &egui::Ui,
+    texts: impl Iterator<Item = String>,
+    room: f32,
+    style: &TextStyle,
+) -> Option<Arc<egui::Galley>> {
+    let lay_out = |text: String| {
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        egui::WidgetText::from(bold_text(&text)).into_galley(ui, truncate, room, style.clone())
+    };
+    // A single character is never `elided`.
+    (texts.map(lay_out)).find(|text| !text.elided && text.size().x <= room)
+}
+
 /// `text` in the typeface's bold.
 pub fn bold_text(text: &str) -> egui::RichText {
     egui::RichText::new(text).family(bold())

@@ -1790,9 +1790,9 @@ fn in_order(photos: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     tmp
 }
 
-fn escape(repeat: bool) -> egui::Event {
+fn key_down(key: egui::Key, repeat: bool) -> egui::Event {
     egui::Event::Key {
-        key: egui::Key::Escape,
+        key,
         physical_key: None,
         pressed: true,
         repeat,
@@ -1849,10 +1849,10 @@ fn enter_with_a_folder_focused_opens_full_view_and_leaves_the_folder() {
 #[test]
 fn esc_held_while_zoomed_goes_back_to_fit_and_stays_in_full_view() {
     let (_tmp, mut harness) = bordered_photo_at_100_percent();
-    harness
-        .input_mut()
-        .events
-        .extend([escape(false), escape(true)]);
+    harness.input_mut().events.extend([
+        key_down(egui::Key::Escape, false),
+        key_down(egui::Key::Escape, true),
+    ]);
     harness.run();
     assert!(harness.query_by_label("Open folder").is_none());
     // At fit, the photo's blue border shows at its left edge.
@@ -1876,7 +1876,7 @@ fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
         enter(false),
         enter(true),
         enter(false),
-        escape(false),
+        key_down(egui::Key::Escape, false),
     ]);
     harness.run();
     harness.get_by_label("Open folder");
@@ -2043,10 +2043,12 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
 }
 
 #[test]
-fn opening_a_dialog_leaves_a_scrolled_strip_where_it_is() {
+fn i_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     scroll_to_the_end(&mut harness, "p0000  ·");
+    press(&mut harness, egui::Key::I);
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
     for (opens, _) in DIALOGS {
         press(&mut harness, opens);
         press(&mut harness, egui::Key::Escape);
@@ -2170,13 +2172,7 @@ fn i_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
     let tmp = exposed_then_plain();
     let mut harness = open(tmp.path());
     for repeat in [false, true, true] {
-        harness.event(egui::Event::Key {
-            key: egui::Key::I,
-            physical_key: None,
-            pressed: true,
-            repeat,
-            modifiers: egui::Modifiers::NONE,
-        });
+        harness.event(key_down(egui::Key::I, repeat));
         harness.run();
         assert!(!overlay_shows(&harness));
     }
@@ -2188,15 +2184,6 @@ fn i_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
         press(&mut harness, egui::Key::Escape);
         assert!(overlay_shows(&harness));
     }
-}
-
-#[test]
-fn i_leaves_a_scrolled_strip_where_it_is() {
-    let tmp = numbered(3000);
-    let mut harness = open(tmp.path());
-    scroll_to_the_end(&mut harness, "p0000  ·");
-    press(&mut harness, egui::Key::I);
-    assert!(harness.query_by_label_contains("p0000  ·").is_none());
 }
 
 #[test]
@@ -2276,4 +2263,17 @@ fn the_overlay_reads_on_a_white_photo_and_has_the_photos_mark() {
     assert!(red > 300, "{red} red pixels");
     press(&mut harness, egui::Key::I);
     assert_eq!(count_pixels(&mut harness, right, rgb(look::DELETE)), 0);
+}
+
+#[test]
+fn a_folder_too_long_for_the_overlay_shows_its_end() {
+    let tmp = exposed_then_plain();
+    let folder = format!(
+        "{}/picks",
+        "a long folder name/".repeat(5).trim_end_matches('/')
+    );
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Move(folder));
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::G);
+    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400, …/picks");
 }

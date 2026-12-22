@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use cerno_core::Detail;
 use eframe::egui::{self, Color32, FontId};
 
+use crate::list::TagTexts;
 use crate::{look, slots};
 
 /// A picture narrower than this, such as the preview under the folder tree, gets the small sizes, so
@@ -45,37 +47,36 @@ impl Sizes {
 /// The space around the text on a mark's tag.
 const TAG_PADDING: egui::Vec2 = egui::vec2(6.0, 1.0);
 
-/// One text of the overlay.
-pub struct Part {
-    pub text: String,
-    pub look: Look,
+/// The photo's mark, on a tag of colour `fill` with its text in `ink`. The text is the first of
+/// `texts` that fits a line. The tag sits at the right end of its line, so it stays put while
+/// stepping.
+pub struct Tag<'a> {
+    pub texts: TagTexts<'a>,
+    pub fill: Color32,
+    pub ink: Color32,
 }
 
-pub enum Look {
-    /// The file name.
-    Name,
-    Detail,
-    /// The photo's mark, on a tag of this colour, with the text in the other. It goes to the right
-    /// end of its line, so it stays put while stepping.
-    Tag(Color32, Color32),
-}
-
-/// A part laid out, and where its left top goes in the block of text.
-struct Placed<'a> {
-    look: &'a Look,
+/// A text laid out, and where its left top goes in the block of text.
+struct Placed {
     galley: Arc<egui::Galley>,
     at: egui::Pos2,
+    colour: Color32,
+    /// The colour of the tag it's on.
+    fill: Option<Color32>,
 }
 
-/// Draws `parts` over the bottom of the picture in `space`, on as many lines as they need. A text
-/// too wide for a line is cut short.
-pub fn show(ui: &mut egui::Ui, space: egui::Rect, parts: &[Part]) {
+/// Draws the `details` and the `tag` over the bottom of the picture in `space`, on as many lines as
+/// they need. A detail too wide for a line is cut short.
+pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], tag: Option<Tag>) {
     let sizes = Sizes::for_width(space.width());
     let width = space.width() - 2.0 * sizes.margin.x;
-    if parts.is_empty() || width <= 0.0 {
+    if width <= 0.0 {
         return;
     }
-    let (placed, height) = place(ui, parts, width, &sizes);
+    let (placed, height) = place(ui, details, tag, width, &sizes);
+    if placed.is_empty() {
+        return;
+    }
     let block = egui::Rect::from_min_max(
         egui::pos2(space.left(), space.bottom() - height - 2.0 * sizes.margin.y),
         space.max,
@@ -86,71 +87,74 @@ pub fn show(ui: &mut egui::Ui, space: egui::Rect, parts: &[Part]) {
     let painter = ui.painter_at(clip.with_min_y(space.top()).with_max_y(space.bottom()));
     painter.add(shade(shaded, sizes.fade));
     let origin = block.min.to_vec2() + sizes.margin;
-    for Placed { look, galley, at } in placed {
-        let at = at + origin;
-        let colour = match look {
-            Look::Name => Color32::WHITE,
-            Look::Detail => ui.visuals().text_color(),
-            Look::Tag(fill, text) => {
-                let tag = egui::Rect::from_min_size(at, galley.size()).expand2(TAG_PADDING);
-                painter.rect_filled(tag, 2.0, *fill);
-                *text
-            }
-        };
-        painter.galley(at, galley, colour);
+    let texts: Vec<&str> = placed.iter().map(|part| part.galley.text()).collect();
+    let label = format!("Shot details: {}", texts.join(", "));
+    for part in placed {
+        let at = part.at + origin;
+        if let Some(fill) = part.fill {
+            let tag = egui::Rect::from_min_size(at, part.galley.size()).expand2(TAG_PADDING);
+            painter.rect_filled(tag, 2.0, fill);
+        }
+        painter.galley(at, part.galley, part.colour);
     }
     let id = ui.make_persistent_id("shot details");
     let response = ui.interact(block.intersect(space), id, egui::Sense::hover());
-    response.widget_info(|| {
-        let texts: Vec<&str> = parts.iter().map(|part| part.text.as_str()).collect();
-        let label = format!("Shot details: {}", texts.join(", "));
-        egui::WidgetInfo::labeled(egui::Role::Label, true, label)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
-/// Lays the parts out in lines `width` wide, and gives the height of them all.
-fn place<'a>(
+/// Lays the details and the tag out in lines `width` wide, and gives the height of them all.
+fn place(
     ui: &egui::Ui,
-    parts: &'a [Part],
+    details: &[(Detail, String)],
+    tag: Option<Tag>,
     width: f32,
     sizes: &Sizes,
-) -> (Vec<Placed<'a>>, f32) {
+) -> (Vec<Placed>, f32) {
+    let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
     let regular = sizes.style.resolve(ui.style());
     let bold = FontId::new(regular.size, look::bold());
-    let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
     let mut at = egui::Pos2::ZERO;
-    let mut placed = Vec::new();
-    for Part { text, look } in parts {
-        let (font, padding) = match look {
-            Look::Name => (&bold, 0.0),
-            Look::Detail => (&regular, 0.0),
-            Look::Tag(..) => (&bold, TAG_PADDING.x),
-        };
-        // Its digits can change without moving what's after it (D-110).
-        let slot = slots::fit(ui, text, font) + 2.0 * padding;
-        if at.x > 0.0 && at.x + slot > width {
+    // Gives a part `wide` its place: after the one before it, or on a new line when it doesn't fit.
+    let mut next = |wide: f32| {
+        if at.x > 0.0 && at.x + wide > width {
             at = egui::pos2(0.0, at.y + line + gap.y);
         }
-        let room = (width - 2.0 * padding).max(0.0);
-        let galley = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()))
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Truncate),
-                room,
-                sizes.style.clone(),
-            );
-        let left = match look {
-            Look::Tag(..) => width - padding - galley.size().x,
-            _ => at.x,
+        let place = at;
+        at.x += wide + gap.x;
+        place
+    };
+    let mut placed = Vec::new();
+    for (detail, text) in details {
+        let (font, colour) = match detail {
+            Detail::FileName => (&bold, Color32::WHITE),
+            _ => (&regular, ui.visuals().text_color()),
         };
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        let galley = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()))
+            .into_galley(ui, truncate, width, sizes.style.clone());
         placed.push(Placed {
-            look,
             galley,
-            at: egui::pos2(left, at.y),
+            // Its digits can change without moving what's after it (D-110).
+            at: next(slots::fit(ui, text, font)),
+            colour,
+            fill: None,
         });
-        at.x += slot + gap.x;
     }
-    (placed, at.y + line)
+    if let Some(Tag { texts, fill, ink }) = tag {
+        let room = width - 2.0 * TAG_PADDING.x;
+        if let Some(galley) = look::first_that_fits(ui, texts, room, &sizes.style) {
+            let wide = galley.size().x + 2.0 * TAG_PADDING.x;
+            let left = width - TAG_PADDING.x - galley.size().x;
+            placed.push(Placed {
+                galley,
+                at: egui::pos2(left, next(wide).y),
+                colour: ink,
+                fill: Some(fill),
+            });
+        }
+    }
+    let height = placed.last().map_or(0.0, |part| part.at.y + line);
+    (placed, height)
 }
 
 /// The shade behind the text in `block`. It's the same all over the text, so the text can be read
