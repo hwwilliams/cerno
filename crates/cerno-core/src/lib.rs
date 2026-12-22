@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod capture;
 mod develop;
+mod file;
 pub mod pairing;
 pub mod picture;
 mod preview;
