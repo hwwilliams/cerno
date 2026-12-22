@@ -151,11 +151,11 @@ impl Current {
         let Some(from) = self.index.filter(|&i| i < rows.len()) else {
             return false;
         };
+        let mut wanted = |&i: &usize| wanted(&rows[i]);
         let found = if back {
-            rows[..from].iter().rposition(&mut wanted)
+            (0..from).rev().find(&mut wanted)
         } else {
-            let ahead = rows[from + 1..].iter().position(&mut wanted);
-            ahead.map(|steps| from + 1 + steps)
+            (from + 1..rows.len()).find(&mut wanted)
         };
         self.go_to(rows, found.unwrap_or(from));
         found.is_some()
