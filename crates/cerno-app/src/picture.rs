@@ -147,6 +147,13 @@ impl Loaded {
         self.settled || self.texture.is_none() || (big_enough && got <= 2 * long as usize)
     }
 
+    /// Whether this picture, too small for `long` px, stays rather than give way to one of `load`
+    /// px: it's the bigger of the two, and not far too big. `want` must not ask for a picture that
+    /// `poll` would drop by this rule, or it would load again and again.
+    fn outranks(&self, load: usize, long: u32) -> bool {
+        self.got() > load && self.got() <= 2 * long as usize
+    }
+
     /// The picture's long side, in pixels.
     fn got(&self) -> usize {
         let size = self.texture.as_ref().map(|t| t.resolution());
@@ -253,10 +260,7 @@ impl Picture {
             let raw_for_nothing =
                 kind == Kind::Develop && image.preview.is_some_and(|p| wanted <= p);
             if shown.is_some_and(|l| {
-                l.serves(wanted)
-                    || got > most
-                    || raw_for_nothing
-                    || (l.got() > got && l.got() <= most)
+                l.serves(wanted) || got > most || raw_for_nothing || l.outranks(got, wanted)
             }) {
                 continue;
             }
@@ -321,10 +325,15 @@ impl Picture {
             let raw_past = loaded.and_then(|l| l.preview).filter(|&p| long > p);
             let load = raw_past.unwrap_or(long);
             let develop = i == 0 && raw_past.is_some() && !self.undevelopable.contains(key);
-            // A raw developed bigger stays until the one of the right size comes. The preview
-            // would only take its place for a moment.
-            let bigger = develop && loaded.is_some_and(|l| l.got() > load as usize);
-            if !bigger && !loaded.is_some_and(|l| l.serves(load)) {
+            // A raw already developed stays when it's better than the preview. A far bigger one
+            // does too when one of the right size is coming, since the preview would only take
+            // its place for a moment.
+            let stays = loaded.is_some_and(|l| {
+                l.serves(load)
+                    || l.outranks(load as usize, long)
+                    || (develop && l.got() > load as usize)
+            });
+            if !stays {
                 let job = self.job(slot, key, photo, load, Kind::Load);
                 slot.load.extend(job);
             }
@@ -341,24 +350,28 @@ impl Picture {
     /// The memory `key`'s picture takes, wanted at `long` px. One that serves already counts as it
     /// is. Until its shape is known it counts as square, which is the most it can take.
     fn bytes(&self, key: &Path, long: u32, current: bool) -> usize {
+        let bytes = |[width, height]: [usize; 2]| width.saturating_mul(height).saturating_mul(4);
         let square = [long as usize; 2];
-        let [width, height] = match self.loaded.get(key) {
+        let size = match self.loaded.get(key) {
             None => square,
             Some(loaded) => match &loaded.texture {
                 None => [0, 0],
                 Some(texture) if loaded.serves(long) => texture.resolution(),
-                Some(_) => {
-                    // A neighbour gets no more than its preview.
+                Some(texture) => {
+                    // A neighbour gets no more than its preview, or keeps a raw it has already.
                     let preview = loaded.preview.filter(|_| !current);
-                    let long = long.min(preview.unwrap_or(long)) as usize;
+                    let load = long.min(preview.unwrap_or(long)) as usize;
+                    if !current && loaded.outranks(load, long) {
+                        return bytes(texture.resolution());
+                    }
                     let [width, height] = loaded.full;
                     let full = width.max(height).max(1);
-                    let long = long.min(full);
-                    [width * long / full, height * long / full]
+                    let load = load.min(full);
+                    [width * load / full, height * load / full]
                 }
             },
         };
-        width.saturating_mul(height).saturating_mul(4)
+        bytes(size)
     }
 
     /// The job for a picture, unless one that will do is on its way.
@@ -801,6 +814,64 @@ mod tests {
     }
 
     #[test]
+    fn a_neighbour_keeps_a_raw_better_than_its_preview_and_counts_it() {
+        let photos = ["a", "b"].map(fake);
+        let [(a, pa), (b, pb)] = &photos;
+        let mut picture = idle();
+        want(&mut picture, a, pa, 1000);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, a, pa, 1000);
+        let raw = take(&picture);
+        finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
+        // On to b, zoomed in further. a's raw is too small for that, and its preview smaller.
+        let near = |long| {
+            [
+                Wanted {
+                    key: b,
+                    photo: pb,
+                    long,
+                },
+                Wanted {
+                    key: a,
+                    photo: pa,
+                    long,
+                },
+            ]
+        };
+        picture.want(&near(1500));
+        assert_eq!(&take(&picture).key, b);
+        assert!(!waiting(&picture), "a's preview would be dropped");
+        assert_eq!(picture.bytes(a, 1500, false), 1000 * 750 * 4);
+        // Zoomed out, the raw is far too big, and the preview takes its place.
+        picture.want(&near(450));
+        let wanted: Vec<_> = [take(&picture), take(&picture)].into();
+        assert_eq!((&wanted[1].key, wanted[1].long), (a, 400));
+        assert_eq!(picture.bytes(a, 450, false), 400 * 300 * 4);
+        finish_raf(&mut picture, wanted[1].clone(), Some([400, 300]), Some(400));
+        assert_eq!(size(&picture, a), Some([400, 300]));
+    }
+
+    #[test]
+    fn zooming_in_past_a_raw_that_then_wont_develop_loads_nothing_more() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 1000);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, &a, &pa, 1000);
+        let raw = take(&picture);
+        finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
+        want(&mut picture, &a, &pa, 1500);
+        let bigger = take(&picture);
+        assert_eq!(bigger.kind, Kind::Develop);
+        finish(&mut picture, bigger, None);
+        want(&mut picture, &a, &pa, 1500);
+        assert!(!waiting(&picture));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
+    }
+
+    #[test]
     fn zooming_out_doesnt_wait_for_a_far_bigger_picture() {
         let (a, pa) = fake("a");
         let mut picture = idle();
@@ -1087,6 +1158,92 @@ mod tests {
         assert_eq!(take(&picture).key, b.0);
         finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
         assert_eq!(size(&picture, &a.0), Some([1000, 750]));
+    }
+
+    /// Zooms, steps and pictures that come late, in thousands of random orders. However it went,
+    /// loading ends once the view rests, with a picture that fits.
+    #[test]
+    fn loading_always_settles_on_a_picture_that_fits() {
+        // The long side of each photo at 100%, that of its preview when it has only a RAF, and
+        // whether its raw develops.
+        let shapes = [
+            (1000, None, true),
+            (1000, Some(400), true),
+            (700, Some(400), true),
+            (1000, Some(400), false),
+        ];
+        let photos = ["a", "b", "c", "d"].map(fake);
+        let shape = |key: &Path| shapes[photos.iter().position(|p| p.0 == key).unwrap()];
+        // What the workers send for a picture.
+        let make = |picture: &mut Picture, asked: Asked| {
+            let (full, preview, develops) = shape(&asked.key);
+            let most = match asked.kind {
+                Kind::Load => preview.unwrap_or(full),
+                Kind::Develop => full,
+            };
+            let long = asked.long.min(most) as usize;
+            let made = asked.kind == Kind::Load || develops;
+            let image = made.then(|| Image {
+                pixels: egui::ColorImage::filled([long, 2], egui::Color32::RED),
+                full: [full as usize, 2],
+                preview,
+            });
+            picture.send.send(Done { asked, image }).unwrap();
+            picture.poll();
+        };
+        let mut seed = 7_u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let sizes = [100, 190, 350, 400, 450, 600, 700, 1000, 1500, 3000];
+        for round in 0..2000 {
+            let mut picture = idle();
+            let (mut at, mut long) = (0, 100);
+            let mut on_their_way: Vec<Asked> = Vec::new();
+            let ask = |picture: &mut Picture, at: usize, long: u32| {
+                let near = [at, (at + 1) % 4, (at + 3) % 4].map(|i| Wanted {
+                    key: &photos[i].0,
+                    photo: &photos[i].1,
+                    long,
+                });
+                picture.want(&near);
+            };
+            for _ in 0..random(100) {
+                match random(8) {
+                    0 => at = random(4),
+                    1 => long = sizes[random(sizes.len())],
+                    2..5 if !on_their_way.is_empty() => {
+                        let next = on_their_way.swap_remove(random(on_their_way.len()));
+                        make(&mut picture, next);
+                    }
+                    _ if waiting(&picture) => on_their_way.push(take(&picture)),
+                    _ => {}
+                }
+                ask(&mut picture, at, long);
+            }
+            // At rest, a few pictures at most are still to come.
+            let mut loads = 0;
+            loop {
+                ask(&mut picture, at, long);
+                if waiting(&picture) {
+                    on_their_way.push(take(&picture));
+                    loads += 1;
+                    assert!(loads < 12, "round {round}: loads without end");
+                } else if let Some(next) = on_their_way.pop() {
+                    make(&mut picture, next);
+                } else {
+                    break;
+                }
+            }
+            let (full, preview, develops) = shape(&photos[at].0);
+            let most = if develops { full } else { preview.unwrap() };
+            let got = size(&picture, &photos[at].0).expect("a picture")[0] as u32;
+            assert!(
+                (long.min(most)..=2 * long).contains(&got),
+                "round {round}: {got} px shown for {long} px of {most}"
+            );
+        }
     }
 
     /// Pictures with no workers, where a texture can be `side` px a side.
