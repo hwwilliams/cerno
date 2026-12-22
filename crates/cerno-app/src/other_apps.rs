@@ -1,14 +1,68 @@
 //! Opens a photo's file in the app the system uses for it, and shows it in the file manager
 //! (D-102). Its name goes to the system as it is, never through a shell.
 //!
-//! Paths are absolute. Both calls wait for the system's answer, which may come only when the other
-//! app closes. So each belongs on a thread that nothing waits for, unlike a `Task`'s.
+//! Paths are absolute. The system's answer may come only when the other app closes, so each call
+//! runs on a thread that nothing waits for, unlike a `Task`'s.
 
 use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::thread;
+
+/// What another app can do with a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Open,
+    ShowInFolder,
+}
+
+impl Action {
+    /// Waits for the system's answer.
+    fn run(self, file: &Path) -> io::Result<()> {
+        match self {
+            Action::Open => open(file),
+            Action::ShowInFolder => show_in_folder(file),
+        }
+    }
+}
+
+type Run = dyn Fn(Action, &Path) -> io::Result<()> + Send + Sync;
+
+/// Hands files to other apps in the background.
+pub struct OtherApps {
+    run: Arc<Run>,
+}
+
+impl Default for OtherApps {
+    fn default() -> OtherApps {
+        OtherApps::with_run(Action::run)
+    }
+}
+
+impl OtherApps {
+    /// Calls `run` in place of the system. Tests give their own, so no other app opens.
+    pub(crate) fn with_run(
+        run: impl Fn(Action, &Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> OtherApps {
+        OtherApps { run: Arc::new(run) }
+    }
+
+    /// Starts `action` with `file`. Nothing waits for it, so closing Cerno doesn't either.
+    pub fn start(&self, action: Action, file: PathBuf) {
+        let run = self.run.clone();
+        thread::Builder::new()
+            .name("other app".into())
+            .spawn(move || {
+                if let Err(e) = run(action, &file) {
+                    eprintln!("cerno: can't open {}: {e}", file.display());
+                }
+            })
+            .expect("a thread for another app");
+    }
+}
 
 /// The system's command that opens a file or a folder in its default app.
 #[cfg(target_os = "macos")]
@@ -18,7 +72,7 @@ const OPENER: &str = "xdg-open";
 
 /// Opens `file` in the default app for its type. On some Linux desktops this waits until that app
 /// closes.
-pub fn open(file: &Path) -> io::Result<()> {
+fn open(file: &Path) -> io::Result<()> {
     // The system's own answer doesn't say that a file is gone, or that it can't be read.
     File::open(file)?;
     run(&mut opener(file), "no app could open it")
@@ -26,7 +80,7 @@ pub fn open(file: &Path) -> io::Result<()> {
 
 /// Shows `file` in Finder, selected.
 #[cfg(target_os = "macos")]
-pub fn show_in_folder(file: &Path) -> io::Result<()> {
+fn show_in_folder(file: &Path) -> io::Result<()> {
     file.metadata()?;
     run(&mut finder(file), "Finder couldn't show it")
 }
@@ -34,7 +88,7 @@ pub fn show_in_folder(file: &Path) -> io::Result<()> {
 /// Shows `file` in the file manager, selected. When none can select it, its folder opens in the
 /// default app for folders.
 #[cfg(not(target_os = "macos"))]
-pub fn show_in_folder(file: &Path) -> io::Result<()> {
+fn show_in_folder(file: &Path) -> io::Result<()> {
     file.metadata()?;
     show_with(file, select, |folder| {
         run(&mut opener(folder), "no app could open its folder")
