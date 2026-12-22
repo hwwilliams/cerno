@@ -81,6 +81,10 @@ const HIDE_AFTER: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Move(Move),
+    /// U: the next unmarked photo, or with Shift the previous one.
+    Unmarked {
+        back: bool,
+    },
     /// X, 1–9 and 0.
     Mark(MarkKey),
     /// G: the strip or the grid.
@@ -939,8 +943,9 @@ impl App {
     /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
     /// strip and in full view, a repeat steps only once the current photo's picture has been on
     /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
-    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exception is ?,
-    /// which counts with Shift too. None acts while a dialog is open. Gives whether any key acted.
+    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exceptions are ?
+    /// and U, which count with Shift too. None acts while a dialog is open. Gives whether any key
+    /// acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or a digit let go of then would stay down.
         ctx.input_mut(|input| self.digits.update(input));
@@ -967,9 +972,10 @@ impl App {
                 else {
                     return true;
                 };
-                // Many keyboards need Shift to type a ?.
+                // Many keyboards need Shift to type a ?. With U, it turns the way back.
+                let shift = *modifiers == egui::Modifiers::SHIFT;
                 let plain = modifiers.is_none()
-                    || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT;
+                    || shift && matches!(key, egui::Key::Questionmark | egui::Key::U);
                 // A key pressed after the one that opens a dialog is for the dialog.
                 if dialog || !plain {
                     return true;
@@ -981,6 +987,7 @@ impl App {
                 let mark = MarkKey::for_key(*key, *physical_key);
                 let act = match key {
                     _ if let Some(mark) = mark => once(Act::Mark(mark)),
+                    egui::Key::U => Some(Act::Unmarked { back: shift }),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
@@ -997,7 +1004,7 @@ impl App {
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
                 };
-                if let Some(Act::Move(_)) = act {
+                if let Some(Act::Move(_) | Act::Unmarked { .. }) = act {
                     if *repeat && !drawn && (full_view || layout == Layout::Strip) {
                         // Still the view's key, though it doesn't act.
                         return false;
@@ -1035,9 +1042,14 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H and I, which change only the picture.
-        self.reveal |=
-            (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped | Act::Details));
+        // leaves the view as it is, and so do H and I, which change only the picture. U moves the
+        // view only when it finds a photo.
+        self.reveal |= (steps.iter()).any(|step| {
+            !matches!(
+                step,
+                Act::Open(_) | Act::Clipped | Act::Details | Act::Unmarked { .. }
+            )
+        });
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -1055,6 +1067,7 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
+                Act::Unmarked { back } => self.go_to_unmarked(back),
                 Act::Mark(key) => self.mark(key),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
@@ -1076,6 +1089,28 @@ impl App {
             }
         }
         true
+    }
+
+    /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
+    /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
+    /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to.
+    fn go_to_unmarked(&mut self, back: bool) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let unmarked = |row: &Row| self.marks.read_now(row).is_none();
+        if self.current.seek(&self.rows, back, unmarked) {
+            self.reveal = true;
+            return;
+        }
+        let way = if back { "before" } else { "after" };
+        let text = if self.is_scanning() {
+            // The scan may still bring one in.
+            format!("No unmarked photo {way} this one yet. Cerno is still reading the folder.")
+        } else {
+            format!("No unmarked photo {way} this one.")
+        };
+        self.notice.say(text);
     }
 
     /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
@@ -1658,6 +1693,44 @@ mod tests {
 
     fn names(app: &App) -> Vec<&str> {
         app.rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn u_reads_the_marks_that_havent_come_in_yet() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
+        settle(&mut app);
+        for row in &app.rows[1..3] {
+            cerno_core::write_mark(&row.photo, Some(&Mark::Delete)).unwrap();
+        }
+        // Nothing asks for them again until the rows are rebuilt.
+        app.marks.clear();
+        app.go_to_unmarked(false);
+        assert_eq!(app.current.index(), Some(3));
+        app.marks.clear();
+        app.go_to_unmarked(true);
+        assert_eq!(app.current.index(), Some(0));
+    }
+
+    #[test]
+    fn u_says_that_a_scan_may_still_find_an_unmarked_photo() {
+        let (tmp, app) = open_jpegs(1);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let app = harness.state_mut();
+        // It has ended only once a frame has taken in what it sent.
+        app.scan = Some(Scan::start(tmp.path().to_path_buf(), || {}));
+        app.go_to_unmarked(false);
+        // A message shows from the frame after its first.
+        harness.run_steps(2);
+        harness.get_by_label(
+            "No unmarked photo after this one yet. Cerno is still reading the folder.",
+        );
     }
 
     #[test]
