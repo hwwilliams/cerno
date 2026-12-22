@@ -84,6 +84,14 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
         .find(|(_, target)| !folder.is_empty() && same_folder(&target.folder, folder))
 }
 
+/// What a target is called: its name, or its number when it has none, such as "Target 2".
+pub fn target_name(key: usize, name: &str) -> String {
+    match name.trim() {
+        "" => format!("Target {key}"),
+        name => name.to_owned(),
+    }
+}
+
 /// Whether two move folders are the same path, though typed another way, as "./picks/" and
 /// "./picks" are.
 pub fn same_folder(a: &str, b: &str) -> bool {
@@ -114,13 +122,9 @@ fn says_enough(part: &str) -> bool {
     part.graphemes(true).nth(2).is_some()
 }
 
-/// A target's key and name, then less and less of the name's start, then the key. A target with no
-/// name is called "Target 2".
+/// A target's key and name, then less and less of the name's start, then the key.
 fn target_texts(key: usize, name: &str) -> TagTexts<'_> {
-    let whole = move || match name {
-        "" => format!("{key} Target {key}"),
-        name => format!("{key} {name}"),
-    };
+    let whole = move || format!("{key} {}", target_name(key, name));
     let starts = name.grapheme_indices(true).rev().map(|(at, _)| &name[..at]);
     let starts = starts.take_while(|start| says_enough(start));
     Box::new(
@@ -149,7 +153,7 @@ fn folder_texts(folder: &str) -> TagTexts<'_> {
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
 /// includes.
 pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
-    let photos = count(photos, "photo", "photos");
+    let photos = self::photos(photos);
     match subfolders {
         0 => format!("{} · {photos}", folder.display()),
         n => format!(
@@ -235,6 +239,11 @@ pub fn progress(listed: bool, done: bool) -> Option<&'static str> {
         (false, false) => Some("Listing folders…"),
         (true, false) => Some("Reading capture times…"),
     }
+}
+
+/// A number of photos, such as "1 photo" or "12 photos".
+pub fn photos(n: usize) -> String {
+    count(n, "photo", "photos")
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
