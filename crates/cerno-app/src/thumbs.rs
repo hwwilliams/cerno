@@ -14,6 +14,8 @@ use std::thread::{self, JoinHandle};
 use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, make_thumbnail};
 use eframe::egui;
 
+use crate::generations::Generations;
+
 /// The most thumbnails kept, as textures or as failures. A thumbnail is shrunk to the size it's
 /// drawn at, so 300 of them take a few tens of MB of video memory.
 const MOST_SLOTS: usize = 300;
@@ -57,8 +59,8 @@ struct Queue {
     wanted: Vec<Job>,
     /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
-    /// Goes up each time the window starts over, so thumbnails asked for before are left out.
-    generation: u64,
+    /// Leaves out the thumbnails asked for before the window started over or their photo turned.
+    generations: Generations,
     stop: bool,
 }
 
@@ -80,6 +82,9 @@ struct Slot {
     /// None when the thumbnail failed.
     texture: Option<egui::TextureHandle>,
     shown: u64,
+    /// The generation it was asked for in. One from before its photo turned shows until the new one
+    /// comes.
+    generation: u64,
 }
 
 impl Thumbs {
@@ -145,17 +150,16 @@ impl Thumbs {
             queue.wanted.clear();
         }
         self.asked = false;
-        let generation = queue.generation;
         let added = !done.is_empty();
         for Done {
             key,
-            generation: made_for,
+            generation,
             image,
         } in done
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            if made_for != generation {
+            if generation != queue.generations.of(&key) {
                 continue;
             }
             let texture = image.map(|image| {
@@ -165,8 +169,12 @@ impl Thumbs {
                     egui::TextureOptions::LINEAR,
                 )
             });
-            let shown = self.frame;
-            self.slots.insert(key, Slot { texture, shown });
+            let slot = Slot {
+                texture,
+                shown: self.frame,
+                generation,
+            };
+            self.slots.insert(key, slot);
         }
         drop(queue);
         if added && self.slots.len() > MOST_SLOTS {
@@ -191,17 +199,20 @@ impl Thumbs {
     pub fn want<'a>(&mut self, photos: impl Iterator<Item = (&'a Path, &'a Photo)>) {
         self.asked = true;
         let mut queue = lock(&self.shared);
-        let generation = queue.generation;
         // Pixels, not points, so a thumbnail is sharp on a high-density screen.
         let long = (self.long * self.pixels_per_point)
             .ceil()
             .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
         let wanted: Vec<Job> = photos
-            .filter(|(key, _)| !self.slots.contains_key(*key) && !queue.making.contains(*key))
+            .filter(|(key, _)| {
+                let slot = self.slots.get(*key);
+                slot.is_none_or(|slot| slot.generation != queue.generations.of(key))
+            })
+            .filter(|(key, _)| !queue.making.contains(*key))
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
                 photo: photo.clone(),
-                generation,
+                generation: queue.generations.of(key),
                 long,
             })
             .collect();
@@ -229,7 +240,13 @@ impl Thumbs {
         self.slots.clear();
         let mut queue = lock(&self.shared);
         queue.wanted.clear();
-        queue.generation += 1;
+        queue.generations.start_over();
+    }
+
+    /// Has a turned photo's thumbnail made again when it's next asked for. The one from before shows
+    /// until the new one comes.
+    pub fn renew(&mut self, key: &Path) {
+        lock(&self.shared).generations.change(key);
     }
 }
 
@@ -482,6 +499,30 @@ pub(crate) mod tests {
         // It's asked for again, for the new start.
         thumbs.want([(key(&p), &p)].into_iter());
         assert_eq!(queued(&thumbs), [key(&p)]);
+    }
+
+    #[test]
+    fn a_turned_photo_keeps_its_thumbnail_until_the_new_one_comes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        done(&thumbs, key(&p), 0);
+        thumbs.poll();
+        // One from before the turn is on its way.
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        thumbs.renew(key(&p));
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
+        done(&thumbs, key(&p), 0);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert_eq!(queued(&thumbs), [key(&p)], "that one is left out");
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+        let turned = lock(&thumbs.shared).generations.of(key(&p));
+        done(&thumbs, key(&p), turned);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
     }
 
     #[test]
