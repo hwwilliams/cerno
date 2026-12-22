@@ -14,12 +14,12 @@ use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
-use rawler::imgop::matrix::{multiply, multiply_row1, normalize, pseudo_inverse};
+use rawler::imgop::matrix::{multiply, multiply_row1, normalize, pseudo_inverse, transform_1d};
 use rawler::imgop::raw::clip_euclidean_norm_avg;
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
 use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
-use rawler::pixarray::PixF32;
+use rawler::pixarray::{PixF32, RgbF32};
 use rawler::rawimage::{CFAConfig, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::{RawImage, RawImageData};
@@ -54,13 +54,6 @@ const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// A raw's colours in linear light, in sRGB's primaries, from 0 to 1, row by row.
-struct Light {
-    width: usize,
-    height: usize,
-    pixels: Vec<[f32; 3]>,
-}
-
 /// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
 /// and turned upright as the preview is. `size` is the preview's width and height, as stored.
 /// `sharpened` says whether to sharpen it (D-108).
@@ -88,15 +81,15 @@ pub(crate) fn develop_raw(
     // rawler panics on some damaged files, where it should give an error.
     catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
         let light = linear_light(bytes)?;
-        let (width, height, pixels) = toned(light, size, &tone_table(stops), sharpened)?;
-        shrunk_and_turned(width, height, pixels, long, preview.orientation)
+        let picture = toned(light, size, &tone_table(stops), sharpened)?;
+        shrunk_and_turned(picture, long, preview.orientation)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
     .map_err(invalid)
 }
 
-/// A RAF's raw as linear light.
-fn linear_light(raf: Vec<u8>) -> Result<Light, Error> {
+/// A RAF's raw as linear light in sRGB's colours, from 0 to 1.
+fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
     let source = RawSource::new_from_shared_vec(Arc::new(raf));
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
     drop(source);
@@ -118,11 +111,7 @@ fn linear_light(raf: Vec<u8>) -> Result<Light, Error> {
         ProcessingStep::CropDefault,
     ];
     match RawDevelop::new_with(&steps).develop_intermediate(&raw)? {
-        Intermediate::ThreeColor(light) => Ok(Light {
-            width: light.width,
-            height: light.height,
-            pixels: light.data,
-        }),
+        Intermediate::ThreeColor(light) => Ok(light),
         _ => Err("the raw isn't in colour".into()),
     }
 }
@@ -133,11 +122,9 @@ fn x_trans(raw: &RawImage) -> Option<(CFAConfig, [[f32; 3]; 3])> {
     let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
         return None;
     };
-    let matrix = raw.color_matrix.get(&Illuminant::D65)?;
-    let (rows, rest) = matrix.as_chunks::<3>();
-    let matrix = <[[f32; 3]; 3]>::try_from(rows).ok()?;
+    let matrix = transform_1d(raw.color_matrix.get(&Illuminant::D65)?)?;
     let x_trans = config.sensor == SensorType::Xtrans && config.cfa.is_rgb() && raw.cpp == 1;
-    (x_trans && rest.is_empty()).then(|| (config.clone(), matrix))
+    x_trans.then(|| (config.clone(), matrix))
 }
 
 /// The linear light of a raw from an X-Trans sensor. rawler's own steps fill in the missing
@@ -148,23 +135,22 @@ fn x_trans_light(
     mut raw: RawImage,
     config: &CFAConfig,
     xyz_to_camera: [[f32; 3]; 3],
-) -> Result<Light, Error> {
+) -> Result<RgbF32, Error> {
     raw.apply_scaling()?;
-    let (width, height) = (raw.width, raw.height);
-    let RawImageData::Float(mut data) = raw.data else {
+    let RawImageData::Float(data) = raw.data else {
         return Err("the raw didn't scale".into());
     };
+    let mut mosaic = PixF32::new_with(data, raw.width, raw.height);
     // Before the filter, which takes the three colours to be equal in a grey. Otherwise it leaves
     // coloured specks along bright edges.
     if raw.wb_coeffs[..3].iter().all(|gain| gain.is_finite()) {
-        let rows = data.par_chunks_exact_mut(width.max(1)).enumerate();
+        let rows = mosaic.par_pixel_rows_mut().enumerate();
         rows.for_each(|(y, row)| {
             for (x, v) in row.iter_mut().enumerate() {
                 *v *= raw.wb_coeffs[config.cfa.color_at(y, x)];
             }
         });
     }
-    let mosaic = PixF32::new_with(data, width, height);
     let active = raw.active_area.unwrap_or(mosaic.rect());
     let filter = XTransMarkesteijnDemosaic::new_pass_1();
     let mut colours = filter.demosaic(&mosaic, &config.cfa, &config.colors, active);
@@ -178,53 +164,49 @@ fn x_trans_light(
     }
     colours.data.truncate(crop.d.w * crop.d.h);
     let to_srgb = pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65)));
-    (colours.data.par_iter_mut())
-        .for_each(|px| *px = clip_euclidean_norm_avg(&multiply_row1(&to_srgb, px)));
-    Ok(Light {
-        width: crop.d.w,
-        height: crop.d.h,
-        pixels: colours.data,
-    })
+    let mut light = RgbF32::new_with(colours.data, crop.d.w, crop.d.h);
+    light.for_each(|px| clip_euclidean_norm_avg(&multiply_row1(&to_srgb, &px)));
+    Ok(light)
 }
 
-/// The picture from a raw's linear light, with its width and height: cut to the shape of
-/// `preview`, put through the tone `table`, and `sharpened` or not.
-fn toned(
-    light: Light,
-    preview: (u32, u32),
-    table: &[u8],
-    sharpened: bool,
-) -> Result<(u32, u32, Vec<u8>), Error> {
+/// The picture from a raw's linear light: cut to the shape of `preview`, put through the tone
+/// `table`, and `sharpened` or not.
+fn toned(light: RgbF32, preview: (u32, u32), table: &[u8], sharpened: bool) -> Result<Rgb, Error> {
     let (w, h) = (light.width, light.height);
-    if w == 0 || h == 0 || light.pixels.len() != w * h {
+    if w == 0 || h == 0 || light.data.len() != w * h {
         return Err("the raw is empty".into());
     }
-    let (cut_w, cut_h) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
-    let (cw, ch) = (cut_w as usize, cut_h as usize);
+    let (width, height) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
+    let (cw, ch) = (width as usize, height as usize);
     let (left, top) = ((w - cw) / 2, (h - ch) / 2);
     let last = (LEVELS - 1) as f32;
-    let mut pixels = Vec::with_capacity(cw * ch * 3);
-    for row in light.pixels.chunks_exact(w).skip(top).take(ch) {
-        for px in &row[left..left + cw] {
-            // NaN goes to 0, since `as` turns it into 0.
-            pixels.extend(px.map(|v| table[(v * last).clamp(0.0, last) as usize]));
-        }
-    }
+    let mut pixels = vec![0; cw * ch * 3];
+    (pixels.par_chunks_exact_mut(cw * 3))
+        .zip(light.data.par_chunks_exact(w).skip(top))
+        .for_each(|(out, row)| {
+            for (out, px) in out.as_chunks_mut().0.iter_mut().zip(&row[left..left + cw]) {
+                // NaN goes to 0, since `as` turns it into 0.
+                *out = px.map(|v| table[(v * last).clamp(0.0, last) as usize]);
+            }
+        });
     drop(light);
     if sharpened {
         sharpen(cw, &mut pixels);
     }
-    Ok((cut_w, cut_h, pixels))
+    Ok(Rgb {
+        width,
+        height,
+        pixels,
+    })
 }
 
-/// The picture shrunk to `long` and turned by the EXIF `orientation`.
-fn shrunk_and_turned(
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-    long: u32,
-    orientation: u16,
-) -> Result<Rgb, Error> {
+/// The `picture` shrunk to `long` and turned by the EXIF `orientation`.
+fn shrunk_and_turned(picture: Rgb, long: u32, orientation: u16) -> Result<Rgb, Error> {
+    let Rgb {
+        width,
+        height,
+        pixels,
+    } = picture;
     let (out_w, out_h) = fit(width, height, long.max(1));
     let pixels = if (out_w, out_h) == (width, height) {
         pixels
@@ -487,7 +469,7 @@ mod tests {
     }
 
     /// Linear light `width` × `height`, red on its left half and blue on its right.
-    fn red_and_blue(width: usize, height: usize) -> Light {
+    fn red_and_blue(width: usize, height: usize) -> RgbF32 {
         let pixels = (0..width * height)
             .map(|i| {
                 if i % width < width / 2 {
@@ -497,17 +479,13 @@ mod tests {
                 }
             })
             .collect();
-        Light {
-            width,
-            height,
-            pixels,
-        }
+        RgbF32::new_with(pixels, width, height)
     }
 
     #[test]
     fn a_developed_raw_is_shrunk_and_turned() {
-        let (w, h, pixels) = toned(red_and_blue(60, 40), (60, 40), &tone_table(0), false).unwrap();
-        let done = shrunk_and_turned(w, h, pixels, 30, 6).unwrap();
+        let whole = toned(red_and_blue(60, 40), (60, 40), &tone_table(0), false).unwrap();
+        let done = shrunk_and_turned(whole, 30, 6).unwrap();
         assert_eq!((done.width, done.height), (20, 30));
         // Turned a quarter to the right, its left side is on top.
         assert_eq!(done.pixels[..3], [255, 0, 0]);
@@ -516,9 +494,9 @@ mod tests {
 
     #[test]
     fn a_developed_raw_is_cut_from_its_middle() {
-        let (w, h, pixels) = toned(red_and_blue(60, 40), (40, 40), &tone_table(0), false).unwrap();
-        assert_eq!((w, h), (40, 40));
-        let row: Vec<_> = pixels[..120].chunks(3).collect();
+        let done = toned(red_and_blue(60, 40), (40, 40), &tone_table(0), false).unwrap();
+        assert_eq!((done.width, done.height), (40, 40));
+        let row: Vec<_> = done.pixels[..120].chunks(3).collect();
         assert!(row[..20].iter().all(|px| *px == [255, 0, 0]));
         assert!(row[20..].iter().all(|px| *px == [0, 0, 255]));
     }
@@ -526,28 +504,21 @@ mod tests {
     #[test]
     fn a_developed_raw_is_sharpened_only_when_asked() {
         // A soft edge, from dark to light over a few pixels.
-        let light = || Light {
-            width: 40,
-            height: 20,
-            pixels: (0..800)
-                .map(|i| [((i % 40) as f32 / 8.0 - 2.0).clamp(0.1, 0.5); 3])
-                .collect(),
-        };
+        let light = (0..800).map(|i| [((i % 40) as f32 / 8.0 - 2.0).clamp(0.1, 0.5); 3]);
+        let light = RgbF32::new_with(light.collect(), 40, 20);
         let table = tone_table(0);
-        let [soft, sharp] = [false, true].map(|on| toned(light(), (40, 20), &table, on).unwrap().2);
+        let [soft, sharp] =
+            [false, true].map(|on| toned(light.clone(), (40, 20), &table, on).unwrap().pixels);
         let steepest = |pixels: &[u8]| pixels[..120].windows(4).map(|w| w[0].abs_diff(w[3])).max();
         assert!(steepest(&sharp) > steepest(&soft));
     }
 
     #[test]
     fn light_outside_0_to_1_and_nan_stay_in_range() {
-        let light = Light {
-            width: 2,
-            height: 1,
-            pixels: vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]],
-        };
-        let (_, _, pixels) = toned(light, (2, 1), &tone_table(0), false).unwrap();
-        assert_eq!(pixels, [0, 0, 0, 255, 255, 255]);
+        let light = vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]];
+        let light = RgbF32::new_with(light, 2, 1);
+        let done = toned(light, (2, 1), &tone_table(0), false).unwrap();
+        assert_eq!(done.pixels, [0, 0, 0, 255, 255, 255]);
     }
 
     fn sample(name: &str) -> std::path::PathBuf {
