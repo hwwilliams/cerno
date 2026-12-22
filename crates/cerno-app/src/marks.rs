@@ -31,14 +31,59 @@ pub enum MarkKey {
     Clear,
 }
 
+/// The keys for the move targets.
+const TARGET_KEYS: [egui::Key; TARGETS] = {
+    use egui::Key::*;
+    [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
+};
+
+/// What some digit keys type on keyboards that need Shift for a digit, such as 4 and 6 on a French
+/// one. The others there type what egui has no key for, and it gives the digit for those itself.
+const TYPED_BY_DIGITS: [egui::Key; 4] = {
+    use egui::Key::*;
+    [Quote, Minus, Exclamationmark, Plus]
+};
+
+fn is_digit(key: egui::Key) -> bool {
+    key == egui::Key::Num0 || TARGET_KEYS.contains(&key)
+}
+
 impl MarkKey {
-    pub fn for_key(key: egui::Key) -> Option<MarkKey> {
-        use egui::Key::*;
-        const KEYS: [egui::Key; TARGETS] = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
-        match key {
-            X => Some(MarkKey::Delete),
-            Num0 => Some(MarkKey::Clear),
-            _ => (KEYS.iter().position(|&k| k == key)).map(MarkKey::Target),
+    /// What `key` stands for. `physical` is where it sits on a US keyboard. That counts only for the
+    /// signs above, since the number pad without Num Lock has Home and the arrows on its digits.
+    pub fn for_key(key: egui::Key, physical: Option<egui::Key>) -> Option<MarkKey> {
+        let typed = TYPED_BY_DIGITS.contains(&key);
+        match physical.filter(|&k| typed && is_digit(k)).unwrap_or(key) {
+            egui::Key::X => Some(MarkKey::Delete),
+            egui::Key::Num0 => Some(MarkKey::Clear),
+            key => (TARGET_KEYS.iter().position(|&k| k == key)).map(MarkKey::Target),
+        }
+    }
+}
+
+/// Lets go of the digit keys released this frame. With Shift pressed in between, a 1 comes up as a
+/// !, so egui would hold on to the 1 and take the next one for a repeat.
+pub fn release_digits(input: &mut egui::InputState) {
+    for event in &input.events {
+        let egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if !is_digit(*physical) {
+            continue;
+        }
+        if *pressed {
+            input.keys_down.insert(*key);
+        } else {
+            input.keys_down.remove(physical);
+            for key in &TYPED_BY_DIGITS {
+                input.keys_down.remove(key);
+            }
         }
     }
 }
@@ -314,7 +359,7 @@ impl Drop for Marks {
         // The window is gone, so it can't say so.
         for Failed { photo, error } in self.poll() {
             let name = photo.base().to_string_lossy();
-            eprintln!("cerno: can't save the mark of {name}: {error}");
+            eprintln!("cerno: can't change the mark of {name}: {error}");
         }
     }
 }
@@ -394,12 +439,15 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     }
 }
 
-/// The photo's mark. A sidecar that can't be read, or that panics the reader, counts as no mark.
+/// The photo's mark. A sidecar that can't be read counts as no mark.
 fn read(photo: &Photo) -> Option<Mark> {
+    try_read(photo).ok().flatten()
+}
+
+/// The photo's mark, or why its sidecar can't be read.
+pub fn try_read(photo: &Photo) -> io::Result<Option<Mark>> {
     catch_unwind(AssertUnwindSafe(|| read_mark(photo)))
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
+        .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't read the sidecar")))
 }
 
 fn write_now(write: &Write) -> io::Result<()> {
