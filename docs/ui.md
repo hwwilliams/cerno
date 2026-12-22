@@ -130,7 +130,7 @@ The overlay is light text along the bottom of the picture, on a dark shade that 
 ### Focus and highlights
 
 These work in the browser view and in full view.
-- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). Shift+Z zooms to 100% centred on it. A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
 - **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
 
 ### Turning a photo
@@ -241,7 +241,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
-| Shift+Z | Zoom to 100% centred on the focus point (D-98) |
+| Shift+Z | Zoom to 100% centred on the focus point (D-98). Without one, the same as Z |
 | H | Show or hide clipped highlights (D-100) |
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |

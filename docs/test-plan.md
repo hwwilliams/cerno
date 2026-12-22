@@ -16,6 +16,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
+  - A portrait photo with the focus point off centre, to check where its square goes (D-98).
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
@@ -29,6 +30,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **The last photo viewed:** each folder returns to it after another folder and after a restart, and to its first photo once the cache is emptied (#49).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
+- **Focus point:** the point read from a RAF and from a JPEG, turned with the photo, and left out when it isn't on the photo (#51). The square sits on it in every view, and Shift+Z centres on it. The ignored test above compares the sample files' points too.
 - **Orientation:** portrait photos and their previews come out upright (#4).
 - **Marks:** each key's effect on the sidecar, and undo (#10).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.

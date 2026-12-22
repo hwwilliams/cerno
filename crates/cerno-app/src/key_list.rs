@@ -41,6 +41,7 @@ const GROUPS: &[Group] = &[
         keys: &[
             keys(&["Enter"], "Full view on or off"),
             keys(&["Z"], "Fit or 100% in full view, at the mouse"),
+            keys(&["Shift+Z"], "100% in full view, at the focus point"),
             keys(&["H"], "Show or hide clipped highlights"),
             keys(&["Mouse wheel"], "Zoom in full view"),
             keys(&["Pinch", COMMAND_SCROLL], "Zoom in full view"),
