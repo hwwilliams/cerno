@@ -112,6 +112,10 @@ impl Show {
     pub fn start_over(&mut self) {
         self.set_photos(Vec::new());
         self.settled.clear();
+        self.unread = 0;
+        for choice in &mut self.choices {
+            choice.count = 0;
+        }
     }
 
     /// Takes in the folder's photos, as the scan has them now.
@@ -280,8 +284,8 @@ mod tests {
         // Back from another folder, with the filter still on.
         folder.marks.set(&folder.rows[1], Some(Mark::Delete));
         folder.show.start_over();
-        assert_eq!(folder.update().unwrap(), "");
         assert_eq!(folder.counts(), [0, 0, 0, 0]);
+        assert_eq!(folder.update().unwrap(), "");
         folder.show.set_photos(folder.rows.clone());
         assert_eq!(folder.update().unwrap(), "c");
     }

@@ -779,6 +779,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_mark_that_goes_back_shows_in_the_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = photo_that_can_fail(tmp.path());
+        let (mut marks, _send) = Marks::without_worker();
+        marks.set(&row, delete());
+        let version = marks.version();
+        write_next(&marks, &mut Writer::default(), true);
+        assert_eq!(marks.poll().len(), 1);
+        assert_eq!(marks.known(&row.key), Some(None));
+        assert!(marks.version() > version);
+    }
+
+    #[test]
     fn undo_takes_back_each_mark_in_turn_and_no_mark_too() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
