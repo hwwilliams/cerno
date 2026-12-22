@@ -224,7 +224,8 @@ impl Open {
 
     /// The size limit typed, or None when it isn't one the dialog takes.
     fn limit_mb(&self) -> Option<u64> {
-        let limit = self.limit.trim().parse().ok()?;
+        // The file's numbers are signed.
+        let limit = u64::try_from(self.limit.trim().parse::<i64>().ok()?).ok()?;
         (limit >= LEAST_LIMIT_MB || limit == self.saved.cache_limit_mb).then_some(limit)
     }
 
@@ -367,18 +368,19 @@ fn cant_read(e: &io::Error) -> String {
     text
 }
 
-/// Saves in `file` what `settings` changed from the ones `shown`, and puts it to use. The file is
-/// read again first, so a value changed there while the dialog was open stays. A smaller size
-/// limit drops thumbnails, which can take a while.
+/// Saves in `file` what `settings` changed from the ones `shown`, and puts it to use. A value
+/// changed in the file while the dialog was open stays. A smaller size limit drops thumbnails,
+/// which can take a while.
 fn save(file: &Path, cache: Option<&Cache>, shown: &Settings, settings: &Settings) -> Saved {
-    // A file that can't be used has nothing to keep, beyond the copy the save makes.
-    let mut now = Settings::load(file).unwrap_or_else(|_| shown.clone());
-    if settings.cache_limit_mb != shown.cache_limit_mb {
-        now.cache_limit_mb = settings.cache_limit_mb;
-    }
-    if let Err(e) = now.save(file) {
-        return Saved::Failed(format!("Can't save the settings: {e}"));
-    }
+    let saved = Settings::update(file, shown, |now| {
+        if settings.cache_limit_mb != shown.cache_limit_mb {
+            now.cache_limit_mb = settings.cache_limit_mb;
+        }
+    });
+    let now = match saved {
+        Ok(now) => now,
+        Err(e) => return Saved::Failed(format!("Can't save the settings: {e}")),
+    };
     if let Some(cache) = cache
         && let Err(e) = cache.set_limit(now.cache_limit())
     {
@@ -550,7 +552,7 @@ mod tests {
     #[test]
     fn a_limit_that_isnt_valid_says_so_and_turns_save_off() {
         let (_tmp, _file, mut harness) = open("");
-        for text in ["99", "1.5", "lots", "-200", "99999999999999999999"] {
+        for text in ["99", "1.5", "lots", "-200", "9223372036854775808"] {
             type_limit(&mut harness, text);
             harness.get_by_label_contains("Type a whole number of MB");
             let save = harness.get_by_label("Save");
