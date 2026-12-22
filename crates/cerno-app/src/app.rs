@@ -1419,8 +1419,9 @@ impl eframe::App for App {
             storage.flush();
         }
         self.update_window_title(&ui.ctx().clone());
-        // Enter switches full view, and with Ctrl or Cmd it opens Apply marks. egui also takes it as a click on the widget with keyboard
-        // focus, such as Open folder, so that widget gives up its focus first.
+        // Enter switches full view, and with Ctrl or Cmd it opens Apply marks. egui also takes it as a
+        // click on the widget with keyboard focus, such as Open folder, so that widget gives up its
+        // focus first.
         let ctx = ui.ctx().clone();
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
