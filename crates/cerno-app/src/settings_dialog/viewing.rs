@@ -1,0 +1,103 @@
+//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117).
+
+use cerno_core::Detail;
+use eframe::egui;
+
+use super::Open;
+use crate::look;
+
+/// What the section calls `detail`.
+fn name(detail: Detail) -> &'static str {
+    match detail {
+        Detail::FileName => "File name",
+        Detail::FileKind => "File kind (RAF+JPG, JPG, RAF)",
+        Detail::Exposure => "Shutter, aperture and ISO",
+        Detail::FocalLength => "Focal length",
+        Detail::Lens => "Lens",
+        Detail::FilmSimulation => "Film simulation",
+        Detail::CaptureTime => "Capture date and time",
+    }
+}
+
+impl Open {
+    pub(super) fn viewing_section(&mut self, ui: &mut egui::Ui, can_save: bool) {
+        if !can_save {
+            ui.disable();
+        }
+        ui.label(look::bold_text("Shot details"));
+        ui.weak("What the overlay shows. I turns the overlay on and off.");
+        ui.add_space(8.0);
+        for detail in Detail::ALL {
+            let mut shown = self.draft.overlay.contains(&detail);
+            if ui.checkbox(&mut shown, name(detail)).changed() {
+                if shown {
+                    self.draft.overlay.insert(detail);
+                } else {
+                    self.draft.overlay.remove(&detail);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    use cerno_core::Settings;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    use super::super::tests::{click, click_save, dialog, is_off, open_at, shown};
+    use super::super::{Section, SettingsDialog};
+    use super::*;
+
+    /// The details ticked.
+    fn ticked(harness: &Harness<'_, SettingsDialog>) -> BTreeSet<Detail> {
+        let is_ticked = |detail: &Detail| {
+            let checkbox = harness.get_by_label(name(*detail));
+            checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        Detail::ALL.into_iter().filter(is_ticked).collect()
+    }
+
+    #[test]
+    fn each_detail_can_be_shown_and_hidden() {
+        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
+        let default = Settings::default().overlay;
+        assert_eq!(ticked(&harness), default);
+        // Every detail the other way round, and then back.
+        let others = Detail::ALL.into_iter().filter(|d| !default.contains(d));
+        for expected in [others.collect(), default.clone()] {
+            for detail in Detail::ALL {
+                click(&mut harness, name(detail));
+            }
+            click_save(&mut harness);
+            assert_eq!(Settings::load(&file).unwrap().overlay, expected);
+            harness.state_mut().open();
+            harness.run();
+            assert_eq!(ticked(&harness), expected);
+        }
+    }
+
+    #[test]
+    fn a_detail_changed_by_hand_while_the_dialog_is_open_stays() {
+        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
+        fs::write(&file, "[viewing.overlay]\nlens = true\n").unwrap();
+        click(&mut harness, name(Detail::Exposure));
+        click_save(&mut harness);
+        let overlay = Settings::load(&file).unwrap().overlay;
+        assert_eq!(overlay, BTreeSet::from([Detail::FileName, Detail::Lens]));
+    }
+
+    #[test]
+    fn with_no_home_folder_no_detail_can_be_changed() {
+        let mut dialog = dialog(None, None, "/none".into());
+        dialog.section = Section::Viewing;
+        let harness = shown(dialog);
+        for detail in Detail::ALL {
+            assert!(is_off(&harness, name(detail)), "{detail:?}");
+        }
+    }
+}
