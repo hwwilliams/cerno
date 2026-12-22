@@ -827,6 +827,9 @@ impl App {
         }
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        // A key that leaves the photo where it is still brings it back into view. Opening Settings
+        // leaves the view as it is.
+        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Settings));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -854,8 +857,6 @@ impl App {
                 }
             }
         }
-        // A key that leaves the photo where it is still brings it back into view.
-        self.reveal = true;
         true
     }
 

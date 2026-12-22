@@ -1562,3 +1562,13 @@ fn the_pointer_shows_over_settings_in_full_view() {
     harness.run_steps(200);
     assert_ne!(cursor(&harness), egui::CursorIcon::None);
 }
+
+#[test]
+fn opening_settings_leaves_a_scrolled_strip_where_it_is() {
+    let tmp = numbered(3000);
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    press(&mut harness, egui::Key::Comma);
+    press(&mut harness, egui::Key::Escape);
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+}
