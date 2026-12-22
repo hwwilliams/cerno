@@ -1,6 +1,6 @@
 //! Reads a file, and writes one whole or not at all, so a crash never leaves half of one. Sidecars
-//! and settings share this. Files that change folders are renamed here too, and never over another
-//! file.
+//! and settings share this. Files that change folders are renamed or copied here too, and never over
+//! another file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -167,7 +167,8 @@ fn copy_permissions(file: &File, permissions: &fs::Permissions) {
     let _ = (file, permissions);
 }
 
-/// A hidden file a write puts its text in. It's deleted unless it was renamed into place.
+/// A hidden file a write puts its text in, or a copy its bytes. It's deleted unless it was renamed
+/// into place.
 pub(crate) struct TempFile {
     path: PathBuf,
     renamed: bool,
@@ -253,6 +254,31 @@ impl Stamp {
             modified: meta.modified()?,
         })
     }
+}
+
+/// A copy of a file, under a hidden name until it's placed.
+pub(crate) struct Copied {
+    pub(crate) temp: TempFile,
+    /// The file as it was when it was copied.
+    pub(crate) stamp: Stamp,
+}
+
+/// Copies the file at `from` to a hidden file in `folder`, whole and safely on the disk, with its
+/// permissions and the time it was saved. A file that changes while it's copied is an error. After any
+/// error, nothing is left of the copy.
+pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
+    let stamp = Stamp::of(from)?;
+    let (temp, file) = TempFile::new(folder, true)?;
+    // Written through its own name, since `fs::copy` can also copy what the system keeps beside a
+    // file, such as a Mac's tags.
+    let copied = fs::copy(from, &temp.path)?;
+    // Some disks can't keep the exact time, and the copy goes on without.
+    let _ = file.set_modified(stamp.modified);
+    file.sync_all()?;
+    if copied != stamp.len || file.metadata()?.len() != stamp.len || Stamp::of(from)? != stamp {
+        return Err(io::Error::other("it changed while Cerno copied it"));
+    }
+    Ok(Copied { temp, stamp })
 }
 
 /// Deletes the file at `path`, as long as it's still as it was when it got its `stamp`.
@@ -442,5 +468,51 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "another");
         remove_unchanged(&file, Stamp::of(&file).unwrap()).unwrap();
         assert!(!exists(&file).unwrap());
+    }
+
+    #[test]
+    fn a_copy_is_whole_and_keeps_its_time_and_permissions() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = from.path().join("a");
+        fs::write(&file, vec![7; 300_000]).unwrap();
+        let saved = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        File::open(&file).unwrap().set_modified(saved).unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions.clone()).unwrap();
+
+        let Copied { temp, stamp } = copy_beside(&file, to.path()).unwrap();
+        let copy = to.path().join("a");
+        temp.place(&copy).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), vec![7; 300_000]);
+        let meta = fs::metadata(&copy).unwrap();
+        assert_eq!(meta.modified().unwrap(), saved);
+        assert_eq!(meta.permissions(), permissions);
+        remove_unchanged(&file, stamp).unwrap();
+        assert!(!exists(&file).unwrap());
+    }
+
+    #[test]
+    fn a_copy_that_isnt_placed_leaves_nothing() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = from.path().join("a");
+        fs::write(&file, "new").unwrap();
+        fs::write(to.path().join("a"), "old").unwrap();
+        let copy = copy_beside(&file, to.path()).unwrap();
+        let error = copy.temp.place(&to.path().join("a")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(to.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(to.path().join("a")).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("a");
+        fs::write(tmp.path().join("b"), "b").unwrap();
+        std::os::unix::fs::symlink("b", &link).unwrap();
+        assert!(copy_beside(&link, tmp.path()).is_err());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 }
