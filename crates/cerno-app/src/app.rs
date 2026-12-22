@@ -8,6 +8,7 @@ use cerno_core::{Cache, Folder, Mark, Scan, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::key_list::KeyList;
 use crate::list::{self, Row};
 use crate::look;
 use crate::marks::Marks;
@@ -80,6 +81,8 @@ enum Act {
     Fit,
     /// Comma: opens Settings.
     Settings,
+    /// ?: opens the key list.
+    KeyList,
 }
 
 pub struct App {
@@ -132,6 +135,7 @@ pub struct App {
     drawn: Option<PathBuf>,
     marks: Marks,
     settings: SettingsDialog,
+    key_list: KeyList,
 }
 
 impl App {
@@ -167,6 +171,7 @@ impl App {
             drawn: None,
             marks: Marks::new(ctx),
             settings: SettingsDialog::new(cache),
+            key_list: KeyList::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -653,8 +658,8 @@ impl App {
             ui.ctx()
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
-            // Settings, over full view, needs the pointer.
-            if !self.settings.is_open() {
+            // A dialog, over full view, needs the pointer.
+            if !self.dialog_open() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             }
             return false;
@@ -788,18 +793,23 @@ impl App {
         }
     }
 
-    /// Whether the keys act on the photos. Settings takes them while it's open, and so does a text
+    fn dialog_open(&self) -> bool {
+        self.settings.is_open() || self.key_list.is_open()
+    }
+
+    /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
     /// field with the focus.
     fn has_keys(&self, ctx: &egui::Context) -> bool {
-        !self.settings.is_open() && !ctx.text_edit_focused()
+        !self.dialog_open() && !ctx.text_edit_focused()
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
     /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
-    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
-    /// free for other commands. None acts while Settings is open. Gives whether any key acted.
+    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
+    /// The exception is ?, which counts with Shift too. None acts while a dialog is open. Gives
+    /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         if !self.has_keys(ctx) {
             return false;
@@ -811,7 +821,7 @@ impl App {
         // Whether the current photo's picture has been on screen. That of a photo stepped to now
         // hasn't.
         let mut drawn = self.current.key() == self.drawn.as_deref();
-        let mut settings = false;
+        let mut dialog = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -824,8 +834,11 @@ impl App {
                 else {
                     return true;
                 };
-                // A key pressed after the comma is for the dialog.
-                if settings || !modifiers.is_none() {
+                // Many keyboards need Shift to type a ?.
+                let plain = modifiers.is_none()
+                    || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT;
+                // A key pressed after the one that opens a dialog is for the dialog.
+                if dialog || !plain {
                     return true;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
@@ -836,6 +849,7 @@ impl App {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::Comma => once(Act::Settings),
+                    egui::Key::Questionmark => once(Act::KeyList),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
@@ -860,7 +874,7 @@ impl App {
                     }
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
-                    Some(Act::Settings) => settings = true,
+                    Some(Act::Settings | Act::KeyList) => dialog = true,
                     _ => {}
                 }
                 let consumed =
@@ -874,9 +888,9 @@ impl App {
         }
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-        // A key that leaves the photo where it is still brings it back into view. Opening Settings
+        // A key that leaves the photo where it is still brings it back into view. Opening a dialog
         // leaves the view as it is.
-        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Settings));
+        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Settings | Act::KeyList));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -894,6 +908,7 @@ impl App {
                     self.zoom_key = false;
                 }
                 Act::Settings => self.settings.open(),
+                Act::KeyList => self.key_list.open(),
                 Act::Move(step) => {
                     let columns = if self.layout == Layout::Grid && !self.full_view {
                         self.columns
@@ -907,13 +922,14 @@ impl App {
         true
     }
 
-    /// Draws Settings over the window when it's open. A cache that starts empty fills again with the
-    /// thumbnails on screen.
-    fn show_settings(&mut self, ctx: &egui::Context) {
+    /// Draws Settings or the key list over the window when it's open. A cache that starts empty
+    /// fills again with the thumbnails on screen.
+    fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             ctx.request_repaint();
         }
+        self.key_list.show(ctx);
     }
 
     /// The OS window title: the selected folder's name.
@@ -964,7 +980,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
-            self.show_settings(&ctx);
+            self.show_dialogs(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -979,7 +995,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
-        self.show_settings(&ctx);
+        self.show_dialogs(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

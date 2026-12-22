@@ -1876,3 +1876,54 @@ fn opening_settings_leaves_a_scrolled_strip_where_it_is() {
     press(&mut harness, egui::Key::Escape);
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
 }
+
+/// Presses ? as most keyboards type it, with Shift held.
+fn press_question_mark(harness: &mut Harness<'_, App>) {
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Questionmark);
+    harness.run();
+}
+
+#[test]
+fn a_question_mark_opens_the_key_list_and_the_photo_keys_wait_until_it_closes() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    let picture = |harness: &Harness<'_, App>| {
+        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        picture.accesskit_node().label().unwrap()
+    };
+    for full_view in [false, true] {
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        press_question_mark(&mut harness);
+        harness.get_by_label("Moving around");
+        for key in [
+            egui::Key::ArrowRight,
+            egui::Key::End,
+            egui::Key::G,
+            egui::Key::Z,
+            egui::Key::Comma,
+        ] {
+            press(&mut harness, key);
+            harness.get_by_label("Moving around");
+            assert!(harness.query_by_label("Size limit (MB)").is_none());
+            assert!(picture(&harness).ends_with("p0000"), "after {key:?}");
+        }
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label("Moving around").is_none());
+        // Esc closed the list alone, so the view behind it is still the same one.
+        assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
+    }
+}
+
+#[test]
+fn a_question_mark_typed_without_shift_opens_the_key_list_but_not_with_ctrl() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+    harness.key_press_modifiers(ctrl_shift, egui::Key::Questionmark);
+    harness.run();
+    assert!(harness.query_by_label("Moving around").is_none());
+    press(&mut harness, egui::Key::Questionmark);
+    harness.get_by_label("Moving around");
+}
