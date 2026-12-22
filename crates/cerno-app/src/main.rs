@@ -2,11 +2,12 @@
 //! when Cerno last closed (D-77).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_core::{Cache, DEFAULT_LIMIT, cache};
+use cerno_core::{Cache, Settings, cache, settings};
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -40,17 +41,32 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new(
                 &cc.egui_ctx,
                 given.or(last),
-                open_cache(),
+                open_cache(&load_settings()).map(Arc::new),
             )))
         }),
     )
 }
 
-/// The thumbnail cache in the system's cache folder (D-95). When it can't be used, Cerno still
-/// runs and makes each thumbnail when it's shown.
-fn open_cache() -> Option<Cache> {
-    let folder = cache::default_folder()?;
-    let cache = Cache::new(&folder, DEFAULT_LIMIT);
+/// The settings from the last time (D-114), or the defaults when the file can't be used. The file
+/// stays as it is until the next save, which keeps a copy of it.
+fn load_settings() -> Settings {
+    let Some(path) = settings::default_path() else {
+        return Settings::default();
+    };
+    Settings::load(&path).unwrap_or_else(|e| {
+        eprintln!("cerno: can't use the settings in {}: {e}", path.display());
+        Settings::default()
+    })
+}
+
+/// The thumbnail cache, in the folder and with the limit that `settings` give (D-115). When the
+/// folder can't be used, Cerno still runs and makes each thumbnail when it's shown.
+fn open_cache(settings: &Settings) -> Option<Cache> {
+    let folder = settings
+        .cache_folder
+        .clone()
+        .or_else(cache::default_folder)?;
+    let cache = Cache::new(&folder, settings.cache_limit());
     if let Err(e) = cache.open() {
         eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
     }
@@ -66,6 +82,21 @@ fn window_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_opens_where_the_settings_say() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("cache");
+        let settings = Settings {
+            cache_folder: Some(folder.clone()),
+            ..Settings::default()
+        };
+        let cache = open_cache(&settings).unwrap();
+        assert_eq!(cache.size().unwrap(), 0);
+        assert!(folder.join("cerno-cache.db").exists());
+    }
+
     #[test]
     fn the_window_icon_decodes() {
         let icon = super::window_icon();

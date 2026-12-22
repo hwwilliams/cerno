@@ -1,6 +1,7 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{Cache, Folder, Mark, Scan, Size};
@@ -103,7 +104,7 @@ pub struct App {
 impl App {
     /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
     /// made each time they're shown.
-    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Cache>) -> App {
+    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
         let mut app = App {
             ctx: ctx.clone(),
             scan: None,
