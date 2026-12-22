@@ -380,6 +380,11 @@ fn encode_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     .to_vec()
 }
 
+fn rgb(colour: egui::Color32) -> [u8; 3] {
+    let [r, g, b, _] = colour.to_array();
+    [r, g, b]
+}
+
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the
 /// image, then gives the image.
 fn wait_for_pixels(
@@ -719,9 +724,60 @@ fn a_photo_marked_for_delete_shows_dimmed_with_its_badge() {
         // is about 100 in.
         !near(at(drop, 126.0, 12.0), [86, 0, 0])
             && near(at(keep, 126.0, 12.0), [220, 0, 0])
+            // Its white ring, 9 to 10.5 points under its middle.
+            && [20.0, 20.5, 21.0].iter().any(|&y| near(at(drop, 127.0, y), [255, 255, 255]))
             && !near(at(tall, 88.0, 12.0), [86, 0, 0])
             && near(at(tall, 69.0, 60.0), [86, 0, 0])
     });
+}
+
+#[test]
+fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.jpg"), jpeg(200, 300, [220, 0, 0])).unwrap();
+    fs::write(tmp.path().join("b.jpg"), jpeg(200, 300, [220, 0, 0])).unwrap();
+    let mut harness = open(tmp.path());
+    let (blue, film) = (rgb(look::HERE), rgb(look::FILM));
+    for (key, on, off) in [
+        (egui::Key::Home, "a  ·", "b  ·"),
+        (egui::Key::End, "b  ·", "a  ·"),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        let on = harness.get_by_label_contains(on).rect().center();
+        let off = harness.get_by_label_contains(off).rect().center();
+        // The portrait photo is 92 high and 61.3 wide, in the middle of its cell. The gap is 1
+        // point across and the outline 3.
+        let checks = [
+            ((on.x, on.y - 43.0), RED),
+            ((on.x, on.y - 48.5), blue),
+            ((on.x, on.y + 48.5), blue),
+            ((on.x - 33.0, on.y), blue),
+            ((on.x + 33.0, on.y), blue),
+            ((on.x, on.y - 46.5), film),
+            ((off.x - 33.0, off.y), film),
+        ];
+        wait_for_pixels(&mut harness, &checks, |_| true);
+    }
+}
+
+#[test]
+fn the_picked_folder_has_a_blue_bar_on_its_left() {
+    let tmp = shoot(&[("x/a.jpg", 1), ("y/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    let x = harness.get_by_label("x").rect().center().y;
+    let y = harness.get_by_label("y").rect().center().y;
+    let image = harness.render().unwrap();
+    let at = |across: u32, down: f32| {
+        let [r, g, b, _] = image.get_pixel(across, down as u32).0;
+        [r, g, b]
+    };
+    assert_eq!(at(1, x), rgb(look::HERE));
+    assert_eq!(at(6, x), rgb(look::ROW));
+    assert_eq!(at(1, y), at(6, y));
+    assert_ne!(at(1, y), rgb(look::HERE));
 }
 
 #[test]
@@ -733,8 +789,7 @@ fn a_badge_shrinks_to_stay_on_a_thin_panorama() {
     let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
     let cell = harness.get_by_label_contains("pano  ·").rect();
-    let [r, g, b, _] = look::DELETE.to_array();
-    let badge = [r, g, b];
+    let badge = rgb(look::DELETE);
     // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
     let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
     wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
