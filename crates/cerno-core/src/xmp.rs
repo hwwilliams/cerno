@@ -109,11 +109,13 @@ struct Doc {
 }
 
 impl Doc {
+    /// The first copy of `field`, the only one that counts.
+    fn first(&self, field: Field) -> Option<&Found> {
+        self.found.iter().find(|f| f.field == field)
+    }
+
     fn get(&self, field: Field) -> Option<&str> {
-        self.found
-            .iter()
-            .find(|f| f.field == field)
-            .map(|f| f.value.as_str())
+        self.first(field).map(|f| f.value.as_str())
     }
 
     fn mark(&self) -> Option<Mark> {
@@ -137,10 +139,7 @@ impl Doc {
 
     /// Whether giving `field` a value takes a new attribute whose namespace has no prefix yet.
     fn declares(&self, field: Field) -> bool {
-        self.found
-            .iter()
-            .find(|f| f.field == field)
-            .is_none_or(|f| f.value_at.is_none())
+        self.first(field).is_none_or(|f| f.value_at.is_none())
             && bound_prefix(field.ns(), &self.bindings).is_none()
     }
 
@@ -490,12 +489,12 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
         if change.clears() {
             return Ok(None);
         }
-        return edit(NEW_SIDECAR, &parse(NEW_SIDECAR)?, true, change).map(Some);
+        return Ok(Some(edit(NEW_SIDECAR, &parse(NEW_SIDECAR)?, true, change)));
     };
     let (bom, body) = split_bom(xml);
     let doc = parse(body)?;
     let created = doc.flag(Field::Created);
-    let new = edit(body, &doc, created, change)?;
+    let new = edit(body, &doc, created, change);
     if created && change.clears() {
         let left = parse(&new)?;
         if left.others == 0 && left.found.is_empty() {
@@ -554,10 +553,14 @@ fn mark_values(doc: &Doc, mark: Option<&Mark>) -> Vec<(Field, Option<String>)> {
         Some(Mark::Delete) => (Some("-1".to_owned()), unmarked, None),
         Some(Mark::Move(t)) => (unmarked, None, Some(t.clone())),
     };
-    let added = rating.is_some() && doc.declares(Field::Rating);
-    let kept = doc.flag(Field::AddedXmp) && !namespace_goes(doc, Field::AddedXmp, rating.is_some());
+    let added = doc.flag(Field::AddedXmp);
+    let added = if rating.is_some() {
+        added || doc.declares(Field::Rating)
+    } else {
+        added && doc.other_uses(XMP_NS) > 0
+    };
     vec![
-        (Field::AddedXmp, flag(mark.is_some() && (added || kept))),
+        (Field::AddedXmp, flag(mark.is_some() && added)),
         (Field::Rating, rating),
         (Field::RatingBefore, before),
         (Field::MoveTarget, target),
@@ -578,19 +581,8 @@ fn flag(on: bool) -> Option<String> {
     on.then(|| "True".to_owned())
 }
 
-/// Whether the declaration that `added` records goes. Cerno records when it declares a namespace
-/// for its field, so it removes only a declaration it added (D-90). `used` says whether Cerno's field
-/// stays.
-fn namespace_goes(doc: &Doc, added: Field, used: bool) -> bool {
-    let ns = if added == Field::AddedXmp {
-        XMP_NS
-    } else {
-        TIFF_NS
-    };
-    doc.flag(added) && !used && doc.other_uses(ns) == 0
-}
-
-fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> io::Result<String> {
+/// The text of `xml` with the fields that `change` is about changed.
+fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     // `cerno:Created` stays while the photo has a mark or a turn.
     let (mut values, stays) = match change {
         Change::Mark(mark) => (
@@ -608,16 +600,16 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> io::Result<Strin
         Some((_, value)) => value.is_some(),
         None => doc.get(field).is_some(),
     };
-    // Cerno's namespace declaration goes when nothing is left that uses it.
-    let cerno_goes = doc.other_uses(CERNO_NS) == 0
-        && !Field::ALL
-            .into_iter()
-            .any(|f| f.ns() == CERNO_NS && there(f));
-    let goes = |ns: &str| match ns {
-        CERNO_NS => cerno_goes,
-        XMP_NS => namespace_goes(doc, Field::AddedXmp, there(Field::Rating)),
-        TIFF_NS => namespace_goes(doc, Field::AddedTiff, there(Field::Orientation)),
-        _ => false,
+    // A declaration goes when nothing is left that uses it. Another namespace's goes only when Cerno
+    // added it (D-90).
+    let goes = |ns: &str| {
+        let ours = match ns {
+            CERNO_NS => true,
+            XMP_NS => doc.flag(Field::AddedXmp),
+            TIFF_NS => doc.flag(Field::AddedTiff),
+            _ => false,
+        };
+        ours && doc.other_uses(ns) == 0 && !Field::ALL.into_iter().any(|f| f.ns() == ns && there(f))
     };
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     for (ns, at) in &doc.declared {
@@ -674,7 +666,7 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> io::Result<Strin
     for (at, text) in edits {
         out.replace_range(at, &text);
     }
-    Ok(out)
+    out
 }
 
 /// A prefix bound to `ns` in `bindings`, innermost last. Only a prefix's innermost binding

@@ -68,12 +68,6 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
 /// photo that paired (D-86). A read-only sidecar is left as it is.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
-    if photo.is_duplicate() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a duplicate has no sidecar of its own, so it can't be marked",
-        ));
-    }
     write(photo, |old| xmp::with_mark(old, mark))
 }
 
@@ -81,25 +75,26 @@ pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
 /// change. A duplicate can't be turned, for the reason it can't be marked (`write_mark`).
 pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
-    if photo.is_duplicate() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a duplicate has no sidecar of its own, so it can't be turned",
-        ));
-    }
-    let camera = camera_orientation(photo)?;
     write(photo, |old| {
+        let camera = camera_orientation(photo)?;
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
         xmp::with_orientation(old, (new != camera).then_some(new))
     })
 }
 
-/// Writes the photo's sidecar. `edit` gives its new text from its old, with `None` for no file.
+/// Writes the photo's sidecar, unless it's a duplicate (D-86). `edit` gives its new text from its
+/// old, with `None` for no file.
 fn write(
     photo: &Photo,
     edit: impl Fn(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
+    if photo.is_duplicate() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a duplicate has no sidecar of its own, so it can't be marked or turned",
+        ));
+    }
     // A write that panicked leaves the sidecar whole.
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
