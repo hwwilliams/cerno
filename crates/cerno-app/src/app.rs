@@ -2053,8 +2053,11 @@ mod tests {
         }
         app.pick_filter(Filter::Target("./picks".into()));
         assert_eq!(shown(&app), "B");
+        // The photo on screen stays on screen.
+        app.pick_filter(Filter::All);
+        assert_eq!(shown(&app), "aBcdef");
         app.pick_filter(Filter::Unmarked);
-        assert_eq!(shown(&app), "adEf");
+        assert_eq!(shown(&app), "Adef");
     }
 
     #[test]
