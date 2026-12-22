@@ -103,6 +103,43 @@ pub(crate) fn replace(
     Ok(true)
 }
 
+/// Writes `contents` to a new file at `path`, with `permissions` if given. It never takes the place
+/// of anything: when the name is taken, even by a link, the error is `AlreadyExists`.
+pub(crate) fn write_new(
+    path: &Path,
+    permissions: Option<&fs::Permissions>,
+    contents: &[u8],
+) -> io::Result<()> {
+    let mut file = create_new(path, permissions.is_some())?;
+    let written = file.write_all(contents).and_then(|()| {
+        if let Some(permissions) = permissions {
+            copy_permissions(&file, permissions);
+        }
+        file.sync_all()
+    });
+    if written.is_err() {
+        // Half a file is no use. This call made it, so it's this call's to delete.
+        let _ = fs::remove_file(path);
+    } else {
+        sync_folder(path);
+    }
+    written
+}
+
+/// Makes a new file at `path`. When `private`, only its owner can read it for now.
+fn create_new(path: &Path, private: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    options.open(path)
+}
+
 /// Gives the new file the old one's permissions. Some disks, such as FAT ones, can't keep them,
 /// and the write goes on without.
 fn copy_permissions(file: &File, permissions: &fs::Permissions) {
@@ -129,19 +166,10 @@ impl TempFile {
     /// name fits, and never one that's there already, so two writes never share one. When
     /// `private`, only its owner can read it until it gets the old file's permissions.
     fn new(folder: &Path, private: bool) -> io::Result<(TempFile, File)> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        #[cfg(not(unix))]
-        let _ = private;
         loop {
             let n = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
             let path = folder.join(format!(".cerno-{}-{n}.tmp", std::process::id()));
-            match options.open(&path) {
+            match create_new(&path, private) {
                 Ok(file) => {
                     let temp = TempFile {
                         path,
