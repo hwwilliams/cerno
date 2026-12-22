@@ -653,8 +653,9 @@ mod tests {
         let corner = egui::pos2(5.0, 5.0);
         harness.hover_at(corner);
         harness.run();
+        // With no other frames in between, since a press held for more than 0.8 seconds is no click,
+        // and each frame counts as 0.25.
         harness.drag_at(corner);
-        harness.run();
         harness.drop_at(corner);
         harness.run();
     }
