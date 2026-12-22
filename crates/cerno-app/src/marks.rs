@@ -61,28 +61,37 @@ impl MarkKey {
     }
 }
 
-/// Lets go of the digit keys released this frame. With Shift pressed in between, a 1 comes up as a
-/// !, so egui would hold on to the 1 and take the next one for a repeat.
-pub fn release_digits(input: &mut egui::InputState) {
-    for event in &input.events {
-        let egui::Event::Key {
-            key,
-            physical_key: Some(physical),
-            pressed,
-            ..
-        } = event
-        else {
-            continue;
-        };
-        if !is_digit(*physical) {
-            continue;
-        }
-        if *pressed {
-            input.keys_down.insert(*key);
-        } else {
-            input.keys_down.remove(physical);
-            for key in &TYPED_BY_DIGITS {
-                input.keys_down.remove(key);
+/// The digit keys held down: where each one sits, and what it came down as. With Shift pressed or let
+/// go in between, a key comes up as another one, such as a 1 as a !. egui would then hold on to the 1
+/// and take the next one for a repeat.
+#[derive(Default)]
+pub struct HeldDigits(HashSet<(egui::Key, egui::Key)>);
+
+impl HeldDigits {
+    /// Lets go of the digit keys released this frame. Call it once a frame.
+    pub fn update(&mut self, input: &mut egui::InputState) {
+        for event in &input.events {
+            let (key, physical, pressed) = match event {
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(physical),
+                    pressed,
+                    ..
+                } if is_digit(*physical) => (*key, *physical, *pressed),
+                // egui lets go of every key then.
+                egui::Event::WindowFocused(false) => {
+                    self.0.clear();
+                    continue;
+                }
+                _ => continue,
+            };
+            if pressed {
+                self.0.insert((physical, key));
+                input.keys_down.insert(key);
+            } else {
+                for (_, down) in self.0.extract_if(|(sits, _)| *sits == physical) {
+                    input.keys_down.remove(&down);
+                }
             }
         }
     }
