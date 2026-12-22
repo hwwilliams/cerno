@@ -52,7 +52,7 @@ A photo marked for target 1 with a crop:
 
 ## When Cerno writes it
 
-- **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes, so closing the app or a crash loses nothing.
+- **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
 - **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
 - **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
