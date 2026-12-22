@@ -55,11 +55,14 @@ fn entry(note: &[u8], tag: u16) -> Option<(u16, u32, [u8; 4])> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::slice;
+
     /// Fujifilm maker notes holding these tags, each a short.
     pub(crate) fn maker_notes(tags: &[(u16, u16)]) -> Vec<u8> {
-        let tags: Vec<_> = tags.iter().map(|&(tag, value)| (tag, [value])).collect();
-        let tags: Vec<_> = tags.iter().map(|(tag, value)| (*tag, &value[..])).collect();
-        maker_notes_of(&tags)
+        let tags = tags
+            .iter()
+            .map(|(tag, value)| (*tag, slice::from_ref(value)));
+        maker_notes_of(&tags.collect::<Vec<_>>())
     }
 
     /// Fujifilm maker notes holding these tags, each one or two shorts.

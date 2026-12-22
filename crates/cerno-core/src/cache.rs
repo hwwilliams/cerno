@@ -465,7 +465,7 @@ impl Inner {
         // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
         // photos or the shot details. Adding a table leaves SCHEMA as it is, so that Cerno can still
         // use the cache. To keep other details, or read them another way, name the table details_3
-        // and so on, and drop the one before.
+        // and so on, and drop all those before it.
         //
         // The JPEG comes last, so the other columns are read without it. Views have a table of
         // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
