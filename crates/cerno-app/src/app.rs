@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
+use cerno_core::{Cache, Detail, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -13,6 +13,7 @@ use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
+use crate::overlay::{self, Part};
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
@@ -84,6 +85,8 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// I: the shot details over the picture, or none.
+    Details,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -121,6 +124,8 @@ pub struct App {
     zoom: Zoom,
     /// Z was pressed, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
+    /// The shot details show over the picture. It stays as photos change.
+    show_details: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -170,6 +175,7 @@ impl App {
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
+            show_details: true,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
@@ -481,6 +487,39 @@ impl App {
         if let Some(texture) = texture {
             paint_fitted(ui, texture, rect, egui::Color32::WHITE);
         }
+        self.overlay(ui, rect);
+    }
+
+    /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
+    /// has turned them off.
+    fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
+        let Some(row) = self.current_row().filter(|_| self.show_details) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
+        let mut parts: Vec<Part> = (texts.into_iter())
+            .map(|(detail, text)| {
+                let look = match detail {
+                    Detail::FileName => overlay::Look::Name,
+                    _ => overlay::Look::Detail,
+                };
+                Part { text, look }
+            })
+            .collect();
+        parts.extend(self.marks.get(&row.key).map(|mark| {
+            match list::tag_texts(mark, &settings.targets).and_then(|mut texts| texts.next()) {
+                Some(text) => Part {
+                    text,
+                    look: overlay::Look::Tag(look::MOVE, look::ON_MOVE),
+                },
+                None => Part {
+                    text: "Delete".to_owned(),
+                    look: overlay::Look::Tag(look::DELETE, look::ON_DELETE),
+                },
+            }
+        }));
+        overlay::show(ui, space, &parts);
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
@@ -604,6 +643,7 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
+        self.overlay(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
@@ -871,6 +911,7 @@ impl App {
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
+                    egui::Key::I => once(Act::Details),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -902,8 +943,9 @@ impl App {
                     Some(Act::Open(_)) => dialog = true,
                     _ => {}
                 }
-                let consumed =
-                    act.is_some() || held || matches!(key, egui::Key::G | egui::Key::Enter);
+                let consumed = act.is_some()
+                    || held
+                    || matches!(key, egui::Key::G | egui::Key::Enter | egui::Key::I);
                 steps.extend(act);
                 !consumed
             });
@@ -914,8 +956,8 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is.
-        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Open(_)));
+        // leaves the view as it is, and so does I, which changes only the picture.
+        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Details));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -932,6 +974,7 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
+                Act::Details => self.show_details = !self.show_details,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {
