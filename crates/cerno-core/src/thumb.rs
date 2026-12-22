@@ -243,6 +243,22 @@ pub(crate) fn orient(
     (out_w as u32, out_h as u32, out)
 }
 
+/// Turns a point of a photo upright by an EXIF orientation from 1 to 8, as the photo's pixels are
+/// turned. The point is given as parts of the photo's width and height, from (0, 0) at its top left
+/// to (1, 1) at its bottom right.
+pub fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
+    match orientation {
+        2 => [1.0 - x, y],
+        3 => [1.0 - x, 1.0 - y],
+        4 => [x, 1.0 - y],
+        5 => [y, x],
+        6 => [1.0 - y, x],
+        7 => [1.0 - y, 1.0 - x],
+        8 => [y, 1.0 - x],
+        _ => [x, y],
+    }
+}
+
 fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::Error> {
     let mut c = Compressor::new()?;
     c.set_quality(QUALITY)?;
@@ -526,6 +542,23 @@ mod tests {
         assert_eq!(upright(6), (2, 3, vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(upright(7), (2, 3, vec![6, 3, 5, 2, 4, 1]));
         assert_eq!(upright(8), (2, 3, vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn a_point_turns_with_the_pixel_its_on() {
+        // A 4 × 2 picture, black but for the pixel at (3, 0), its top right.
+        let mut px = vec![0; 4 * 2 * 3];
+        px[3 * 3] = 255;
+        for o in 0..=9 {
+            let (w, h, out) = orient(4, 2, px.clone(), o);
+            let i = out.iter().position(|&v| v == 255).unwrap() / 3;
+            let (x, y) = (i % w as usize, i / w as usize);
+            let middle = [
+                (x as f64 + 0.5) / f64::from(w),
+                (y as f64 + 0.5) / f64::from(h),
+            ];
+            assert_eq!(orient_point([3.5 / 4.0, 0.5 / 2.0], o), middle, "{o}");
+        }
     }
 
     #[test]

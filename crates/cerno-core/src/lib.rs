@@ -28,6 +28,6 @@ pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use settings::{Detail, MoveTarget, Settings, TargetProblem};
 pub use sidecar::{read_mark, sidecar_path, write_mark};
 pub use stream::{Scan, Scanned};
-pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, make_thumbnail};
+pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, make_thumbnail, orient_point};
 pub use view::{Entry, View};
 pub use xmp::Mark;
