@@ -75,7 +75,7 @@ struct Slot {
 
 /// How a picture is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// From a JPEG: the camera's, or the RAF's preview.
     Load,
     /// From the raw of a photo with only a RAF.
@@ -170,7 +170,7 @@ impl Picture {
     }
 
     /// With a worker for each of `kinds`.
-    fn with_workers(ctx: &egui::Context, kinds: Vec<Kind>) -> Picture {
+    pub(crate) fn with_workers(ctx: &egui::Context, kinds: Vec<Kind>) -> Picture {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot::default()),
             wake: Condvar::new(),

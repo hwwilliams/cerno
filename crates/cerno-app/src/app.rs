@@ -94,6 +94,9 @@ pub struct App {
     picks: u64,
     thumbs: Thumbs,
     picture: Picture,
+    /// The photo whose picture has been on screen, or that has none to show. A held key waits for
+    /// it to be the current one.
+    drawn: Option<PathBuf>,
     marks: Marks,
 }
 
@@ -125,6 +128,7 @@ impl App {
             picks: 0,
             thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
             picture: Picture::new(ctx),
+            drawn: None,
             marks: Marks::new(ctx),
         };
         if let Some(folder) = folder {
@@ -347,6 +351,7 @@ impl App {
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Too small to show anything, as in a window squeezed short or narrow.
         if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
+            self.set_drawn();
             return;
         }
         self.want_near(None, rect, ui.ctx().pixels_per_point());
@@ -354,6 +359,9 @@ impl App {
             return;
         };
         let shown = self.picture.get(&row.key);
+        if !matches!(shown, Shown::Loading) {
+            self.drawn = Some(row.key.clone());
+        }
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
             Shown::Loading => format!("Loading the picture of {}", row.name),
@@ -470,6 +478,11 @@ impl App {
         // Too small to show anything, as in a window squeezed short or narrow.
         if rect.size().max_elem() * ppp >= 1.0 {
             self.want_near(size, space, ppp);
+            if !matches!(self.picture.get(&key), Shown::Loading) {
+                self.set_drawn();
+            }
+        } else {
+            self.set_drawn();
         }
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
@@ -502,6 +515,11 @@ impl App {
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
         }
+    }
+
+    /// The current photo's picture is on screen, or there's no room to show it.
+    fn set_drawn(&mut self) {
+        self.drawn = self.current.key().map(Path::to_path_buf);
     }
 
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
@@ -701,7 +719,9 @@ impl App {
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
-    /// for each repeat. Only keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
+    /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
+    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
+    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
     /// free for other commands. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // A text field takes its own keys.
@@ -712,6 +732,9 @@ impl App {
         let mut layout = self.layout;
         let mut full_view = self.full_view;
         let mut zoomed = !self.zoom.is_fit();
+        // Whether the current photo's picture has been on screen. That of a photo stepped to now
+        // hasn't.
+        let mut drawn = self.current.key() == self.drawn.as_deref();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -742,6 +765,13 @@ impl App {
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
                 };
+                if let Some(Act::Move(_)) = act {
+                    if *repeat && !drawn && (full_view || layout == Layout::Strip) {
+                        // Still the view's key, though it doesn't act.
+                        return false;
+                    }
+                    drawn = false;
+                }
                 // Kept up to date as the keys go, so the next key acts on what this one made.
                 match act {
                     Some(Act::Layout) => layout = layout.toggled(),
@@ -1109,6 +1139,7 @@ fn display_name(path: &Path) -> String {
 mod tests {
     use super::*;
     use eframe::Storage;
+    use egui_kittest::Harness;
     use std::fs::{self, File};
     use std::time::{Duration, Instant};
 
@@ -1263,6 +1294,84 @@ mod tests {
         app.current.pick(&app.rows, 5);
         app.current.go(&app.rows, Move::Previous, 1);
         wait(&mut app, [None, fit, fit, whole, whole, whole]);
+    }
+
+    /// Holds → for one frame, for `repeats` more presses, and gives the current photo after it.
+    /// egui counts the first press since the key was let go as a press, and the rest as repeats.
+    fn hold(harness: &mut Harness<'_, App>, repeats: usize) -> usize {
+        // Into the input itself, since the harness draws a frame for each event it's given.
+        let events = std::iter::repeat_n(right(true), repeats);
+        harness.input_mut().events.extend(events);
+        harness.step();
+        harness.state().current.index().unwrap()
+    }
+
+    fn right(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_held_key_steps_once_a_frame_and_waits_for_the_picture() {
+        for full_view in [false, true] {
+            let (_tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            // The harness has drawn a frame already, which may have shown the picture.
+            app.drawn = None;
+            harness.step();
+            // With a picture that doesn't come, a press steps, and holding the key doesn't.
+            assert_eq!(hold(&mut harness, 3), 1);
+            assert_eq!(hold(&mut harness, 3), 1);
+            harness.input_mut().events.push(right(false));
+            assert_eq!(hold(&mut harness, 1), 2);
+            // Once they come, each photo is on screen for a frame, however fast the key repeats.
+            let app = harness.state_mut();
+            app.picture = Picture::new(&app.ctx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut at = 2;
+            while at < 8 {
+                let before = harness.state().drawn.clone();
+                let now = hold(&mut harness, 3);
+                let rows = &harness.state().rows;
+                assert!(now <= at + 1, "stepped past a photo");
+                if now > at {
+                    assert_eq!(before.as_ref(), Some(&rows[at].key), "not shown yet");
+                }
+                at = now;
+                assert!(Instant::now() < deadline, "stuck at {at}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_key_doesnt_wait_in_the_grid_or_with_no_room_for_a_picture() {
+        for (layout, size) in [
+            (Layout::Grid, egui::vec2(600.0, 400.0)),
+            (Layout::Strip, egui::vec2(600.0, 60.0)),
+        ] {
+            let (_tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.layout = layout;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            harness.step();
+            for at in 1..6 {
+                assert_eq!(hold(&mut harness, 1), at, "{layout:?}");
+            }
+        }
     }
 
     #[test]
