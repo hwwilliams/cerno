@@ -20,6 +20,29 @@ use eframe::egui;
 
 use crate::list::Row;
 
+/// What a mark key marks the current photo for (D-28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKey {
+    /// X.
+    Delete,
+    /// 1–9: a move target, counted from 0.
+    Target(usize),
+    /// 0: no mark.
+    Clear,
+}
+
+impl MarkKey {
+    pub fn for_key(key: egui::Key) -> Option<MarkKey> {
+        use egui::Key::*;
+        const TARGETS: [egui::Key; 9] = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+        match key {
+            X => Some(MarkKey::Delete),
+            Num0 => Some(MarkKey::Clear),
+            _ => (TARGETS.iter().position(|&k| k == key)).map(MarkKey::Target),
+        }
+    }
+}
+
 /// How long the worker reads before it sends back what it has, so a big folder wakes the window
 /// a few times a second rather than once for each photo.
 const BATCH: Duration = Duration::from_millis(50);
