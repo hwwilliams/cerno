@@ -128,13 +128,16 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-108 | Settings has a "Sharpen developed raws" switch under Viewing, on by default. It sharpens a developed raw (D-67) both on screen and at export. A developed raw is otherwise softer than the camera JPEG at 100%. |
 | D-109 | Each colour has one meaning. Blue shows where you are, red marks a photo for delete, and yellow marks it for a move. The rest of the window is a neutral grey with no tint. Text on red is white, so it stays readable. |
 | D-110 | The typeface is Atkinson Hyperlegible, in regular and bold. Border text (D-57) keeps its own typeface. |
-| D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot in the corner on a dimmed photo. Settings can show a red cross over the photo instead. |
+| D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot with a thin white ring, in the corner of a dimmed photo. Settings can show a red cross over the photo instead. |
 | D-112 | Apply marks and Clear all sit in the Show section, under the counts they act on. The status bar has a key with a name for each mark, and the current photo's is lit. |
 | D-113 | No control or caption covers the photo while you crop, add a border or compare two photos. The crop bar and the border bar take the place of the strip, or of the grid. |
 | D-114 | Settings are kept in a text file, `settings.toml`, which can be read and edited by hand. It is in `~/.config/cerno` on Linux and `~/Library/Application Support/cerno` on macOS. Saving from Settings keeps the comments in it. A file Cerno can't read is copied to `settings.toml.bak` before a new one takes its place. When that name is taken, the copy is `settings.toml.bak2`, and so on. |
 | D-115 | Settings can put the cache (D-95) in another folder, and a button goes back to the default one. A change of folder starts a new cache there and deletes the old one. When Cerno can't use the new folder, it says why and keeps the cache where it was. |
 | D-116 | The button that empties the cache works at once. It doesn't ask first, and it doesn't wait for Save. Marks are in the sidecars (D-05), so none are lost. |
 | D-117 | The overlay shows the file name, shutter, aperture and ISO by default. Settings can add the other details, or hide these. |
+| D-118 | Cerno is always dark, even when the system is set to light. It has no colour themes, because a photo viewer shouldn't distract from the photo. |
+| D-119 | The current photo has a blue outline in the strip and the grid, and the selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and the current filter have a blue bar on their left edge. |
+| D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
 
 ## Scope
 
@@ -144,7 +147,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | Full view; next and previous with preloading; fit and 100% zoom |
 | First build | RAF and JPEG pairing (D-01) |
 | First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
-| First build | Cerno's own look: colours, typeface, thumbnail line and mark keys (D-109 to D-112) |
+| First build | Cerno's own look: colours, typeface, thumbnail line, mark keys, outlines and contrast (D-109 to D-112, D-118 to D-120) |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | First build | Release builds for Linux and macOS (D-78, D-79, D-80) |
 | First build | README with screenshots (D-81) |
