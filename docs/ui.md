@@ -98,7 +98,8 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 - The menu opens in full view too.
 - It belongs to the photo that was clicked. The current photo stays the same.
-- While it's open, the keys don't act on the photos. ↑ and ↓ move through the entries, Enter picks one, and Esc closes the menu.
+- A left click outside the menu closes it, and does nothing else.
+- While it's open, the keys don't act on the photos. ↑ and ↓, or Tab, move through the entries, Enter picks one, and Esc closes the menu.
 - Cerno doesn't wait for the other app, so culling can go on.
 
 ### Full view

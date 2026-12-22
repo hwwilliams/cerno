@@ -149,7 +149,8 @@ pub struct App {
     marks: Marks,
     settings: SettingsDialog,
     key_list: KeyList,
-    /// Opens on a right-click on a photo (D-102).
+    /// Opens on a right-click on a photo (D-102). A left click that closes it does nothing else, so
+    /// what's clicked in the window checks that it isn't open.
     menu: PhotoMenu,
     other_apps: OtherApps,
 }
@@ -298,6 +299,7 @@ impl App {
     fn title_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("Open folder").clicked()
+                && !self.menu.is_open()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
                 self.open(folder);
@@ -388,7 +390,9 @@ impl App {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 folder_row(ui, tree, true, self.selected.as_deref(), &mut picked);
             });
-        if let Some(folder) = picked {
+        if let Some(folder) = picked
+            && !self.menu.is_open()
+        {
             self.select_folder(folder);
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
@@ -562,8 +566,8 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        // A click that closes the menu doesn't step too.
-        if response.clicked() && self.zoom.is_fit() && !self.menu.is_open() {
+        let acts = self.zoom.is_fit() && !self.menu.is_open();
+        if response.clicked() && acts {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
                 Some(x) if x > 0.75 => Some(Move::Next),
@@ -575,10 +579,7 @@ impl App {
                 return;
             }
         }
-        if response.double_clicked()
-            && self.zoom.is_fit()
-            && across.is_some_and(|x| (0.25..=0.75).contains(&x))
-        {
+        if response.double_clicked() && acts && across.is_some_and(|x| (0.25..=0.75).contains(&x)) {
             self.leave_full_view(ui);
             return;
         }
@@ -703,7 +704,7 @@ impl App {
             ui.ctx()
                 .request_repaint_after_secs((HIDE_AFTER - (now - self.moved_at)) as f32);
         }
-        button.clicked()
+        button.clicked() && !self.menu.is_open()
     }
 
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
@@ -755,7 +756,9 @@ impl App {
                     self.menu.open_on(&response, &row.photo);
                 }
             });
-        if let Some(i) = picked {
+        if let Some(i) = picked
+            && !self.menu.is_open()
+        {
             self.current.pick(&self.rows, i);
         }
     }
@@ -817,13 +820,14 @@ impl App {
                     self.menu.open_on(&response, &row.photo);
                 }
             });
-        if let Some(i) = picked {
+        if let Some(i) = picked
+            && !self.menu.is_open()
+        {
             self.current.pick(&self.rows, i);
         }
     }
 
-    /// Whether something over the window has the keys: a dialog, or a photo's menu. A dialog keeps
-    /// the pointer from the window too, and a menu doesn't.
+    /// Whether something over the window has the keys: a dialog, or a photo's menu.
     fn dialog_open(&self) -> bool {
         self.settings.is_open() || self.key_list.is_open() || self.menu.is_open()
     }
@@ -1008,6 +1012,7 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
+        self.menu.take_tab(&ctx);
         if enter && self.has_keys(&ctx) {
             drop_focus(&ctx);
         }
@@ -1848,6 +1853,20 @@ mod tests {
         (tmp, harness, asked)
     }
 
+    /// Clicks in one frame, since the harness draws a frame for each event it's given.
+    fn click_with(harness: &mut Harness<'_, App>, at: egui::Pos2, button: egui::PointerButton) {
+        let click = [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let events = &mut harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(at));
+        events.extend(click);
+        harness.step();
+    }
+
     fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
         asked.recv_timeout(Duration::from_secs(10)).unwrap()
     }
@@ -1863,6 +1882,8 @@ mod tests {
         ] {
             harness.get_by_label("b #1  ·  RAF+JPG").click_secondary();
             harness.run();
+            let top = |file: &str| harness.get_by_label(file).rect().top();
+            assert!(top("b #1.RAF") < top("b #1.JPG"));
             harness.get_by_label(&format!("{entry}: {file}")).click();
             harness.run();
             assert_eq!(picked(&asked), (action, tmp.path().join(file)));
@@ -1923,21 +1944,78 @@ mod tests {
         harness.run();
         assert!(!harness.state().menu.is_open());
         assert!(harness.state().full_view);
-        // The arrow keys and Enter pick an entry.
-        harness.get_by_role(image).click_secondary();
-        harness.run();
-        for _ in 0..2 {
-            harness.key_press(egui::Key::ArrowDown);
+        // The arrow keys or Tab, and Enter, pick an entry. "Exit full view" is behind the menu.
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        for (key, modifiers, presses, action) in [
+            (egui::Key::ArrowDown, none, 2, Action::ShowInFolder),
+            (egui::Key::Tab, none, 1, Action::Open),
+            (egui::Key::Tab, none, 3, Action::Open),
+            (egui::Key::Tab, shift, 1, Action::ShowInFolder),
+        ] {
+            harness.get_by_role(image).click_secondary();
             harness.run();
+            for _ in 0..presses {
+                harness.key_press_modifiers(modifiers, key);
+                harness.run();
+            }
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(picked(&asked), (action, tmp.path().join("a.jpg")));
+            assert!(!harness.state().menu.is_open());
+            assert!(harness.state().full_view);
         }
-        harness.key_press(egui::Key::Enter);
-        harness.run();
-        assert_eq!(
-            picked(&asked),
-            (Action::ShowInFolder, tmp.path().join("a.jpg"))
-        );
-        assert!(!harness.state().menu.is_open());
-        assert!(harness.state().full_view);
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_does_nothing_else() {
+        for layout in [Layout::Strip, Layout::Grid] {
+            let files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "x/e.jpg"];
+            let (tmp, mut harness, _asked) = with_menu(&files, false);
+            harness.state_mut().layout = layout;
+            harness.run();
+            // Clicked twice, the first time with the menu open.
+            for (label, clicked) in [("d  ·  JPG only", "d"), ("x", "e")] {
+                let before = harness.state().current_row().unwrap().name.clone();
+                harness.get_by_label("a  ·  JPG only").click_secondary();
+                harness.run();
+                for name in [before.as_str(), clicked] {
+                    harness.get_by_label(label).click();
+                    harness.run();
+                    assert!(!harness.state().menu.is_open());
+                    let row = harness.state().current_row().unwrap();
+                    assert_eq!(row.name, name, "{layout:?}");
+                }
+            }
+            let picked = harness.state().selected.clone();
+            assert_eq!(picked, Some(tmp.path().join("x")));
+        }
+    }
+
+    #[test]
+    fn the_menu_stays_inside_the_window() {
+        let long = "a very long name of a photo from a family trip to the coast, copy.jpg";
+        for (size, file) in [
+            ([900.0, 600.0], "a.jpg"),
+            ([900.0, 600.0], long),
+            ([260.0, 600.0], long),
+        ] {
+            let (_tmp, mut harness, _asked) = with_menu(&[file], true);
+            harness.set_size(size.into());
+            harness.run();
+            // Near the right edge, where it opens to the left.
+            let at = egui::pos2(size[0] - 20.0, 300.0);
+            click_with(&mut harness, at, egui::PointerButton::Secondary);
+            // It's in one place from the first frame it shows.
+            let label = format!("Show in folder: {file}");
+            let mut rects = Vec::new();
+            for _ in 0..6 {
+                harness.step();
+                rects.extend(harness.query_by_label(&label).map(|entry| entry.rect()));
+            }
+            let last = *rects.last().expect("the menu shows");
+            assert!(rects[1..].iter().all(|rect| *rect == last), "{rects:?}");
+            assert!(last.left() >= 0.0 && last.right() <= size[0], "{last:?}");
+        }
     }
 
     #[test]
@@ -1956,6 +2034,21 @@ mod tests {
             assert!(!harness.state().menu.is_open());
             assert_eq!(harness.state().current_row().unwrap().name, name);
         }
+    }
+
+    #[test]
+    fn a_left_click_right_after_the_right_one_only_closes_the_menu() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], true);
+        // The second is just off the menu's corner. egui takes the two for a double-click.
+        for (at, button) in [
+            (egui::pos2(450.0, 300.0), egui::PointerButton::Secondary),
+            (egui::pos2(447.0, 297.0), egui::PointerButton::Primary),
+        ] {
+            click_with(&mut harness, at, button);
+        }
+        harness.run();
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().full_view);
     }
 
     #[test]
