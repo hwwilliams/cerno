@@ -12,7 +12,7 @@ use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::{Failed, MarkKey, Marks};
+use crate::marks::{self, Failed, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
@@ -85,6 +85,8 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// H: the clipped highlights in red, or as they are.
+    Clipped,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -122,6 +124,8 @@ pub struct App {
     zoom: Zoom,
     /// Z was pressed, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
+    /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
+    show_clipped: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -172,6 +176,7 @@ impl App {
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
+            show_clipped: false,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
@@ -448,7 +453,8 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
     }
 
-    /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads.
+    /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads. It never
+    /// shows clipped highlights: it's shrunk and compressed again, so it clips in other places.
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Too small to show anything, as in a window squeezed short or narrow.
         if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
@@ -468,19 +474,18 @@ impl App {
         };
         let response = ui.allocate_rect(rect, egui::Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-        let texture = match shown {
-            Shown::Ready(texture) => Some(texture),
-            Shown::Loading => match self.thumbs.get(&row.key) {
-                Thumb::Ready(texture) => Some(texture),
-                _ => None,
-            },
-            Shown::Failed => {
-                look::warn_in(ui, rect, &label);
-                None
+        match shown {
+            Shown::Ready(texture) => {
+                let ppp = ui.ctx().pixels_per_point();
+                let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
+                texture.paint(ui.painter(), fitted, self.show_clipped);
             }
-        };
-        if let Some(texture) = texture {
-            paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+            Shown::Loading => {
+                if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
+                    paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+                }
+            }
+            Shown::Failed => look::warn_in(ui, rect, &label),
         }
         self.flash.show(ui, rect);
     }
@@ -593,8 +598,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(space);
         match self.picture.get(&key) {
             Shown::Ready(texture) => {
-                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                painter.image(texture.id(), rect, whole, egui::Color32::WHITE);
+                texture.paint(&painter, rect, self.show_clipped);
             }
             Shown::Loading => {
                 // Asked for here too, since a photo stepped to in full view may never have
@@ -830,13 +834,16 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), the marks (D-28), and G, which switches the layout (D-13). A step key
-    /// held down acts once for each repeat, and the others act once. In the strip and in full view,
-    /// a repeat steps only once the current photo's picture has been on screen, so a held key goes
-    /// as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
-    /// count, so those stay free for other commands. The exceptions are ?, which counts with Shift
-    /// too, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key acted.
+    /// current photo (D-24), the marks (D-28), G, which switches the layout (D-13), and those that
+    /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
+    /// strip and in full view, a repeat steps only once the current photo's picture has been on
+    /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
+    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exceptions are ?,
+    /// which counts with Shift too, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives
+    /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
+        // Even when the keys go elsewhere, or a digit let go of then would stay down.
+        ctx.input_mut(marks::release_digits);
         if !self.has_keys(ctx) {
             return false;
         }
@@ -852,10 +859,10 @@ impl App {
             input.events.retain(|event| {
                 let egui::Event::Key {
                     key,
+                    physical_key,
                     pressed: true,
                     repeat,
                     modifiers,
-                    ..
                 } = event
                 else {
                     return true;
@@ -873,11 +880,13 @@ impl App {
                 let once = |act| (!*repeat).then_some(act);
                 // Full view's keys, held down, are still full view's, though they act once.
                 let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
+                let mark = MarkKey::for_key(*key, *physical_key);
                 let act = match key {
                     _ if undo => once(Act::Undo),
-                    _ if let Some(mark) = MarkKey::for_key(*key) => once(Act::Mark(mark)),
+                    _ if let Some(mark) = mark => once(Act::Mark(mark)),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
+                    egui::Key::H => once(Act::Clipped),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -911,8 +920,10 @@ impl App {
                     Some(Act::Mark(_) | Act::Undo) => drawn = false,
                     _ => {}
                 }
-                let consumed =
-                    act.is_some() || held || matches!(key, egui::Key::G | egui::Key::Enter);
+                let consumed = act.is_some()
+                    || held
+                    || mark.is_some()
+                    || matches!(key, egui::Key::G | egui::Key::Enter | egui::Key::H);
                 steps.extend(act);
                 !consumed
             });
@@ -923,8 +934,8 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is.
-        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Open(_)));
+        // leaves the view as it is, and so does H, which changes only the picture.
+        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -943,6 +954,7 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
+                Act::Clipped => self.show_clipped = !self.show_clipped,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {
@@ -962,7 +974,10 @@ impl App {
     /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
     /// The picture shows the mark for a moment.
     fn mark(&mut self, key: MarkKey) {
-        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
             return;
         };
         let settings = &self.settings.in_use;
@@ -987,8 +1002,18 @@ impl App {
             return self.notice.warn(format!("{name} can't be marked. {text}"));
         }
         let now = self.marks.read_now(row);
-        let mark = mark.filter(|mark| now.as_ref() != Some(mark));
+        let same = match (&now, &mark) {
+            (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
+            _ => now == mark,
+        };
+        let mark = mark.filter(|_| !same);
         if mark == now {
+            // There's no mark to clear, or there's one that can't be read.
+            if let Err(error) = marks::try_read(&row.photo) {
+                let name = row.photo.base().to_string_lossy();
+                let text = format!("Can't read the mark of {name}: {error}");
+                self.notice.warn(text);
+            }
             return;
         }
         let time = self.ctx.input(|i| i.time);
@@ -997,6 +1022,9 @@ impl App {
         self.marks.set(row, mark);
         if marked && settings.go_to_next {
             self.current.go(&self.rows, Move::Next, 1);
+        } else {
+            // It stays current, even as a scan brings in photos before it.
+            self.current.pick(&self.rows, index);
         }
     }
 
@@ -1019,7 +1047,7 @@ impl App {
     fn poll_marks(&mut self) {
         for Failed { photo, error } in self.marks.poll() {
             let name = photo.base().to_string_lossy();
-            let text = format!("Can't save the mark of {name}: {error}");
+            let text = format!("Can't change the mark of {name}: {error}");
             self.notice.warn(text);
         }
     }
@@ -1496,6 +1524,30 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
+    }
+
+    #[test]
+    fn a_photo_marked_or_cleared_stays_current_as_the_scan_goes_on() {
+        for key in [MarkKey::Delete, MarkKey::Clear] {
+            let tmp = shoot(&["b.jpg"]);
+            let folder = Some(tmp.path().to_path_buf());
+            let settings = Settings {
+                go_to_next: false,
+                ..Settings::default()
+            };
+            let mut app = App::new(&egui::Context::default(), folder, None)
+                .with_settings(None, settings, None);
+            settle(&mut app);
+            if key == MarkKey::Clear {
+                app.marks.set(&app.rows[0], Some(Mark::Delete));
+            }
+            app.mark(key);
+            let mut first = app.rows[0].clone();
+            first.key = tmp.path().join("a.jpg");
+            app.rows.insert(0, first);
+            app.current.find(&app.rows);
+            assert_eq!(app.current.index(), Some(1), "{key:?}");
+        }
     }
 
     #[test]
