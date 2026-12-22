@@ -301,8 +301,10 @@ impl Scanned {
             Update::Folder(folder) => match &mut self.tree {
                 None => self.tree = Some(folder),
                 Some(tree) => {
-                    let added = tree.put(folder);
-                    debug_assert!(added.is_ok(), "the scan sends parents first");
+                    let differs = tree.put(folder);
+                    debug_assert!(differs.is_ok(), "the scan sends parents first");
+                    // A view shows nothing of the sidecars, and a mark's first one is common.
+                    return differs.unwrap_or(true);
                 }
             },
             Update::Listed => self.listed = true,

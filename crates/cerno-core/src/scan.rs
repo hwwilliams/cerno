@@ -68,14 +68,18 @@ impl Folder {
     }
 
     /// Adds `folder` as `insert` does. One the tree has already gets the photos of `folder` in place
-    /// of its own, and keeps its subfolders.
-    pub(crate) fn put(&mut self, folder: Folder) -> Result<(), Folder> {
+    /// of its own, and keeps its subfolders. Returns whether anything but sidecars differs from before.
+    pub(crate) fn put(&mut self, folder: Folder) -> Result<bool, Folder> {
         let Some(old) = self.find_mut(&folder.path) else {
-            return self.insert(folder);
+            return self.insert(folder).map(|()| true);
         };
+        let same = old.photos.len() == folder.photos.len()
+            && std::iter::zip(&old.photos, &folder.photos).all(|(a, b)| a.has_same_files(b))
+            && old.error.is_none()
+            && folder.error.is_none();
         old.photos = folder.photos;
         old.error = folder.error;
-        Ok(())
+        Ok(!same)
     }
 
     /// Takes the folder at `path` out of this tree, with every folder under it.
