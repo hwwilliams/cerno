@@ -3,6 +3,7 @@
 pub mod app;
 pub mod browse;
 pub mod clipped;
+pub mod details;
 pub mod key_list;
 pub mod last_photos;
 pub mod list;
@@ -10,7 +11,9 @@ pub mod look;
 pub mod marks;
 #[cfg(target_os = "macos")]
 pub mod menu;
+pub mod notice;
 pub mod other_apps;
+pub mod overlay;
 pub mod photo_menu;
 pub mod picture;
 pub mod settings_dialog;
