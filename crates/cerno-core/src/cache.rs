@@ -109,6 +109,11 @@ impl Cache {
         }
     }
 
+    /// The folder the cache is in now.
+    pub fn folder(&self) -> PathBuf {
+        folder_of(&self.lock().path).to_path_buf()
+    }
+
     /// Opens the database if it isn't open, however lately it failed. The error says why the
     /// folder can't be used.
     pub fn open(&self) -> io::Result<()> {
@@ -306,7 +311,10 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
             "the cache's folder needs a full path",
         ));
     }
-    fs::create_dir_all(folder_of(path))?;
+    fs::create_dir_all(folder_of(path)).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(e.kind(), "it's a file, not a folder"),
+        _ => e,
+    })?;
     let _turn = take_turn(path)?;
     open_until_ready(path, false)
 }
@@ -1308,7 +1316,9 @@ mod tests {
             fs::write(folder.join("Thumbs.db"), "Windows").unwrap();
         }
 
+        assert_eq!(cache.folder(), old);
         assert_eq!(cache.move_to(&new).unwrap(), None);
+        assert_eq!(cache.folder(), new);
         assert_eq!(cache.size().unwrap(), 0);
         assert_eq!(names(&old), ["Thumbs.db"]);
         assert_eq!(fs::read(new.join("Thumbs.db")).unwrap(), b"Windows");
