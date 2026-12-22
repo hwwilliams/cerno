@@ -9,7 +9,7 @@ use cerno_core::{Cache, Settings};
 use eframe::egui;
 
 use self::cache::Held;
-use crate::dialog::{self, Dialog};
+use crate::dialog;
 use crate::look;
 use crate::task::Task;
 
@@ -97,7 +97,6 @@ struct Open {
     /// A click outside found changes, so the dialog asks to save or cancel (D-39).
     ask: bool,
     saving: Option<Task<Saved>>,
-    dialog: Dialog,
     /// What the cache holds has been counted for the Cache section.
     counted: bool,
     /// The dialog hasn't been drawn yet, so nothing in it has the keyboard focus.
@@ -165,7 +164,6 @@ impl SettingsDialog {
             problem,
             ask: false,
             saving: None,
-            dialog: Dialog::default(),
             counted: false,
             new: true,
         });
@@ -228,12 +226,9 @@ impl SettingsDialog {
         let can_save = self.file.is_some();
         let default_folder = self.default_folder.as_deref();
         let held = self.held.as_ref();
-        // Apart from the rest of what's open, which draws in it.
-        let mut dialog = std::mem::take(&mut open.dialog);
-        let modal = dialog.show(ctx, "settings", |ui| {
+        let modal = dialog::show(ctx, "settings", |ui| {
             open.contents(ui, size, section, can_save, default_folder, held)
         });
-        open.dialog = dialog;
         if !open.is_changed() {
             open.ask = false;
         }

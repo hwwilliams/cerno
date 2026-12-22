@@ -3,7 +3,7 @@
 
 use eframe::egui;
 
-use crate::dialog::{self, Dialog};
+use crate::dialog;
 use crate::look;
 
 /// A group of keys, under a heading of its own.
@@ -109,7 +109,6 @@ pub struct KeyList {
 /// What the list holds while it's open.
 #[derive(Default)]
 struct Open {
-    dialog: Dialog,
     /// Done has had the keyboard focus, so the keyboard starts in the dialog.
     focused: bool,
 }
@@ -129,10 +128,7 @@ impl KeyList {
             return;
         };
         let room = dialog::room(ctx);
-        // Apart from the rest of what's open, which draws in it.
-        let mut dialog = std::mem::take(&mut open.dialog);
-        let modal = dialog.show(ctx, "key list", |ui| open.contents(ui, room));
-        open.dialog = dialog;
+        let modal = dialog::show(ctx, "key list", |ui| open.contents(ui, room));
         if modal.should_close() || modal.inner {
             self.open = None;
         }
