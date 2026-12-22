@@ -101,15 +101,14 @@ impl Scan {
         &self.scanned
     }
 
-    /// Takes in what the scan has sent since the last call, without waiting. Returns whether
-    /// anything changed, so a UI can rebuild its view only then.
+    /// Takes in what the scan has sent since the last call, without waiting. Returns whether the
+    /// photos, their order or how far the scan is changed, so a UI can rebuild its view only then.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         loop {
             match self.updates.try_recv() {
                 Ok(update) => {
-                    self.scanned.apply(update);
-                    changed = true;
+                    changed |= self.scanned.apply(update);
                 }
                 Err(TryRecvError::Empty) => return changed,
                 Err(TryRecvError::Disconnected) => return self.scanned.end() || changed,
@@ -265,7 +264,7 @@ fn read_times(
                     let Some(photo) = photos.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         break;
                     };
-                    if let Some(key) = key(photo) {
+                    if let Some(key) = photo.key() {
                         batch.push((key.to_path_buf(), time(photo)));
                     }
                     if batch.len() == BATCH && !out.send(Update::Times(std::mem::take(&mut batch)))
@@ -282,11 +281,6 @@ fn read_times(
     !out.cancelled()
 }
 
-/// The path a photo's sort time is filed under: its JPEG, or its RAF when it has no JPEG.
-pub(crate) fn key(photo: &Photo) -> Option<&Path> {
-    photo.jpg().or(photo.raf())
-}
-
 /// What a scan has found so far.
 #[derive(Debug, Default)]
 pub struct Scanned {
@@ -301,7 +295,8 @@ pub struct Scanned {
 }
 
 impl Scanned {
-    fn apply(&mut self, update: Update) {
+    /// Returns whether the photos, their order or how far the scan is changed.
+    fn apply(&mut self, update: Update) -> bool {
         match update {
             Update::Folder(folder) => match &mut self.tree {
                 None => self.tree = Some(folder),
@@ -311,7 +306,11 @@ impl Scanned {
                 }
             },
             Update::Listed => self.listed = true,
-            Update::Times(times) => self.times.extend(times),
+            Update::Times(times) => {
+                self.times.extend(times);
+                // Once the scan is done, the photos they belong to come after them.
+                return !self.done;
+            }
             Update::Failed(e) => {
                 self.error = Some(e);
                 self.done = true;
@@ -322,10 +321,22 @@ impl Scanned {
                     tree.remove(&path);
                 }
             }
-            Update::Changed(changes) => self.changes.extend(changes),
-            Update::Unsettled(files) => self.unsettled = files,
-            Update::Unwatched(why) => self.unwatched = Some(why),
+            Update::Changed(changes) => {
+                // A photo saved again may have another time.
+                let files = changes.iter().any(|change| change.files);
+                self.changes.extend(changes);
+                return files;
+            }
+            Update::Unsettled(files) => {
+                self.unsettled = files;
+                return false;
+            }
+            Update::Unwatched(why) => {
+                self.unwatched = Some(why);
+                return false;
+            }
         }
+        true
     }
 
     /// Marks the scan as ended when its threads stopped without saying so, as after a cancel.
@@ -367,7 +378,7 @@ impl Scanned {
     /// The photo's sort time, once the scan has read it. A tree with no subfolders never sorts
     /// by time, so its times aren't read.
     pub fn time(&self, photo: &Photo) -> Option<DateTime<Utc>> {
-        self.times.get(key(photo)?).copied()
+        self.times.get(photo.key()?).copied()
     }
 
     /// The view of the folder at `path`, sorted by the times read so far. Photos whose time
