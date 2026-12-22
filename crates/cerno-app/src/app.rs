@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Photo, Scan, Settings, ShotDetails, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -152,6 +152,8 @@ pub struct App {
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
+    /// The rows show all that the scan found, and only what other apps change is still to come.
+    all_shown: bool,
     /// Another folder was picked, so the rows must be rebuilt at once.
     picked_folder: bool,
     /// When the rows were last rebuilt.
@@ -211,6 +213,7 @@ impl App {
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
+            all_shown: false,
             picked_folder: false,
             built_at: None,
             window_title: String::new(),
@@ -254,13 +257,15 @@ impl App {
         self
     }
 
-    /// Makes `folder` the top of the tree and starts scanning it. A scan already running stops.
+    /// Makes `folder` the top of the tree and starts scanning it. What other apps change in it later
+    /// shows too (D-103). A scan already running stops.
     pub fn open(&mut self, folder: PathBuf) {
         let wake = self.ctx.clone();
-        self.scan = Some(Scan::start(folder.clone(), move || wake.request_repaint()));
+        self.scan = Some(Scan::watch(folder.clone(), move || wake.request_repaint()));
         self.show_folder(folder.clone());
         self.root = Some(folder);
         self.stale = false;
+        self.all_shown = false;
         self.built_at = None;
         self.opens += 1;
         self.thumbs.clear();
@@ -269,8 +274,8 @@ impl App {
         self.details.clear();
     }
 
-    /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
-    /// scan runs, rebuilds wait until `REBUILD_EVERY` has passed since the last one.
+    /// Takes in what the scan has sent, and rebuilds the list when something changed. Rebuilds wait
+    /// until `REBUILD_EVERY` has passed since the last one.
     fn refresh(&mut self) {
         let Some(scan) = &mut self.scan else {
             return;
@@ -278,20 +283,36 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
+        for change in scan.take_changes().iter().filter(|change| change.files) {
+            if let Some(key) = list::key(&change.photo) {
+                self.thumbs.refresh(key);
+                self.picture.refresh(key);
+                self.details.refresh(key);
+            }
+        }
+        if let Some(why) = scan.take_unwatched() {
+            self.notice.warn(list::unwatched(&why));
+        }
         if !self.stale && !self.picked_folder {
             return;
         }
         let since = self.built_at.map_or(REBUILD_EVERY, |t| t.elapsed());
-        if !rebuild_now(self.picked_folder, scan.scanned().is_done(), since) {
+        let done = scan.scanned().is_done();
+        if !rebuild_now(self.picked_folder, done && !self.all_shown, since) {
             self.ctx.request_repaint_after(REBUILD_EVERY - since);
             return;
         }
         if let Some(selected) = &self.selected {
-            self.rows = list::rows(scan.scanned(), selected);
+            let rows = list::rows(scan.scanned(), selected);
+            self.current.leave(&self.rows, &rows);
+            self.rows = rows;
             self.name_slot = None;
         }
         let before = self.current.index();
         self.current.find(&self.rows);
+        if done {
+            self.current.stay();
+        }
         // The photo may have come into the rows only now, or moved as the scan sorts them. The view
         // stays with it, unless it was scrolled away.
         self.jump |= self.in_view && self.current.index() != before;
@@ -301,6 +322,7 @@ impl App {
         }
         self.marks.want(&self.rows);
         self.stale = false;
+        self.all_shown = done;
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
     }
@@ -483,10 +505,10 @@ impl App {
             return;
         }
         if self.rows.is_empty() {
-            let text = if scanned.is_listed() {
-                "No photos in this folder."
-            } else {
-                "Listing folders…"
+            let text = match self.selected_folder() {
+                _ if !scanned.is_listed() => "Listing folders…",
+                Some(_) => "No photos in this folder.",
+                None => "This folder isn't there any more.",
             };
             ui.centered_and_justified(|ui| ui.weak(text));
             return;
@@ -521,7 +543,7 @@ impl App {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        let shown = self.picture.get(&row.key);
+        let shown = picture_of(&self.picture, self.scan.as_ref(), &row.key, &row.photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -674,15 +696,16 @@ impl App {
         if room {
             self.want_near(space, ppp);
         }
-        self.set_drawn(!room || !matches!(self.picture.get(&key), Shown::Loading));
-        let label = match self.picture.get(&key) {
+        let shown = picture_of(&self.picture, self.scan.as_ref(), &key, &photo);
+        let loading = matches!(shown, Shown::Loading);
+        let label = match shown {
             Shown::Ready(_) => format!("Picture of {name}"),
             Shown::Loading => format!("Loading the picture of {name}"),
             Shown::Failed => format!("Can't show {name}"),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         let painter = ui.painter().with_clip_rect(space);
-        match self.picture.get(&key) {
+        match shown {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
             }
@@ -696,6 +719,7 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
+        self.set_drawn(!room || !loading);
         self.overlay(ui, space);
         self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
@@ -847,7 +871,7 @@ impl App {
                     marks.get(&row.key),
                     targets,
                     current == Some(i),
-                    thumbs,
+                    thumb_of(thumbs, self.scan.as_ref(), row),
                 );
                 if response.clicked() {
                     picked = Some(i);
@@ -922,7 +946,7 @@ impl App {
                     marks.get(&row.key),
                     targets,
                     current == Some(i),
-                    thumbs,
+                    thumb_of(thumbs, self.scan.as_ref(), row),
                 );
                 if response.clicked() {
                     picked = Some(i);
@@ -1402,7 +1426,7 @@ fn photo_cell(
     mark: Option<&Mark>,
     targets: &[MoveTarget],
     on: bool,
-    thumbs: &mut Thumbs,
+    thumb: Thumb,
 ) -> egui::Response {
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
@@ -1421,7 +1445,7 @@ fn photo_cell(
     photo_line(ui, line, row, tag, on);
     // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
-    match thumbs.get(&row.key) {
+    match thumb {
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
             let tint = match mark {
@@ -1562,10 +1586,37 @@ fn paint_fitted(
     fitted
 }
 
-/// Whether to rebuild the rows now, `since` the last rebuild. A picked folder or a finished scan
-/// shows at once. Otherwise rebuilds wait for `REBUILD_EVERY`.
-fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
-    picked_folder || scan_done || since >= REBUILD_EVERY
+/// Whether to rebuild the rows now, `since` the last rebuild. A picked folder shows at once, and so
+/// does a scan that has just finished. Otherwise rebuilds wait for `REBUILD_EVERY`.
+fn rebuild_now(picked_folder: bool, just_done: bool, since: Duration) -> bool {
+    picked_folder || just_done || since >= REBUILD_EVERY
+}
+
+/// Whether another app may still be writing the photo, so it's no wonder when it can't be shown.
+fn is_unsettled(scan: Option<&Scan>, photo: &Photo) -> bool {
+    scan.is_some_and(|scan| scan.scanned().is_unsettled(photo))
+}
+
+/// What to show for a photo's picture. One that another app may still be writing isn't said to have
+/// failed.
+fn picture_of<'a>(
+    picture: &'a Picture,
+    scan: Option<&Scan>,
+    key: &Path,
+    photo: &Photo,
+) -> Shown<'a> {
+    match picture.get(key) {
+        Shown::Failed if is_unsettled(scan, photo) => Shown::Loading,
+        shown => shown,
+    }
+}
+
+/// What to show for a photo's thumbnail, as `picture_of` does for its picture.
+fn thumb_of<'a>(thumbs: &'a mut Thumbs, scan: Option<&Scan>, row: &Row) -> Thumb<'a> {
+    match thumbs.get(&row.key) {
+        Thumb::Failed if is_unsettled(scan, &row.photo) => Thumb::Loading,
+        thumb => thumb,
+    }
 }
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
@@ -2196,6 +2247,8 @@ mod tests {
             app.current.find(&app.rows);
             harness.input_mut().events.push(key_down(egui::Key::Enter));
             harness.step();
+            // Long enough after the last rebuild for another.
+            harness.state_mut().built_at = None;
             harness.state_mut().stale = true;
             harness.step();
             let app = harness.state();

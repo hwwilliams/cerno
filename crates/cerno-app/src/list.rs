@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails};
+use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Tells photos apart when the list is rebuilt: the photo's JPEG, or its RAF when it has none.
+    /// Tells photos apart when the list is rebuilt. See `key`.
     pub key: PathBuf,
     pub name: String,
     pub kind: Kind,
@@ -20,6 +20,26 @@ pub struct Row {
     /// Another file has the same base name, so this one pairs with nothing (D-72).
     pub duplicate: bool,
     pub photo: Photo,
+}
+
+/// What tells a photo apart from the others: its JPEG, or its RAF when it has none.
+pub fn key(photo: &Photo) -> Option<&Path> {
+    photo.jpg().or(photo.raf())
+}
+
+/// What to say when not every change that other apps make can be seen.
+pub fn unwatched(why: &Unwatched) -> String {
+    match why {
+        Unwatched::Network => {
+            "This folder is on a network drive. Changes made on other computers may \
+                               not show until you open it again."
+                .to_owned()
+        }
+        Unwatched::Failed(why) => format!(
+            "Can't follow all changes in this folder: {why}. Open it again to see what other apps \
+             changed."
+        ),
+    }
 }
 
 /// The rows for the folder at `folder`, in view order (D-32). Empty until the scan has read it.
@@ -32,7 +52,7 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
         .filter_map(|e| {
             let photo: &Photo = e.photo();
             Some(Row {
-                key: photo.jpg().or(photo.raf())?.to_path_buf(),
+                key: key(photo)?.to_path_buf(),
                 name: photo.base().to_string_lossy().into_owned(),
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
@@ -271,6 +291,14 @@ mod tests {
                 (r.name.clone(), kind_label(r.kind), sub, r.duplicate)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_folder_that_isnt_followed_says_why() {
+        assert!(unwatched(&Unwatched::Network).contains("network drive"));
+        let text = unwatched(&Unwatched::Failed("no room".to_owned()));
+        assert!(text.contains("in this folder: no room. "), "{text}");
+        assert!(!text.contains("  "), "{text}");
     }
 
     #[test]
