@@ -92,12 +92,14 @@ struct Asked {
 }
 
 impl Asked {
-    /// Whether this picture will do for `other` too: the same one, at least as big.
+    /// Whether this picture will do for `other` too: the same one, at least as big, and not so
+    /// big that it wouldn't serve (`Loaded::serves`).
     fn covers(&self, other: &Asked) -> bool {
         self.key == other.key
             && self.kind == other.kind
             && self.generation == other.generation
             && self.long >= other.long
+            && self.long <= other.long.saturating_mul(2)
     }
 }
 
@@ -197,12 +199,16 @@ impl Picture {
         if done.is_empty() {
             return;
         }
+        // Taken out of `making` in the same call that takes them in, so `want` always sees one or
+        // the other.
         let mut slot = lock(&self.shared);
-        for Done { asked, image } in done {
-            // Taken out of `making` as it's taken in, so `want` always sees one or the other.
-            if let Some(i) = slot.making.iter().position(|a| a == &asked) {
+        for Done { asked, .. } in &done {
+            if let Some(i) = slot.making.iter().position(|a| a == asked) {
                 slot.making.swap_remove(i);
             }
+        }
+        drop(slot);
+        for Done { asked, image } in done {
             // Asked for before the window started over.
             if asked.generation != self.generation {
                 continue;
@@ -238,11 +244,20 @@ impl Picture {
                 }
                 continue;
             };
-            // The one shown stays if the new one is far too big, as when the view zoomed out
-            // before a raw came. It also stays if it's the bigger and isn't far too big itself.
+            // The one shown stays if it serves the size asked for since, as when the view went
+            // back to its old size before the new picture came. It also stays if the new one
+            // wouldn't serve, for being far too big or a raw where the preview is enough, or if
+            // both are too small and it's the bigger.
             let most = 2 * wanted as usize;
             let got = image.pixels.resolution().into_iter().max().unwrap_or(0);
-            if shown.is_some_and(|l| got > most || (l.got() > got && l.got() <= most)) {
+            let raw_for_nothing =
+                kind == Kind::Develop && image.preview.is_some_and(|p| wanted <= p);
+            if shown.is_some_and(|l| {
+                l.serves(wanted)
+                    || got > most
+                    || raw_for_nothing
+                    || (l.got() > got && l.got() <= most)
+            }) {
                 continue;
             }
             // A preview counts as asked for at its own size at most, so the raw can follow it.
@@ -269,7 +284,7 @@ impl Picture {
     /// Asks for the pictures of `photos`, the current photo first, then the others by how soon
     /// they're needed. Loads each one unless the one loaded already serves, or one that will is on
     /// its way. Drops the pictures of all other photos, and stops before the first photo that
-    /// would take the pictures past `MOST_BYTES`.
+    /// would take the pictures past `MOST_BYTES`. Each photo comes once.
     ///
     /// When the current photo has only a RAF and is wanted bigger than its preview, it gets the
     /// preview first and then its developed raw. The others get no more than the preview.
@@ -278,10 +293,10 @@ impl Picture {
         let most = self.ctx.input(|i| i.max_texture_side);
         let most = u32::try_from(most).unwrap_or(u32::MAX).max(1);
         self.wanted.clear();
-        let mut bytes = 0;
-        for &Wanted { key, long, .. } in photos {
+        let mut bytes = 0_usize;
+        for (i, &Wanted { key, long, .. }) in photos.iter().enumerate() {
             let long = long.clamp(1, most);
-            bytes += self.bytes(key, long);
+            bytes = bytes.saturating_add(self.bytes(key, long, i == 0));
             if bytes > MOST_BYTES && !self.wanted.is_empty() {
                 break;
             }
@@ -305,11 +320,15 @@ impl Picture {
             // The preview's long side, when more than that is wanted.
             let raw_past = loaded.and_then(|l| l.preview).filter(|&p| long > p);
             let load = raw_past.unwrap_or(long);
-            if !loaded.is_some_and(|l| l.serves(load)) {
+            let develop = i == 0 && raw_past.is_some() && !self.undevelopable.contains(key);
+            // A raw developed bigger stays until the one of the right size comes. The preview
+            // would only take its place for a moment.
+            let bigger = develop && loaded.is_some_and(|l| l.got() > load as usize);
+            if !bigger && !loaded.is_some_and(|l| l.serves(load)) {
                 let job = self.job(slot, key, photo, load, Kind::Load);
                 slot.load.extend(job);
             }
-            if i == 0 && raw_past.is_some() && !self.undevelopable.contains(key) {
+            if develop {
                 slot.develop = self.job(slot, key, photo, long, Kind::Develop);
             }
         }
@@ -319,18 +338,27 @@ impl Picture {
         }
     }
 
-    /// The memory `key`'s picture takes at `long` px. Until its shape is known it counts as
-    /// square, which is the most it can take.
-    fn bytes(&self, key: &Path, long: u32) -> usize {
-        let long = long as usize;
+    /// The memory `key`'s picture takes, wanted at `long` px. One that serves already counts as it
+    /// is. Until its shape is known it counts as square, which is the most it can take.
+    fn bytes(&self, key: &Path, long: u32, current: bool) -> usize {
+        let square = [long as usize; 2];
         let [width, height] = match self.loaded.get(key) {
-            Some(loaded) if loaded.texture.is_none() => [0, 0],
-            Some(loaded) => loaded.full,
-            None => [long, long],
+            None => square,
+            Some(loaded) => match &loaded.texture {
+                None => [0, 0],
+                Some(texture) if loaded.serves(long) => texture.resolution(),
+                Some(_) => {
+                    // A neighbour gets no more than its preview.
+                    let preview = loaded.preview.filter(|_| !current);
+                    let long = long.min(preview.unwrap_or(long)) as usize;
+                    let [width, height] = loaded.full;
+                    let full = width.max(height).max(1);
+                    let long = long.min(full);
+                    [width * long / full, height * long / full]
+                }
+            },
         };
-        let full = width.max(height).max(1);
-        let long = long.min(full);
-        (width * long / full) * (height * long / full) * 4
+        width.saturating_mul(height).saturating_mul(4)
     }
 
     /// The job for a picture, unless one that will do is on its way.
@@ -716,6 +744,84 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_comes_late_doesnt_replace_one_that_serves() {
+        let (a, pa) = fake("a");
+        // Zoomed in a little and back out: the one shown still fits exactly.
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 400);
+        let fit = take(&picture);
+        finish(&mut picture, fit, Some([400, 300]));
+        want(&mut picture, &a, &pa, 700);
+        let bigger = take(&picture);
+        want(&mut picture, &a, &pa, 400);
+        finish(&mut picture, bigger, Some([700, 525]));
+        assert_eq!(size(&picture, &a), Some([400, 300]));
+        // The same with a raw, where the preview is enough again, though it's a little small.
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 300);
+        let fit = take(&picture);
+        finish_raf(&mut picture, fit, Some([300, 225]), Some(400));
+        want(&mut picture, &a, &pa, 700);
+        let (_preview, raw) = (take(&picture), take(&picture));
+        want(&mut picture, &a, &pa, 380);
+        finish_raf(&mut picture, raw, Some([700, 525]), Some(400));
+        assert_eq!(size(&picture, &a), Some([300, 225]));
+    }
+
+    #[test]
+    fn a_small_photo_loaded_twice_at_once_isnt_loaded_a_third_time() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 400);
+        let first = take(&picture);
+        want(&mut picture, &a, &pa, 1000);
+        let second = take(&picture);
+        // They come the other way round, and the photo is no bigger than 400.
+        finish(&mut picture, second, Some([400, 300]));
+        finish(&mut picture, first, Some([400, 300]));
+        want(&mut picture, &a, &pa, 1000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn zooming_out_of_a_raw_keeps_it_until_the_smaller_one_comes() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 2000);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, &a, &pa, 2000);
+        let raw = take(&picture);
+        finish_raf(&mut picture, raw, Some([2000, 1500]), Some(400));
+        // More than the preview holds, and less than half the raw.
+        want(&mut picture, &a, &pa, 700);
+        let smaller = take(&picture);
+        assert_eq!((smaller.kind, smaller.long), (Kind::Develop, 700));
+        assert!(!waiting(&picture), "the preview would be a step down");
+    }
+
+    #[test]
+    fn zooming_out_doesnt_wait_for_a_far_bigger_picture() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 100);
+        let small = take(&picture);
+        finish(&mut picture, small, Some([100, 75]));
+        want(&mut picture, &a, &pa, 1000);
+        let whole = take(&picture);
+        want(&mut picture, &a, &pa, 500);
+        assert!(!waiting(&picture), "twice as big will do");
+        want(&mut picture, &a, &pa, 400);
+        let fit = take(&picture);
+        assert_eq!(fit.long, 400);
+        // The far bigger one comes first, and is dropped.
+        finish(&mut picture, whole, Some([1000, 750]));
+        assert_eq!(size(&picture, &a), Some([100, 75]));
+        finish(&mut picture, fit, Some([400, 300]));
+        assert_eq!(size(&picture, &a), Some([400, 300]));
+    }
+
+    #[test]
     fn a_raw_that_wont_develop_leaves_the_preview_and_isnt_tried_again() {
         let (a, pa) = fake("a");
         let mut picture = idle();
@@ -983,30 +1089,78 @@ mod tests {
         assert_eq!(size(&picture, &a.0), Some([1000, 750]));
     }
 
-    #[test]
-    fn neighbours_past_the_memory_limit_arent_loaded() {
-        // Square, 10,000 px a side takes 400 MB, so two fit.
+    /// Pictures with no workers, where a texture can be `side` px a side.
+    fn idle_with_textures(side: usize) -> Picture {
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput {
-            max_texture_side: Some(20_000),
+            max_texture_side: Some(side),
             ..Default::default()
         });
         ctx.end_pass().textures_delta.clear();
+        Picture::with_workers(&ctx, Vec::new())
+    }
+
+    #[test]
+    fn neighbours_past_the_memory_limit_arent_loaded() {
+        // Square, 10,000 px a side takes 400 MB, so two fit.
         let photos = ["a", "b", "c"].map(fake);
-        let mut picture = Picture::with_workers(&ctx, Vec::new());
+        let mut picture = idle_with_textures(20_000);
         want_all(&mut picture, &photos, 10_000);
         assert_eq!(picture.wanted.len(), 2);
-        // Known to be 4000 × 3000 at 100%, they take 48 MB each, so all fit.
-        for _ in 0..2 {
-            let asked = take(&picture);
-            finish(&mut picture, asked, Some([40, 30]));
-        }
-        want_all(&mut picture, &photos, 10_000);
-        assert_eq!(picture.wanted.len(), 3);
         // The current photo is loaded however big it is.
         picture.clear();
         want_all(&mut picture, &photos, 20_000);
         assert_eq!(picture.wanted.len(), 1);
         assert_eq!(take(&picture).key, photos[0].0);
+        // Nor does a size past any memory overflow.
+        let mut picture = idle_with_textures(usize::MAX);
+        want_all(&mut picture, &photos, u32::MAX);
+        assert_eq!(picture.wanted.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_counts_for_the_memory_it_takes() {
+        let photos = ["a", "b"].map(fake);
+        let [(a, pa), (b, pb)] = &photos;
+        let mut picture = idle();
+        let bytes = |p: &Picture, key: &Path, long, current| p.bytes(key, long, current) / 4;
+        assert_eq!(bytes(&picture, a, 1000, true), 1000 * 1000, "no shape yet");
+        want_all(&mut picture, &photos, 1000);
+        let (for_a, for_b) = (take(&picture), take(&picture));
+        finish(&mut picture, for_a, Some([1000, 750]));
+        assert_eq!(
+            bytes(&picture, a, 600, true),
+            1000 * 750,
+            "it serves as it is"
+        );
+        assert_eq!(bytes(&picture, a, 400, true), 400 * 300, "loaded again");
+        assert_eq!(bytes(&picture, a, 9000, true), 4000 * 3000, "its full size");
+        // A neighbour's raw isn't developed.
+        finish_raf(&mut picture, for_b, Some([400, 300]), Some(400));
+        assert_eq!(bytes(&picture, b, 4000, true), 4000 * 3000);
+        assert_eq!(bytes(&picture, b, 4000, false), 400 * 300);
+        // One that failed takes nothing.
+        picture.clear();
+        want(&mut picture, a, pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        assert_eq!(bytes(&picture, a, 1000, true), 0);
+        // With no photo to show, everything goes.
+        want(&mut picture, b, pb, 100);
+        picture.want(&[]);
+        assert!(picture.loaded.is_empty() && !waiting(&picture));
+    }
+
+    #[test]
+    fn several_photos_load_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos: Vec<_> = (0..8)
+            .map(|i| photo(tmp.path(), &i.to_string(), 100 + i, 50))
+            .collect();
+        let mut picture = Picture::new(&egui::Context::default());
+        want_all(&mut picture, &photos, 1000);
+        for (i, (key, _)) in photos.iter().enumerate() {
+            assert_eq!(wait(&mut picture, key), Some([100 + i, 50]));
+        }
     }
 }

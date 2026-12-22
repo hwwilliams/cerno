@@ -67,8 +67,7 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
         Some(_) => header.and_then(|h| h.size),
         None => raw_size(raf, (w, h)),
     }
-    .filter(|&(bw, bh)| bw.max(bh) > w.max(h))
-    .filter(|&(bw, bh)| (bw as usize).saturating_mul(bh as usize) <= MOST_PIXELS);
+    .filter(|&size| is_bigger(size, (w, h)));
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
     // More than the preview holds shows the camera JPEG, or the preview if that won't load. It's
     // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
@@ -98,11 +97,11 @@ pub fn develop_picture(raf: &Path, long: u32) -> io::Result<Picture> {
     let preview = raf_preview(raf)?;
     let (w, h) = size(&preview).map_err(invalid)?;
     let rgb = develop_raw(raf, &preview, (w, h), long)?;
-    let full = raw_size(raf, (w, h)).unwrap_or((w, h));
+    let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
     Ok(Picture {
         rgb,
-        full: upright(full, preview.orientation),
-        preview: Some(w.max(h)),
+        full: upright(bigger.unwrap_or((w, h)), preview.orientation),
+        preview: bigger.map(|_| w.max(h)),
     })
 }
 
@@ -126,6 +125,13 @@ fn whole(jpg: &Path, turned: Option<u16>, long: u32) -> io::Result<Picture> {
 fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
     let size = raf_raw_size(raf).ok().flatten()?;
     Some(cut_to_shape(size, preview))
+}
+
+/// Whether a picture this size has more to show than the `preview`, and is of a size a picture can
+/// have.
+fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
+    width.max(height) > preview.0.max(preview.1)
+        && (width as usize).saturating_mul(height as usize) <= MOST_PIXELS
 }
 
 fn invalid(e: Error) -> io::Error {
