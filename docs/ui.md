@@ -24,6 +24,10 @@ The tree starts at a top folder picked with the Open folder button or given on t
 - Marking, applying and clearing all work on the photos in view.
 - Selecting a folder returns to the photo last viewed in it (D-104).
 - Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
+  - A new photo joins once its file is whole. That is when the app copying it closes the file, or when the file hasn't changed for a second.
+  - When the current photo goes, the next one takes its place.
+  - When another app changes a photo's file, its picture, thumbnail and shot details load again. A photo that is zoomed in goes back to fit when its size changed.
+  - On a network drive, the system tells Cerno only what this computer changes. A message then says that changes from other computers may not show until the folder is opened again. A message also says when the system won't let Cerno watch a folder, and why.
 
 ### Show (filter)
 
