@@ -71,6 +71,13 @@ path = "LICENSE-LIBM-MIT"
 license = "MIT"
 checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997"
 
+# Without this, cargo-about also writes out three source files that start with the licence.
+[kamadak-exif.clarify]
+license = "BSD-2-Clause"
+[[kamadak-exif.clarify.files]]
+path = "LICENSE"
+checksum = "17c496a77909a1f26006427d27e58a1d1514baa6a332240aa5fc543e3fa7295d"
+
 [libm.clarify]
 license = "MIT"
 [[libm.clarify.files]]

@@ -1,13 +1,13 @@
 objc2 and the crates developed with it
-Crate: block2 0.5.1
-Crate: block2 0.6.2
-Crate: objc-sys 0.3.5
-Crate: objc2 0.5.3
-Crate: objc2 0.6.5
-Crate: objc2-app-kit 0.2.2
-Crate: objc2-encode 4.1.0
-Crate: objc2-foundation 0.2.2
-Crate: objc2-foundation 0.3.2
+Replaces: block2 0.5.1
+Replaces: block2 0.6.2
+Replaces: objc-sys 0.3.5
+Replaces: objc2 0.5.3
+Replaces: objc2 0.6.5
+Replaces: objc2-app-kit 0.2.2
+Replaces: objc2-encode 4.1.0
+Replaces: objc2-foundation 0.2.2
+Replaces: objc2-foundation 0.3.2
 
 These crates come without a licence file, and those that name an author name Steven Sheldon or Mads
 Marquart. The notice below is from their repository, https://github.com/madsmtm/objc2.
