@@ -152,7 +152,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Queue {
-    writes: VecDeque<Edit>,
+    edits: VecDeque<Edit>,
     /// The photos to read, by their rows' keys.
     reads: VecDeque<(PathBuf, Photo)>,
     /// The generation that `reads` belongs to.
@@ -389,7 +389,7 @@ impl Marks {
     }
 
     fn queue(&self, edit: Edit) {
-        lock(&self.shared).writes.push_back(edit);
+        lock(&self.shared).edits.push_back(edit);
         self.shared.wake.notify_one();
     }
 
@@ -479,7 +479,7 @@ impl Drop for Marks {
 impl Queue {
     /// Takes the next job. A write goes before every read.
     fn next(&mut self) -> Option<Job> {
-        if let Some(edit) = self.writes.pop_front() {
+        if let Some(edit) = self.edits.pop_front() {
             return Some(Job::Edit(edit));
         }
         let (key, photo) = self.reads.pop_front()?;
@@ -515,7 +515,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                 let _ = send.send(match edit {
                     Edit::Mark(write) => writer.write(write),
                     Edit::Turn { key, photo, turn } => {
-                        let result = turn_now(&photo, turn);
+                        let result = guarded(|| turn_photo(&photo, turn));
                         Done::Turned { key, photo, result }
                     }
                 });
@@ -617,12 +617,12 @@ pub fn try_read(photo: &Photo) -> io::Result<Option<Mark>> {
 
 /// Writes the mark, and gives the one the photo had before.
 fn write_now(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
-    catch_unwind(AssertUnwindSafe(|| write_mark(photo, mark)))
-        .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
+    guarded(|| write_mark(photo, mark))
 }
 
-fn turn_now(photo: &Photo, turn: Turn) -> io::Result<()> {
-    catch_unwind(AssertUnwindSafe(|| turn_photo(photo, turn)))
+/// Changes a sidecar. A panic fails this change, and the worker goes on to the next.
+fn guarded<T>(change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    catch_unwind(AssertUnwindSafe(change))
         .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
 }
 
@@ -853,7 +853,7 @@ mod tests {
 
     /// Takes the oldest write still waiting, of a mark.
     fn next_write(marks: &Marks) -> Write {
-        match lock(&marks.shared).writes.pop_front() {
+        match lock(&marks.shared).edits.pop_front() {
             Some(Edit::Mark(write)) => write,
             _ => panic!("no mark to write"),
         }
@@ -982,7 +982,7 @@ mod tests {
         let mut names = Vec::new();
         while let Some(row) = marks.undo() {
             names.push(row.name);
-            while !lock(&marks.shared).writes.is_empty() {
+            while !lock(&marks.shared).edits.is_empty() {
                 write_next(&marks, &mut writer, false);
             }
             assert!(marks.poll().is_empty());

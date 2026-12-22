@@ -154,8 +154,9 @@ struct Loaded {
     /// A picture of another size failed, so this one serves any size until the window starts
     /// over, instead of the other being tried again each frame.
     settled: bool,
-    /// The photo has turned since. It shows until the new one comes.
-    old: bool,
+    /// The generation it was asked for in. One from before its photo turned shows until the new one
+    /// comes.
+    generation: u64,
 }
 
 impl Loaded {
@@ -242,7 +243,10 @@ impl Picture {
                 continue;
             }
             let Asked {
-                key, size, kind, ..
+                key,
+                size,
+                kind,
+                generation,
             } = asked;
             if image.is_none() && kind == Kind::Develop {
                 // The preview stays, and is all there is.
@@ -254,7 +258,7 @@ impl Picture {
                 continue;
             };
             let shown = self.loaded.get_mut(&key);
-            let shown = shown.filter(|l| l.texture.is_some() && !l.old);
+            let shown = shown.filter(|l| l.texture.is_some() && l.generation == generation);
             let Some(image) = image else {
                 match shown {
                     // A picture of another size that failed leaves the one shown, now as good
@@ -267,7 +271,7 @@ impl Picture {
                             full: (0, 0),
                             preview: None,
                             settled: false,
-                            old: false,
+                            generation,
                         };
                         self.loaded.insert(key, failed);
                     }
@@ -307,7 +311,7 @@ impl Picture {
                 full: image.full,
                 preview: image.preview,
                 settled: false,
-                old: false,
+                generation,
             };
             self.loaded.insert(key, loaded);
         }
@@ -346,7 +350,7 @@ impl Picture {
         slot.load.clear();
         slot.develop = None;
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
-            let Some(loaded) = self.current(key) else {
+            let Some(loaded) = self.up_to_date(key) else {
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -408,8 +412,9 @@ impl Picture {
 
     /// The photo's picture, unless the photo has turned since. What's known of that one's shape is out
     /// of date too.
-    fn current(&self, key: &Path) -> Option<&Loaded> {
-        self.loaded.get(key).filter(|loaded| !loaded.old)
+    fn up_to_date(&self, key: &Path) -> Option<&Loaded> {
+        let generation = self.generations.of(key);
+        (self.loaded.get(key)).filter(|loaded| loaded.generation == generation)
     }
 
     /// The job for a picture, unless one that will do is on its way.
@@ -420,7 +425,7 @@ impl Picture {
             kind,
             generation: self.generations.of(key),
         };
-        let loaded = self.current(key);
+        let loaded = self.up_to_date(key);
         let making = slot.making.iter().any(|a| a.covers(&asked, loaded));
         (!making).then(|| Job {
             asked,
@@ -461,12 +466,9 @@ impl Picture {
         slot.develop = None;
     }
 
-    /// Loads the picture of a photo that has turned again, once it's asked for. The one from before
-    /// shows until then.
+    /// Has a turned photo's picture load again when it's next asked for. The one from before shows
+    /// until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        if let Some(loaded) = self.loaded.get_mut(key) {
-            loaded.old = true;
-        }
         self.generations.change(key);
     }
 }
