@@ -1855,7 +1855,7 @@ mod tests {
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut wait_for_details = |harness: &mut Harness<'_, App>| {
+        let wait_for_details = |harness: &mut Harness<'_, App>| {
             while harness.state().focus_loading() {
                 assert!(Instant::now() < deadline, "the details never came");
                 harness.step();
