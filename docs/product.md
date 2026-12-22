@@ -112,7 +112,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
 | D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
 | D-94 | libjpeg-turbo is built into Cerno from its source, so the AppImage and the `.app` need no copy of it on the user's machine (D-66). Building Cerno needs `cmake` and `nasm`. |
-| D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. It lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. |
+| D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. By default it lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. Settings can pick another folder (D-115). A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. |
 | D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C and its dot without the square, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
 | D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The imaging spike found it looks the same as the camera JPEG. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
 | D-98 | With shot details on, a small square marks where the camera focused. Cerno reads the point from `FocusPixel` in the Fujifilm maker notes. Shift+Z zooms to 100% centred on that point. A photo with no focus point shows no square, and Shift+Z then zooms like Z. |
@@ -131,6 +131,9 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot in the corner on a dimmed photo. Settings can show a red cross over the photo instead. |
 | D-112 | Apply marks and Clear all sit in the Show section, under the counts they act on. The status bar has a key with a name for each mark, and the current photo's is lit. |
 | D-113 | No control or caption covers the photo while you crop, add a border or compare two photos. The crop bar and the border bar take the place of the strip, or of the grid. |
+| D-114 | Settings are kept in a text file, `settings.toml`, which can be read and edited by hand. It is in `~/.config/cerno` on Linux and `~/Library/Application Support/cerno` on macOS. |
+| D-115 | Settings can put the cache (D-95) in another folder, and a button goes back to the default one. A change of folder starts a new cache there and deletes the old one. When Cerno can't use the new folder, it says why and keeps the cache where it was. |
+| D-116 | The button that empties the cache works at once. It doesn't ask first, and it doesn't wait for Save. Marks are in the sidecars (D-05), so none are lost. |
 
 ## Scope
 
