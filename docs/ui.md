@@ -4,7 +4,9 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ## Look
 
-- **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks.
+- **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
+- **Where you are:** the current photo has a blue outline, and selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
+- **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
 - **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so each shot detail in the status bar has a fixed slot and stays put while stepping. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
@@ -80,7 +82,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 
 A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family".
 
-A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. Settings can show a red cross over the whole photo instead (D-111).
+A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
 
 The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
 
