@@ -8,7 +8,7 @@ use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
-use crate::develop::develop_raw;
+use crate::develop::{cut_to_shape, develop_raw};
 use crate::pairing::Photo;
 use crate::preview::{Preview, jpeg_header, raf_preview, raf_raw_size, whole_jpeg};
 use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
@@ -28,7 +28,8 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Debug)]
 pub struct Picture {
     pub rgb: Rgb,
-    /// The biggest picture's width and height, upright: the size at 100%.
+    /// The biggest picture's width and height, upright: the size at 100%. It stays the same when
+    /// that picture won't load, so the zoom doesn't jump.
     pub full: (u32, u32),
 }
 
@@ -64,23 +65,24 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
         preview.orientation = turned;
     }
-    // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
-    // Only when it's bigger than the preview and of a size a picture can have.
+    // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's,
+    // cut to the preview's shape. Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
         Some(_) => header.and_then(|h| h.size),
-        None => raf_raw_size(raf).ok().flatten(),
+        None => raf_raw_size(raf)
+            .ok()
+            .flatten()
+            .map(|size| cut_to_shape(size, (w, h))),
     }
     .filter(|&(bw, bh)| bw.max(bh) > w.max(h))
     .filter(|&(bw, bh)| (bw as usize).saturating_mul(bh as usize) <= MOST_PIXELS);
     // More than the preview holds shows the bigger picture, or the preview if that won't load.
     // It's turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
+    let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
     if bigger.is_some() && long > w.max(h) {
         let loaded = match photo.jpg() {
             Some(jpg) => whole(jpg, Some(preview.orientation)),
-            None => develop_raw(raf, long, preview.orientation).map(|d| Picture {
-                rgb: d.rgb,
-                full: d.full,
-            }),
+            None => develop_raw(raf, &preview, (w, h), long).map(|rgb| Picture { rgb, full }),
         };
         if let Ok(picture) = loaded {
             return Ok(picture);
@@ -90,11 +92,6 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
         (Ok(rgb), _) => rgb,
         (Err(_), Some(jpg)) => return whole(jpg, None),
         (Err(e), None) => return Err(invalid(e)),
-    };
-    // The bigger picture's size when it would load at 100%, turned as the preview is.
-    let full = match (bigger, long > w.max(h)) {
-        (Some(size), false) => upright(size, preview.orientation),
-        _ => upright((w, h), preview.orientation),
     };
     Ok(Picture { rgb, full })
 }
@@ -258,8 +255,8 @@ mod tests {
         );
         let picture = load_picture(&p, 600).unwrap();
         assert!(all(&picture.rgb, [200, 0, 0]));
-        assert_eq!(picture.full, (300, 200), "100% is as big as the preview");
-        // At fit, the JPEG's size is still what 100% would try.
+        // 100% stays the same size at every zoom, so the photo doesn't jump.
+        assert_eq!(picture.full, (600, 400));
         assert_eq!(load_picture(&p, 300).unwrap().full, (600, 400));
     }
 
@@ -487,7 +484,15 @@ mod tests {
         let more = load_picture(&p, 900).unwrap();
         assert!(all(&more.rgb, [200, 0, 0]));
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
-        assert_eq!(more.full, (200, 300));
+        assert_eq!(more.full, (600, 900), "100% stays the same size");
+    }
+
+    #[test]
+    fn a_raf_shot_square_has_a_square_size_at_100_percent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let square = solid_jpeg(200, 200, [200, 0, 0]);
+        let p = photo(tmp.path(), &[("a.raf", raf_claiming(&square, 900, 600))]);
+        assert_eq!(load_picture(&p, 200).unwrap().full, (600, 600));
     }
 
     /// Needs the owner's sample photos in `test-photos/`, which isn't in git.

@@ -107,22 +107,10 @@ fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
     Ok(jpeg)
 }
 
-/// The RAF's built-in JPEG, turned by its own orientation.
-pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
-    let jpeg = raf_jpeg(path)?;
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
-    Ok(Preview {
-        jpeg,
-        shape: None,
-        orientation,
-    })
-}
-
-/// The EXIF block of the RAF's built-in JPEG, from its TIFF header on, or None when it has none.
-/// It holds the camera's settings, the Fujifilm maker notes among them.
-pub(crate) fn raf_exif(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let jpeg = raf_jpeg(path)?;
-    Ok(Headers::read(&mut io::Cursor::new(&jpeg), false)?.exif)
+/// A JPEG's EXIF block, from its TIFF header on, or None when it has none. It holds the camera's
+/// settings, the Fujifilm maker notes among them.
+pub(crate) fn exif_block(mut jpeg: &[u8]) -> Option<Vec<u8>> {
+    Headers::read(&mut jpeg, false).ok()?.exif
 }
 
 /// The width and height the RAF's raw develops to, as stored before any turn, or None when the
@@ -168,9 +156,9 @@ pub(crate) fn raf_raw_size(path: &Path) -> io::Result<Option<(u32, u32)>> {
     Ok(None)
 }
 
-/// The RAF's built-in JPEG. A RAF starts with `FUJIFILMCCD-RAW`. The JPEG's offset and length
-/// sit at bytes 84 and 88, big-endian.
-fn raf_jpeg(path: &Path) -> io::Result<Vec<u8>> {
+/// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
+/// and 88, big-endian.
+pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
@@ -189,7 +177,12 @@ fn raf_jpeg(path: &Path) -> io::Result<Vec<u8>> {
     if jpeg.len() != len as usize {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
-    Ok(jpeg)
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
+    Ok(Preview {
+        jpeg,
+        shape: None,
+        orientation,
+    })
 }
 
 fn invalid(why: &str) -> io::Error {
@@ -421,20 +414,7 @@ pub(crate) mod tests {
     ) -> Vec<u8> {
         let mut out = jpeg[..2].to_vec();
         if let Some(o) = orientation {
-            let field = Field {
-                tag: Tag::Orientation,
-                ifd_num: In::PRIMARY,
-                value: Value::Short(vec![o]),
-            };
-            let mut w = Writer::new();
-            w.push_field(&field);
-            let mut tiff = Cursor::new(Vec::new());
-            w.write(&mut tiff, false).unwrap();
-            segment(
-                &mut out,
-                0xE1,
-                &[b"Exif\0\0".as_slice(), &tiff.into_inner()].concat(),
-            );
+            exif_segment(&mut out, Tag::Orientation, Value::Short(vec![o]));
         }
         if let Some(preview) = preview {
             // A header before the JPEG, as the camera writes one.
@@ -458,6 +438,32 @@ pub(crate) mod tests {
         }
         out.extend(&jpeg[2..]);
         out
+    }
+
+    /// `jpeg` with these Fujifilm maker notes in its EXIF block.
+    pub(crate) fn jpeg_with_maker_notes(jpeg: &[u8], notes: Vec<u8>) -> Vec<u8> {
+        let mut out = jpeg[..2].to_vec();
+        exif_segment(&mut out, Tag::MakerNote, Value::Undefined(notes, 0));
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    /// An EXIF block with one field.
+    fn exif_segment(out: &mut Vec<u8>, tag: Tag, value: Value) {
+        let field = Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value,
+        };
+        let mut w = Writer::new();
+        w.push_field(&field);
+        let mut tiff = Cursor::new(Vec::new());
+        w.write(&mut tiff, false).unwrap();
+        segment(
+            out,
+            0xE1,
+            &[b"Exif\0\0".as_slice(), &tiff.into_inner()].concat(),
+        );
     }
 
     fn utf16(s: &str) -> Vec<u8> {
