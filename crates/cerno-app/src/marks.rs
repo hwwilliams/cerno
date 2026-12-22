@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cerno_core::settings::TARGETS;
 use cerno_core::{Mark, Photo, read_mark, write_mark};
 use eframe::egui;
 
@@ -33,11 +34,11 @@ pub enum MarkKey {
 impl MarkKey {
     pub fn for_key(key: egui::Key) -> Option<MarkKey> {
         use egui::Key::*;
-        const TARGETS: [egui::Key; 9] = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+        const KEYS: [egui::Key; TARGETS] = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
         match key {
             X => Some(MarkKey::Delete),
             Num0 => Some(MarkKey::Clear),
-            _ => (TARGETS.iter().position(|&k| k == key)).map(MarkKey::Target),
+            _ => (KEYS.iter().position(|&k| k == key)).map(MarkKey::Target),
         }
     }
 }
