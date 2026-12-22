@@ -8,6 +8,7 @@ pub mod look;
 pub mod marks;
 #[cfg(target_os = "macos")]
 pub mod menu;
+pub mod notice;
 pub mod picture;
 pub mod settings_dialog;
 pub mod slots;
