@@ -114,7 +114,7 @@ impl Settings {
     }
 
     /// Saves the settings in the file at `path`, making it and its folder if needed. Every value
-    /// is set, so one changed by hand since the last `load` is lost. `update` keeps those.
+    /// is set, so one changed by hand since the last `load` is lost. `save_changes` keeps those.
     ///
     /// A file that `load` can't use is first copied beside it, with `.bak` after its name. When
     /// that fails, nothing is saved.
@@ -123,10 +123,49 @@ impl Settings {
         Ok(())
     }
 
+    /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
+    /// other value stays as the file has it, even one changed by hand since `before` was loaded.
+    /// When the file can't be used, those come from `before`. Gives the settings saved.
+    pub fn save_changes(&self, path: &Path, before: &Settings) -> io::Result<Settings> {
+        Settings::update(path, before, |now| self.copy_changes(before, now))
+    }
+
+    /// Sets each value in `now` that differs between these settings and `before`. Each part of a
+    /// move target counts on its own, and so does each shot detail.
+    fn copy_changes(&self, before: &Settings, now: &mut Settings) {
+        // Taken apart, so that the compiler asks for every new value here.
+        let Settings {
+            targets,
+            go_to_next,
+            overlay,
+            cache_folder,
+            cache_limit_mb,
+        } = self;
+        for ((target, before), now) in targets.iter().zip(&before.targets).zip(&mut now.targets) {
+            let MoveTarget { name, folder } = target;
+            copy_change(name, &before.name, &mut now.name);
+            copy_change(folder, &before.folder, &mut now.folder);
+        }
+        copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
+        for detail in overlay.symmetric_difference(&before.overlay) {
+            if overlay.contains(detail) {
+                now.overlay.insert(*detail);
+            } else {
+                now.overlay.remove(detail);
+            }
+        }
+        copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
+        copy_change(
+            cache_limit_mb,
+            &before.cache_limit_mb,
+            &mut now.cache_limit_mb,
+        );
+    }
+
     /// Makes `change` to the settings in the file at `path`, and saves them as `save` does. Every
     /// other value stays as the file has it, even one changed while Cerno saves. When the file
     /// can't be used, the other values come from `otherwise`. Gives the settings saved.
-    pub fn update(
+    fn update(
         path: &Path,
         otherwise: &Settings,
         change: impl Fn(&mut Settings),
@@ -222,6 +261,13 @@ impl Settings {
         })?;
         set(cache, "folder", folder);
         Ok(())
+    }
+}
+
+/// Sets `now` to `value` when that differs from `before`.
+fn copy_change<T: Clone + PartialEq>(value: &T, before: &T, now: &mut T) {
+    if value != before {
+        now.clone_from(value);
     }
 }
 
@@ -748,6 +794,37 @@ limit_mb = 2000
             fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
             b"not toml"
         );
+    }
+
+    #[test]
+    fn only_the_values_changed_are_saved() {
+        let (_tmp, path) = file("");
+        let before = Settings::load(&path).unwrap();
+        // Edited by hand after that.
+        let mut by_hand = all_changed();
+        by_hand.save(&path).unwrap();
+        assert_eq!(before.save_changes(&path, &before).unwrap(), by_hand);
+
+        let mut settings = before.clone();
+        settings.targets[1] = target("Family", "./family");
+        settings.targets[8].name = "Prints".into();
+        settings.overlay = BTreeSet::from([Detail::FileName, Detail::FileKind]);
+        let saved = settings.save_changes(&path, &before).unwrap();
+        by_hand.targets[1] = target("Family", "./family");
+        by_hand.targets[8].name = "Prints".into();
+        by_hand.overlay.insert(Detail::FileKind);
+        assert_eq!(saved, by_hand);
+        assert_eq!(Settings::load(&path).unwrap(), by_hand);
+
+        // Every value changed is every value saved, also back to its default.
+        for (before, settings) in [
+            (Settings::default(), all_changed()),
+            (all_changed(), Settings::default()),
+        ] {
+            before.save(&path).unwrap();
+            settings.save_changes(&path, &before).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), settings);
+        }
     }
 
     #[test]

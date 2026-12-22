@@ -667,16 +667,7 @@ impl Save {
         let (shown, settings) = (&self.shown, &self.settings);
         let cache = self.cache.as_deref();
         let folder_changed = settings.cache_folder != shown.cache_folder;
-        let update = || {
-            Settings::update(&self.file, shown, |now| {
-                if folder_changed {
-                    now.cache_folder.clone_from(&settings.cache_folder);
-                }
-                if settings.cache_limit_mb != shown.cache_limit_mb {
-                    now.cache_limit_mb = settings.cache_limit_mb;
-                }
-            })
-        };
+        let update = || settings.save_changes(&self.file, shown);
 
         let mut left = None;
         let saved = if let Some(cache) = cache.filter(|_| self.moving) {
