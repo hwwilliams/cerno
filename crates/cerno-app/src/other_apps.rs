@@ -23,8 +23,7 @@ pub fn open(file: &Path) -> io::Result<()> {
     run(&mut opener(file), "no app could open it")
 }
 
-/// Shows `file` in the file manager, selected. A file manager that can't select it shows its
-/// folder.
+/// Shows `file` in Finder, selected.
 #[cfg(target_os = "macos")]
 pub fn show_in_folder(file: &Path) -> io::Result<()> {
     file.metadata()?;
