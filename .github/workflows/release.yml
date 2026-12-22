@@ -65,9 +65,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: linux
-          path: |
-            target/dist/*.AppImage
-            target/dist/*-notices.txt
+          path: target/dist/*.AppImage
+          if-no-files-found: error
+      # On its own, since if-no-files-found fails only when a step finds no file at all.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notices
+          path: target/dist/*-notices.txt
           if-no-files-found: error
 
   macos:

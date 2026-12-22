@@ -69,8 +69,8 @@ ln -s usr/share/icons/hicolor/512x512/apps/cerno.png "$appdir/cerno.png"
 ln -s usr/bin/cerno "$appdir/AppRun"
 
 mkdir -p target/dist
-cp "$notices" "target/dist/Cerno-$version-notices.txt"
 # Unpacking appimagetool instead of mounting it means the build needs no FUSE.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
     --runtime-file "$tools/runtime-x86_64" "$appdir" "$out"
+cp "$notices" "target/dist/Cerno-$version-notices.txt"
 echo "$out"
