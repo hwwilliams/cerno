@@ -666,6 +666,8 @@ dependencies = [
  "chrono-tz",
  "fast_image_resize",
  "kamadak-exif",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "quick-xml 0.43.0",
  "rawler",
  "rayon",
