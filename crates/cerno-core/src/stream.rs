@@ -40,7 +40,7 @@ pub(crate) enum Update {
     Done,
     /// A folder sent before is gone, with every folder under it.
     Gone(PathBuf),
-    /// These photos' files or sidecars changed.
+    /// These photos are new, or their files or sidecars changed.
     Changed(Vec<Change>),
     /// The files that may still be being written, in place of those sent before.
     Unsettled(HashSet<PathBuf>),
@@ -117,7 +117,8 @@ impl Scan {
         }
     }
 
-    /// The photos whose files or sidecars another app changed, as far as `poll` has taken that in.
+    /// The photos whose files or sidecars another app changed, as far as `poll` has taken that in. New
+    /// photos are among them, since another photo may have had the same name.
     /// Each change is given once.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.scanned.changes)
@@ -125,7 +126,8 @@ impl Scan {
 
     /// Asks a scan that watches the tree to read these folders again now, as after Cerno itself moved
     /// photos between them. It works for a folder that can't be watched too, and one that is new to
-    /// the tree joins it. The files are taken as they are, so only call it once they're whole.
+    /// the tree joins it. The files directly in them are taken as they are, so only call it once
+    /// they're whole. Name each subfolder that changed too.
     pub fn read_again(&self, folders: Vec<PathBuf>) {
         if let Some(watching) = &self.watching {
             let _ = watching.send(Message::ReadAgain(folders));
