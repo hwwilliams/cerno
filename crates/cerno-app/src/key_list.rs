@@ -1,4 +1,5 @@
-//! The key list, over the browser view or full view: every key that works, in groups (D-61).
+//! The key list, over the browser view or full view: the keys of the key map that work, in groups
+//! (D-61).
 
 use eframe::egui;
 
@@ -24,7 +25,7 @@ const fn keys(caps: &'static [&'static str], action: &'static str) -> Keys {
 const MAC: bool = cfg!(target_os = "macos");
 const COMMAND_SCROLL: &str = if MAC { "Cmd+scroll" } else { "Ctrl+scroll" };
 
-/// Every key that works, in the order they're listed. A group with no keys yet doesn't show.
+/// The keys that work, in the order they're listed. A group with no keys yet doesn't show.
 const GROUPS: &[Group] = &[
     Group {
         name: "Moving around",
@@ -78,7 +79,7 @@ const GROUPS: &[Group] = &[
 ];
 
 /// The width of the list, in a window with room for it.
-const WIDTH: f32 = 780.0;
+const WIDTH: f32 = 872.0;
 
 /// The least width that has room for two columns of groups.
 const TWO_COLUMNS: f32 = 600.0;
@@ -158,6 +159,7 @@ impl Open {
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                scroll_with_keys(ui);
                 let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
                 let columns = if ui.available_width() < TWO_COLUMNS {
                     vec![&groups[..]]
@@ -186,6 +188,29 @@ impl Open {
     }
 }
 
+/// Scrolls the list with the keys that move through the photos elsewhere, and a page at a time.
+/// egui scrolls only with the mouse.
+fn scroll_with_keys(ui: &egui::Ui) {
+    let page = ui.clip_rect().height();
+    let down: f32 = ui.input(|input| {
+        [
+            (egui::Key::ArrowDown, 27.0),
+            (egui::Key::ArrowUp, -27.0),
+            (egui::Key::PageDown, page),
+            (egui::Key::PageUp, -page),
+            // Further than the list is long.
+            (egui::Key::End, 1.0e5),
+            (egui::Key::Home, -1.0e5),
+        ]
+        .iter()
+        .map(|&(key, by)| input.num_presses(key) as f32 * by)
+        .sum()
+    });
+    if down != 0.0 {
+        ui.scroll_with_delta(egui::vec2(0.0, -down));
+    }
+}
+
 /// How many of `groups` go in the first of two columns, for columns as even as they can be with
 /// the groups whole and in order.
 fn balance(groups: &[&Group]) -> usize {
@@ -197,6 +222,8 @@ fn balance(groups: &[&Group]) -> usize {
 }
 
 fn show_group(ui: &mut egui::Ui, group: &Group) {
+    // Room for the line between the rows.
+    ui.spacing_mut().item_spacing.y = 7.0;
     ui.label(egui::RichText::new(group.name).family(look::bold()));
     for Keys { caps, action } in group.keys {
         ui.horizontal_top(|ui| {
@@ -210,6 +237,9 @@ fn show_group(ui: &mut egui::Ui, group: &Group) {
                 .inner_margin(egui::Margin::symmetric(0, CAP_PADDING))
                 .show(ui, |ui| ui.add(egui::Label::new(*action).wrap()));
         });
+        let line = ui.visuals().widgets.noninteractive.bg_stroke;
+        let y = ui.min_rect().bottom() + ui.spacing().item_spacing.y / 2.0;
+        ui.painter().hline(ui.max_rect().x_range(), y, line);
     }
     ui.add_space(12.0);
 }
@@ -328,6 +358,30 @@ mod tests {
                 assert!(window.contains_rect(rect), "{label} in {size:?}: {rect:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_keyboard_scrolls_a_list_too_long_for_the_window() {
+        let mut harness = shown(egui::vec2(500.0, 400.0));
+        let top = |harness: &Harness<'_, KeyList>| harness.get_by_label("Viewing").rect().top();
+        let start = top(&harness);
+        let mut last = start;
+        for key in [egui::Key::ArrowDown, egui::Key::PageDown] {
+            harness.key_press(key);
+            harness.run_steps(30);
+            assert!(top(&harness) < last, "{key:?} scrolls down");
+            last = top(&harness);
+        }
+        harness.key_press(egui::Key::Home);
+        harness.run_steps(30);
+        assert_eq!(top(&harness), start);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(30);
+        let (end, done) = (
+            harness.get_by_label("This list").rect(),
+            harness.get_by_label("Done").rect(),
+        );
+        assert!(end.bottom() < done.top(), "the last key shows over Done");
     }
 
     #[test]
