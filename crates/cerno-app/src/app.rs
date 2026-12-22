@@ -12,7 +12,7 @@ use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::{self, Failed, MarkKey, Marks};
+use crate::marks::{self, Failed, HeldDigits, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
@@ -158,6 +158,7 @@ pub struct App {
     key_list: KeyList,
     notice: Notice,
     flash: Flash,
+    digits: HeldDigits,
 }
 
 impl App {
@@ -198,6 +199,7 @@ impl App {
             key_list: KeyList::default(),
             notice: Notice::default(),
             flash: Flash::default(),
+            digits: HeldDigits::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -849,7 +851,7 @@ impl App {
     /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or a digit let go of then would stay down.
-        ctx.input_mut(marks::release_digits);
+        ctx.input_mut(|input| self.digits.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
