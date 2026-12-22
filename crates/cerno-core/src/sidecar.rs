@@ -176,33 +176,14 @@ struct Sidecar {
     permissions: fs::Permissions,
 }
 
-/// The sidecar at `path`, or `None` when there's no file. Refuses anything but a file, such as
-/// a named pipe, which would wait for a writer forever.
+/// The sidecar at `path`, or `None` when there's no file.
 fn read(path: &Path) -> io::Result<Option<Sidecar>> {
-    let not_found = |e: io::Error| match e.kind() {
-        io::ErrorKind::NotFound => Ok(None),
-        _ => Err(e),
-    };
-    let meta = match fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) => return not_found(e),
-    };
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the sidecar isn't a file",
-        ));
-    }
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) => return not_found(e),
+    let Some((bytes, permissions)) = file::read(path)? else {
+        return Ok(None);
     };
     let text = String::from_utf8(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the sidecar isn't UTF-8 text"))?;
-    Ok(Some(Sidecar {
-        text,
-        permissions: meta.permissions(),
-    }))
+    Ok(Some(Sidecar { text, permissions }))
 }
 
 /// Whether the sidecar at `path` is still as Cerno read it (`old`), so a write never loses a
@@ -239,7 +220,7 @@ fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::scan_folder;
 
@@ -275,7 +256,8 @@ mod tests {
             .unwrap()
     }
 
-    fn names(dir: &Path) -> Vec<String> {
+    /// The names of the files in `dir`, in order.
+    pub(crate) fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

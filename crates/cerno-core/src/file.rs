@@ -1,7 +1,6 @@
-//! What sidecars, settings and the cache share about files: writing one whole or not at all, so a
-//! crash never leaves half of one, and finding the system's folders.
+//! Reads a file, and writes one whole or not at all, so a crash never leaves half of one. Sidecars
+//! and settings share this.
 
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,18 +14,23 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
     }
 }
 
-/// A folder that the system keeps for programs, such as the one for caches: `folder` in the home
-/// folder, or the one the variable `xdg` gives. `var` reads a variable. None when there is no home
-/// folder.
-pub(crate) fn home_folder(
-    folder: &str,
-    xdg: Option<&str>,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Option<PathBuf> {
-    // Only a full path counts, as the XDG spec says.
-    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    xdg.and_then(absolute)
-        .or_else(|| Some(absolute("HOME")?.join(folder)))
+/// The bytes of the file at `path` and its permissions, or None when there's no file. Refuses
+/// anything but a file, such as a named pipe, which would wait for a writer forever.
+pub(crate) fn read(path: &Path) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
+    let read = || {
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it isn't a file",
+            ));
+        }
+        Ok((fs::read(path)?, meta.permissions()))
+    };
+    match read() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 /// Where a write goes: the file, or the one it links to, so the link stays a link.
