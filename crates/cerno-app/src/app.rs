@@ -467,11 +467,25 @@ impl App {
             if zoom_key {
                 self.zoom.toggle(size, space, ppp, pointer);
             }
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if response.hovered() && scroll != 0.0 {
-                // A notch of a wheel, about 50 points, zooms by about a fifth.
-                let factor = 2f32.powf(scroll / 200.0);
-                self.zoom.scroll(factor, size, space, ppp, pointer);
+            if response.hovered() {
+                let (scroll, pinch, source) =
+                    ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+                // Two fingers moved across a Mac's trackpad, and the glide after them, move the
+                // photo (D-122). Only macOS tells them from a wheel.
+                let swipe = matches!(
+                    source,
+                    Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum)
+                );
+                if swipe && scroll != egui::Vec2::ZERO {
+                    self.zoom.pan(scroll, size, space, ppp);
+                }
+                // A notch of a wheel, about 50 points, zooms by about a fifth. A pinch gives its
+                // own factor, as does scrolling with Ctrl or Cmd held.
+                let wheel = if swipe { 0.0 } else { scroll.y };
+                let factor = 2f32.powf(wheel / 200.0) * pinch;
+                if factor != 1.0 {
+                    self.zoom.scroll(factor, size, space, ppp, pointer);
+                }
             }
             // The middle button pans in every mode, and the left one wherever it doesn't do
             // something else (D-36).
@@ -595,6 +609,7 @@ impl App {
                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                 || i.pointer.any_pressed()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO
+                || i.zoom_delta() != 1.0
         });
         // The pointer resting on the button keeps it, though nothing moves.
         if moved || self.exit_hovered {
