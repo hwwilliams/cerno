@@ -146,6 +146,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-126 | Cerno can show its text in languages other than English, so photographers who don't read English well can use it. The first version makes all the text translatable and ships one more language. Each further language is added on its own. An agent drafts a translation, and someone who speaks the language checks it before it ships. |
 | D-128 | A photo moves with all of its files or not at all. It stays where it is and keeps its mark when the target folder has a file with its base name, or when one of its files is a link or is locked in the macOS Finder. The same goes for a photo whose files or mark changed after the plan was made. |
 | D-129 | A move target that starts with `./` is inside the folder each photo is in, and Cerno makes it when it isn't there. For a full path or one that starts with `~/`, Cerno makes only the last folder in it. When a disk isn't connected, a move to it then fails, and nothing is written to the place where the disk would be. On Linux, that also holds for a disk in `/etc/fstab`, whose empty folder stays when the disk goes. |
+| D-130 | A deleted photo goes to the trash of the disk it's on, where the system's own trash shows it and can restore it. When that disk has no trash and Cerno can't make one there, the photo stays where it is and Cerno says why. Its files go to the trash together or not at all, like those of a move (D-128). |
 
 ## Scope
 

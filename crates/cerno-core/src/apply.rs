@@ -1,4 +1,4 @@
-//! Carries out a photo's mark (D-03). Nothing else in Cerno moves a photo.
+//! Carries out a photo's mark (D-03). Nothing else in Cerno moves or deletes a photo.
 //!
 //! A photo's RAF, JPEG and sidecar go together. When one of them can't, those that went come back,
 //! and the photo keeps its mark. No file ever takes the place of another. Each photo's files are
@@ -17,6 +17,7 @@ use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
 use crate::sidecar::{self, Sidecar};
+use crate::trash::{Trash, Trashed};
 use crate::xmp::{self, Mark};
 
 /// A photo that was moved.
@@ -26,6 +27,44 @@ pub struct Moved {
     pub folder: PathBuf,
     /// What couldn't be deleted from its old folder, and why. The photo is whole in the new one.
     pub left: Option<String>,
+}
+
+/// Puts the photo's files and its sidecar in the trash, for its delete mark. The sidecar goes as it is,
+/// so a photo that is restored has its mark again.
+///
+/// After an error, the files are where they were, unless its text says otherwise.
+pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
+    let _writing = sidecar::lock();
+    let (sidecar_path, _) = check(photo, &Mark::Delete)?;
+    let mut gone: Vec<Trashed> = Vec::new();
+    // The sidecar goes last, so a crash partway leaves the mark with what is still there.
+    for path in photo.files().chain([sidecar_path.as_path()]) {
+        match trash.put(path) {
+            Ok(trashed) => gone.push(trashed),
+            Err(e) => return Err(put_back(&gone, about(path, e))),
+        }
+    }
+    Ok(())
+}
+
+/// Takes files back out of the trash after `error`, the last one first. Gives the error, with the files
+/// that couldn't go back.
+fn put_back(gone: &[Trashed], error: io::Error) -> io::Error {
+    let stuck: Vec<String> = (gone.iter().rev())
+        .filter_map(|trashed| {
+            let e = trashed.put_back().err()?;
+            Some(format!("{} is in the trash: {e}", name(trashed.from())))
+        })
+        .collect();
+    with_stuck(error, &stuck)
+}
+
+/// `error`, with what is said in `stuck` about files that couldn't go back.
+fn with_stuck(error: io::Error, stuck: &[String]) -> io::Error {
+    if stuck.is_empty() {
+        return error;
+    }
+    io::Error::other(format!("{error}. {}", stuck.join(". ")))
 }
 
 /// Moves the photo's files to `to`, the folder its move mark holds, and takes the mark out of its
@@ -417,10 +456,7 @@ impl Steps {
                 }
             }
         }
-        if stuck.is_empty() {
-            return error;
-        }
-        io::Error::other(format!("{error}. {}", stuck.join(". ")))
+        with_stuck(error, &stuck)
     }
 }
 
@@ -1110,5 +1146,77 @@ mod tests {
             // The folder made for it is gone too.
             assert!(names(&disk).is_empty());
         }
+    }
+
+    /// A folder with the pair `a`, marked for delete, and a trash of the test's own.
+    fn deleted() -> (tempfile::TempDir, Photo, tempfile::TempDir) {
+        let tmp = folder(&[("a.raf", "a.raf"), ("a.jpg", "a.jpg")]);
+        write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
+        let a = photo(tmp.path(), "a");
+        (tmp, a, tempfile::tempdir().unwrap())
+    }
+
+    #[test]
+    fn a_photo_goes_to_the_trash_with_its_sidecar() {
+        let (tmp, a, bin) = deleted();
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap();
+        assert!(names(tmp.path()).is_empty());
+        let files = bin.path().join("files");
+        assert_eq!(names(&files), ["a.jpg", "a.raf", "a.xmp"]);
+        // Restored, it's the same photo with its mark.
+        let restored = photo(&files, "a");
+        assert_eq!(sidecar::read_mark(&restored).unwrap(), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn a_photo_whose_mark_or_files_changed_isnt_trashed() {
+        type Change = fn(&Path);
+        let changes: [Change; 4] = [
+            |dir| mark(dir, "./picks"),
+            |dir| {
+                write_mark(&photo(dir, "a"), None).unwrap();
+            },
+            |dir| fs::remove_file(dir.join("a.jpg")).unwrap(),
+            |dir| fs::write(dir.join("a.jpeg"), "").unwrap(),
+        ];
+        for change in changes {
+            let (tmp, a, bin) = deleted();
+            change(tmp.path());
+            let before = all(tmp.path());
+            trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap_err();
+            assert_eq!(all(tmp.path()), before);
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_trash_that_takes_no_file_keeps_the_photo() {
+        let (tmp, a, bin) = deleted();
+        fs::write(bin.path().join("files"), "in the way").unwrap();
+        let before = all(tmp.path());
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap_err();
+        assert_eq!(all(tmp.path()), before);
+    }
+
+    #[test]
+    fn files_that_reached_the_trash_come_back_after_an_error() {
+        let (tmp, a, bin) = deleted();
+        let before = all(tmp.path());
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let gone = [
+            trash.put(a.raf().unwrap()).unwrap(),
+            trash.put(a.jpg().unwrap()).unwrap(),
+        ];
+        let error = put_back(&gone, io::Error::other("no room"));
+        assert_eq!(error.to_string(), "no room");
+        assert_eq!(all(tmp.path()), before);
+        assert!(all(bin.path()).is_empty());
+
+        // One whose old name was taken in the meantime stays in the trash, and is named.
+        let gone = [trash.put(a.raf().unwrap()).unwrap()];
+        fs::write(a.raf().unwrap(), "theirs").unwrap();
+        let error = put_back(&gone, io::Error::other("no room")).to_string();
+        assert!(error.contains("a.raf is in the trash"), "{error}");
+        assert_eq!(paths(bin.path()), ["files/a.raf", "info/a.raf.trashinfo"]);
     }
 }

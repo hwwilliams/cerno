@@ -1,0 +1,588 @@
+//! Puts files in the system's trash (D-130), from where the user can restore them. Nothing here
+//! deletes a photo for good: a file that can't go to the trash stays where it is.
+//!
+//! On Linux this follows the freedesktop.org trash specification, version 1.0. Each disk has a trash
+//! of its own, since a file moved to another disk's trash would first have to be copied there. On
+//! macOS the system does it.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use chrono::Local;
+
+use crate::file::{
+    self, Copied, copy_beside, exists, folder_of, remove_unchanged, rename_new, write_new,
+};
+
+/// Where deleted photos go.
+#[derive(Debug, Clone)]
+pub struct Trash(Place);
+
+#[derive(Debug, Clone)]
+enum Place {
+    System,
+    Folder(PathBuf),
+}
+
+/// A file that is in the trash now.
+#[derive(Debug)]
+pub(crate) struct Trashed {
+    from: PathBuf,
+    at: PathBuf,
+    /// The note that says where it was, which the system keeps by itself on macOS.
+    note: Option<PathBuf>,
+}
+
+impl Trash {
+    /// The user's own trash.
+    pub fn system() -> Trash {
+        Trash(Place::System)
+    }
+
+    /// A trash in `folder`, laid out as Linux does it. Tests use one, so that they never leave files in
+    /// the user's own.
+    pub fn in_folder(folder: PathBuf) -> Trash {
+        Trash(Place::Folder(folder))
+    }
+
+    /// Puts the file at `path` in the trash. A link goes there itself, and not the file it leads to.
+    pub(crate) fn put(&self, path: &Path) -> io::Result<Trashed> {
+        // The folder's links are followed, but not a link at the file itself.
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let from = fs::canonicalize(folder_of(path))?.join(name);
+        fs::symlink_metadata(&from)?;
+        match &self.0 {
+            Place::System => put_in_system(from),
+            Place::Folder(folder) => {
+                make_private(folder)?;
+                put_in(folder, None, from)
+            }
+        }
+    }
+}
+
+impl Trashed {
+    /// Puts the file back where it was. An error leaves it in the trash.
+    pub(crate) fn put_back(&self) -> io::Result<()> {
+        rename_or_copy(&self.at, &self.from)?;
+        if let Some(note) = &self.note {
+            // Without its file, a note left behind does nothing.
+            let _ = fs::remove_file(note);
+        }
+        Ok(())
+    }
+
+    /// Where the file was.
+    pub(crate) fn from(&self) -> &Path {
+        &self.from
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+
+    let text = (from.to_str()).ok_or_else(|| io::Error::other("its name isn't UTF-8 text"))?;
+    let at = autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+        let mut at = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut at))
+            .map_err(|e| io::Error::other(e.localizedDescription().to_string()))?;
+        Ok::<_, io::Error>(at.and_then(|url| url.path()).map(|path| path.to_string()))
+    })?;
+    Ok(Trashed {
+        // The system puts it in the trash without saying where only when it can't tell.
+        at: at.map(PathBuf::from).unwrap_or_default(),
+        from,
+        note: None,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
+    let var = |name: &str| std::env::var_os(name);
+    let mounted = fs::read("/proc/self/mountinfo")?;
+    let home = home_trash(var).ok_or_else(|| io::Error::other("there is no home folder"))?;
+    let user = rustix::process::getuid().as_raw();
+    let (trash, top) = trash_for(&from, &home, &mounted, user)?;
+    put_in(&trash, top.as_deref(), from)
+}
+
+/// The trash in the user's home folder.
+#[cfg(not(target_os = "macos"))]
+fn home_trash(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    // Only a full path counts, as the XDG specification says.
+    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let data =
+        absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")))?;
+    Some(data.join("Trash"))
+}
+
+/// The trash for the file at `from`, made when it isn't there. It's `home` for a file on the same disk
+/// as that, and otherwise one at the top of the file's own disk, which comes second.
+#[cfg(not(target_os = "macos"))]
+fn trash_for(
+    from: &Path,
+    home: &Path,
+    mounted: &[u8],
+    user: u32,
+) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    use crate::mounts::{real, top_of};
+    let top = top_of(folder_of(from), mounted);
+    let home_top = real(home).and_then(|home| top_of(&home, mounted));
+    let Some(top) = top.filter(|top| home_top.as_ref() != Some(top)) else {
+        make_private(home)?;
+        return Ok((home.to_owned(), None));
+    };
+    let trash = disk_trash(&top, user).map_err(|e| {
+        let why = format!("there is no trash on the disk at {}: {e}", top.display());
+        io::Error::new(e.kind(), why)
+    })?;
+    Ok((trash, Some(top)))
+}
+
+/// The user's trash at the top of a disk, made when it isn't there.
+#[cfg(not(target_os = "macos"))]
+fn disk_trash(top: &Path, user: u32) -> io::Result<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // One that the system's owner made for everybody. It counts only when nobody can take away what
+    // others put there.
+    let shared = top.join(".Trash");
+    let usable = fs::symlink_metadata(&shared)
+        .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o1000 != 0);
+    let own = |trash: PathBuf| {
+        make_private(&trash)?;
+        // Another user may have made it, to see what is deleted.
+        if fs::symlink_metadata(&trash)?.uid() != user {
+            let why = format!("{} belongs to another user", trash.display());
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        }
+        Ok(trash)
+    };
+    if usable && let Ok(trash) = own(shared.join(user.to_string())) {
+        return Ok(trash);
+    }
+    own(top.join(format!(".Trash-{user}")))
+}
+
+/// Makes a folder that only the user can look into, when it isn't there. A link to one is refused.
+fn make_private(folder: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => {
+            let why = format!("{} isn't a folder", folder.display());
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, why));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+/// Puts the file at `from` in the folder `trash`, with a note that says where it was. The note names a
+/// place on the disk `top`, or a full path when that's None.
+fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed> {
+    let (files, notes) = (trash.join("files"), trash.join("info"));
+    make_private(&files)?;
+    make_private(&notes)?;
+    let place = top
+        .and_then(|top| from.strip_prefix(top).ok())
+        .unwrap_or(&from);
+    let text = format!(
+        "[Trash Info]\nPath={}\nDeletionDate={}\n",
+        escaped(place),
+        Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let name = from.file_name().expect("a file's name");
+    for n in 1u32.. {
+        let name = numbered(name, n);
+        let mut note = notes.join(&name).into_os_string();
+        note.push(".trashinfo");
+        let note = PathBuf::from(note);
+        // The note comes first. Whoever makes it has the name, also against another app.
+        match write_new(&note, None, text.as_bytes()) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            other => other?,
+        }
+        let at = files.join(&name);
+        match rename_or_copy(&from, &at) {
+            Ok(()) => {
+                return Ok(Trashed {
+                    from,
+                    at,
+                    note: Some(note),
+                });
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&note);
+                // A file without a note has the name. The next one may be free.
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Err(io::Error::other("the trash has no name left for it"))
+}
+
+/// The file's name in the trash, on try `n`: the second `a.raf` is `a.2.raf`. A name that would be too
+/// long with the number and the note's `.trashinfo` gives way to a short one. The note has the real
+/// name, which is the one a trash shows.
+fn numbered(name: &OsStr, n: u32) -> OsString {
+    let path = Path::new(name);
+    let long = name.len() > 200;
+    if n == 1 && !long {
+        return name.to_owned();
+    }
+    let stem = path.file_stem().filter(|_| !long);
+    let mut new = stem.unwrap_or(OsStr::new("photo")).to_owned();
+    new.push(format!(".{n}"));
+    if let Some(ext) = path.extension().filter(|ext| ext.len() < 20) {
+        new.push(".");
+        new.push(ext);
+    }
+    new
+}
+
+/// Moves a file to a name that's free. Two parts of one disk may not allow a rename between them, such
+/// as two btrfs subvolumes, and the file is then copied before the original is deleted.
+fn rename_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_new(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+        result => {
+            file::sync_folder(to);
+            file::sync_folder(from);
+            return result;
+        }
+    }
+    let Copied { temp, stamp } = copy_beside(from, folder_of(to))?;
+    let placed = temp.place(to)?;
+    file::sync_folder(to);
+    match remove_unchanged(from, stamp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            // Unless the original is known to be there, the copy may be the last one.
+            if exists(from).unwrap_or(false) {
+                let _ = remove_unchanged(to, placed);
+            }
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A path as a note holds it: every byte that isn't a letter, a digit or one of `-._~/` is `%` and two
+/// hex digits.
+fn escaped(path: &Path) -> String {
+    let mut text = String::new();
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            text.push(b.into());
+        } else {
+            text.push_str(&format!("%{b:02X}"));
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar::tests::{folder, names};
+
+    /// A trash for a test, in a folder of its own.
+    fn trash() -> (tempfile::TempDir, Trash) {
+        let tmp = tempfile::tempdir().unwrap();
+        let trash = Trash::in_folder(tmp.path().join("Trash"));
+        (tmp, trash)
+    }
+
+    #[test]
+    fn a_file_goes_to_the_trash_with_a_note_and_comes_back() {
+        let tmp = folder(&[("a b%é.raf", "raf")]);
+        let (bin, trash) = trash();
+        let file = tmp.path().join("a b%é.raf");
+        let trashed = trash.put(&file).unwrap();
+        assert!(names(tmp.path()).is_empty());
+        let files = bin.path().join("Trash/files");
+        let notes = bin.path().join("Trash/info");
+        assert_eq!(fs::read_to_string(files.join("a b%é.raf")).unwrap(), "raf");
+        let note = fs::read_to_string(notes.join("a b%é.raf.trashinfo")).unwrap();
+        let lines: Vec<&str> = note.lines().collect();
+        let [head, path, date] = lines[..] else {
+            panic!("{note}")
+        };
+        assert_eq!(head, "[Trash Info]");
+        let place = fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(path, format!("Path={}/a%20b%25%C3%A9.raf", place.display()));
+        let date = date.strip_prefix("DeletionDate=").unwrap();
+        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap();
+
+        trashed.put_back().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
+        assert!(names(&files).is_empty() && names(&notes).is_empty());
+    }
+
+    #[test]
+    fn files_with_one_name_all_stay_in_the_trash() {
+        let (bin, trash) = trash();
+        let files = bin.path().join("Trash/files");
+        for text in ["one", "two", "three"] {
+            let tmp = folder(&[("a.raf", text)]);
+            trash.put(&tmp.path().join("a.raf")).unwrap();
+            if text == "two" {
+                // A file that another app left without a note.
+                fs::write(files.join("a.3.raf"), "theirs").unwrap();
+            }
+        }
+        let held: Vec<(String, String)> = (names(&files).into_iter())
+            .map(|name| (name.clone(), fs::read_to_string(files.join(name)).unwrap()))
+            .collect();
+        let expected = [
+            ("a.2.raf", "two"),
+            ("a.3.raf", "theirs"),
+            ("a.4.raf", "three"),
+            ("a.raf", "one"),
+        ];
+        assert_eq!(
+            held,
+            expected.map(|(name, text)| (name.into(), text.into()))
+        );
+        assert_eq!(
+            names(&bin.path().join("Trash/info")),
+            ["a.2.raf.trashinfo", "a.4.raf.trashinfo", "a.raf.trashinfo"]
+        );
+    }
+
+    #[test]
+    fn a_name_too_long_for_a_note_gets_a_short_one() {
+        // 251 bytes, close to the 255 most file systems allow.
+        let name = format!("{}.jpg", "a".repeat(247));
+        let tmp = folder(&[(&name, "")]);
+        let (bin, trash) = trash();
+        let trashed = trash.put(&tmp.path().join(&name)).unwrap();
+        assert_eq!(names(&bin.path().join("Trash/files")), ["photo.1.jpg"]);
+        let note = bin.path().join("Trash/info/photo.1.jpg.trashinfo");
+        assert!(fs::read_to_string(note).unwrap().contains(&name));
+        trashed.put_back().unwrap();
+        assert_eq!(names(tmp.path()), [name]);
+    }
+
+    #[test]
+    fn a_file_that_cant_come_back_stays_in_the_trash() {
+        let tmp = folder(&[("a.raf", "mine")]);
+        let (bin, trash) = trash();
+        let file = tmp.path().join("a.raf");
+        let trashed = trash.put(&file).unwrap();
+        fs::write(&file, "theirs").unwrap();
+        let error = trashed.put_back().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(names(&bin.path().join("Trash/files")), ["a.raf"]);
+        assert_eq!(names(&bin.path().join("Trash/info")), ["a.raf.trashinfo"]);
+    }
+
+    #[test]
+    fn a_missing_file_leaves_no_note() {
+        let tmp = folder(&[]);
+        let (bin, trash) = trash();
+        trash.put(&tmp.path().join("a.raf")).unwrap_err();
+        assert!(names(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_link_goes_to_the_trash_and_its_file_stays() {
+        let tmp = folder(&[("b", "real")]);
+        std::os::unix::fs::symlink("b", tmp.path().join("a.raf")).unwrap();
+        let (bin, trash) = trash();
+        trash.put(&tmp.path().join("a.raf")).unwrap();
+        assert_eq!(names(tmp.path()), ["b"]);
+        let link = bin.path().join("Trash/files/a.raf");
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    }
+
+    /// Two parts of one disk that allow no rename between them are like two disks here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_is_copied_where_it_cant_be_renamed() {
+        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
+            println!("skipped: there is no /dev/shm here");
+            return;
+        };
+        let file = tmp.path().join("a.raf");
+        fs::write(&file, "raf").unwrap();
+        let (bin, trash) = trash();
+        let trashed = trash.put(&file).unwrap();
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(&bin.path().join("Trash/files")), ["a.raf"]);
+        trashed.put_back().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
+        assert!(names(&bin.path().join("Trash/files")).is_empty());
+    }
+
+    /// Runs only where the Checks workflow does, since it uses the trash of whoever runs it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macos_trash_takes_a_file_and_gives_it_back() {
+        if std::env::var_os("CI").is_none() {
+            println!("skipped: this would use your own trash");
+            return;
+        }
+        // On the same disk as the home folder, whose trash this is.
+        let home = std::env::var_os("HOME").expect("a home folder");
+        let tmp = tempfile::tempdir_in(home).unwrap();
+        let file = tmp.path().join("cerno test é.raf");
+        fs::write(&file, "raf").unwrap();
+        let trashed = Trash::system().put(&file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(fs::read_to_string(&trashed.at).unwrap(), "raf");
+        assert!(
+            trashed
+                .at
+                .components()
+                .any(|part| part.as_os_str() == ".Trash")
+        );
+        trashed.put_back().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
+        assert!(!trashed.at.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    mod on_linux {
+        use super::*;
+        use crate::folders::tests::vars;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        #[test]
+        fn the_home_trash_is_where_the_system_looks() {
+            let home = |set| home_trash(vars(set));
+            let own = Some(PathBuf::from("/home/u/.local/share/Trash"));
+            assert_eq!(home(&[("HOME", "/home/u")]), own);
+            assert_eq!(home(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "data")]), own);
+            assert_eq!(
+                home(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/data")]),
+                Some("/data/Trash".into())
+            );
+            assert_eq!(home(&[]), None);
+        }
+
+        /// A folder that stands in for a disk, and the user's number.
+        fn disk() -> (tempfile::TempDir, PathBuf, u32) {
+            let tmp = tempfile::tempdir().unwrap();
+            let top = fs::canonicalize(tmp.path()).unwrap();
+            let user = fs::metadata(&top).unwrap().uid();
+            (tmp, top, user)
+        }
+
+        #[test]
+        fn each_disk_has_a_trash_of_its_own() {
+            let (_tmp, top, user) = disk();
+            for folder in ["home/data", "usb/2026"] {
+                fs::create_dir_all(top.join(folder)).unwrap();
+            }
+            let place =
+                |n: u32, at: &Path| format!("{n} 1 0:{n} / {} rw - ext4 a rw\n", at.display());
+            let mounted = [
+                place(1, Path::new("/")),
+                place(2, &top.join("home")),
+                place(3, &top.join("usb")),
+            ]
+            .concat();
+            let home = top.join("home/data/Trash");
+            let find = |from: &str| trash_for(&top.join(from), &home, mounted.as_bytes(), user);
+            assert_eq!(find("home/a.raf").unwrap(), (home.clone(), None));
+            let usb = top.join("usb");
+            let own = usb.join(format!(".Trash-{user}"));
+            assert_eq!(
+                find("usb/2026/a.raf").unwrap(),
+                (own.clone(), Some(usb.clone()))
+            );
+            for made in [&home, &own] {
+                let mode = fs::metadata(made).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{}", made.display());
+            }
+
+            // The note names the place on the disk, wherever that is connected next.
+            fs::write(usb.join("2026/a.raf"), "").unwrap();
+            put_in(&own, Some(&usb), usb.join("2026/a.raf")).unwrap();
+            let note = fs::read_to_string(own.join("info/a.raf.trashinfo")).unwrap();
+            assert!(note.contains("\nPath=2026/a.raf\n"), "{note}");
+        }
+
+        #[test]
+        fn a_shared_trash_is_used_only_when_its_safe() {
+            let (_tmp, top, user) = disk();
+            let shared = top.join(".Trash");
+            let own = top.join(format!(".Trash-{user}"));
+            let mode =
+                |mode| fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).unwrap();
+            fs::create_dir(&shared).unwrap();
+            // Anybody could take away what is in it.
+            mode(0o777);
+            assert_eq!(disk_trash(&top, user).unwrap(), own);
+            mode(0o1777);
+            assert_eq!(
+                disk_trash(&top, user).unwrap(),
+                shared.join(user.to_string())
+            );
+            // A link may lead anywhere.
+            fs::rename(&shared, top.join("elsewhere")).unwrap();
+            symlink("elsewhere", &shared).unwrap();
+            assert_eq!(disk_trash(&top, user).unwrap(), own);
+        }
+
+        /// KDE's tool runs with a bus and folders of its own, so the user's trash is out of it.
+        #[test]
+        #[ignore = "needs KDE's kioclient and ktrash6, and dbus-run-session"]
+        fn the_desktop_restores_what_cerno_trashed() {
+            let tmp = folder(&[("a b.raf", "raf"), ("a b.jpg", "jpg"), ("a b.xmp", "xmp")]);
+            let (bin, trash) = trash();
+            for name in ["a b.raf", "a b.jpg", "a b.xmp"] {
+                trash.put(&tmp.path().join(name)).unwrap();
+            }
+            assert!(names(tmp.path()).is_empty());
+            let script = "kioclient ls trash:/ && \
+                for name in raf jpg xmp; do ktrash6 --restore \"trash:/0-a b.$name\" || exit 1; done";
+            let output = std::process::Command::new("dbus-run-session")
+                .args(["--", "sh", "-c", script])
+                .env("HOME", bin.path())
+                .env("XDG_DATA_HOME", bin.path())
+                .env("XDG_CONFIG_HOME", bin.path().join("config"))
+                .env("XDG_CACHE_HOME", bin.path().join("cache"))
+                .env("QT_QPA_PLATFORM", "offscreen")
+                .output()
+                .expect("dbus-run-session is installed");
+            let said = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{said}{errors}");
+            assert_eq!(
+                names(tmp.path()),
+                ["a b.jpg", "a b.raf", "a b.xmp"],
+                "{said}{errors}"
+            );
+            assert_eq!(
+                fs::read_to_string(tmp.path().join("a b.raf")).unwrap(),
+                "raf"
+            );
+        }
+
+        #[test]
+        fn another_users_trash_or_a_link_is_refused() {
+            let (_tmp, top, user) = disk();
+            let other = user + 1;
+            fs::create_dir(top.join(format!(".Trash-{other}"))).unwrap();
+            let error = disk_trash(&top, other).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            fs::create_dir(top.join("elsewhere")).unwrap();
+            symlink("elsewhere", top.join(format!(".Trash-{user}"))).unwrap();
+            let error = disk_trash(&top, user).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        }
+    }
+}
