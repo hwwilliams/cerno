@@ -191,8 +191,8 @@ impl Open {
         let mut clicked = None;
         ui.label(look::bold_text("Thumbnail cache"));
         ui.weak(
-            "Holds a thumbnail of each photo, so folders open fast. Emptying it loses nothing. \
-             Thumbnails are made again as you browse.",
+            "Holds a thumbnail of each photo, so folders open fast, and the last photo viewed in each \
+             folder. Emptying it loses no marks. Thumbnails are made again as you browse.",
         );
         ui.add_space(8.0);
         ui.add_enabled_ui(can_save, |ui| {
