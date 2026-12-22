@@ -76,6 +76,8 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy. Before a release, compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the one the workflow used. When it differs, read the new version's `COPYRIGHT-library.html` and correct the file.
 
+To build a file on your own machine, run `packaging/linux/build-appimage.sh` on Linux or `packaging/macos/build-dmg.sh` on a Mac. Both write to `target/dist`.
+
 ## Licence notices
 
 `packaging/notices/build-notices.sh` writes the notices to `target/notices/notices.txt`. It runs on every pull request, and stops when something needs a person to look at it:
@@ -85,5 +87,3 @@ The notices file, `Cerno-<version>-notices.txt`, has the licence of every part b
 - **A new version of a crate that a file in `extra/` names:** read the crate's licences again, then correct the file.
 
 The script can't tell when a new dependency holds a font, a C library or code under another licence. Look through the source of a new dependency for these, and add a file to `extra/` for each. A font or other file that Cerno itself ships needs one too. The top of the script shows the shape of such a file.
-
-To build a file on your own machine, run `packaging/linux/build-appimage.sh` on Linux or `packaging/macos/build-dmg.sh` on a Mac. Both write to `target/dist`.
