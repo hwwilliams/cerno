@@ -365,9 +365,10 @@ fn jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     encode_jpeg(width, height, &rgb.repeat(width * height))
 }
 
-fn split_jpeg() -> Vec<u8> {
-    let mut row = RED.repeat(2000);
-    row.extend(BLUE.repeat(2000));
+/// A 4000 × 1000 JPEG with these colours on its left and right halves.
+fn split_jpeg(left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
+    let mut row = left.repeat(2000);
+    row.extend(right.repeat(2000));
     encode_jpeg(4000, 1000, &row.repeat(1000))
 }
 
@@ -387,7 +388,7 @@ fn encode_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     .to_vec()
 }
 
-fn rgb(colour: egui::Color32) -> [u8; 3] {
+const fn rgb(colour: egui::Color32) -> [u8; 3] {
     let [r, g, b, _] = colour.to_array();
     [r, g, b]
 }
@@ -1423,7 +1424,7 @@ fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
 
 #[test]
 fn z_zooms_to_100_percent_about_the_mouse_and_esc_fits_again() {
-    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);
 
     harness.event(egui::Event::PointerMoved(egui::pos2(250.0, 350.0)));
@@ -1569,7 +1570,7 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         egui::MouseWheelSource::Unknown,
         egui::MouseWheelSource::Wheel,
     ] {
-        let (_tmp, mut harness) = open_full_photo(split_jpeg());
+        let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
         wait_for_split_photo_at_fit(&mut harness);
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
@@ -1587,7 +1588,7 @@ fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
         egui::MouseWheelSource::Wheel,
         egui::MouseWheelSource::Trackpad,
     ] {
-        let (_tmp, mut harness) = open_full_photo(split_jpeg());
+        let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
         wait_for_split_photo_at_fit(&mut harness);
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
         // egui zooms by e for each 200 points.
@@ -1605,7 +1606,7 @@ fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
 
 #[test]
 fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
-    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);
     harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
     // A trackpad sends a pinch as many small steps, here 4 times in all.
@@ -1619,7 +1620,7 @@ fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
 
 #[test]
 fn a_two_finger_swipe_does_nothing_at_fit() {
-    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);
     harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
     for source in [
@@ -1886,7 +1887,7 @@ fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
 fn z_on_a_photo_that_cant_show_doesnt_zoom_the_next() {
     let tmp = in_order(&[
         ("01-junk.jpg", b"not a jpeg".to_vec()),
-        ("02-split.jpg", split_jpeg()),
+        ("02-split.jpg", split_jpeg(RED, BLUE)),
     ]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
@@ -2043,12 +2044,14 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
 }
 
 #[test]
-fn i_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
+fn h_i_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     scroll_to_the_end(&mut harness, "p0000  ·");
-    press(&mut harness, egui::Key::I);
-    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    for key in [egui::Key::H, egui::Key::I] {
+        press(&mut harness, key);
+        assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    }
     for (opens, _) in DIALOGS {
         press(&mut harness, opens);
         press(&mut harness, egui::Key::Escape);
@@ -2126,6 +2129,100 @@ fn a_question_mark_works_again_after_shift_was_let_go_first() {
 }
 
 const WHITE: [u8; 3] = [255; 3];
+const GREY: [u8; 3] = [90; 3];
+const CLIPPED: [u8; 3] = rgb(look::CLIPPED);
+
+/// A photo blown out on its left half and grey on its right, then one that is all grey.
+fn blown_then_grey() -> tempfile::TempDir {
+    in_order(&[
+        ("01-blown.jpg", split_jpeg(WHITE, GREY)),
+        ("02-grey.jpg", jpeg(4000, 1000, GREY)),
+    ])
+}
+
+/// Waits until the picture named `name` shows, with these colours a quarter of the way in from its
+/// left and its right.
+fn wait_for_halves(harness: &mut Harness<'_, App>, name: &str, left: [u8; 3], right: [u8; 3]) {
+    let label = format!("Picture of {name}");
+    wait_for_label(harness, &label);
+    let rect = harness.get_by_label(&label).rect();
+    let at = |part: f32| (rect.left() + part * rect.width(), rect.center().y);
+    wait_for_pixels(harness, &[(at(0.25), left), (at(0.75), right)], |_| true);
+}
+
+#[test]
+fn h_shows_clipped_highlights_in_red_while_stepping_until_pressed_again() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+        press(&mut harness, egui::Key::H);
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+        // A photo with none shows no red.
+        press(&mut harness, egui::Key::ArrowRight);
+        wait_for_halves(&mut harness, "02-grey", GREY, GREY);
+        let picture = harness.get_by_label("Picture of 02-grey").rect();
+        assert_eq!(count_pixels(&mut harness, picture, CLIPPED), 0, "{view}");
+        press(&mut harness, egui::Key::ArrowLeft);
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+        press(&mut harness, egui::Key::H);
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+    }
+}
+
+#[test]
+fn clipped_highlights_stay_on_through_zoom_and_full_view() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::H);
+    enter_full_view(&mut harness);
+    wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+    // At 100%, about the seam between the halves.
+    harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(
+        &mut harness,
+        &[((494.0, 80.0), CLIPPED), ((506.0, 80.0), GREY)],
+        |_| true,
+    );
+    press(&mut harness, egui::Key::H);
+    wait_for_pixels(&mut harness, &[((494.0, 80.0), WHITE)], |_| true);
+    press(&mut harness, egui::Key::H);
+    press(&mut harness, egui::Key::Enter);
+    wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+}
+
+#[test]
+fn h_held_down_acts_once_and_h_with_a_modifier_or_in_a_dialog_doesnt() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    // Checked after each one, since two wrong switches would cancel out.
+    for modifiers in [
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::CTRL,
+        egui::Modifiers::ALT,
+        egui::Modifiers::COMMAND,
+    ] {
+        harness.key_press_modifiers(modifiers, egui::Key::H);
+        harness.run();
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+    }
+    press(&mut harness, egui::Key::Comma);
+    press(&mut harness, egui::Key::H);
+    press(&mut harness, egui::Key::Escape);
+    wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+    for _ in 0..4 {
+        // egui takes a press with no release before it for a repeat.
+        harness.event(key(egui::Key::H, true, egui::Modifiers::NONE));
+        harness.run();
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+    }
+}
 
 fn overlay_shows(harness: &Harness<'_, App>) -> bool {
     (harness.query_by_label_contains("Shot details: ")).is_some()
