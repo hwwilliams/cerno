@@ -2077,6 +2077,25 @@ fn the_cross_goes_behind_the_warning_sign_of_a_photo_that_cant_be_read() {
 }
 
 #[test]
+fn the_folder_trees_arrows_are_dimmer_than_its_names() {
+    let tmp = shoot(&[("morning/a.jpg", 1), ("evening/early/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    let brightest = |harness: &mut Harness<'_, App>, rect: egui::Rect| {
+        let pixels = pixels(harness, rect);
+        pixels.iter().map(|px| px[0]).max().unwrap()
+    };
+    let name = harness.get_by_label("evening").rect();
+    // Left of the name, without its own edge.
+    let arrow = name
+        .with_max_x(name.left() - 2.0)
+        .with_min_x(name.left() - 20.0);
+    let arrow = brightest(&mut harness, arrow);
+    let name = brightest(&mut harness, name);
+    assert!((0x98..0xc4).contains(&arrow), "{arrow}");
+    assert!(name > 0xd8, "{name}");
+}
+
+#[test]
 fn the_last_of_3000_photos_scrolls_to_the_bottom_of_the_grid() {
     // 3,001, so the last row has one photo in it.
     let tmp = numbered(3001);
