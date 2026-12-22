@@ -18,6 +18,9 @@ pub const ON_DELETE: Color32 = Color32::WHITE;
 pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
 pub const ON_MOVE: Color32 = Color32::from_rgb(0x1d, 0x16, 0x00);
 
+/// A pixel of the picture at full brightness, while H shows them (D-100).
+pub const CLIPPED: Color32 = Color32::from_rgb(0xff, 0x00, 0x00);
+
 /// A warning's text and its triangle. The exclamation mark in the triangle is `ON_WARNING`.
 pub const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3d);
 const ON_WARNING: Color32 = ON_MOVE;
