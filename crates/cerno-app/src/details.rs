@@ -16,9 +16,11 @@ pub struct Details {
     cache: Option<Arc<Cache>>,
     /// By the photo's key.
     loaded: HashMap<PathBuf, ShotDetails>,
-    /// The keys of the photos whose file couldn't be read. Each is forgotten once the photo isn't
-    /// asked for, so coming back to it tries again.
+    /// The keys of the photos whose file couldn't be read. Each is tried again when its photo becomes
+    /// the current one, or is asked for again after a while.
     failed: HashSet<PathBuf>,
+    /// The key of the photo needed soonest, as last asked for.
+    current: Option<PathBuf>,
     loading: Option<Loading>,
 }
 
@@ -40,6 +42,7 @@ impl Details {
             cache,
             loaded: HashMap::new(),
             failed: HashSet::new(),
+            current: None,
             loading: None,
         }
     }
@@ -64,6 +67,13 @@ impl Details {
     pub fn want<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
         let photos: Vec<_> = photos.into_iter().collect();
         (self.failed).retain(|failed| photos.iter().any(|(key, _)| key == failed));
+        let current = photos.first().map(|(key, _)| *key);
+        if self.current.as_deref() != current {
+            self.current = current.map(Path::to_path_buf);
+            if let Some(current) = current {
+                self.failed.remove(current);
+            }
+        }
         if self.loading.is_some() {
             return;
         }
@@ -169,14 +179,18 @@ mod tests {
         let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
         std::fs::remove_file(key(&a)).unwrap();
         let mut details = Details::new(&egui::Context::default(), None);
-        details.want([(key(&a), &a)]);
-        finish(&mut details);
+        // As in a folder of two photos, where both are always near.
+        let [at_a, at_b] = [[&a, &b], [&b, &a]].map(|near| near.map(|p| (key(p), p)));
+        for _ in 0..2 {
+            details.want(at_a);
+            finish(&mut details);
+        }
         plain(tmp.path(), "a");
-        details.want([(key(&a), &a)]);
-        assert!(details.loading.is_none(), "it was tried again at once");
-        details.want([(key(&b), &b)]);
-        finish(&mut details);
-        details.want([(key(&a), &a)]);
+        for near in [at_a, at_b] {
+            details.want(near);
+            assert!(details.loading.is_none(), "it was tried again too soon");
+        }
+        details.want(at_a);
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
     }
