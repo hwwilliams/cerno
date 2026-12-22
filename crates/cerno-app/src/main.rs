@@ -63,8 +63,10 @@ fn load_settings() -> Settings {
 /// folder can't be used, Cerno still runs and makes each thumbnail when it's shown.
 fn open_cache(settings: &Settings) -> Option<Cache> {
     let folder = settings.cache_folder_or_default()?;
-    let cache = Cache::new(&folder, settings.cache_limit());
-    if let Err(e) = cache.open() {
+    let limit = settings.cache_limit();
+    let cache = Cache::new(&folder, limit);
+    // Opens it, and drops what's over a limit made smaller by hand since the last time.
+    if let Err(e) = cache.set_limit(limit) {
         eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
     }
     Some(cache)
@@ -92,6 +94,35 @@ mod tests {
         let cache = open_cache(&settings).unwrap();
         assert_eq!(cache.size().unwrap(), 0);
         assert!(folder.join("cerno-cache.db").exists());
+    }
+
+    #[test]
+    fn a_limit_made_smaller_by_hand_holds_from_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.jpg");
+        let pixels = [200, 0, 0].repeat(64 * 48);
+        let image = turbojpeg::Image {
+            pixels: pixels.as_slice(),
+            width: 64,
+            pitch: 64 * 3,
+            height: 48,
+            format: turbojpeg::PixelFormat::RGB,
+        };
+        let jpeg = turbojpeg::compress(image, 90, turbojpeg::Subsamp::Sub2x2).unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        let photo = cerno_core::pair([path]).remove(0);
+
+        let mut settings = Settings {
+            cache_folder: Some(tmp.path().join("cache")),
+            ..Settings::default()
+        };
+        let cache = open_cache(&settings).unwrap();
+        cache.thumbnail(&photo).unwrap();
+        drop(cache);
+        // Under the same limit it's still there.
+        assert!(open_cache(&settings).unwrap().size().unwrap() > 0);
+        settings.cache_limit_mb = 0;
+        assert_eq!(open_cache(&settings).unwrap().size().unwrap(), 0);
     }
 
     #[test]

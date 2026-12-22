@@ -173,6 +173,9 @@ impl Cache {
     /// (D-115). Nothing else in either folder is touched. When `folder` can't be used, the cache
     /// stays where it was, and the error says why. Moving to the folder it's in does nothing.
     ///
+    /// Another Cerno that has the old cache open goes on using it until it closes, though the files
+    /// are gone from the folder. It doesn't make the old cache again.
+    ///
     /// Gives the old database's file when it couldn't be deleted. The cache has moved then too.
     pub fn move_to(&self, folder: &Path) -> io::Result<Option<PathBuf>> {
         let _moving = self.moving.lock().unwrap_or_else(|e| e.into_inner());
@@ -1454,5 +1457,32 @@ mod tests {
             drop(one);
             assert!(start.elapsed() < BUSY_WAIT / 2);
         });
+    }
+
+    #[test]
+    fn a_move_leaves_another_cerno_working_and_the_old_folder_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        let photos = photos(tmp.path(), 4);
+        let (cache, other) = (open(&old), open(&old));
+        other.thumbnail(&photos[0]).unwrap();
+        assert_eq!(cache.move_to(&new).unwrap(), None);
+
+        // What the other one had is still there for it, and it goes on keeping new ones.
+        assert!(other.get(&photos[0]).unwrap().is_some());
+        other.thumbnail(&photos[1]).unwrap();
+        assert!(other.get(&photos[1]).unwrap().is_some());
+        assert_eq!(names(&old), [""; 0]);
+
+        // Closing it touches nothing, even with a cache in the old folder again.
+        assert_eq!(cache.move_to(&old).unwrap(), None);
+        let made = cache.thumbnail(&photos[2]).unwrap();
+        drop(other);
+        assert_eq!(cache.get(&photos[2]).unwrap(), Some(made.clone()));
+        cache.thumbnail(&photos[3]).unwrap();
+        drop(cache);
+        let cache = open(&old);
+        assert_eq!(cache.get(&photos[2]).unwrap(), Some(made));
+        assert_eq!(rows(&cache), 2);
     }
 }
