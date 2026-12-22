@@ -247,7 +247,8 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
 - **Focus point:** read with exiftool on 2026-12-21 from all thirteen samples (D-98).
   - The Fujifilm maker notes hold `FocusPixel`, the focus point as x and y in pixels.
   - In the RAF the point is measured on the 4416 × 2944 preview. In the camera JPEG it is measured on the full 7728 × 5152 image. DSCF2453 reads 1899 1778 in the RAF and 3324 3113 in the JPEG.
-  - Eleven samples have the point at the centre, every portrait among them. Whether the point is measured before or after the orientation tag still needs an off-centre portrait to check.
+  - Eleven samples have the point at the centre, every portrait among them.
+  - The point is measured on the image as it's stored, before the orientation tag turns it. A portrait's JPEG is stored 7728 px wide and 5152 px high, and its centre point reads 3863 2575 (read again on 2026-12-22). No sample is a portrait with the point off centre, so this hasn't been checked against one.
 - **Bursts and brackets:** read with exiftool on 2026-12-21 (D-99).
   - `SequenceNumber` reads 0 on a single shot. Through an auto bracket (`AutoBracketing` On) it counts 1, 2, 3. 2026-12-20_0022 and 0024 read 1 and 3, taken 0.44 s apart.
   - `DriveMode` reads Single on every sample, bracketed ones too.
