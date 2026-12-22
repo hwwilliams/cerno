@@ -1,9 +1,9 @@
 //! Clipped highlights: the pixels of a picture whose red, green and blue are all at full
 //! brightness (D-100).
 //!
-//! A picture's texture has these pixels see-through, and `paint` puts a colour under it. White
-//! gives the picture as it is, and red shows what's clipped. So switching between them loads
-//! nothing again, and a picture takes the same memory and time either way.
+//! A picture's texture has these pixels see-through, and `SeeThrough::paint` puts a colour under
+//! it. White gives the picture as it is, and red shows what's clipped. So switching between them
+//! loads nothing again, and a picture takes the same memory and time either way.
 
 use eframe::egui::{self, Color32};
 
@@ -21,26 +21,35 @@ pub fn see_through(size: [usize; 2], rgb: &[u8]) -> egui::ColorImage {
     egui::ColorImage::new(size, pixels.collect())
 }
 
-/// Paints a picture made by `see_through` over all of `rect`: as it is, or when `show_clipped` is
-/// on, with its clipped pixels in red.
-pub fn paint(
-    painter: &egui::Painter,
-    texture: &egui::TextureHandle,
-    rect: egui::Rect,
-    show_clipped: bool,
-) {
-    let under = if show_clipped {
-        look::CLIPPED
-    } else {
-        Color32::WHITE
-    };
-    // A mesh, like the picture's own. egui softens the edges of a filled rect, which would show
-    // around the picture.
-    let mut mesh = egui::Mesh::default();
-    mesh.add_colored_rect(rect, under);
-    painter.add(mesh);
-    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    painter.image(texture.id(), rect, whole, Color32::WHITE);
+/// The texture of a picture made by `see_through`. Its clipped pixels need a colour under them, so
+/// it has a `paint` of its own.
+pub struct SeeThrough<'a>(pub(crate) &'a egui::TextureHandle);
+
+impl SeeThrough<'_> {
+    pub fn resolution(&self) -> [usize; 2] {
+        self.0.resolution()
+    }
+
+    pub fn resolution_vec2(&self) -> egui::Vec2 {
+        self.0.resolution_vec2()
+    }
+
+    /// Paints the picture over all of `rect`: as it is, or when `show_clipped` is on, with its
+    /// clipped pixels in red.
+    pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, show_clipped: bool) {
+        let under = if show_clipped {
+            look::CLIPPED
+        } else {
+            Color32::WHITE
+        };
+        // A mesh, like the picture's own. egui softens the edges of a filled rect, which would
+        // show around the picture.
+        let mut mesh = egui::Mesh::default();
+        mesh.add_colored_rect(rect, under);
+        painter.add(mesh);
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        painter.image(self.0.id(), rect, whole, Color32::WHITE);
+    }
 }
 
 #[cfg(test)]
@@ -68,11 +77,10 @@ mod tests {
         assert_eq!(image.pixels(), expected);
     }
 
-    /// Renders `image` over `rect` of a small window, painted by `paint`.
+    /// Renders `image` in a small window, painted by `paint`.
     fn rendered(
         image: egui::ColorImage,
-        rect: egui::Rect,
-        paint: impl Fn(&egui::Painter, &egui::TextureHandle, egui::Rect),
+        paint: impl Fn(&egui::Painter, &egui::TextureHandle),
     ) -> Vec<[u8; 4]> {
         let mut texture = None;
         let mut harness = Harness::builder()
@@ -82,7 +90,7 @@ mod tests {
                     let options = egui::TextureOptions::LINEAR;
                     ui.ctx().load_texture("picture", image.clone(), options)
                 });
-                paint(ui.painter(), texture, rect);
+                paint(ui.painter(), texture);
             });
         let image = harness.render().unwrap();
         image.pixels().map(|pixel| pixel.0).collect()
@@ -103,12 +111,12 @@ mod tests {
             let at = egui::pos2(10.3, 8.6);
             let rect = egui::Rect::from_min_size(at, egui::vec2(40.0, 30.0) * scale);
             let opaque = egui::ColorImage::from_rgb(size, &rgb);
-            let plain = rendered(opaque, rect, |painter, texture, rect| {
+            let plain = rendered(opaque, |painter, texture| {
                 let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
                 painter.image(texture.id(), rect, whole, Color32::WHITE);
             });
-            let now = rendered(see_through(size, &rgb), rect, |painter, texture, rect| {
-                paint(painter, texture, rect, false)
+            let now = rendered(see_through(size, &rgb), |painter, texture| {
+                SeeThrough(texture).paint(painter, rect, false);
             });
             let off = (plain.iter().flatten().zip(now.iter().flatten()))
                 .map(|(a, b)| a.abs_diff(*b))
