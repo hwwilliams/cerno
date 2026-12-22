@@ -27,13 +27,18 @@ The tree starts at a top folder picked with the Open folder button or given on t
 
 ### Show (filter)
 
-The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls.
+The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count, which follows the marks as they change. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls. In a short window, the section scrolls too.
 
 **Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks". Both buttons are off only when no photo in view and no photo in another folder has a mark.
 
 - The title bar and the status bar name the filter while it's on.
+- The filter stays on when you pick another folder (D-127).
+- Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
 - Navigation, side by side and full view step only through the photos shown.
 - A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
+- A photo marked for a folder that no target has any more (D-121) shows only under All. So does one whose sidecar can't be read.
+- When the filter's target is removed or gets another folder in Settings, the filter goes back to All.
+- When the filter shows no photo, the window says so.
 - Apply marks and Clear all act only on the photos shown (D-38).
 
 ### Dragging in the picture
@@ -86,6 +91,12 @@ A photo marked for delete shows dimmed, with a red dot in its corner that holds 
 
 The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
 
+- A click on a key does what the key does.
+- The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
+- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
+- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- No key is lit until Cerno has read the photo's mark, or when it can't be read.
+
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
 ### Marking
@@ -95,7 +106,7 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 - The mark shows for a moment in the middle of the picture, in its own colour. Full view has no thumbnails, so this is what shows there that the key worked.
 - A key held down marks one photo.
 - Some keyboards need Shift to type a digit, such as a French one. The digit keys mark without Shift there too.
-- Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in view. The tree opens to show that folder. Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
+- Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in the selected folder. The tree opens to show that folder. A photo that the filter hides shows again, until you change the filter or the folder (D-127). Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
 - The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds. An undo that couldn't be written can be tried again.
 - 0 on a photo whose sidecar can't be read says why.
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
@@ -150,6 +161,11 @@ These work in the browser view and in full view.
 ### Turning a photo
 
 [ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
+- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load.
+- In full view, a zoomed photo goes back to fit as it turns.
+- On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
+- Undo takes back marks only. The other key turns the photo back.
+- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate can't be turned, and Cerno says so.
 
 ### Side by side
 
