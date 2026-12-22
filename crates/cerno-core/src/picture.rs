@@ -8,8 +8,9 @@ use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
+use crate::develop::develop_raw;
 use crate::pairing::Photo;
-use crate::preview::{Preview, jpeg_header, raf_preview, whole_jpeg};
+use crate::preview::{Preview, jpeg_header, raf_preview, raf_raw_size, whole_jpeg};
 use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
@@ -34,7 +35,8 @@ pub struct Picture {
 /// The photo's picture, upright, at most `long` px on its long side. A smaller picture stays
 /// its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
 /// orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
-/// as at 100%, and when the preview won't load. A JPEG is decoded at the smallest scale that
+/// as at 100%, and when the preview won't load. A photo with only a RAF shows the developed raw
+/// when more is asked for than the preview holds (D-22, D-106). A JPEG is decoded at the smallest scale that
 /// still fills `long`, then shrunk to it with a proper filter.
 pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
@@ -62,27 +64,36 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
         preview.orientation = turned;
     }
-    // The camera JPEG, when it's bigger than the preview and of a size a picture can have.
-    let bigger = header
-        .and_then(|h| h.size)
-        .filter(|&(jw, jh)| jw.max(jh) > w.max(h))
-        .filter(|&(jw, jh)| (jw as usize).saturating_mul(jh as usize) <= MOST_PIXELS);
-    // More than the preview holds shows the JPEG, or the preview if the JPEG won't load. It's
-    // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
-    if let (Some(_), Some(jpg)) = (bigger, photo.jpg())
-        && long > w.max(h)
-        && let Ok(picture) = whole(jpg, Some(preview.orientation))
-    {
-        return Ok(picture);
+    // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
+    // Only when it's bigger than the preview and of a size a picture can have.
+    let bigger = match photo.jpg() {
+        Some(_) => header.and_then(|h| h.size),
+        None => raf_raw_size(raf).ok().flatten(),
+    }
+    .filter(|&(bw, bh)| bw.max(bh) > w.max(h))
+    .filter(|&(bw, bh)| (bw as usize).saturating_mul(bh as usize) <= MOST_PIXELS);
+    // More than the preview holds shows the bigger picture, or the preview if that won't load.
+    // It's turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
+    if bigger.is_some() && long > w.max(h) {
+        let loaded = match photo.jpg() {
+            Some(jpg) => whole(jpg, Some(preview.orientation)),
+            None => develop_raw(raf, long, preview.orientation).map(|d| Picture {
+                rgb: d.rgb,
+                full: d.full,
+            }),
+        };
+        if let Ok(picture) = loaded {
+            return Ok(picture);
+        }
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
         (Err(_), Some(jpg)) => return whole(jpg, None),
         (Err(e), None) => return Err(invalid(e)),
     };
-    // The JPEG's size when it would load at 100%, turned as the preview is.
+    // The bigger picture's size when it would load at 100%, turned as the preview is.
     let full = match (bigger, long > w.max(h)) {
-        (Some(jpg), false) => upright(jpg, preview.orientation),
+        (Some(size), false) => upright(size, preview.orientation),
         _ => upright((w, h), preview.orientation),
     };
     Ok(Picture { rgb, full })
@@ -153,7 +164,7 @@ fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
 
     /// Whether every pixel is near `rgb`.
     fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
@@ -462,6 +473,35 @@ mod tests {
         let whole = load_picture(&p, full).unwrap();
         assert_eq!(whole.rgb.width.max(whole.rgb.height), 7728);
         assert_eq!((whole.rgb.width, whole.rgb.height), whole.full);
+    }
+
+    #[test]
+    fn a_raf_only_photo_knows_its_raw_size_and_keeps_its_preview_when_the_raw_wont_develop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let turned = camera_jpeg(&solid_jpeg(300, 200, [200, 0, 0]), Some(6), None, 400);
+        let p = photo(tmp.path(), &[("a.raf", raf_claiming(&turned, 900, 600))]);
+        let fit = load_picture(&p, 300).unwrap();
+        assert_eq!((fit.rgb.width, fit.rgb.height), (200, 300));
+        assert_eq!(fit.full, (600, 900), "the raw's size, turned");
+        // Asked for more, the raw won't develop, so the preview shows at its own size.
+        let more = load_picture(&p, 900).unwrap();
+        assert!(all(&more.rgb, [200, 0, 0]));
+        assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
+        assert_eq!(more.full, (200, 300));
+    }
+
+    /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
+    #[test]
+    #[ignore]
+    fn a_sample_raf_alone_shows_its_developed_raw_past_the_preview() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        // The RAF alone, as if it had no JPEG.
+        let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
+        let fit = load_picture(&p, 1600).unwrap();
+        assert_eq!(fit.rgb.width.max(fit.rgb.height), 1600);
+        assert_eq!(fit.full.0.max(fit.full.1), 7728);
+        let whole = load_picture(&p, 7728).unwrap();
+        assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
