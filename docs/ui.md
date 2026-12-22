@@ -86,6 +86,12 @@ A photo marked for delete shows dimmed, with a red dot in its corner that holds 
 
 The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
 
+- A click on a key does what the key does.
+- The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
+- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
+- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- No key is lit until Cerno has read the photo's mark, or when it can't be read.
+
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
 ### Marking
@@ -150,6 +156,11 @@ These work in the browser view and in full view.
 ### Turning a photo
 
 [ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
+- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load.
+- In full view, a zoomed photo goes back to fit as it turns.
+- On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
+- Undo takes back marks only. The other key turns the photo back.
+- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate can't be turned, and Cerno says so.
 
 ### Side by side
 
