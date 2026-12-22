@@ -456,8 +456,9 @@ impl Inner {
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         // Run for a cache that's laid out too, since one from an earlier Cerno lacks this table.
-        // Adding a table leaves SCHEMA as it is, so the thumbnails there are kept. A row is tiny
-        // next to a thumbnail, so it doesn't count towards the size limit.
+        // Adding a table leaves SCHEMA as it is, so the thumbnails there are kept. To keep other
+        // details, or read them another way, name a new table and drop this one. A row is tiny next
+        // to a thumbnail, so it doesn't count towards the size limit.
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS details (
                  path BLOB PRIMARY KEY,
