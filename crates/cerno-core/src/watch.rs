@@ -415,11 +415,10 @@ impl<'a> Follower<'a> {
         let mut gather = GATHER;
         loop {
             // With no file to look at again, nothing needs doing until something happens.
-            if self.files.held.is_empty() {
-                gather = GATHER;
-                if !heard.recv().is_ok_and(|message| self.hear(message)) {
-                    return;
-                }
+            if self.files.held.is_empty()
+                && !next(heard, &mut gather).is_some_and(|message| self.hear(message))
+            {
+                return;
             }
             let until = Instant::now() + gather;
             // What Cerno asks for is done at once.
@@ -640,23 +639,24 @@ impl<'a> Follower<'a> {
         }
     }
 
-    /// Keeps what a folder holds now, and adds its new photos to `changes`. All of them are new when
-    /// it's another folder than before.
+    /// Keeps what a folder holds now, and adds the photos that are new or have other files to
+    /// `changes`. All of them are new when it's another folder than before.
     fn keep(&mut self, folder: &Folder, other: bool, changes: &mut BTreeMap<PathBuf, Change>) {
         let now = folder.photos();
         let old = (self.folders).insert(folder.path().to_path_buf(), now.to_vec());
         let old = old.unwrap_or_default();
-        let mut left: HashSet<&Path> = old.iter().filter_map(Photo::key).collect();
-        for photo in now {
-            if let Some(key) = photo.key()
-                && (!left.remove(key) || other)
-            {
+        let keyed = |photo| Some((Photo::key(photo)?, photo));
+        let mut left: HashMap<&Path, &Photo> = old.iter().filter_map(keyed).collect();
+        for (key, photo) in now.iter().filter_map(keyed) {
+            let before = left.remove(key).filter(|_| !other);
+            if before != Some(photo) {
+                let files = !before.is_some_and(|before| before.has_same_files(photo));
                 let photo = photo.clone();
-                changes.insert(key.to_path_buf(), Change { photo, files: true });
+                changes.insert(key.to_path_buf(), Change { photo, files });
             }
         }
         // Another photo may come by the same name.
-        for key in left {
+        for key in left.into_keys() {
             self.timed.remove(key);
         }
     }
@@ -713,6 +713,16 @@ impl<'a> Follower<'a> {
     }
 }
 
+/// Waits for the next message. None when no more can come. `gather` starts over when nothing was said
+/// during the last read. Otherwise a copy is still going on, and it stays as long as that read made it.
+fn next(heard: &Receiver<Message>, gather: &mut Duration) -> Option<Message> {
+    if let Ok(message) = heard.try_recv() {
+        return Some(message);
+    }
+    *gather = GATHER;
+    heard.recv().ok()
+}
+
 /// The photos with this base name. `photos` are in the order `pair` gives them.
 fn named<'a>(photos: &'a [Photo], base: &OsStr) -> &'a [Photo] {
     let start = photos.partition_point(|photo| photo.base() < base);
@@ -753,6 +763,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::pairing::Kind;
     use crate::stream::{Scan, Scanned};
 
     /// A folder holding these files, saved long enough ago to count as whole.
@@ -1086,6 +1097,46 @@ mod tests {
             assert_eq!(follower.folders[&sub].len(), 2);
             assert_eq!(changed(sent), ["c", "b"], "a didn't change");
         });
+    }
+
+    #[test]
+    fn an_old_file_that_joins_or_leaves_a_photo_unheard_of_changes_it() {
+        let tmp = shoot(&["a.raf", "b.raf"]);
+        let root = tmp.path();
+        unwatched(root, |follower, sent| {
+            // The files made above don't count as written since.
+            follower.began = SystemTime::now() + Duration::from_secs(3600);
+            let mut changes = |message| {
+                follower.hear(message);
+                assert!(follower.pass());
+                let changes = sent.try_iter().filter_map(|update| match update {
+                    Update::Changed(changes) => Some(changes),
+                    _ => None,
+                });
+                let change = |c: Change| (c.photo.sidecar().is_some(), c.photo.kind(), c.files);
+                changes.flatten().map(change).collect::<Vec<_>>()
+            };
+            let again = || Message::ReadAgain(vec![root.to_path_buf()]);
+            add(root, "a.xmp");
+            assert_eq!(changes(Message::Lost), [(true, Kind::Raf, false)]);
+            add(root, "a.jpg");
+            assert_eq!(changes(again()), [(true, Kind::RafJpg, true)]);
+            fs::remove_file(root.join("a.xmp")).unwrap();
+            assert_eq!(changes(again()), [(false, Kind::RafJpg, false)]);
+            assert_eq!(changes(again()), []);
+        });
+    }
+
+    #[test]
+    fn changes_are_gathered_for_longer_as_long_as_more_come() {
+        let (send, heard) = mpsc::channel();
+        let mut gather = GATHER_MOST;
+        send.send(Message::Lost).unwrap();
+        assert!(next(&heard, &mut gather).is_some());
+        assert_eq!(gather, GATHER_MOST);
+        drop(send);
+        assert!(next(&heard, &mut gather).is_none());
+        assert_eq!(gather, GATHER);
     }
 
     #[test]
