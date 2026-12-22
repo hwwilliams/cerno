@@ -1,0 +1,246 @@
+//! Cerno's colours. Each one has one meaning, and the rest are greys with no tint (D-109).
+
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, Stroke, Theme, Visuals};
+
+/// Where you are: the current photo, the current folder and the control with keyboard focus.
+pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
+
+/// A photo marked for delete. What's drawn on it is `ON_DELETE`.
+pub const DELETE: Color32 = Color32::from_rgb(0xd2, 0x33, 0x28);
+pub const ON_DELETE: Color32 = Color32::WHITE;
+
+/// A photo marked for a move. What's drawn on it is `ON_MOVE`.
+pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
+pub const ON_MOVE: Color32 = Color32::from_rgb(0x1d, 0x16, 0x00);
+
+/// A warning's text and its triangle. The exclamation mark in the triangle is `ON_WARNING`.
+pub const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3d);
+const ON_WARNING: Color32 = ON_MOVE;
+
+/// Text, and text that matters less, such as a count.
+const TEXT: Color32 = Color32::from_gray(0xe9);
+const DIM_TEXT: Color32 = Color32::from_gray(0xb8);
+
+/// The bars and the folder tree.
+const PANEL: Color32 = Color32::from_gray(0x1e);
+/// Around the picture.
+pub const VIEW: Color32 = Color32::from_gray(0x26);
+/// Behind the thumbnails.
+pub const FILM: Color32 = Color32::from_gray(0x0c);
+/// A button.
+const RAISED: Color32 = Color32::from_gray(0x33);
+/// The current folder's row, and a control under the mouse.
+pub const ROW: Color32 = Color32::from_gray(0x3d);
+/// A control held down, or with keyboard focus.
+const PRESSED: Color32 = Color32::from_gray(0x4a);
+/// The lines between areas of the window.
+const LINE: Color32 = Color32::from_gray(0x38);
+/// An outline that has to be seen, such as a menu's.
+pub const EDGE: Color32 = Color32::from_gray(0x70);
+/// Behind text selected with the mouse.
+const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
+
+/// Gives the window Cerno's colours. It's always dark, whatever the system is set to (D-118).
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(Theme::Dark);
+    ctx.set_visuals_of(Theme::Dark, visuals());
+}
+
+/// A warning's text, with a triangle before it, so it doesn't rely on its colour alone (D-109).
+/// The triangle is drawn as a shape, since egui's fonts have no such sign.
+pub struct Warning {
+    galley: Arc<egui::Galley>,
+    /// The height of a line of text, which the triangle fits in.
+    line: f32,
+}
+
+impl Warning {
+    /// Lays out `text`, wrapped at `width`.
+    pub fn new(ui: &egui::Ui, text: &str, width: f32) -> Warning {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = width;
+        let format = egui::TextFormat::simple(font, WARNING);
+        // The first line leaves room for the triangle.
+        job.append(text, line * 1.25, format);
+        Warning {
+            galley: ui.painter().layout_job(job),
+            line,
+        }
+    }
+
+    pub fn size(&self) -> egui::Vec2 {
+        self.galley.size()
+    }
+
+    /// Adds it to `ui` as a label.
+    pub fn show(&self, ui: &mut egui::Ui) -> egui::Response {
+        let label = ui.add(egui::Label::new(self.galley.clone()));
+        self.paint_triangle(ui.painter(), label.rect.min);
+        label
+    }
+
+    /// Where its top left corner goes to put it in the middle of `rect`. One too tall starts at
+    /// the top, so that its triangle and first words show.
+    fn middle_of(&self, rect: egui::Rect) -> egui::Pos2 {
+        (rect.center() - self.size() / 2.0).max(rect.min)
+    }
+
+    /// Draws the triangle, for text with its top left corner at `at`.
+    fn paint_triangle(&self, painter: &egui::Painter, at: egui::Pos2) {
+        let line = egui::Rect::from_min_size(at, egui::Vec2::splat(self.line));
+        warning_sign(painter, line.shrink(1.0));
+    }
+}
+
+/// Draws the warning triangle, as big as `rect`.
+pub fn warning_sign(painter: &egui::Painter, rect: egui::Rect) {
+    // Half a turn points it up.
+    let half_turn = std::f32::consts::PI;
+    painter.add(egui::Shape::rotated_triangle(rect, half_turn, WARNING));
+    // The exclamation mark in it.
+    let height = rect.height();
+    let y = |part: f32| rect.top() + part * height;
+    let ink = Stroke::new(height * 0.13, ON_WARNING);
+    painter.vline(rect.center().x, y(0.36)..=y(0.68), ink);
+    painter.vline(rect.center().x, y(0.77)..=y(0.90), ink);
+}
+
+/// Draws `text` as a warning in the middle of `rect`, cut off at its edges.
+pub fn warn_in(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let warning = Warning::new(ui, text, rect.width());
+    let at = warning.middle_of(rect);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.galley(at, warning.galley.clone(), WARNING);
+    warning.paint_triangle(&painter, at);
+}
+
+/// Shows `text` as a warning in the middle of the space left in `ui`.
+pub fn warning_page(ui: &mut egui::Ui, text: &str) {
+    let space = ui.available_rect_before_wrap();
+    let warning = Warning::new(ui, text, space.width());
+    let rect = egui::Rect::from_min_size(warning.middle_of(space), warning.size());
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| warning.show(ui));
+}
+
+fn visuals() -> Visuals {
+    let mut visuals = Visuals::dark();
+    visuals.panel_fill = PANEL;
+    visuals.window_fill = PANEL;
+    visuals.window_stroke = Stroke::new(1.0, EDGE);
+    visuals.extreme_bg_color = Color32::from_gray(0x16);
+    visuals.faint_bg_color = VIEW;
+    visuals.weak_text_color = Some(DIM_TEXT);
+    visuals.warn_fg_color = WARNING;
+    visuals.error_fg_color = WARNING;
+    visuals.hyperlink_color = HERE;
+    visuals.selection.bg_fill = SELECTED_TEXT;
+    visuals.selection.stroke = Stroke::new(1.0, TEXT);
+
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.weak_bg_fill = PANEL;
+    widgets.noninteractive.bg_fill = PANEL;
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    widgets.noninteractive.fg_stroke.color = TEXT;
+    for (widget, fill) in [
+        (&mut widgets.inactive, RAISED),
+        (&mut widgets.hovered, ROW),
+        (&mut widgets.active, PRESSED),
+        (&mut widgets.open, ROW),
+    ] {
+        widget.weak_bg_fill = fill;
+        widget.bg_fill = fill;
+        widget.bg_stroke = Stroke::NONE;
+        widget.fg_stroke.color = TEXT;
+    }
+    // egui draws the control with keyboard focus as it does one held down.
+    widgets.active.bg_stroke = Stroke::new(2.0, HERE);
+    visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The contrast between two colours, from 1 to 21, as WCAG 2 defines it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |c: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_window_stays_dark_when_the_system_is_light() {
+        let ctx = egui::Context::default();
+        let theme_on_a_light_system = || {
+            let input = egui::RawInput {
+                system_theme: Some(Theme::Light),
+                ..Default::default()
+            };
+            // Nothing draws this frame, and egui wants to hear that its textures aren't needed.
+            ctx.run_ui(input, |_| {}).textures_delta.clear();
+            ctx.theme()
+        };
+        assert_eq!(theme_on_a_light_system(), Theme::Light);
+        apply(&ctx);
+        assert_eq!(theme_on_a_light_system(), Theme::Dark);
+        assert_eq!(ctx.style_of(Theme::Dark).visuals, visuals());
+    }
+
+    #[test]
+    fn the_contrast_is_wcags() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        // The lightest grey that has 4.5 to 1 on white.
+        assert!((contrast(Color32::from_gray(0x76), Color32::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_stands_out_from_what_is_behind_it() {
+        let visuals = visuals();
+        let mut pairs = vec![(ON_DELETE, DELETE), (ON_MOVE, MOVE), (ON_WARNING, WARNING)];
+        for behind in [PANEL, VIEW, FILM, ROW] {
+            pairs.extend([
+                (visuals.text_color(), behind),
+                (visuals.weak_text_color(), behind),
+                (WARNING, behind),
+            ]);
+        }
+        pairs.push((visuals.selection.stroke.color, SELECTED_TEXT));
+        let widgets = &visuals.widgets;
+        for widget in [
+            &widgets.inactive,
+            &widgets.hovered,
+            &widgets.active,
+            &widgets.open,
+        ] {
+            pairs.push((widget.text_color(), widget.weak_bg_fill));
+        }
+        for (text, behind) in pairs {
+            let ratio = contrast(text, behind);
+            assert!(ratio >= 4.5, "{text:?} on {behind:?} is {ratio:.1}");
+        }
+    }
+
+    #[test]
+    fn outlines_and_marks_stand_out_from_what_is_behind_them() {
+        for (shape, behind) in [
+            (EDGE, PANEL),
+            (EDGE, VIEW),
+            (EDGE, FILM),
+            (HERE, PANEL),
+            (HERE, FILM),
+            (HERE, ROW),
+            (DELETE, FILM),
+            (MOVE, FILM),
+        ] {
+            let ratio = contrast(shape, behind);
+            assert!(ratio >= 3.0, "{shape:?} on {behind:?} is {ratio:.1}");
+        }
+    }
+}

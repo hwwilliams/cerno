@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_app::look;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -379,6 +380,11 @@ fn encode_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     .to_vec()
 }
 
+fn rgb(colour: egui::Color32) -> [u8; 3] {
+    let [r, g, b, _] = colour.to_array();
+    [r, g, b]
+}
+
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the
 /// image, then gives the image.
 fn wait_for_pixels(
@@ -718,9 +724,153 @@ fn a_photo_marked_for_delete_shows_dimmed_with_its_badge() {
         // is about 100 in.
         !near(at(drop, 126.0, 12.0), [86, 0, 0])
             && near(at(keep, 126.0, 12.0), [220, 0, 0])
+            // Its white ring, 9 to 10.5 points under its middle.
+            && [20.0, 20.5, 21.0].iter().any(|&y| near(at(drop, 127.0, y), [255, 255, 255]))
             && !near(at(tall, 88.0, 12.0), [86, 0, 0])
             && near(at(tall, 69.0, 60.0), [86, 0, 0])
     });
+}
+
+#[test]
+fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(200, 300, RED)),
+        ("b.jpg", jpeg(200, 300, RED)),
+    ]);
+    let mut harness = open(tmp.path());
+    let (blue, film) = (rgb(look::HERE), rgb(look::FILM));
+    for (key, on, off) in [
+        (egui::Key::Home, "a  ·", "b  ·"),
+        (egui::Key::End, "b  ·", "a  ·"),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        let on = harness.get_by_label_contains(on).rect().center();
+        let off = harness.get_by_label_contains(off).rect().center();
+        // The portrait photo is 92 high and 61.3 wide, in the middle of its cell. The gap is 1
+        // point across and the outline 3.
+        let checks = [
+            ((on.x, on.y - 43.0), RED),
+            ((on.x, on.y - 48.5), blue),
+            ((on.x, on.y + 48.5), blue),
+            ((on.x - 33.0, on.y), blue),
+            ((on.x + 33.0, on.y), blue),
+            ((on.x, on.y - 46.5), film),
+            ((off.x - 33.0, off.y), film),
+        ];
+        wait_for_pixels(&mut harness, &checks, |_| true);
+    }
+}
+
+#[test]
+fn a_move_badge_is_yellow() {
+    let tmp = in_order(&[("a.jpg", jpeg(300, 200, RED))]);
+    let picks = cerno_core::Mark::Move("./picks".into());
+    mark(&tmp.path().join("a.jpg"), picks);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked to move to ./picks");
+    let cell = harness.get_by_label_contains("a  ·").rect();
+    // Above the arrow in the badge, whose middle is 11 points in from the photo's corner.
+    let badge = (cell.right() - 4.0 - 11.0, cell.top() + 4.0 + 5.0);
+    wait_for_pixels(&mut harness, &[(badge, rgb(look::MOVE))], |_| true);
+}
+
+/// How many of the pixels in `rect` have `colour`, about.
+fn count_pixels(harness: &mut Harness<'_, App>, rect: egui::Rect, colour: [u8; 3]) -> usize {
+    let image = harness.render().unwrap();
+    let (xs, ys) = (rect.x_range(), rect.y_range());
+    (ys.min as u32..ys.max as u32)
+        .flat_map(|y| (xs.min as u32..xs.max as u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let px = image.get_pixel(x, y).0;
+            (0..3).all(|i| px[i].abs_diff(colour[i]) < 30)
+        })
+        .count()
+}
+
+#[test]
+fn a_warning_starts_with_its_triangle_however_small_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut harness = open(&tmp.path().join("gone-".repeat(40)));
+    for size in [egui::vec2(1000.0, 700.0), egui::vec2(330.0, 110.0)] {
+        harness.set_size(size);
+        harness.run();
+        let label = harness.get_by_label_contains("Can't open").rect();
+        // The triangle is as tall as a line of text, and solid at its foot.
+        let foot =
+            egui::Rect::from_min_size(label.min + egui::vec2(1.0, 11.0), egui::vec2(11.0, 2.0));
+        let orange = count_pixels(&mut harness, foot, rgb(look::WARNING));
+        assert!(
+            orange >= 12,
+            "{orange} orange pixels at {size:?}, {label:?}"
+        );
+    }
+}
+
+#[test]
+fn a_photo_that_cant_be_read_has_a_warning_sign_for_its_thumbnail() {
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(300, 200, RED)),
+        ("b.jpg", b"broken".to_vec()),
+    ]);
+    let mut harness = open(tmp.path());
+    for layout in ["strip", "grid"] {
+        let cell = harness.get_by_label("b  ·  JPG only").rect();
+        // The thumbnail's box, without the name under it in the grid. Its shape is 3:2.
+        let width = cell.width() - 8.0;
+        let middle = cell.center_top() + egui::vec2(0.0, 4.0 + width / 3.0);
+        // Under the middle and left of the exclamation mark, the triangle is solid.
+        let solid = (middle.x - 6.0, middle.y + 10.0);
+        wait_for_pixels(&mut harness, &[(solid, rgb(look::WARNING))], |_| true);
+        harness.key_press(egui::Key::G);
+        harness.run();
+        assert!(layout == "grid" || harness.get_by_label("b  ·  JPG only").rect() != cell);
+    }
+}
+
+#[test]
+fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
+    let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2), ("x/c.jpg", 3)]);
+    let mut harness = open(tmp.path());
+    let name = tmp
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let top = harness.get_by_label(&name).rect();
+    let arrow = egui::Rect::from_min_max(egui::pos2(4.0, top.top()), top.left_bottom());
+    let (mut seen, mut photos) = (false, 0);
+    for _ in 0..8 {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        seen |= count_pixels(&mut harness, arrow, rgb(look::HERE)) > 20;
+        photos += harness
+            .get_all_by_label_contains("  ·  ")
+            .filter(|n| n.is_focused())
+            .count();
+    }
+    assert!(seen, "no Tab lit the top folder's arrow");
+    assert_eq!(photos, 0);
+}
+
+#[test]
+fn the_picked_folder_has_a_blue_bar_on_its_left() {
+    let tmp = shoot(&[("x/a.jpg", 1), ("y/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    let x = harness.get_by_label("x").rect().center().y;
+    let y = harness.get_by_label("y").rect().center().y;
+    let image = harness.render().unwrap();
+    let at = |across: u32, down: f32| {
+        let [r, g, b, _] = image.get_pixel(across, down as u32).0;
+        [r, g, b]
+    };
+    assert_eq!(at(1, x), rgb(look::HERE));
+    assert_eq!(at(6, x), rgb(look::ROW));
+    assert_eq!(at(1, y), at(6, y));
+    assert_ne!(at(1, y), rgb(look::HERE));
 }
 
 #[test]
@@ -732,12 +882,7 @@ fn a_badge_shrinks_to_stay_on_a_thin_panorama() {
     let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
     let cell = harness.get_by_label_contains("pano  ·").rect();
-    let badge = harness
-        .ctx
-        .style_of(harness.ctx.theme())
-        .visuals
-        .error_fg_color;
-    let badge = [badge.r(), badge.g(), badge.b()];
+    let badge = rgb(look::DELETE);
     // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
     let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
     wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
@@ -905,18 +1050,12 @@ fn enter_shows_the_photo_alone_and_esc_goes_back() {
 }
 
 fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
-    let [r, g, b, _] = harness
-        .ctx
-        .global_style()
-        .visuals
-        .extreme_bg_color
-        .to_array();
     wait_for_pixels(
         harness,
         &[
             ((2.0, 350.0), RED),
             ((997.0, 350.0), BLUE),
-            ((500.0, 80.0), [r, g, b]),
+            ((500.0, 80.0), rgb(look::VIEW)),
         ],
         |_| true,
     );
