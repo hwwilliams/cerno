@@ -112,7 +112,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg, turned, wanted),
+        (Err(_), Some(jpg)) => return whole(jpg, Some(preview.orientation), wanted),
         (Err(e), None) => return Err(invalid(e)),
     };
     let raw_only = photo.jpg().is_none() && bigger.is_some();
@@ -323,6 +323,24 @@ mod tests {
         );
         let picture = load_picture(&p, px(600)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (400, 600));
+    }
+
+    #[test]
+    fn a_jpeg_standing_in_for_a_damaged_preview_keeps_the_rafs_orientation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut damaged = camera_jpeg(&solid_jpeg(60, 40, [0; 3]), Some(8), None, 0);
+        // Its header says it's far too big, so it won't decode.
+        let sof = damaged.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        damaged[sof + 5..sof + 9].copy_from_slice(&[0xEA, 0x60, 0xEA, 0x60]);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&damaged)),
+                ("a.jpg", solid_jpeg(60, 40, [0, 0, 200])),
+            ],
+        );
+        let picture = load_picture(&p, px(60)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (40, 60));
     }
 
     #[test]
