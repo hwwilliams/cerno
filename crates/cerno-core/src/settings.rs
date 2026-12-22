@@ -42,7 +42,7 @@ use crate::folders::cerno_folder;
 pub const TARGETS: usize = 9;
 
 /// A megabyte, as the cache's limit counts it.
-const MB: u64 = 1_000_000;
+pub const MB: u64 = 1_000_000;
 
 /// How many times a save starts again when the file changes while Cerno saves it.
 const TRIES: usize = 3;
