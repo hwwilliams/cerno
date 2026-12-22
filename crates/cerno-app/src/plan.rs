@@ -15,9 +15,10 @@ pub struct Plan {
     groups: Vec<Group>,
     /// The photos left out this time, by their rows' keys. They keep their marks.
     left_out: HashSet<PathBuf>,
-    /// The photos in other folders are in the plan too.
-    pub with_others: bool,
     others: usize,
+    /// Some photos in the plan are in another folder than the one in view.
+    has_others: bool,
+    /// How many marks the plan still waits for.
     unread: usize,
     others_unread: usize,
 }
@@ -77,6 +78,8 @@ pub struct Source<'a> {
     pub marks: &'a Marks,
     pub targets: &'a [MoveTarget],
     pub home: Option<&'a Path>,
+    /// Whether the photos in other folders join the plan (D-21).
+    pub with_others: bool,
 }
 
 impl Source<'_> {
@@ -123,16 +126,15 @@ impl Plan {
         let in_view: HashSet<&Path> = (source.in_view.iter()).map(|row| &*row.key).collect();
         let others = (source.all.iter()).filter(|row| !in_view.contains(&*row.key));
         let mut groups = BTreeMap::new();
-        (self.others, self.unread, self.others_unread) = (0, 0, 0);
+        // The filter holds a photo back until its mark is read, so those in view count too.
+        let unread = |row: &&Row| source.marks.known(&row.key).is_none();
+        self.unread = source.in_view.iter().filter(unread).count();
+        (self.others, self.others_unread, self.has_others) = (0, 0, false);
         let rows = (source.shown.iter().map(|row| (row, false))).chain(others.map(|r| (r, true)));
         for (row, other) in rows {
             let mark = match source.marks.known(&row.key) {
-                None if other => {
-                    self.others_unread += 1;
-                    continue;
-                }
                 None => {
-                    self.unread += 1;
+                    self.others_unread += usize::from(other);
                     continue;
                 }
                 // One whose sidecar can't be read has no mark to apply.
@@ -140,9 +142,10 @@ impl Plan {
                 Some(Ok(Some(mark))) => mark,
             };
             self.others += usize::from(other);
-            if other && !self.with_others {
+            if other && !source.with_others {
                 continue;
             }
+            self.has_others |= other;
             let folder = row.key.parent().unwrap_or(Path::new("")).to_path_buf();
             let (place, action) = source.action(mark);
             let group = groups
@@ -158,6 +161,9 @@ impl Plan {
             });
         }
         self.groups = groups.into_values().collect();
+        if source.with_others {
+            self.unread += self.others_unread;
+        }
     }
 
     /// The groups, by folder. In each, the trash comes first and then the targets in order.
@@ -165,9 +171,10 @@ impl Plan {
         &self.groups
     }
 
-    /// Whether the photos are in more than one folder, so each group has to name its own.
-    pub fn spans_folders(&self) -> bool {
-        (self.groups.windows(2)).any(|two| two[0].folder != two[1].folder)
+    /// Whether each group has to name its folder: when there's more than one, or one that isn't in view.
+    pub fn names_folders(&self) -> bool {
+        let mut pairs = self.groups.windows(2);
+        self.has_others || pairs.any(|two| two[0].folder != two[1].folder)
     }
 
     /// How many photos in other folders have a mark.
@@ -177,7 +184,7 @@ impl Plan {
 
     /// Whether marks are still being read that the plan may need.
     pub fn is_reading(&self) -> bool {
-        self.unread > 0 || (self.with_others && self.others_unread > 0)
+        self.unread > 0
     }
 
     /// Whether marks in other folders are still being read, so `others` may go up.
@@ -251,6 +258,7 @@ mod tests {
         marks: Marks,
         targets: Vec<MoveTarget>,
         plan: Plan,
+        with_others: bool,
     }
 
     /// Photos in the folders `day1` and `day2`, with these marks. `a` is in the first one, `b` in the
@@ -281,6 +289,7 @@ mod tests {
             marks,
             targets: targets.collect(),
             plan: Plan::default(),
+            with_others: false,
         }
     }
 
@@ -298,6 +307,7 @@ mod tests {
                 marks: &self.marks,
                 targets: &self.targets,
                 home: Some(Path::new("/home/u")),
+                with_others: self.with_others,
             });
         }
 
@@ -350,7 +360,7 @@ mod tests {
                 "day2: ./gone: b",
             ]
         );
-        assert!(shoot.plan.spans_folders());
+        assert!(shoot.plan.names_folders());
         // Each photo keeps the mark as it was written, which is what its sidecar has to hold.
         let included: Vec<_> = (shoot.plan.included())
             .map(|photo| photo.mark.clone())
@@ -364,7 +374,7 @@ mod tests {
         let mut shoot = shoot(&marks, &[]);
         shoot.update("abc", "abc");
         assert_eq!(shoot.groups(), ["day1: ~/best: ac"]);
-        assert!(!shoot.plan.spans_folders());
+        assert!(!shoot.plan.names_folders());
     }
 
     #[test]
@@ -375,9 +385,14 @@ mod tests {
         shoot.update("a", "ac");
         assert_eq!(shoot.groups(), ["day1: trash: a"]);
         assert_eq!(shoot.plan.others(), 1);
-        shoot.plan.with_others = true;
+        assert!(!shoot.plan.names_folders());
+        shoot.with_others = true;
         shoot.update("a", "ac");
         assert_eq!(shoot.groups(), ["day1: trash: a", "day2: trash: b"]);
+        // Alone, the other folder would pass for the one in view.
+        shoot.update("", "ac");
+        assert_eq!(shoot.groups(), ["day2: trash: b"]);
+        assert!(shoot.plan.names_folders());
     }
 
     #[test]
@@ -412,10 +427,12 @@ mod tests {
         shoot.update("ac", "ac");
         assert!(!shoot.plan.is_reading());
         assert!(shoot.plan.is_reading_others());
-        shoot.plan.with_others = true;
+        shoot.with_others = true;
+        shoot.update("ac", "ac");
         assert!(shoot.plan.is_reading());
-        shoot.plan.with_others = false;
-        shoot.update("abc", "abc");
+        shoot.with_others = false;
+        // The filter shows b only once its mark is known.
+        shoot.update("ac", "abc");
         assert!(shoot.plan.is_reading());
         // A sidecar that can't be read is no reason to wait.
         std::fs::write(shoot.key("b").with_extension("xmp"), b"\xff").unwrap();
