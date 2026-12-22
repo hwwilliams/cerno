@@ -1,10 +1,14 @@
 //! Reads a file, and writes one whole or not at all, so a crash never leaves half of one. Sidecars
-//! and settings share this.
+//! and settings share this. Files that change folders are renamed here too, and never over another
+//! file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 
 /// The folder that holds `path`. A bare file name is in the current folder.
 pub(crate) fn folder_of(path: &Path) -> &Path {
@@ -169,7 +173,7 @@ fn copy_permissions(file: &File, permissions: &fs::Permissions) {
 }
 
 /// A hidden file a write puts its text in. It's deleted unless it was renamed into place.
-struct TempFile {
+pub(crate) struct TempFile {
     path: PathBuf,
     renamed: bool,
 }
@@ -198,6 +202,27 @@ impl TempFile {
             }
         }
     }
+
+    /// A new temp file in `folder` that holds `contents`, and has `permissions`.
+    pub(crate) fn holding(
+        folder: &Path,
+        permissions: &fs::Permissions,
+        contents: &[u8],
+    ) -> io::Result<TempFile> {
+        let (temp, mut file) = TempFile::new(folder, true)?;
+        file.write_all(contents)?;
+        copy_permissions(&file, permissions);
+        file.sync_all()?;
+        Ok(temp)
+    }
+
+    /// Gives the file its name, `path`, in the same folder. It never takes the place of anything: when
+    /// the name is taken, the error is `AlreadyExists`, and the temp file is deleted.
+    pub(crate) fn place(mut self, path: &Path) -> io::Result<()> {
+        rename_new(&self.path, path)?;
+        self.renamed = true;
+        Ok(())
+    }
 }
 
 impl Drop for TempFile {
@@ -206,6 +231,34 @@ impl Drop for TempFile {
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+/// What a system says when the disk has no way to rename without replacing.
+const CANT_REFUSE: [Errno; 4] = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+
+/// Renames `from` to `to`, which may be in another folder of the same disk. It never takes the place
+/// of anything: when the name is taken, even by a link, the error is `AlreadyExists`. On another disk
+/// the error is `CrossesDevices`. Either way, `from` stays where it is.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // Some disks can't do it in one step, such as an NFS one on Linux.
+        Err(e) if CANT_REFUSE.contains(&e) => rename_onto_own(from, to),
+        result => Ok(result?),
+    }
+}
+
+/// Does what `rename_new` does, in two steps: an empty file takes the name, and `from` then takes
+/// that file's place.
+fn rename_onto_own(from: &Path, to: &Path) -> io::Result<()> {
+    // So a name is never taken for a file that isn't there.
+    fs::symlink_metadata(from)?;
+    create_new(to, true)?;
+    fs::rename(from, to).inspect_err(|_| {
+        // Still the empty one, unless something was put in it since.
+        if fs::symlink_metadata(to).is_ok_and(|now| now.is_file() && now.len() == 0) {
+            let _ = fs::remove_file(to);
+        }
+    })
 }
 
 /// Makes sure a rename or a delete in the file's folder reaches the disk. This is a best
@@ -227,5 +280,67 @@ mod tests {
     fn a_bare_file_name_is_in_the_current_folder() {
         assert_eq!(folder_of(Path::new("a.xmp")), Path::new("."));
         assert_eq!(folder_of(Path::new("/shoot/a.xmp")), Path::new("/shoot"));
+    }
+
+    /// Both ways to rename without replacing.
+    const RENAMES: [fn(&Path, &Path) -> io::Result<()>; 2] = [rename_new, rename_onto_own];
+
+    #[test]
+    fn a_rename_never_takes_the_place_of_anything() {
+        for rename in RENAMES {
+            let tmp = tempfile::tempdir().unwrap();
+            let at = |name: &str| tmp.path().join(name);
+            fs::write(at("a"), "a").unwrap();
+            fs::write(at("taken"), "old").unwrap();
+            // An empty file is a file too, and so is a folder.
+            fs::write(at("empty"), "").unwrap();
+            fs::create_dir(at("folder")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("missing", at("link")).unwrap();
+            for name in ["taken", "empty", "folder", "link"] {
+                let error = rename(&at("a"), &at(name)).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{name}");
+            }
+            assert_eq!(fs::read_to_string(at("taken")).unwrap(), "old");
+            assert!(exists(&at("empty")).unwrap() && exists(&at("link")).unwrap());
+
+            rename(&at("a"), &at("folder/b")).unwrap();
+            assert!(!exists(&at("a")).unwrap());
+            assert_eq!(fs::read_to_string(at("folder/b")).unwrap(), "a");
+        }
+    }
+
+    #[test]
+    fn a_rename_that_fails_leaves_no_file_under_the_new_name() {
+        for rename in RENAMES {
+            let tmp = tempfile::tempdir().unwrap();
+            let to = tmp.path().join("b");
+            let error = rename(&tmp.path().join("gone"), &to).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(!exists(&to).unwrap());
+        }
+    }
+
+    #[test]
+    fn two_renames_to_one_name_never_lose_a_file() {
+        for rename in RENAMES {
+            let tmp = tempfile::tempdir().unwrap();
+            for round in 0..50 {
+                let to = tmp.path().join(format!("to{round}"));
+                let from = ["a", "b"].map(|name| tmp.path().join(format!("{name}{round}")));
+                for from in &from {
+                    fs::write(from, from.to_str().unwrap()).unwrap();
+                }
+                let won = std::thread::scope(|s| {
+                    let renames = from.each_ref().map(|from| s.spawn(|| rename(from, &to)));
+                    renames.map(|r| r.join().unwrap().is_ok())
+                });
+                assert_eq!(won.iter().filter(|won| **won).count(), 1);
+                for (from, won) in from.iter().zip(won) {
+                    let kept = if won { &to } else { from };
+                    assert_eq!(fs::read_to_string(kept).unwrap(), from.to_str().unwrap());
+                }
+            }
+        }
     }
 }
