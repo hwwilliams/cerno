@@ -64,6 +64,9 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     }
     let from = folder_of(&sidecar_path);
     let folder = target_folder(to, from, home)?;
+    if let Some(disk) = missing_disk(&folder, from) {
+        return Err(missing_folder(&disk, "connected"));
+    }
     let made = make_folder(&folder, to.starts_with("./"))?;
     let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar)).inspect_err(|_| {
         // Only empty ones go.
@@ -133,7 +136,11 @@ fn move_into(
 fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     sidecar::refuse_duplicate(photo)?;
     for file in photo.files() {
-        fs::symlink_metadata(file).map_err(|e| about(file, e))?;
+        let meta = fs::symlink_metadata(file).map_err(|e| about(file, e))?;
+        if !meta.is_file() && !meta.is_symlink() {
+            let why = io::Error::new(io::ErrorKind::InvalidInput, "it isn't a file any more");
+            return Err(about(file, why));
+        }
     }
     // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
     // the photo's own is a photo by itself (D-72).
@@ -149,6 +156,13 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
         }
     }
     let found = sidecar::find(photo)?;
+    // One that a new scan would take in place of the one found.
+    if let (Some(new), Some((path, _))) = (sidecar::on_disk(photo)?, &found)
+        && new.file_name() != path.file_name()
+    {
+        let why = format!("{} has come since the plan was made", name(&new));
+        return Err(io::Error::other(why));
+    }
     match found {
         Some(found) if xmp::mark(&found.1.text)?.as_ref() == Some(mark) => Ok(found),
         _ => Err(mark_changed()),
@@ -177,17 +191,14 @@ fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<PathB
     }
 }
 
+fn missing_folder(folder: &Path, why: &str) -> io::Error {
+    let why = format!("{} isn't {why}", folder.display());
+    io::Error::new(io::ErrorKind::NotFound, why)
+}
+
 /// Makes `folder` when it isn't there, and with `parents`, the folders it's in. Gives the ones it made,
 /// each before those inside it.
 fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
-    let missing_folder = |folder: &Path, why: &str| {
-        let why = format!("{} isn't {why}", folder.display());
-        io::Error::new(io::ErrorKind::NotFound, why)
-    };
-    // With `parents`, it's next to a photo, whose disk is there.
-    if !parents && let Some(disk) = missing_disk(folder) {
-        return Err(missing_folder(&disk, "connected"));
-    }
     let missing: Vec<&Path> = (folder.ancestors())
         .take_while(|folder| !folder.is_dir())
         .collect();
@@ -243,7 +254,7 @@ impl Going<'_> {
         let mut steps = Steps::default();
         let copied = self.add_sidecar(&mut steps, sidecar).and_then(|()| {
             for (file, copy) in copies {
-                steps.add(copy.temp, &self.at(file))?;
+                steps.add(copy.temp, &self.at(file), None)?;
                 originals.push((file, copy.stamp));
             }
             Ok(())
@@ -320,7 +331,10 @@ impl Going<'_> {
     /// Gives the new sidecar its name. It comes first, so a photo never arrives without the crop or
     /// the turn in it.
     fn add_sidecar(&self, steps: &mut Steps, new: Option<TempFile>) -> io::Result<()> {
-        new.map_or(Ok(()), |new| steps.add(new, &self.at(self.sidecar.0)))
+        match (new, self.text) {
+            (Some(new), Some(text)) => steps.add(new, &self.at(self.sidecar.0), Some(text)),
+            _ => Ok(()),
+        }
     }
 
     /// Deletes the old sidecar, now that the photo is elsewhere. Gives why when it can't.
@@ -346,10 +360,11 @@ enum Step {
         from: PathBuf,
         to: PathBuf,
     },
-    /// A new file. What it was made from is still there.
+    /// A new file. What it was made from is still there. The sidecar comes with its `text`.
     Added {
         at: PathBuf,
         stamp: Stamp,
+        text: Option<String>,
     },
 }
 
@@ -363,11 +378,12 @@ impl Steps {
         Ok(())
     }
 
-    fn add(&mut self, new: TempFile, to: &Path) -> io::Result<()> {
+    fn add(&mut self, new: TempFile, to: &Path, text: Option<&str>) -> io::Result<()> {
         let stamp = new.place(to).map_err(|e| about(to, e))?;
         self.0.push(Step::Added {
             at: to.to_owned(),
             stamp,
+            text: text.map(str::to_owned),
         });
         Ok(())
     }
@@ -393,10 +409,12 @@ impl Steps {
                 Step::Added { at, .. } if photo_stuck => {
                     stuck.push(format!("{} is left with it", at.display()));
                 }
-                Step::Added { at, stamp } => match remove_unchanged(&at, stamp) {
-                    Ok(()) => file::sync_folder(&at),
-                    Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
-                },
+                Step::Added { at, stamp, text } => {
+                    match remove_added(&at, stamp, text.as_deref()) {
+                        Ok(()) => file::sync_folder(&at),
+                        Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
+                    }
+                }
             }
         }
         if stuck.is_empty() {
@@ -404,6 +422,17 @@ impl Steps {
         }
         io::Error::other(format!("{error}. {}", stuck.join(". ")))
     }
+}
+
+/// Deletes the new file at `path`, as long as no other app has changed it. For the sidecar, its `text`
+/// is compared too, since its time alone wouldn't tell on a disk that keeps it to the second.
+fn remove_added(path: &Path, stamp: Stamp, text: Option<&str>) -> io::Result<()> {
+    if let Some(text) = text
+        && sidecar::read(path)?.is_some_and(|now| now.text != text)
+    {
+        return Err(io::Error::other("it changed in the meantime"));
+    }
+    remove_unchanged(path, stamp)
 }
 
 /// `error` with the name of the file it's about.
@@ -637,6 +666,29 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_in_the_place_of_a_file_never_moves() {
+        let (tmp, a) = marked("./picks");
+        fs::remove_file(tmp.path().join("a.raf")).unwrap();
+        fs::create_dir(tmp.path().join("a.raf")).unwrap();
+        fs::write(tmp.path().join("a.raf/theirs"), "theirs").unwrap();
+        let error = fails(tmp.path(), &a, "./picks");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    // macOS disks usually ignore letter case, so these names would be one file there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sidecar_that_a_new_scan_would_take_instead_keeps_the_photo() {
+        let (tmp, a) = marked("./picks");
+        fs::copy(tmp.path().join("a.xmp"), tmp.path().join("a.XMP")).unwrap();
+        let error = fails(tmp.path(), &a, "./picks");
+        assert!(
+            error.to_string().contains("a.XMP has come since"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_photo_whose_other_file_came_since_the_plan_stays() {
         // A scan would pair the last one in place of the JPEG that is there.
         for (first, second) in [("a.raf", "a.JPG"), ("a.jpg", "a.raf"), ("a.jpg", "a.jpeg")] {
@@ -809,11 +861,20 @@ mod tests {
             going
                 .add_sidecar(&mut steps, going.new_sidecar().unwrap())
                 .unwrap();
-            fs::write(to.path().join("a.xmp"), "theirs").unwrap();
+            // An edit of the same length, on a disk that doesn't tell the time apart.
+            let path = to.path().join("a.xmp");
+            let saved = fs::metadata(&path).unwrap().modified().unwrap();
+            let theirs = fs::read_to_string(&path)
+                .unwrap()
+                .replace("harbour", "HARBOUR");
+            fs::write(&path, theirs).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(saved).unwrap();
             let error = steps.undo(io::Error::other("no room")).to_string();
             assert!(error.contains("a.xmp is left there"), "{error}");
         });
-        assert_eq!(all(to.path()), [("a.xmp".to_owned(), "theirs".to_owned())]);
+        let now = fs::read_to_string(to.path().join("a.xmp")).unwrap();
+        assert!(now.contains("HARBOUR"), "{now}");
     }
 
     #[test]
@@ -844,7 +905,7 @@ mod tests {
             let mut originals = Vec::new();
             for file in a.files() {
                 let copy = copy_beside(file, to.path()).unwrap();
-                steps.add(copy.temp, &going.at(file)).unwrap();
+                steps.add(copy.temp, &going.at(file), None).unwrap();
                 originals.push((file, copy.stamp));
             }
             meanwhile(tmp);

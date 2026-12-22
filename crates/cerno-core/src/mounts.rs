@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 
 /// The place of a disk that `/etc/fstab` lists and that isn't connected, when `folder` is on it. The
 /// disk's empty folder stays there, so what's put in it would land on another disk, and be hidden once
-/// the right one is back.
+/// the right one is back. A photo that is in that folder itself, `from`, can move around in it.
 #[cfg(target_os = "linux")]
-pub(crate) fn missing_disk(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn missing_disk(folder: &Path, from: &Path) -> Option<PathBuf> {
     let listed = std::fs::read("/etc/fstab").ok()?;
     let mounted = std::fs::read("/proc/self/mountinfo").ok()?;
-    missing(&real(folder)?, &listed, &mounted)
+    missing(&real(folder)?, &real(from)?, &listed, &mounted)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn missing_disk(_folder: &Path) -> Option<PathBuf> {
+pub(crate) fn missing_disk(_folder: &Path, _from: &Path) -> Option<PathBuf> {
     None
 }
 
@@ -29,11 +29,13 @@ fn real(folder: &Path) -> Option<PathBuf> {
 
 /// Does what `missing_disk` does, from the text of the two files.
 #[cfg(target_os = "linux")]
-fn missing(folder: &Path, listed: &[u8], mounted: &[u8]) -> Option<PathBuf> {
+fn missing(folder: &Path, from: &Path, listed: &[u8], mounted: &[u8]) -> Option<PathBuf> {
     // The place is the second field in one, and the fifth in the other.
     let mounted: Vec<PathBuf> = places(mounted, 4).collect();
-    places(listed, 1)
-        .find(|place| place.is_absolute() && folder.starts_with(place) && !mounted.contains(place))
+    places(listed, 1).find(|place| {
+        let holds = |folder: &Path| place.is_absolute() && folder.starts_with(place);
+        holds(folder) && !holds(from) && !mounted.contains(place)
+    })
 }
 
 /// The path in one field of each line, counted from 0. Comments have none.
@@ -95,7 +97,13 @@ mod tests {
     #[test]
     fn a_disk_that_is_listed_and_not_connected_is_missing() {
         let missing = |folder: &str, mounted: &str| {
-            missing(Path::new(folder), FSTAB.as_bytes(), mounted.as_bytes())
+            let from = Path::new("/home/me/shoot");
+            missing(
+                Path::new(folder),
+                from,
+                FSTAB.as_bytes(),
+                mounted.as_bytes(),
+            )
         };
         for (folder, disk) in [
             ("/mnt/photos", Some("/mnt/photos")),
@@ -119,6 +127,21 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_in_an_empty_disk_folder_can_move_around_in_it() {
+        let photos = Path::new("/mnt/photos");
+        let missing = |from: &Path| {
+            missing(
+                &photos.join("picks"),
+                from,
+                FSTAB.as_bytes(),
+                ROOT.as_bytes(),
+            )
+        };
+        assert_eq!(missing(&photos.join("2026")), None);
+        assert_eq!(missing(Path::new("/mnt")), Some(photos.into()));
+    }
+
+    #[test]
     fn links_are_followed_as_far_as_the_folder_is_there() {
         let tmp = tempfile::tempdir().unwrap();
         let top = std::fs::canonicalize(tmp.path()).unwrap();
@@ -130,6 +153,6 @@ mod tests {
 
     #[test]
     fn the_temp_folder_is_on_no_missing_disk() {
-        assert_eq!(missing_disk(&std::env::temp_dir()), None);
+        assert_eq!(missing_disk(&std::env::temp_dir(), Path::new("/")), None);
     }
 }
