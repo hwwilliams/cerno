@@ -60,7 +60,11 @@ const GROUPS: &[Group] = &[
     },
     Group {
         name: "Marking",
-        keys: &[],
+        keys: &[
+            keys(&["X"], "Delete, or clear it when pressed again"),
+            keys(&["1–9"], "Move target, or clear it when pressed again"),
+            keys(&["0"], "Clear the mark"),
+        ],
     },
     Group {
         name: "Crop and border",
