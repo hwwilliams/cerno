@@ -125,6 +125,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-105 | [ and ] turn a photo 90° left and right. The turn is saved in the sidecar as `tiff:Orientation`, and the photo files never change. The picture, the thumbnail and the export all show the turn. A saved crop turns with the photo. |
 | D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. A raw always holds the whole sensor, so a photo shot in a shape such as 1:1 is cut to its preview's shape, from the middle. |
 | D-107 | Cerno loads photos before they're asked for: the next three in the direction last stepped, and the one behind (D-02). When full view is zoomed in, the photo on each side loads at that zoom too, so two frames compare at once. Loaded pictures stay within about 800 MB, and the current photo is always kept. A raw (D-67) is developed only for the current photo, one at a time. Holding a step key in the strip or in full view steps only once the current photo's picture shows. In the grid it steps without waiting. |
+| D-108 | Settings has a "Sharpen developed raws" switch under Viewing, on by default. It sharpens a developed raw (D-67) both on screen and at export. A developed raw is otherwise softer than the camera JPEG at 100%. |
 
 ## Scope
 
@@ -156,6 +157,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Pick up photos and sidecars that other apps add or change (D-103) |
 | Later | Return to the last photo viewed in each folder (D-104) |
 | Later | Turn a photo 90° (D-105) |
+| Later | Sharpen developed raws (D-108) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
