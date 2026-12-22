@@ -733,9 +733,10 @@ fn a_photo_marked_for_delete_shows_dimmed_with_its_badge() {
 
 #[test]
 fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
-    let tmp = tempfile::tempdir().unwrap();
-    fs::write(tmp.path().join("a.jpg"), jpeg(200, 300, [220, 0, 0])).unwrap();
-    fs::write(tmp.path().join("b.jpg"), jpeg(200, 300, [220, 0, 0])).unwrap();
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(200, 300, RED)),
+        ("b.jpg", jpeg(200, 300, RED)),
+    ]);
     let mut harness = open(tmp.path());
     let (blue, film) = (rgb(look::HERE), rgb(look::FILM));
     for (key, on, off) in [
@@ -957,18 +958,12 @@ fn enter_shows_the_photo_alone_and_esc_goes_back() {
 }
 
 fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
-    let [r, g, b, _] = harness
-        .ctx
-        .global_style()
-        .visuals
-        .extreme_bg_color
-        .to_array();
     wait_for_pixels(
         harness,
         &[
             ((2.0, 350.0), RED),
             ((997.0, 350.0), BLUE),
-            ((500.0, 80.0), [r, g, b]),
+            ((500.0, 80.0), rgb(look::VIEW)),
         ],
         |_| true,
     );
