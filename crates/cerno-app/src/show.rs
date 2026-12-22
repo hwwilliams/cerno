@@ -76,7 +76,7 @@ pub struct Show {
     /// Every photo of the folder and its subfolders, in order.
     photos: Vec<Row>,
     /// Whether each photo gets through the filter, by its row's key. One that isn't here waits for
-    /// its mark, and doesn't show yet.
+    /// its mark, and doesn't show yet. Without a filter every photo shows, and none is here.
     settled: HashMap<PathBuf, bool>,
     choices: Vec<Choice>,
     /// How many photos' marks haven't been read yet.
@@ -161,13 +161,15 @@ impl Show {
         self.targets = targets.to_vec();
         self.choices = choices(targets);
         self.unread = 0;
+        let all = self.filter == Filter::All;
         for Row { key, .. } in &self.photos {
             let known = marks.known(key);
             self.unread += usize::from(known.is_none());
             for choice in &mut self.choices {
                 choice.count += usize::from(choice.filter.takes(known) == Some(true));
             }
-            if !self.settled.contains_key(key)
+            if !all
+                && !self.settled.contains_key(key)
                 && let Some(shows) = self.filter.takes(known)
             {
                 self.settled.insert(key.clone(), shows);
@@ -175,7 +177,7 @@ impl Show {
             }
         }
         stale.then(|| {
-            let shows = |row: &&Row| self.settled.get(&row.key) == Some(&true);
+            let shows = |row: &&Row| all || self.settled.get(&row.key) == Some(&true);
             self.photos.iter().filter(shows).cloned().collect()
         })
     }
