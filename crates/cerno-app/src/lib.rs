@@ -4,6 +4,7 @@ pub mod app;
 pub mod browse;
 pub mod clipped;
 pub mod details;
+pub mod filter_list;
 pub mod flash;
 pub mod key_list;
 pub mod last_photos;

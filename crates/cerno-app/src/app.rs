@@ -9,6 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::details::Details;
+use crate::filter_list;
 use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
@@ -67,6 +68,12 @@ const OUTLINE_GAP: f32 = 1.0;
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
+
+/// The widest that the current filter's name shows in the title bar and the status bar.
+const FILTER_MAX: f32 = 200.0;
+
+/// The most of the space over the preview that the Show section takes. The tree gets the rest.
+const SHOW_SECTION_MAX: f32 = 0.6;
 
 /// The widest slot that the file names in the status bar share. A longer name gets its own.
 const NAME_SLOT_MAX: f32 = 220.0;
@@ -389,13 +396,44 @@ impl App {
             {
                 self.open(folder);
             }
-            if let (Some(path), Some(folder)) = (&self.selected, self.selected_folder()) {
-                let text = list::title(path, folder.total_photos(), folder.total_subfolders());
-                ui.weak(text);
-            } else if let Some(path) = &self.selected {
-                ui.weak(path.display().to_string());
+            let Some(path) = &self.selected else {
+                return;
+            };
+            let text = match self.selected_folder() {
+                Some(folder) => list::title(path, folder.total_photos(), folder.total_subfolders()),
+                None => path.display().to_string(),
+            };
+            // The filter's name keeps its width, and the folder's text gets the rest.
+            let filter = self.filter_name(ui);
+            let count = filter.as_ref().map(|_| {
+                let text = format!("({})", list::photos(self.rows.len()));
+                egui::WidgetText::from(text).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+            });
+            let filter: Vec<_> = filter.into_iter().chain(count).collect();
+            let gap = ui.spacing().item_spacing.x;
+            let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - kept).max(0.0));
+                ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+            });
+            for text in filter {
+                ui.label(text);
             }
         });
+    }
+
+    /// The current filter for the title bar and the status bar, such as "Show: 1 Picks", or None when
+    /// every photo shows. A long name is cut short.
+    fn filter_name(&self, ui: &egui::Ui) -> Option<Arc<egui::Galley>> {
+        let text = format!("Show: {}", self.show.picked()?.label());
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        let text = egui::WidgetText::from(text);
+        Some(text.into_galley(ui, truncate, FILTER_MAX, egui::TextStyle::Body))
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -413,6 +451,9 @@ impl App {
         let line = |ui: &mut egui::Ui| {
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
+            }
+            if let Some(filter) = self.filter_name(ui) {
+                ui.label(filter);
             }
             if let Some(text) = progress {
                 ui.spinner();
@@ -436,28 +477,39 @@ impl App {
         });
     }
 
-    /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
-    /// it.
+    /// The left panel: the folder tree, the Show section under it, and in the grid layout, the current
+    /// photo's picture under both.
     fn side(&mut self, ui: &mut egui::Ui) {
         let space = ui.available_rect_before_wrap();
-        let preview = (self.layout == Layout::Grid && self.current.index().is_some()).then(|| {
+        // It keeps its space when the filter shows no photo, so the filters stay where they are.
+        let has_photos = !self.show.photos().is_empty();
+        let preview = (self.layout == Layout::Grid && has_photos).then(|| {
             let height = (space.width() * 2.0 / 3.0)
                 .min(space.height() / 2.0)
                 .max(0.0);
             space.with_min_y(space.bottom() - height)
         });
-        let tree = match preview {
-            Some(preview) => {
-                space.with_max_y((preview.top() - ui.spacing().item_spacing.y).max(space.top()))
-            }
+        let gap = ui.spacing().item_spacing.y;
+        let above = match preview {
+            Some(preview) => space.with_max_y((preview.top() - gap).max(space.top())),
             None => space,
         };
+        let height = match self.selected {
+            Some(_) => filter_list::height(self.show.choices().len())
+                .min(above.height() * SHOW_SECTION_MAX),
+            None => 0.0,
+        };
+        let filters = above.with_min_y(above.bottom() - height);
+        let tree = above.with_max_y((filters.top() - gap).max(above.top()));
         // In a scope either way, so the tree keeps its scroll and open folders when the preview
         // comes and goes.
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
+        // Its rows take the panel's whole width, and don't hold the panel at that width.
+        let filters = egui::UiBuilder::new().id_salt("filters").max_rect(filters);
+        self.filters(&mut ui.new_child(filters));
         if let Some(preview) = preview {
             // To the panel's edges, past its margin.
-            let around = ui.clip_rect().with_min_y(tree.bottom());
+            let around = ui.clip_rect().with_min_y(above.bottom());
             ui.painter().rect_filled(around, 0.0, look::VIEW);
             self.picture(ui, preview);
         }
@@ -482,6 +534,19 @@ impl App {
             self.select_folder(folder);
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
+        }
+    }
+
+    /// The Show section, once a folder is open.
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        if self.selected.is_none() {
+            return;
+        }
+        let picked = filter_list::show(ui, self.show.choices(), self.show.filter());
+        if let Some(filter) = picked {
+            self.pick_filter(filter);
+            // Draw this frame again, so the bars drawn before this name the new filter.
+            ui.ctx().request_discard("a filter was picked");
         }
     }
 
@@ -514,10 +579,15 @@ impl App {
             return;
         }
         if self.rows.is_empty() {
-            let text = if scanned.is_listed() {
-                "No photos in this folder."
-            } else {
-                "Listing folders…"
+            let hidden = self
+                .show
+                .picked()
+                .filter(|_| !self.show.photos().is_empty());
+            let text = match hidden {
+                _ if !scanned.is_listed() => "Listing folders…".to_owned(),
+                Some(_) if self.show.is_reading() => "Reading marks…".to_owned(),
+                Some(choice) => choice.none_shown(),
+                None => "No photos in this folder.".to_owned(),
             };
             ui.centered_and_justified(|ui| ui.weak(text));
             return;

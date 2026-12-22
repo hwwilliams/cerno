@@ -51,7 +51,32 @@ impl Filter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub filter: Filter,
+    /// The number key of a move target.
+    pub key: Option<usize>,
+    /// What it's called, without its key, such as "Picks".
+    pub name: String,
     pub count: usize,
+}
+
+impl Choice {
+    /// Its key and name, such as "1 Picks".
+    pub fn label(&self) -> String {
+        match self.key {
+            Some(key) => format!("{key} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Says that it takes none of the folder's photos, and how to see them.
+    pub fn none_shown(&self) -> String {
+        let are = match self.filter {
+            Filter::All => "shown".to_owned(),
+            Filter::Unmarked => "unmarked".to_owned(),
+            Filter::Delete => "marked for delete".to_owned(),
+            Filter::Target(_) => format!("marked for {}", self.label()),
+        };
+        format!("No photos here are {are}. Pick All under Show to see every photo.")
+    }
 }
 
 /// The filters for these `targets`, with nothing counted yet. Of two targets with the same folder,
@@ -61,12 +86,24 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
         list::target_for(targets, &target.folder).is_some_and(|(first, _)| first == *key)
     };
     let targets = (1..).zip(targets).filter(is_first);
-    let targets = targets.map(|(_, target)| Filter::Target(target.folder.clone().into()));
-    [Filter::All, Filter::Unmarked, Filter::Delete]
-        .into_iter()
-        .chain(targets)
-        .map(|filter| Choice { filter, count: 0 })
-        .collect()
+    let targets = targets.map(|(key, target)| Choice {
+        filter: Filter::Target(target.folder.clone().into()),
+        key: Some(key),
+        name: list::target_name(key, &target.name),
+        count: 0,
+    });
+    let marks = [
+        (Filter::All, "All"),
+        (Filter::Unmarked, "Unmarked"),
+        (Filter::Delete, "Delete"),
+    ];
+    let marks = marks.map(|(filter, name)| Choice {
+        filter,
+        key: None,
+        name: name.to_owned(),
+        count: 0,
+    });
+    marks.into_iter().chain(targets).collect()
 }
 
 /// The folder's photos, and the filter that says which of them show.
@@ -101,6 +138,12 @@ impl Show {
     /// The filters that can be picked, in order, as of the last `update`.
     pub fn choices(&self) -> &[Choice] {
         &self.choices
+    }
+
+    /// The current filter's choice, unless that's All, which hides nothing.
+    pub fn picked(&self) -> Option<&Choice> {
+        let mut choices = self.choices.iter();
+        choices.find(|choice| choice.filter == self.filter && choice.filter != Filter::All)
     }
 
     /// Whether some photos' marks aren't known yet, so more may come to show.
@@ -263,6 +306,13 @@ mod tests {
             .collect();
         assert_eq!(shown, ["abcdefgh", "ae", "bg", "ch", "f"]);
         assert_eq!(folder.counts(), [8, 2, 2, 2, 1]);
+        // The last target's key is still 4, and it has no name.
+        assert_eq!(folder.show.picked().unwrap().label(), "4 Target 4");
+        folder.targets[3].name = " Family ".into();
+        folder.update();
+        assert_eq!(folder.show.picked().unwrap().label(), "4 Family");
+        folder.pick(Filter::All);
+        assert_eq!(folder.show.picked(), None);
     }
 
     #[test]
