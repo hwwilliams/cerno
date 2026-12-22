@@ -1,0 +1,251 @@
+//! Opens a photo's file in the app the system uses for it, and shows it in the file manager
+//! (D-102). Its name goes to the system as it is, never through a shell.
+//!
+//! Paths are absolute. Both calls wait for the system's answer, which may come only when the other
+//! app closes. So each belongs on a thread that nothing waits for, unlike a `Task`'s.
+
+use std::fs::File;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// The system's command that opens a file or a folder in its default app.
+#[cfg(target_os = "macos")]
+const OPENER: &str = "/usr/bin/open";
+#[cfg(not(target_os = "macos"))]
+const OPENER: &str = "xdg-open";
+
+/// Opens `file` in the default app for its type. On some Linux desktops this waits until that app
+/// closes.
+pub fn open(file: &Path) -> io::Result<()> {
+    // The system's own answer doesn't say that a file is gone, or that it can't be read.
+    File::open(file)?;
+    run(&mut opener(file), "no app could open it")
+}
+
+/// Shows `file` in Finder, selected.
+#[cfg(target_os = "macos")]
+pub fn show_in_folder(file: &Path) -> io::Result<()> {
+    file.metadata()?;
+    run(&mut finder(file), "Finder couldn't show it")
+}
+
+/// Shows `file` in the file manager, selected. When none can select it, its folder opens in the
+/// default app for folders.
+#[cfg(not(target_os = "macos"))]
+pub fn show_in_folder(file: &Path) -> io::Result<()> {
+    file.metadata()?;
+    show_with(file, select, |folder| {
+        run(&mut opener(folder), "no app could open its folder")
+    })
+}
+
+/// Shows `file` with `select`, or else its folder with `open_folder`.
+#[cfg(not(target_os = "macos"))]
+fn show_with(
+    file: &Path,
+    select: impl FnOnce(&Path) -> zbus::Result<()>,
+    open_folder: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match select(file) {
+        Ok(()) => Ok(()),
+        // It may still show the file, and the folder would be a second window.
+        Err(e) if is_unanswered(&e) => Err(io::Error::other("the file manager didn't answer")),
+        Err(_) => open_folder(file.parent().unwrap_or(file)),
+    }
+}
+
+/// Whether `e` says that the file manager was asked and gave no answer. Either Cerno stopped waiting,
+/// or the bus did.
+#[cfg(not(target_os = "macos"))]
+fn is_unanswered(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::InputOutput(e) => e.kind() == io::ErrorKind::TimedOut,
+        zbus::Error::MethodError(name, ..) => *name == "org.freedesktop.DBus.Error.NoReply",
+        _ => false,
+    }
+}
+
+fn opener(path: &Path) -> Command {
+    let mut command = Command::new(OPENER);
+    command.arg(path);
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn finder(file: &Path) -> Command {
+    let mut command = Command::new(OPENER);
+    command.arg("-R").arg(file);
+    command
+}
+
+/// Runs `command` until it ends. `failed` is the error when it ends badly.
+fn run(command: &mut Command, failed: &str) -> io::Result<()> {
+    let ended = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Apart from Cerno's own group, so Ctrl+C in Cerno's terminal doesn't end the other app.
+        .process_group(0)
+        .status()
+        .map_err(|e| {
+            let program = command.get_program().display();
+            io::Error::new(e.kind(), format!("can't run {program}: {e}"))
+        })?;
+    if ended.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failed))
+    }
+}
+
+/// Asks the file manager to show `file` selected, through the interface that Linux file managers
+/// share. One that isn't running starts.
+#[cfg(not(target_os = "macos"))]
+fn select(file: &Path) -> zbus::Result<()> {
+    const NAME: &str = "org.freedesktop.FileManager1";
+    /// D-Bus's own usual limit, which zbus doesn't set.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
+    let bus = zbus::blocking::connection::Builder::session()?
+        .method_timeout(LIMIT)
+        .build()?;
+    // The second one is an ID for a startup notification, which Cerno doesn't give.
+    let files = (vec![file_uri(file)], "");
+    let path = "/org/freedesktop/FileManager1";
+    bus.call_method(Some(NAME), path, Some(NAME), "ShowItems", &files)?;
+    Ok(())
+}
+
+/// The `file:` address of `path`. Every byte that could mean something else there is written as
+/// `%` and its number.
+#[cfg(not(target_os = "macos"))]
+fn file_uri(path: &Path) -> String {
+    use std::fmt::Write;
+    let mut uri = "file://".to_owned();
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(byte.into());
+            }
+            _ => write!(uri, "%{byte:02X}").expect("writing to a string"),
+        }
+    }
+    uri
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name with everything a shell or an address would read as something else.
+    const ODD: &str = "/shoots/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF";
+
+    #[test]
+    fn a_name_is_given_as_it_is() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        for name in [OsStr::new(ODD), OsStr::from_bytes(b"/a\xff.jpg")] {
+            let command = opener(Path::new(name));
+            assert_eq!(command.get_program(), OPENER);
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [name]);
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                finder(Path::new(name)).get_args().collect::<Vec<_>>(),
+                [OsStr::new("-R"), name]
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_folder_opens_only_when_no_file_manager_takes_the_file() {
+        use std::sync::Arc;
+        let show = |selected: zbus::Result<()>| {
+            let mut opened = None;
+            let shown = show_with(
+                Path::new("/shoot/a.jpg"),
+                |_| selected,
+                |folder| {
+                    opened = Some(folder.to_path_buf());
+                    Ok(())
+                },
+            );
+            (shown.map_err(|e| e.to_string()), opened)
+        };
+        assert_eq!(show(Ok(())), (Ok(()), None));
+        let folder = Some("/shoot".into());
+        assert_eq!(show(Err(zbus::Error::Unsupported)), (Ok(()), folder));
+        assert_eq!(
+            show(Err(refusal("org.freedesktop.DBus.Error.ServiceUnknown"))),
+            (Ok(()), Some("/shoot".into()))
+        );
+        // One that was asked may still show it.
+        let late = Arc::new(io::ErrorKind::TimedOut.into());
+        for unanswered in [
+            zbus::Error::InputOutput(late),
+            refusal("org.freedesktop.DBus.Error.NoReply"),
+        ] {
+            let (shown, opened) = show(Err(unanswered));
+            assert_eq!(shown.unwrap_err(), "the file manager didn't answer");
+            assert_eq!(opened, None);
+        }
+    }
+
+    /// The error called `name`, as an answer to a call.
+    #[cfg(not(target_os = "macos"))]
+    fn refusal(name: &'static str) -> zbus::Error {
+        let call = zbus::Message::method_call("/", "ShowItems").unwrap();
+        let call = call.build(&()).unwrap();
+        let answer = zbus::Message::error(&call.header(), name).unwrap();
+        answer.build(&()).unwrap().into()
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked.jpg");
+        std::fs::write(&locked, "").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads anything, and then the file would open for real.
+        if File::open(&locked).is_err() {
+            let error = open(&locked).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_address_keeps_every_byte_of_the_name() {
+        assert_eq!(file_uri(Path::new("/a/B-1_2.~jpg")), "file:///a/B-1_2.~jpg");
+        assert_eq!(
+            file_uri(Path::new(ODD)),
+            "file:///shoots/%C3%A9t%C3%A9%20%27a%27%20%22b%22%20%231%20100%2520%20%24%28x%29%3B%26\
+             /%E5%86%99%E7%9C%9F%3F.RAF"
+        );
+        // A name that isn't UTF-8.
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::ffi::OsStr::from_bytes(b"/a\xff.jpg");
+        assert_eq!(file_uri(Path::new(odd)), "file:///a%FF.jpg");
+    }
+
+    #[test]
+    fn a_file_thats_gone_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.jpg");
+        for call in [open, show_in_folder] {
+            assert_eq!(call(&gone).unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+    }
+
+    #[test]
+    fn a_command_that_fails_gives_the_reason() {
+        run(&mut Command::new("true"), "why").unwrap();
+        let failed = run(&mut Command::new("false"), "why").unwrap_err();
+        assert_eq!(failed.to_string(), "why");
+        let missing = run(&mut Command::new("cerno-has-no-such-command"), "why");
+        let missing = missing.unwrap_err().to_string();
+        assert!(missing.starts_with("can't run cerno-has-no-such-command: "));
+    }
+}
