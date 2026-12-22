@@ -41,6 +41,9 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
         .collect()
 }
 
+/// Every kind, for the space that the widest of their labels takes.
+pub const KINDS: [Kind; 3] = [Kind::RafJpg, Kind::Raf, Kind::Jpg];
+
 pub fn kind_label(kind: Kind) -> &'static str {
     match kind {
         Kind::RafJpg => "RAF+JPG",
@@ -63,18 +66,17 @@ pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The status bar's text for the current photo.
-pub fn status(row: &Row, mark: Option<&Mark>) -> String {
-    let mut parts = vec![row.name.clone()];
+/// What the status bar says about the current photo after its name and kind, which are there for
+/// every photo, and before its mark.
+pub fn status_notes(row: &Row) -> Vec<String> {
+    let mut notes = Vec::new();
     if let Some(sub) = &row.subfolder {
-        parts.push(format!("in {}", sub.display()));
+        notes.push(format!("in {}", sub.display()));
     }
-    parts.push(kind_label(row.kind).to_string());
     if row.duplicate {
-        parts.push("duplicate name, not paired".to_string());
+        notes.push("duplicate name, not paired".to_string());
     }
-    parts.extend(mark.map(mark_label));
-    parts.join(" · ")
+    notes
 }
 
 /// A mark, in words.
@@ -85,9 +87,9 @@ pub fn mark_label(mark: &Mark) -> String {
     }
 }
 
-/// The counts of the marks in view, for the status bar: "3 to delete · 5 to move". Nothing when
-/// no photo in view is marked.
-pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> {
+/// The counts of the marks in view, for the status bar: 3 "to delete" and 5 "to move". A count of
+/// none is left out.
+pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Vec<(usize, &'static str)> {
     let (mut deletes, mut moves) = (0, 0);
     for mark in marks {
         match mark {
@@ -95,12 +97,10 @@ pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> 
             Mark::Move(_) => moves += 1,
         }
     }
-    let parts: Vec<String> = [(deletes, "to delete"), (moves, "to move")]
+    [(deletes, "to delete"), (moves, "to move")]
         .into_iter()
         .filter(|&(n, _)| n > 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+        .collect()
 }
 
 /// How far the scan has got, for the status bar. Nothing once it has ended.
@@ -216,33 +216,22 @@ mod tests {
             duplicate: false,
             photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
         };
-        assert_eq!(status(&row, None), "DSCF0001 · RAF+JPG");
+        assert!(status_notes(&row).is_empty());
         row.subfolder = Some("card2/late".into());
         row.kind = Kind::Jpg;
         row.duplicate = true;
         assert_eq!(
-            status(&row, None),
-            "DSCF0001 · in card2/late · JPG only · duplicate name, not paired"
+            status_notes(&row),
+            ["in card2/late", "duplicate name, not paired"]
         );
     }
 
     #[test]
-    fn the_status_names_the_mark() {
-        let row = Row {
-            key: "/s/DSCF0001.JPG".into(),
-            name: "DSCF0001".into(),
-            kind: Kind::RafJpg,
-            subfolder: None,
-            duplicate: false,
-            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
-        };
+    fn marks_are_named_in_words() {
+        assert_eq!(mark_label(&Mark::Delete), "marked for delete");
         assert_eq!(
-            status(&row, Some(&Mark::Delete)),
-            "DSCF0001 · RAF+JPG · marked for delete"
-        );
-        assert_eq!(
-            status(&row, Some(&Mark::Move("./picks".into()))),
-            "DSCF0001 · RAF+JPG · marked to move to ./picks"
+            mark_label(&Mark::Move("./picks".into())),
+            "marked to move to ./picks"
         );
     }
 
@@ -251,19 +240,13 @@ mod tests {
         let delete = Mark::Delete;
         let picks = Mark::Move("./picks".into());
         let rest = Mark::Move("./rest".into());
-        assert_eq!(mark_counts([].into_iter()), None);
+        assert!(mark_counts([].into_iter()).is_empty());
         assert_eq!(
-            mark_counts([&delete, &picks, &delete, &rest].into_iter()).as_deref(),
-            Some("2 to delete · 2 to move")
+            mark_counts([&delete, &picks, &delete, &rest].into_iter()),
+            [(2, "to delete"), (2, "to move")]
         );
-        assert_eq!(
-            mark_counts([&delete].into_iter()).as_deref(),
-            Some("1 to delete")
-        );
-        assert_eq!(
-            mark_counts([&picks].into_iter()).as_deref(),
-            Some("1 to move")
-        );
+        assert_eq!(mark_counts([&delete].into_iter()), [(1, "to delete")]);
+        assert_eq!(mark_counts([&picks].into_iter()), [(1, "to move")]);
     }
 
     #[test]
