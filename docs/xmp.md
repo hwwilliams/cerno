@@ -25,9 +25,10 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
 | Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88) |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
+| Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
 | Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
-| Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. |
+| Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. Whichever app wrote it, Cerno shows the photo turned by it. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
 
@@ -56,6 +57,7 @@ A photo marked for target 1 with a crop:
 - **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84).
+- **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).

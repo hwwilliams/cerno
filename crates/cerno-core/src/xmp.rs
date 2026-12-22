@@ -1,5 +1,6 @@
-//! Reads and edits the marks in an XMP sidecar's text (D-16). An edit changes only Cerno's own
-//! fields and `xmp:Rating`, and leaves every other byte as it was (D-85).
+//! Reads and edits the mark (D-16) and the turn (D-105) in an XMP sidecar's text. An edit changes
+//! only Cerno's own fields, `xmp:Rating` and `tiff:Orientation`, and leaves every other byte as it
+//! was (D-85).
 
 use std::io;
 use std::ops::Range;
@@ -12,6 +13,7 @@ use quick_xml::reader::Reader;
 /// The `cerno:` namespace (D-83).
 pub const CERNO_NS: &str = "https://github.com/hwwilliams/cerno/xmp/1.0/";
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
+const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const BOM: char = '\u{feff}';
 
@@ -32,20 +34,25 @@ enum Field {
     RatingBefore,
     Created,
     AddedXmp,
+    AddedTiff,
+    Orientation,
 }
 
 impl Field {
-    const ALL: [Field; 5] = [
+    const ALL: [Field; 7] = [
         Field::Rating,
         Field::MoveTarget,
         Field::RatingBefore,
         Field::Created,
         Field::AddedXmp,
+        Field::AddedTiff,
+        Field::Orientation,
     ];
 
     fn ns(self) -> &'static str {
         match self {
             Field::Rating => XMP_NS,
+            Field::Orientation => TIFF_NS,
             _ => CERNO_NS,
         }
     }
@@ -57,6 +64,8 @@ impl Field {
             Field::RatingBefore => "RatingBefore",
             Field::Created => "Created",
             Field::AddedXmp => "AddedXmp",
+            Field::AddedTiff => "AddedTiff",
+            Field::Orientation => "Orientation",
         }
     }
 
@@ -84,7 +93,7 @@ struct Found {
 #[derive(Debug)]
 struct Doc {
     found: Vec<Found>,
-    /// Properties that belong to other apps, other than `xmp:Rating`.
+    /// Properties that belong to other apps, other than `xmp:Rating` and `tiff:Orientation`.
     others: usize,
     /// Where a new attribute goes: the end of the first `rdf:Description`'s attributes.
     insert_at: usize,
@@ -116,6 +125,25 @@ impl Doc {
         (self.get(Field::Rating).map(str::trim) == Some("-1")).then_some(Mark::Delete)
     }
 
+    fn orientation(&self) -> Option<u16> {
+        let value = self.get(Field::Orientation)?.trim().parse().ok()?;
+        (1..=8).contains(&value).then_some(value)
+    }
+
+    /// Whether the flag `field` is set.
+    fn flag(&self, field: Field) -> bool {
+        self.get(field).map(str::trim) == Some("True")
+    }
+
+    /// Whether giving `field` a value takes a new attribute whose namespace has no prefix yet.
+    fn declares(&self, field: Field) -> bool {
+        self.found
+            .iter()
+            .find(|f| f.field == field)
+            .is_none_or(|f| f.value_at.is_none())
+            && bound_prefix(field.ns(), &self.bindings).is_none()
+    }
+
     fn count_use(&mut self, ns: &str) {
         match self.uses.iter_mut().find(|(u, _)| u == ns) {
             Some((_, n)) => *n += 1,
@@ -123,7 +151,7 @@ impl Doc {
         }
     }
 
-    /// Names in `ns` other than Cerno's fields.
+    /// Names in `ns` other than the fields Cerno writes.
     fn other_uses(&self, ns: &str) -> usize {
         let all = self
             .uses
@@ -146,6 +174,11 @@ fn split_bom(xml: &str) -> (&str, &str) {
 /// The mark in a sidecar's text, if it has one.
 pub fn mark(xml: &str) -> io::Result<Option<Mark>> {
     Ok(parse(split_bom(xml).1)?.mark())
+}
+
+/// The photo's EXIF orientation in a sidecar's text, from 1 to 8, if it has one (D-105).
+pub fn orientation(xml: &str) -> io::Result<Option<u16>> {
+    Ok(parse(split_bom(xml).1)?.orientation())
 }
 
 fn invalid(what: impl std::fmt::Display) -> io::Error {
@@ -370,8 +403,8 @@ fn read_attributes(
 }
 
 /// Reads a property element's content up to its end tag. Returns the text, the bytes that
-/// hold it, and where the end tag ends. Cerno's fields and `xmp:Rating` only ever hold text,
-/// which may come in CDATA sections and around comments.
+/// hold it, and where the end tag ends. The fields Cerno writes only ever hold text, which may come
+/// in CDATA sections and around comments.
 fn text_until_end(
     reader: &mut Reader<&[u8]>,
     xml: &str,
@@ -430,17 +463,40 @@ pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<St
     if let Some(Mark::Move(target)) = mark {
         check_target(target)?;
     }
+    with_change(xml, Change::Mark(mark))
+}
+
+/// A sidecar's text with `orientation` in place of its old one, or without one, as `with_mark` does
+/// for a mark. The orientation is an EXIF one, from 1 to 8 (D-105).
+pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Result<Option<String>> {
+    with_change(xml, Change::Orientation(orientation))
+}
+
+/// What an edit changes. The mark and the turn each leave the other as it is.
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    Mark(Option<&'a Mark>),
+    Orientation(Option<u16>),
+}
+
+impl Change<'_> {
+    fn clears(self) -> bool {
+        matches!(self, Change::Mark(None) | Change::Orientation(None))
+    }
+}
+
+fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> {
     let Some(xml) = xml else {
-        if mark.is_none() {
+        if change.clears() {
             return Ok(None);
         }
-        return with_mark_in(NEW_SIDECAR, &parse(NEW_SIDECAR)?, true, mark).map(Some);
+        return edit(NEW_SIDECAR, &parse(NEW_SIDECAR)?, true, change).map(Some);
     };
     let (bom, body) = split_bom(xml);
     let doc = parse(body)?;
-    let created = doc.get(Field::Created).map(str::trim) == Some("True");
-    let new = with_mark_in(body, &doc, created, mark)?;
-    if created && mark.is_none() {
+    let created = doc.flag(Field::Created);
+    let new = edit(body, &doc, created, change)?;
+    if created && change.clears() {
         let left = parse(&new)?;
         if left.others == 0 && left.found.is_empty() {
             return Ok(None);
@@ -477,7 +533,8 @@ pub(crate) const NEW_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "#;
 
-fn with_mark_in(xml: &str, doc: &Doc, created: bool, mark: Option<&Mark>) -> io::Result<String> {
+/// The fields a new mark changes, and what each holds after. None takes the field out.
+fn mark_values(doc: &Doc, mark: Option<&Mark>) -> Vec<(Field, Option<String>)> {
     // An empty rating is no rating.
     let rating = doc
         .get(Field::Rating)
@@ -497,37 +554,74 @@ fn with_mark_in(xml: &str, doc: &Doc, created: bool, mark: Option<&Mark>) -> io:
         Some(Mark::Delete) => (Some("-1".to_owned()), unmarked, None),
         Some(Mark::Move(t)) => (unmarked, None, Some(t.clone())),
     };
-    // Cerno records when it declares the XMP namespace for its rating, so it removes only a
-    // declaration it added (D-90).
-    let rating_needs_attribute = rating.is_some()
-        && doc
-            .found
-            .iter()
-            .find(|f| f.field == Field::Rating)
-            .is_none_or(|f| f.value_at.is_none());
-    let declares_xmp = rating_needs_attribute && bound_prefix(XMP_NS, &doc.bindings).is_none();
-    let added_xmp = doc.get(Field::AddedXmp).map(str::trim) == Some("True");
-    let xmp_goes = added_xmp && rating.is_none() && doc.other_uses(XMP_NS) == 0;
-    // Cerno's fields stay only while the photo has a mark.
-    let flag = |on: bool| (on && mark.is_some()).then(|| "True".to_owned());
-    let mut values = [
-        (Field::Created, flag(created)),
-        (
-            Field::AddedXmp,
-            flag((declares_xmp || added_xmp) && !xmp_goes),
-        ),
+    let added = rating.is_some() && doc.declares(Field::Rating);
+    let kept = doc.flag(Field::AddedXmp) && !namespace_goes(doc, Field::AddedXmp, rating.is_some());
+    vec![
+        (Field::AddedXmp, flag(mark.is_some() && (added || kept))),
         (Field::Rating, rating),
         (Field::RatingBefore, before),
         (Field::MoveTarget, target),
-    ];
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    ]
+}
+
+/// The fields a turn changes, and what each holds after. None takes the field out.
+fn orientation_values(doc: &Doc, orientation: Option<u16>) -> Vec<(Field, Option<String>)> {
+    let added = doc.flag(Field::AddedTiff) || doc.declares(Field::Orientation);
+    vec![
+        (Field::AddedTiff, flag(orientation.is_some() && added)),
+        (Field::Orientation, orientation.map(|o| o.to_string())),
+    ]
+}
+
+/// A flag's value: a flag that's off isn't written.
+fn flag(on: bool) -> Option<String> {
+    on.then(|| "True".to_owned())
+}
+
+/// Whether the declaration that `added` records goes. Cerno records when it declares a namespace
+/// for its field, so it removes only a declaration it added (D-90). `used` says whether Cerno's field
+/// stays.
+fn namespace_goes(doc: &Doc, added: Field, used: bool) -> bool {
+    let ns = if added == Field::AddedXmp {
+        XMP_NS
+    } else {
+        TIFF_NS
+    };
+    doc.flag(added) && !used && doc.other_uses(ns) == 0
+}
+
+fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> io::Result<String> {
+    // `cerno:Created` stays while the photo has a mark or a turn.
+    let (mut values, stays) = match change {
+        Change::Mark(mark) => (
+            mark_values(doc, mark),
+            mark.is_some() || doc.orientation().is_some(),
+        ),
+        Change::Orientation(o) => (
+            orientation_values(doc, o),
+            o.is_some() || doc.mark().is_some(),
+        ),
+    };
+    values.insert(0, (Field::Created, flag(created && stays)));
+    // Whether `field` is there after the edit.
+    let there = |field: Field| match values.iter().find(|(f, _)| *f == field) {
+        Some((_, value)) => value.is_some(),
+        None => doc.get(field).is_some(),
+    };
     // Cerno's namespace declaration goes when nothing is left that uses it.
     let cerno_goes = doc.other_uses(CERNO_NS) == 0
-        && !values
-            .iter()
-            .any(|(f, v)| f.ns() == CERNO_NS && v.is_some());
-    for (uri, at) in &doc.declared {
-        if (uri == CERNO_NS && cerno_goes) || (uri == XMP_NS && xmp_goes) {
+        && !Field::ALL
+            .into_iter()
+            .any(|f| f.ns() == CERNO_NS && there(f));
+    let goes = |ns: &str| match ns {
+        CERNO_NS => cerno_goes,
+        XMP_NS => namespace_goes(doc, Field::AddedXmp, there(Field::Rating)),
+        TIFF_NS => namespace_goes(doc, Field::AddedTiff, there(Field::Orientation)),
+        _ => false,
+    };
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for (ns, at) in &doc.declared {
+        if goes(ns) {
             edits.push((at.clone(), String::new()));
         }
     }
@@ -609,7 +703,11 @@ fn prefix_for(
     if let Some(p) = bound_prefix(ns, declared) {
         return p;
     }
-    let usual = if ns == XMP_NS { "xmp" } else { "cerno" };
+    let usual = match ns {
+        XMP_NS => "xmp",
+        TIFF_NS => "tiff",
+        _ => "cerno",
+    };
     let taken = |p: &str| declared.iter().any(|(q, _)| q == p);
     let prefix = std::iter::once(usual.to_owned())
         .chain((1..).map(|n| format!("{usual}{n}")))
@@ -982,5 +1080,80 @@ mod tests {
             let err = with_mark(Some(BRIDGE), moved(target).as_ref()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
         }
+    }
+
+    fn turned(xml: &str, o: Option<u16>) -> Option<String> {
+        with_orientation(Some(xml), o).unwrap()
+    }
+
+    #[test]
+    fn a_turn_reads_back_and_the_new_sidecar_goes_once_it_is_turned_back() {
+        assert_eq!(with_orientation(None, None).unwrap(), None);
+        let xml = with_orientation(None, Some(6)).unwrap().unwrap();
+        assert!(xml.contains(r#"tiff:Orientation="6""#), "{xml}");
+        assert_eq!(orientation(&xml).unwrap(), Some(6));
+        let further = turned(&xml, Some(3)).unwrap();
+        assert_eq!(orientation(&further).unwrap(), Some(3));
+        assert_eq!(turned(&further, None), None);
+    }
+
+    #[test]
+    fn another_apps_orientation_is_read_however_its_written() {
+        let element = "<tiff:Orientation> 8 </tiff:Orientation>";
+        let ns = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/""#;
+        assert_eq!(orientation(&wrap(ns, element)).unwrap(), Some(8));
+        assert_eq!(orientation(BRIDGE).unwrap(), None);
+        for bad in ["0", "9", "", "left", "-1"] {
+            let xml = wrap(&format!(r#"{ns} tiff:Orientation="{bad}""#), "");
+            assert_eq!(orientation(&xml).unwrap(), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn turning_and_turning_back_gives_back_another_apps_bytes() {
+        let with_tiff = BRIDGE.replace(
+            r#"   xmp:Rating="3""#,
+            r#"    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+   tiff:Make="FUJIFILM"
+   xmp:Rating="3""#,
+        );
+        for original in [BRIDGE, NO_XMP, &digikam("2"), &with_tiff] {
+            let sideways = turned(original, Some(6)).unwrap();
+            assert_eq!(orientation(&sideways).unwrap(), Some(6));
+            assert!(!sideways.contains("cerno:Created"), "{sideways}");
+            let further = turned(&sideways, Some(3)).unwrap();
+            assert_eq!(turned(&further, None).as_deref(), Some(original));
+        }
+    }
+
+    #[test]
+    fn a_mark_and_a_turn_leave_each_other_alone() {
+        for m in [Mark::Delete, Mark::Move("./picks".into())] {
+            for original in [None, Some(BRIDGE), Some(NO_XMP)] {
+                let marked = with_mark(original, Some(&m)).unwrap().unwrap();
+                let both = turned(&marked, Some(6)).unwrap();
+                assert_eq!(mark_of(&both), Some(m.clone()));
+                assert_eq!(orientation(&both).unwrap(), Some(6));
+
+                // Either one can go first, and the last one takes Cerno's fields with it.
+                assert_eq!(turned(&both, None).as_deref(), Some(marked.as_str()));
+                let unmarked = set(&both, None).unwrap();
+                assert_eq!(mark_of(&unmarked), None);
+                assert_eq!(orientation(&unmarked).unwrap(), Some(6));
+                assert_eq!(turned(&unmarked, None).as_deref(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn another_apps_tiff_field_keeps_the_namespace_cerno_declared() {
+        let ours = turned(NO_XMP, Some(6)).unwrap();
+        let shared = ours.replace(
+            r#"tiff:Orientation="6""#,
+            r#"tiff:Orientation="6" tiff:Make="FUJIFILM""#,
+        );
+        let back = turned(&shared, None).unwrap();
+        assert!(back.contains("xmlns:tiff") && back.contains("tiff:Make"));
+        assert!(!back.contains("cerno"), "{back}");
     }
 }
