@@ -138,20 +138,19 @@ impl Show {
         self.unread > 0
     }
 
-    /// What the window says when no photo shows: why, and how to see the photos that the filter hides.
-    pub fn why_empty(&self) -> String {
-        let Some(choice) = self.picked().filter(|_| !self.photos.is_empty()) else {
-            return "No photos in this folder.".to_owned();
-        };
+    /// Why no photo shows, and how to see the photos that the filter hides. None when it hides none.
+    pub fn why_empty(&self) -> Option<String> {
+        let choice = self.picked().filter(|_| !self.photos.is_empty())?;
         if self.is_reading() {
-            return "Reading marks…".to_owned();
+            return Some("Reading marks…".to_owned());
         }
         let are = match choice.filter {
             Filter::Delete => list::mark_label(&Mark::Delete),
             Filter::Target(_) => format!("marked for {}", choice.label()),
             _ => "unmarked".to_owned(),
         };
-        format!("No photos here are {are}. Pick All under Show to see every photo.")
+        let text = format!("No photos here are {are}. Pick All under Show to see every photo.");
+        Some(text)
     }
 
     /// Goes to another folder, with no photos yet. The filter stays.
@@ -193,6 +192,11 @@ impl Show {
         self.targets = targets.to_vec();
         self.choices = choices(targets);
         self.unread = 0;
+        if !self.settled.values().any(|shows| *shows) {
+            // No photo is in view that has to stay where it is. One that a failed write gave its old
+            // mark back can show now.
+            self.settled.clear();
+        }
         for Row { key, .. } in &self.photos {
             let known = marks.known(key);
             self.unread += usize::from(known.is_none());
@@ -322,10 +326,11 @@ mod tests {
     fn an_empty_view_says_what_the_filter_found_none_of() {
         let mut folder = folder(&[None], &["./picks"]);
         let all = |are: &str| {
-            format!("No photos here are {are}. Pick All under Show to see every photo.")
+            let text = format!("No photos here are {are}. Pick All under Show to see every photo.");
+            Some(text)
         };
         folder.pick(Filter::Delete);
-        assert_eq!(folder.show.why_empty(), "Reading marks…");
+        assert_eq!(folder.show.why_empty().unwrap(), "Reading marks…");
         folder.read_all();
         folder.update();
         assert_eq!(folder.show.why_empty(), all("marked for delete"));
@@ -335,7 +340,7 @@ mod tests {
         folder.pick(Filter::Unmarked);
         assert_eq!(folder.show.why_empty(), all("unmarked"));
         folder.show.start_over();
-        assert_eq!(folder.show.why_empty(), "No photos in this folder.");
+        assert_eq!(folder.show.why_empty(), None);
     }
 
     #[test]

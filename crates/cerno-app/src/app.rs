@@ -72,6 +72,9 @@ const GRID_CELL_WIDTH: f32 = 150.0;
 /// The widest that the current filter's name shows in the title bar and the status bar.
 const FILTER_MAX: f32 = 200.0;
 
+/// The least width of the folder's path in the title bar, which shows that it's cut short.
+const PATH_MIN: f32 = 16.0;
+
 /// The most of the space over the preview that the Show section takes. The tree gets the rest.
 const SHOW_SECTION_MAX: f32 = 0.6;
 
@@ -404,17 +407,19 @@ impl App {
                 Some(folder) => list::title(path, folder.total_photos(), folder.total_subfolders()),
                 None => path.display().to_string(),
             };
-            // The filter's name keeps its width, and the folder's text gets the rest.
-            let filter = self.filter_name(ui);
-            let count = filter.as_ref().map(|_| {
-                let text = format!("({})", list::photos(self.rows.len()));
-                one_line(ui, text, f32::INFINITY)
-            });
-            let filter: Vec<_> = filter.into_iter().chain(count).collect();
+            // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
+            // window, the name is cut short too, and the count always shows.
             let gap = ui.spacing().item_spacing.x;
+            let count = format!("({})", list::photos(self.rows.len()));
+            let count = one_line(ui, count, f32::INFINITY);
+            let room = ui.available_width() - count.size().x - PATH_MIN - 2.0 * gap;
+            let name = self.filter_name(ui, room);
+            let filter: Vec<_> = (name.into_iter())
+                .flat_map(|name| [name, count.clone()])
+                .collect();
             let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
             ui.scope(|ui| {
-                ui.set_max_width((ui.available_width() - kept).max(0.0));
+                ui.set_max_width((ui.available_width() - kept).max(PATH_MIN));
                 ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
             });
             for text in filter {
@@ -424,10 +429,10 @@ impl App {
     }
 
     /// The current filter for the title bar and the status bar, such as "Show: 1 Picks", or None when
-    /// every photo shows. A long name is cut short.
-    fn filter_name(&self, ui: &egui::Ui) -> Option<Arc<egui::Galley>> {
+    /// every photo shows. A long name is cut short, and so is one wider than `room`.
+    fn filter_name(&self, ui: &egui::Ui, room: f32) -> Option<Arc<egui::Galley>> {
         let text = format!("Show: {}", self.show.picked()?.label());
-        Some(one_line(ui, text, FILTER_MAX))
+        Some(one_line(ui, text, room.clamp(0.0, FILTER_MAX)))
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -446,7 +451,10 @@ impl App {
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
             }
-            if let Some(filter) = self.filter_name(ui) {
+            if let Some(filter) = self.filter_name(ui, FILTER_MAX) {
+                if !counts.is_empty() {
+                    ui.weak("·");
+                }
                 ui.label(filter);
             }
             if let Some(text) = progress {
@@ -488,10 +496,11 @@ impl App {
             Some(preview) => space.with_max_y((preview.top() - gap).max(space.top())),
             None => space,
         };
-        let is_open = self.selected.is_some();
-        let height = if is_open {
-            let height = filter_list::height(self.show.choices().len());
-            height.min(above.height() * SHOW_SECTION_MAX)
+        // Left out of a window too short for one filter.
+        let most = above.height() * SHOW_SECTION_MAX;
+        let has_filters = self.selected.is_some() && most >= filter_list::LEAST_HEIGHT;
+        let height = if has_filters {
+            filter_list::height(self.show.choices().len()).min(most)
         } else {
             0.0
         };
@@ -500,7 +509,7 @@ impl App {
         // In a scope either way, so the tree keeps its scroll and open folders when the preview
         // comes and goes.
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
-        if is_open {
+        if has_filters {
             // Its rows take the panel's whole width, and don't hold the panel at that width.
             let filters = egui::UiBuilder::new().id_salt("filters").max_rect(filters);
             self.filters(&mut ui.new_child(filters));
@@ -575,14 +584,12 @@ impl App {
         }
         if self.rows.is_empty() {
             let text = if scanned.is_listed() {
-                self.show.why_empty()
+                let why = self.show.why_empty();
+                why.unwrap_or_else(|| "No photos in this folder.".to_owned())
             } else {
                 "Listing folders…".to_owned()
             };
-            // One that wraps is centred too, rather than stretched to both sides.
-            let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown)
-                .with_cross_justify(false);
-            ui.with_layout(middle, |ui| ui.weak(text));
+            in_the_middle(ui, text);
             return;
         }
         if self.layout == Layout::Grid {
@@ -681,8 +688,10 @@ impl App {
         let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
+            let why = self.show.why_empty();
+            let text = why.unwrap_or_else(|| "No photo to show.".to_owned());
             ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
-                ui.centered_and_justified(|ui| ui.weak("No photo to show."));
+                in_the_middle(ui, text);
             });
             if self.exit_button(ui, space) {
                 self.leave_full_view(ui);
@@ -1807,6 +1816,14 @@ fn folder_row(
     }
 }
 
+/// Shows `text` in the middle of `ui`. One that wraps is centred too, rather than stretched to both
+/// sides.
+fn in_the_middle(ui: &mut egui::Ui, text: String) {
+    let middle =
+        egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
+    ui.with_layout(middle, |ui| ui.weak(text));
+}
+
 /// `text` in the body font on one line, cut short past `max`.
 fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
     let truncate = Some(egui::TextWrapMode::Truncate);
@@ -1973,6 +1990,22 @@ mod tests {
         app.mark(MarkKey::Delete);
         wait_for_no_mark(&mut app, "d.jpg");
         assert_eq!(shown(&app), "adF");
+    }
+
+    #[test]
+    fn a_photo_that_a_failed_write_gives_its_old_mark_back_shows_when_no_other_does() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        // Not a sidecar, so the photo's mark can't be written.
+        fs::write(tmp.path().join("b.xmp"), b"\xff").unwrap();
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "");
+        poll_marks_until(&mut app, |app| !app.rows.is_empty());
+        assert_eq!(shown(&app), "B");
     }
 
     #[test]
