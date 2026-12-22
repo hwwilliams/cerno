@@ -83,28 +83,23 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
         .find(|(_, target)| !folder.is_empty() && target.folder == folder)
 }
 
-/// What the target for `key` is called: its name, or "Target 2" for one with no name.
-fn target_name(key: usize, target: &MoveTarget) -> String {
-    match target.name.trim() {
-        "" => format!("Target {key}"),
-        name => name.to_owned(),
-    }
-}
-
 /// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
-/// first that fits. None for a mark that isn't a move.
+/// first that fits. None for a mark that isn't a move. Each is made only when it's asked for, since
+/// the first one mostly fits.
 ///
 /// They hold the key and name of the target with the mark's folder (D-111), such as "2 Family", and
 /// end with the key alone. When no target has it, they hold the folder as it was saved (D-121).
-pub fn tag_texts(mark: &Mark, targets: &[MoveTarget]) -> Option<Vec<String>> {
+pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTexts<'a>> {
     let Mark::Move(folder) = mark else {
         return None;
     };
     Some(match target_for(targets, folder) {
-        Some((key, target)) => target_texts(key, &target_name(key, target)),
+        Some((key, target)) => target_texts(key, target.name.trim()),
         None => folder_texts(folder),
     })
 }
+
+pub type TagTexts<'a> = Box<dyn Iterator<Item = String> + 'a>;
 
 /// Whether a part of a name is long enough for a tag to show. A shorter one doesn't tell two names
 /// apart.
@@ -112,34 +107,36 @@ fn says_enough(part: &str) -> bool {
     part.graphemes(true).nth(2).is_some()
 }
 
-/// A target's key and name, then less and less of the name's start, then the key.
-fn target_texts(key: usize, name: &str) -> Vec<String> {
+/// A target's key and name, then less and less of the name's start, then the key. A target with no
+/// name is called "Target 2".
+fn target_texts(key: usize, name: &str) -> TagTexts<'_> {
+    let whole = move || match name {
+        "" => format!("{key} Target {key}"),
+        name => format!("{key} {name}"),
+    };
     let starts = name.grapheme_indices(true).rev().map(|(at, _)| &name[..at]);
-    std::iter::once(format!("{key} {name}"))
-        .chain(
-            starts
-                .take_while(|start| says_enough(start))
-                .map(|start| format!("{key} {}…", start.trim_end())),
-        )
-        .chain([key.to_string()])
-        .collect()
+    let starts = starts.take_while(|start| says_enough(start));
+    Box::new(
+        std::iter::once_with(whole)
+            .chain(starts.map(move |start| format!("{key} {}…", start.trim_end())))
+            .chain(std::iter::once_with(move || key.to_string())),
+    )
 }
 
 /// All of a folder's path, then its own name, such as "…/picks", then less and less of that name's
 /// end.
-fn folder_texts(folder: &str) -> Vec<String> {
+fn folder_texts(folder: &str) -> TagTexts<'_> {
     let trimmed = folder.trim_end_matches('/');
     let (before, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
-    let own_name = (!before.is_empty()).then(|| format!("…/{name}"));
+    let own_name = (!before.is_empty()).then_some(name);
     let ends = name.grapheme_indices(true).skip(1);
-    std::iter::once(folder.to_owned())
-        .chain(own_name)
-        .chain(
-            ends.map(|(at, _)| &name[at..])
-                .take_while(|end| says_enough(end))
-                .map(|end| format!("…{end}")),
-        )
-        .collect()
+    let ends = ends.map(|(at, _)| &name[at..]);
+    let ends = ends.take_while(|end| says_enough(end));
+    Box::new(
+        std::iter::once_with(|| folder.to_owned())
+            .chain(own_name.into_iter().map(|name| format!("…/{name}")))
+            .chain(ends.map(|end| format!("…{end}"))),
+    )
 }
 
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
@@ -365,7 +362,12 @@ mod tests {
             ("", "./raw"),
             (" ", "./blank"),
         ]);
-        let first = |folder: &str| tag_texts(&Mark::Move(folder.into()), &all).unwrap()[0].clone();
+        let first = |folder: &str| {
+            tag_texts(&Mark::Move(folder.into()), &all)
+                .unwrap()
+                .next()
+                .unwrap()
+        };
         assert_eq!(first("./picks"), "1 Picks");
         assert_eq!(first("/mnt/family"), "3 Family");
         assert_eq!(first("./raw"), "5 Target 5");
@@ -373,14 +375,15 @@ mod tests {
         // No target has these, so there is no key.
         assert_eq!(first("./gone"), "./gone");
         assert_eq!(first(""), "");
-        assert_eq!(tag_texts(&Mark::Delete, &all), None);
+        assert!(tag_texts(&Mark::Delete, &all).is_none());
     }
 
     #[test]
     fn a_targets_tag_gets_shorter_down_to_its_key() {
         let texts = |name| {
             let all = targets([("", ""), (name, "./a")]);
-            tag_texts(&Mark::Move("./a".into()), &all).unwrap()
+            let mark = Mark::Move("./a".into());
+            tag_texts(&mark, &all).unwrap().collect::<Vec<_>>()
         };
         assert_eq!(
             texts("Family"),
@@ -394,7 +397,10 @@ mod tests {
 
     #[test]
     fn a_folders_tag_gets_shorter_from_the_start() {
-        let texts = |folder: &str| tag_texts(&Mark::Move(folder.into()), &[]).unwrap();
+        let texts = |folder: &str| {
+            let mark = Mark::Move(folder.into());
+            tag_texts(&mark, &[]).unwrap().collect::<Vec<_>>()
+        };
         assert_eq!(
             texts("/mnt/2026/picks"),
             ["/mnt/2026/picks", "…/picks", "…icks", "…cks"]

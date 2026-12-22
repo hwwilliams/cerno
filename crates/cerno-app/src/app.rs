@@ -8,7 +8,7 @@ use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
-use crate::list::{self, Row};
+use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
@@ -1139,7 +1139,7 @@ fn photo_cell(
 
 /// The line under a thumbnail (D-111): the end of the photo's name, its badge, and at the right the
 /// first of the `tag` texts that fits.
-fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<Vec<String>>, on: bool) {
+fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'_>>, on: bool) {
     // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
     // shows the mark even with no text.
     let kept = tag.as_ref().map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
@@ -1167,7 +1167,6 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<Vec<String
     };
     // With no room for any of them, the tag has no text. A single character is never `elided`.
     let text = tag
-        .into_iter()
         .map(lay_out)
         .find(|text| !text.elided && text.size().x <= room);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
