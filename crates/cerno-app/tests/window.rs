@@ -881,11 +881,40 @@ fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
     );
     put(&tmp.path().join("sub"), "a.jpg", b"");
     wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
+    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
+    press_in_one_frame(&mut harness, &[undo, X]);
+    harness.run();
+    let photo = tmp.path().join("sub/a.jpg");
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
     press_undo(&mut harness);
     harness.get_by_label("Mark undone.");
     // The top folder is still the one in view.
     harness.get_by_label_contains("a · RAF+JPG · in sub");
-    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub");
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
+    drop(harness);
+    wait_for_mark(&photo, None);
+}
+
+#[test]
+fn a_zoomed_photo_stays_where_it_is_when_another_app_rates_it() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // Some apps write the camera's orientation along with the rating.
+    let upright = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1" xmp:Rating"#;
+    let sidecar = rated(-1).replace("xmp:Rating", upright);
+    put(tmp.path(), "photo.xmp", sidecar.as_bytes());
+    press(&mut harness, egui::Key::I);
+    wait_for_text(&mut harness, "Delete");
+    // The picture loads again behind the one that shows.
+    for _ in 0..50 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
 }
 
 /// A mark key in the status bar.

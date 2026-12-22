@@ -1261,10 +1261,11 @@ impl App {
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree.
     fn undo(&mut self) {
-        let Some(row) = self.marks.undo() else {
+        let Some(row) = self.marks.to_undo().cloned() else {
             return self.notice.say("Nothing to undo.");
         };
-        if let Some(i) = browse::row_of(&self.rows, &row.key) {
+        let mut at = browse::row_of(&self.rows, &row.key);
+        if let Some(i) = at {
             self.current.pick(&self.rows, i);
         } else if let Some(folder) = row.key.parent() {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
@@ -1275,13 +1276,10 @@ impl App {
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
             self.picked_folder = true;
             self.refresh();
+            at = browse::row_of(&self.rows, &row.key);
         }
-        // It may have got or lost a JPEG since. Its mark is kept by its new key then.
-        if let Some(now) = self.current.index().and_then(|i| self.rows.get(i))
-            && now.key != row.key
-        {
-            self.marks.renew(now.key.clone(), now.photo.clone());
-        }
+        // It may have got or lost a JPEG since, and then its row has another key.
+        self.marks.undo(at.map_or(&row.key, |i| &self.rows[i].key));
         self.flash.clear();
         self.notice.say("Mark undone.");
     }
@@ -1292,22 +1290,18 @@ impl App {
             self.notice.warn(failed.to_string());
         }
         for key in self.marks.take_turned() {
-            // Zoomed, it would come back somewhere else in the photo.
-            if self.current.key() == Some(key.as_path()) {
-                self.zoom.fit();
-            }
             self.picture.renew(&key);
             self.thumbs.renew(&key);
         }
     }
 
-    /// Takes in the pictures loaded. When the current photo comes back in another size, zoomed, it would
-    /// show another part of it, so it fits again.
+    /// Takes in the pictures loaded. When the current photo comes back turned or in another size, zoomed,
+    /// it would show another part of it, so it fits again.
     fn poll_picture(&mut self) {
-        let full = |app: &App| app.picture.full(app.current.key()?);
-        let before = full(self);
+        let shape = |app: &App| app.picture.shape(app.current.key()?);
+        let before = shape(self);
         self.picture.poll();
-        if before.is_some() && full(self) != before {
+        if before.is_some() && shape(self) != before {
             self.zoom.fit();
         }
     }
