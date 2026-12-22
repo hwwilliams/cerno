@@ -82,8 +82,9 @@ struct Slot {
     /// None when the thumbnail failed.
     texture: Option<egui::TextureHandle>,
     shown: u64,
-    /// The photo has turned since. It shows until the new one comes.
-    old: bool,
+    /// The generation it was asked for in. One from before its photo turned shows until the new one
+    /// comes.
+    generation: u64,
 }
 
 impl Thumbs {
@@ -152,13 +153,13 @@ impl Thumbs {
         let added = !done.is_empty();
         for Done {
             key,
-            generation: made_for,
+            generation,
             image,
         } in done
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            if made_for != queue.generations.of(&key) {
+            if generation != queue.generations.of(&key) {
                 continue;
             }
             let texture = image.map(|image| {
@@ -171,7 +172,7 @@ impl Thumbs {
             let slot = Slot {
                 texture,
                 shown: self.frame,
-                old: false,
+                generation,
             };
             self.slots.insert(key, slot);
         }
@@ -203,7 +204,10 @@ impl Thumbs {
             .ceil()
             .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
         let wanted: Vec<Job> = photos
-            .filter(|(key, _)| self.slots.get(*key).is_none_or(|slot| slot.old))
+            .filter(|(key, _)| {
+                let slot = self.slots.get(*key);
+                slot.is_none_or(|slot| slot.generation != queue.generations.of(key))
+            })
             .filter(|(key, _)| !queue.making.contains(*key))
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
@@ -239,12 +243,9 @@ impl Thumbs {
         queue.generations.start_over();
     }
 
-    /// Makes the thumbnail of a photo that has turned again, once it's asked for. The one from before
-    /// shows until then.
+    /// Has a turned photo's thumbnail made again when it's next asked for. The one from before shows
+    /// until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        if let Some(slot) = self.slots.get_mut(key) {
-            slot.old = true;
-        }
         lock(&self.shared).generations.change(key);
     }
 }

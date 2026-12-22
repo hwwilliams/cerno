@@ -706,14 +706,28 @@ fn open_to_mark(folder: &Path, settings: cerno_core::Settings) -> Harness<'stati
     open_with(folder, move |app| app.with_settings(None, settings, None))
 }
 
-/// Waits until the sidecar of the photo whose file is `path` holds `mark`.
-fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
+/// Waits until `read` gives `expected` for the photo whose file is `path`.
+fn wait_for_sidecar<T: PartialEq + std::fmt::Debug>(
+    path: &Path,
+    read: impl Fn(&cerno_core::Photo) -> std::io::Result<T>,
+    expected: T,
+) {
     let photo = cerno_core::pair([path.to_path_buf()]).remove(0);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while cerno_core::read_mark(&photo).unwrap() != mark {
-        assert!(Instant::now() < deadline, "{mark:?} was never written");
+    while read(&photo).unwrap() != expected {
+        assert!(Instant::now() < deadline, "{expected:?} was never written");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Waits until the sidecar of the photo whose file is `path` holds `mark`.
+fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
+    wait_for_sidecar(path, cerno_core::read_mark, mark);
+}
+
+/// Waits until the sidecar of the photo whose file is `path` holds this orientation.
+fn wait_for_orientation(path: &Path, orientation: Option<u16>) {
+    wait_for_sidecar(path, cerno_core::read_orientation, orientation);
 }
 
 fn move_to(folder: &str) -> Option<cerno_core::Mark> {
@@ -3103,16 +3117,6 @@ fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
 const LEFT: Pressed = (egui::Key::OpenBracket, egui::Modifiers::NONE);
 const RIGHT: Pressed = (egui::Key::CloseBracket, egui::Modifiers::NONE);
 
-/// Waits until the photo in `folder` holds this orientation in its sidecar.
-fn wait_for_orientation(folder: &Path, orientation: Option<u16>) {
-    let photo = cerno_core::pair([folder.join("photo.jpg")]).remove(0);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cerno_core::read_orientation(&photo).unwrap() != orientation {
-        assert!(Instant::now() < deadline, "{orientation:?} never came");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 /// Waits until full view shows `split_jpeg(RED, BLUE)` upright, with these colours at its top and
 /// bottom.
 fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3]) {
@@ -3132,7 +3136,7 @@ fn the_bracket_keys_turn_the_photo_in_full_view_and_four_turns_bring_it_back() {
     wait_for_split_photo_at_fit(&mut harness);
     press_in_one_frame(&mut harness, &[RIGHT]);
     wait_for_upright(&mut harness, RED, BLUE);
-    wait_for_orientation(tmp.path(), Some(6));
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
     press_in_one_frame(&mut harness, &[LEFT]);
     wait_for_split_photo_at_fit(&mut harness);
     assert!(sidecars(tmp.path()).is_empty());
@@ -3153,9 +3157,8 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     let upright = |harness: &mut Harness<'_, App>| {
         let mut checks = Vec::new();
         let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
-        let boxes = [(picture, 0.3), (thumbnail(harness, "photo  ·"), 0.3)];
-        for (space, part) in boxes {
-            let (at, by) = (space.center(), space.height() * part);
+        for space in [picture, thumbnail(harness, "photo  ·")] {
+            let (at, by) = (space.center(), space.height() * 0.3);
             checks.push(((at.x, at.y - by), RED));
             checks.push(((at.x, at.y + by), BLUE));
         }
@@ -3175,7 +3178,7 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     press_in_one_frame(&mut harness, &[LEFT, X, RIGHT]);
     harness.step();
     drop(harness);
-    wait_for_orientation(tmp.path(), Some(6));
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
     wait_for_mark(
         &tmp.path().join("photo.jpg"),
         Some(cerno_core::Mark::Delete),
@@ -3201,7 +3204,7 @@ fn a_turn_key_held_down_turns_once_and_not_at_all_with_a_modifier_or_in_a_dialog
     }
     wait_for_upright(&mut harness, RED, BLUE);
     drop(harness);
-    wait_for_orientation(tmp.path(), Some(6));
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
 }
 
 #[test]

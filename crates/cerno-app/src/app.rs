@@ -949,13 +949,13 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), the marks (D-28), the turns (D-105), G, which switches the layout (D-13), and those that
-    /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
-    /// strip and in full view, a repeat steps only once the current photo's picture has been on
-    /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
-    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exceptions are ?,
-    /// which counts with Shift too, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives
-    /// whether any key acted.
+    /// current photo (D-24), the marks (D-28), the turns (D-105), G, which switches the layout
+    /// (D-13), and those that change how the picture shows. A move's key, held down, acts once for
+    /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
+    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
+    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
+    /// The exceptions are ?, which counts with Shift too, and Ctrl+Z or Cmd+Z. None acts while a
+    /// dialog is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or a digit let go of then would stay down.
         ctx.input_mut(|input| self.digits.update(input));
@@ -1206,7 +1206,7 @@ impl App {
         self.notice.say("Mark undone.");
     }
 
-    /// Takes in the marks read, loads the photos that turned again, and says what couldn't be written.
+    /// Takes in the marks read, has turned photos load again, and says what couldn't be written.
     fn poll_marks(&mut self) {
         for failed in self.marks.poll() {
             self.notice.warn(failed.to_string());
@@ -1261,9 +1261,10 @@ impl Drop for App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.refresh();
+        // Before the pictures come in, so one from before a turn is left out.
+        self.poll_marks();
         self.thumbs.poll();
         self.picture.poll();
-        self.poll_marks();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
