@@ -6,6 +6,7 @@ pub mod browse;
 pub mod clipped;
 pub mod details;
 mod dialog;
+pub mod filter_list;
 pub mod flash;
 mod generations;
 pub mod key_list;
