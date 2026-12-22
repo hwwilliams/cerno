@@ -466,6 +466,9 @@ impl App {
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                // The arrows are dimmer than the names, which take their own colour back.
+                let dim = ui.visuals().weak_text_color();
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
                 let show = &mut self.reveal_folder;
                 folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
             });
@@ -1750,6 +1753,8 @@ fn folder_row(
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
                     // The whole row is lit instead.
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+                    let text = ui.visuals().text_color();
+                    ui.visuals_mut().widgets.inactive.fg_stroke.color = text;
                     let mut name = egui::RichText::new(display_name(folder.path()));
                     if on {
                         name = name.family(look::bold());
