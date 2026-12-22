@@ -468,21 +468,19 @@ impl App {
                 self.zoom.toggle(size, space, ppp, pointer);
             }
             if response.hovered() {
-                let (scroll, pinch, source) =
+                // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
+                let (scroll, mut factor, source) =
                     ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
-                // Two fingers moved across a Mac's trackpad, and the glide after them, move the
-                // photo (D-122). Only macOS tells them from a wheel.
-                let swipe = matches!(
-                    source,
-                    Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum)
-                );
-                if swipe && scroll != egui::Vec2::ZERO {
+                if let Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum) =
+                    source
+                {
+                    // Two fingers moved across a Mac's trackpad, and the glide after them, move
+                    // the photo. Only macOS tells them from a wheel.
                     self.zoom.pan(scroll, size, space, ppp);
+                } else {
+                    // A notch of a wheel, about 50 points, zooms by about a fifth.
+                    factor *= 2f32.powf(scroll.y / 200.0);
                 }
-                // A notch of a wheel, about 50 points, zooms by about a fifth. A pinch gives its
-                // own factor, as does scrolling with Ctrl or Cmd held.
-                let wheel = if swipe { 0.0 } else { scroll.y };
-                let factor = 2f32.powf(wheel / 200.0) * pinch;
                 if factor != 1.0 {
                     self.zoom.scroll(factor, size, space, ppp, pointer);
                 }
