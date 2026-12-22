@@ -68,12 +68,16 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
 }
 
 /// Writes `mark` to the photo's sidecar, or clears its mark when `mark` is `None`. Creates the
-/// sidecar when needed, and deletes one Cerno created once nothing is left in it (D-42).
+/// sidecar when needed, and deletes one Cerno created once nothing is left in it (D-42). Gives the
+/// mark the photo had before.
 ///
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
 /// photo that paired (D-86). A read-only sidecar is left as it is.
-pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
-    write(photo, |old| xmp::with_mark(old, mark))
+pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
+    write(photo, |old| {
+        let before = old.map_or(Ok(None), xmp::mark)?;
+        Ok((xmp::with_mark(old, mark)?, before))
+    })
 }
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
@@ -85,23 +89,24 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
     write(photo, |old| {
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
-        xmp::with_orientation(old, (new != camera).then_some(new))
+        let text = xmp::with_orientation(old, (new != camera).then_some(new))?;
+        Ok((text, ()))
     })
 }
 
 /// Writes the photo's sidecar, unless it's a duplicate (D-86). `edit` gives its new text from its
-/// old, with `None` for no file.
-fn write(
+/// old, with `None` for no file, and what this gives back.
+fn write<T>(
     photo: &Photo,
-    edit: impl Fn(Option<&str>) -> io::Result<Option<String>>,
-) -> io::Result<()> {
+    edit: impl Fn(Option<&str>) -> io::Result<(Option<String>, T)>,
+) -> io::Result<T> {
     refuse_duplicate(photo)?;
     // A write that panicked leaves the sidecar whole.
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
     for _ in 0..TRIES {
-        if write_once(&target, &edit)? {
-            return Ok(());
+        if let Some(given) = write_once(&target, &edit)? {
+            return Ok(given);
         }
     }
     Err(io::Error::other(
@@ -121,12 +126,12 @@ fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
     Ok(())
 }
 
-/// One try at a write. `false` means the sidecar changed after Cerno read it, so nothing was
-/// written.
-fn write_once(
+/// One try at a write. Gives what `edit` gave. `None` means the sidecar changed after Cerno read it,
+/// so nothing was written.
+fn write_once<T>(
     target: &Target,
-    edit: impl Fn(Option<&str>) -> io::Result<Option<String>>,
-) -> io::Result<bool> {
+    edit: impl Fn(Option<&str>) -> io::Result<(Option<String>, T)>,
+) -> io::Result<Option<T>> {
     let old = read(&target.path)?;
     if old.as_ref().is_some_and(|o| o.permissions.readonly()) {
         return Err(io::Error::new(
@@ -134,18 +139,20 @@ fn write_once(
             "the sidecar is read-only",
         ));
     }
-    let new = match edit(old.as_ref().map(|o| o.text.as_str()))? {
+    let (new, given) = edit(old.as_ref().map(|o| o.text.as_str()))?;
+    let new = match new {
         // Through a link Cerno deletes nothing, since the link may be another app's. It leaves
         // the file empty instead.
         None if target.linked && old.is_some() => Some(xmp::NEW_SIDECAR.to_owned()),
         new => new,
     };
-    match (old, new) {
-        (None, None) => Ok(true),
-        (Some(old), Some(new)) if old.text == new => Ok(true),
-        (old, Some(new)) => replace(&target.path, old.as_ref(), new.as_bytes()),
-        (Some(old), None) => remove(&target.path, &old),
-    }
+    let written = match (old, new) {
+        (None, None) => true,
+        (Some(old), Some(new)) if old.text == new => true,
+        (old, Some(new)) => replace(&target.path, old.as_ref(), new.as_bytes())?,
+        (Some(old), None) => remove(&target.path, &old)?,
+    };
+    Ok(written.then_some(given))
 }
 
 /// The usual name for a photo's sidecar: its base name with `.xmp`, in its folder.
@@ -450,6 +457,19 @@ pub(crate) mod tests {
             fs::read_to_string(tmp.path().join("a.xmp")).unwrap(),
             original
         );
+    }
+
+    #[test]
+    fn a_write_gives_the_mark_that_was_there_before() {
+        let tmp = folder(&[("a.jpg", "")]);
+        let a = photo(tmp.path(), "a");
+        assert_eq!(write_mark(&a, None).unwrap(), None);
+        assert_eq!(write_mark(&a, Some(&Mark::Delete)).unwrap(), None);
+        assert_eq!(
+            write_mark(&a, Some(&moved("./picks"))).unwrap(),
+            Some(Mark::Delete)
+        );
+        assert_eq!(write_mark(&a, None).unwrap(), Some(moved("./picks")));
     }
 
     #[test]
