@@ -4,7 +4,7 @@
 //! thrown away and built again.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -46,7 +46,7 @@ const PRUNE_TO_PERCENT: u64 = 90;
 const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// How long to wait before trying again to open a database that couldn't be opened. Each try can
-/// take as long as `BUSY_WAIT`, and every thumbnail waits for it.
+/// take a few times `BUSY_WAIT`, and every thumbnail waits for it.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// Views are written in batches of this many, so reading thumbnails is not a write each.
@@ -75,6 +75,8 @@ struct State {
 
 struct Inner {
     db: Connection,
+    /// The file that was opened. Another Cerno may have put a new one in its place since.
+    file: Option<FileId>,
     /// The bytes the thumbnails take up, as of the last count.
     total: u64,
     /// The time of the last view, in microseconds since 1970. Each view is later than the last.
@@ -197,8 +199,7 @@ impl Cache {
             if !damaged(&e) {
                 return Err(io_error(e));
             }
-            drop(new);
-            new = rebuild(&path)?;
+            new = rebuild(&path, new)?;
         }
         let old = {
             let mut state = self.lock();
@@ -210,7 +211,11 @@ impl Cache {
         if let Some(mut old) = old {
             old.views.clear();
         }
-        Ok(old_path.filter(|old| !same && remove_database(old).is_err()))
+        let Some(old) = old_path.filter(|_| !same) else {
+            return Ok(None);
+        };
+        let removed = take_turn(&old).and_then(|_turn| remove_database(&old));
+        Ok(removed.is_err().then_some(old))
     }
 
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
@@ -242,28 +247,32 @@ impl State {
         &mut self,
         mut f: impl FnMut(&mut Inner, u64) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
+        let limit = self.limit;
         let db = match &mut self.inner {
             Some(db) => db,
             None => {
                 if self.failed.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
                     return Err(io::Error::other("the cache couldn't be opened just now"));
                 }
-                let opened = open_or_rebuild(&self.path);
-                self.failed = opened.is_err().then(Instant::now);
-                self.inner.insert(opened?)
+                self.keep(open_or_rebuild(&self.path))?
             }
         };
-        let result = f(db, self.limit);
+        let result = f(db, limit);
         if let Err(e) = &result
             && damaged(e)
+            && let Some(old) = self.inner.take()
         {
-            // Close the damaged database before removing it. If it can't be made again now, a
-            // later call tries.
-            self.inner = None;
-            let db = self.inner.insert(rebuild(&self.path)?);
-            return f(db, self.limit).map_err(io_error);
+            // If it can't be made again now, a later call tries.
+            let db = self.keep(rebuild(&self.path, old))?;
+            return f(db, limit).map_err(io_error);
         }
         result.map_err(io_error)
+    }
+
+    /// Keeps the database that was opened, or when it couldn't be.
+    fn keep(&mut self, opened: io::Result<Inner>) -> io::Result<&mut Inner> {
+        self.failed = opened.is_err().then(Instant::now);
+        Ok(self.inner.insert(opened?))
     }
 }
 
@@ -278,13 +287,55 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
         ));
     }
     fs::create_dir_all(folder_of(path))?;
+    let _turn = take_turn(path)?;
     open_until_ready(path, false)
 }
 
-/// Removes the database at `path` and makes an empty one.
-fn rebuild(path: &Path) -> io::Result<Inner> {
-    remove_database(path)?;
+/// Replaces `old`, the damaged database at `path`, with an empty one. If another Cerno has already
+/// replaced it, opens that one.
+fn rebuild(path: &Path, old: Inner) -> io::Result<Inner> {
+    let _turn = take_turn(path)?;
+    // Compared while the old file is still open, since a new file can get a closed one's id.
+    let replaced = matches!((old.file, file_id(path)), (Some(old), Some(now)) if old != now);
+    // Closed before it's removed.
+    drop(old);
+    if !replaced {
+        remove_database(path)?;
+    }
     open_until_ready(path, true)
+}
+
+/// Waits until no other Cerno is opening or removing the database at `path`. The others then wait
+/// until the file this gives is dropped. SQLite can't cope with its files being removed while it
+/// opens them: it fails in several ways, some only after 10 seconds.
+///
+/// The lock is on the folder itself, so it leaves no file behind. None when the folder can't be
+/// locked, as on some network disks: there the open goes ahead, and tries again when it meets
+/// another Cerno. An error when the wait is longer than a write would wait, since the other Cerno
+/// is still using the files.
+fn take_turn(path: &Path) -> io::Result<Option<File>> {
+    let folder = folder_of(path);
+    // A "folder" that is a file isn't the cache's to lock.
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+    let Ok(folder) = File::open(folder) else {
+        return Ok(None);
+    };
+    let start = Instant::now();
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Ok(Some(folder)),
+            Err(TryLockError::Error(_)) => return Ok(None),
+            Err(TryLockError::WouldBlock) if start.elapsed() >= BUSY_WAIT => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Cerno is using the cache",
+                ));
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 /// Opens the database at `path`, and makes a damaged one again. `removed` says that the old one
@@ -371,6 +422,7 @@ impl Inner {
         })?;
         let mut inner = Inner {
             db,
+            file: file_id(path),
             total: 0,
             last_view,
             views: Vec::new(),
@@ -623,14 +675,29 @@ fn damaged(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// What tells one file from another on this computer: its disk and its number there.
+type FileId = (u64, u64);
+
+/// The id of the file at `path`. None when there is no file, or on a system without ids.
+fn file_id(path: &Path) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).map(|m| (m.dev(), m.ino())).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Whether both paths lead to one file, such as through a link or in another letter case on a
 /// disk that ignores case.
 fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let id = |path| fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
-        a == b || id(a).is_some_and(|a| id(b) == Some(a))
+        a == b || file_id(a).is_some_and(|a| file_id(b) == Some(a))
     }
     #[cfg(not(unix))]
     {
@@ -1443,6 +1510,77 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn nothing_is_removed_while_another_cerno_has_its_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = photos(tmp.path(), 1);
+        let [unopened, damaged, moved] =
+            ["unopened", "damaged", "moved"].map(|name| tmp.path().join(name));
+        fs::create_dir(&unopened).unwrap();
+        fs::write(unopened.join(FILE_NAME), vec![0x5a; 8192]).unwrap();
+        let damaged_cache = open(&damaged);
+        damaged_cache.thumbnail(&photos[0]).unwrap();
+        damage(&damaged_cache, &damaged.join(FILE_NAME));
+        let moved_cache = open(&moved);
+
+        let files = [&unopened, &damaged, &moved].map(|folder| folder.join(FILE_NAME));
+        let ids = files.each_ref().map(|file| file_id(file));
+        let turns = files.each_ref().map(|file| take_turn(file).unwrap());
+        assert!(turns.iter().all(Option::is_some));
+        // Each waits as long as a write would, so they wait together.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let cache = Cache::new(&unopened, DEFAULT_LIMIT);
+                assert!(cache.open().is_err());
+            });
+            s.spawn(|| {
+                assert!(damaged_cache.get(&photos[0]).is_err());
+                // The next thumbnail doesn't wait again.
+                let start = Instant::now();
+                assert!(damaged_cache.get(&photos[0]).is_err());
+                assert!(start.elapsed() < BUSY_WAIT / 2);
+            });
+            s.spawn(|| {
+                let left = moved_cache.move_to(&tmp.path().join("new")).unwrap();
+                assert_eq!(left.as_ref(), Some(&files[2]));
+            });
+        });
+        assert_eq!(files.each_ref().map(|file| file_id(file)), ids);
+
+        drop(turns);
+        assert_eq!(rows(&open(&unopened)), 0);
+        damaged_cache.open().unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_is_a_file_isnt_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "someone else's").unwrap();
+        assert!(take_turn(&file.join(FILE_NAME)).unwrap().is_none());
+    }
+
+    #[test]
+    fn two_cernos_that_meet_damage_share_the_new_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        let photos = photos(tmp.path(), 2);
+        let (cache, other) = (open(tmp.path()), open(tmp.path()));
+        cache.thumbnail(&photos[0]).unwrap();
+        damage(&cache, &path);
+        // The other one has the damaged file open too, with nothing in memory but its first page.
+        with(&other, |i| {
+            i.db = Connection::open(&path).unwrap();
+            i.db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap();
+        });
+
+        let made = cache.thumbnail(&photos[0]).unwrap();
+        assert_eq!(other.get(&photos[0]).unwrap(), Some(made));
+        let made = cache.thumbnail(&photos[1]).unwrap();
+        assert_eq!(other.get(&photos[1]).unwrap(), Some(made));
     }
 
     #[test]
