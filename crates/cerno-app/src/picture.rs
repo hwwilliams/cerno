@@ -39,6 +39,8 @@ pub struct Picture {
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
+    /// Whether a raw is sharpened as it's developed (D-108).
+    sharpen: bool,
     /// Leaves out the pictures asked for before the window started over or their photo turned.
     generations: Generations,
     workers: Vec<JoinHandle<()>>,
@@ -91,6 +93,8 @@ struct Asked {
     key: PathBuf,
     size: Size,
     kind: Kind,
+    /// Whether it's made from a raw that is sharpened.
+    sharpen: bool,
     generation: u64,
 }
 
@@ -104,6 +108,7 @@ impl Asked {
         let (size, least) = (self.size, other.size);
         self.key == other.key
             && self.kind == other.kind
+            && self.sharpen == other.sharpen
             && self.generation == other.generation
             && match loaded.filter(|l| l.texture.is_some()) {
                 Some(loaded) => {
@@ -152,8 +157,13 @@ struct Loaded {
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
     /// A picture of another size failed, so this one serves any size until the window starts
-    /// over, instead of the other being tried again each frame.
+    /// over, instead of the other being tried again each frame. An outdated raw doesn't serve, but
+    /// its preview isn't tried again.
     settled: bool,
+    /// Whether the raw it's developed from was sharpened. None when it's made from a JPEG.
+    sharpened: Option<bool>,
+    /// `sharpened` isn't what's wanted now, so it shows only until another picture comes.
+    outdated: bool,
     /// The generation it was asked for in. One from before its photo turned shows until the new one
     /// comes.
     generation: u64,
@@ -166,14 +176,15 @@ impl Loaded {
     fn serves(&self, long: u32) -> bool {
         let got = self.got();
         let big_enough = self.long >= long || got < self.long as usize;
-        self.settled || self.texture.is_none() || (big_enough && got <= 2 * long as usize)
+        let fits = self.settled || (big_enough && got <= 2 * long as usize);
+        self.texture.is_none() || (fits && !self.outdated)
     }
 
     /// Whether this picture, too small for `long` px, stays rather than give way to one of `load`
     /// px: it's the bigger of the two, and not far too big. `want` must not ask for a picture that
     /// `poll` would drop by this rule, or it would load again and again.
     fn outranks(&self, load: usize, long: u32) -> bool {
-        self.got() > load && self.got() <= 2 * long as usize
+        !self.outdated && self.got() > load && self.got() <= 2 * long as usize
     }
 
     /// The picture's long side, in pixels.
@@ -217,6 +228,7 @@ impl Picture {
             wanted: Vec::new(),
             loaded: HashMap::new(),
             undevelopable: HashSet::new(),
+            sharpen: true,
             generations: Generations::default(),
             workers,
         }
@@ -246,11 +258,16 @@ impl Picture {
                 key,
                 size,
                 kind,
+                sharpen,
                 generation,
             } = asked;
             if image.is_none() && kind == Kind::Develop {
                 // The preview stays, and is all there is.
                 self.undevelopable.insert(key);
+                continue;
+            }
+            // Developed before the choice changed.
+            if kind == Kind::Develop && sharpen != self.sharpen {
                 continue;
             }
             // A photo stepped away from.
@@ -271,6 +288,8 @@ impl Picture {
                             full: (0, 0),
                             preview: None,
                             settled: false,
+                            sharpened: None,
+                            outdated: false,
                             generation,
                         };
                         self.loaded.insert(key, failed);
@@ -284,13 +303,22 @@ impl Picture {
             // The one shown stays if it serves the size asked for since, as when the view went
             // back to its old size before the new picture came. It also stays if the new one
             // wouldn't serve, for being far too big or a raw where the preview is enough, or if
-            // both are too small and it's the bigger.
+            // both are too small and it's the bigger. A raw also stays over a smaller preview when
+            // `want` asks for the right raw next.
             let most = 2 * wanted as usize;
             let got = image.pixels.resolution().into_iter().max().unwrap_or(0);
             let raw_for_nothing =
                 kind == Kind::Develop && image.preview.is_some_and(|p| wanted <= p);
+            let raw_next = kind == Kind::Load
+                && image.preview.is_some_and(|p| wanted > p)
+                && self.wanted.first().is_some_and(|w| w.0 == key)
+                && !self.undevelopable.contains(&key);
             if shown.is_some_and(|l| {
-                l.serves(wanted) || got > most || raw_for_nothing || l.outranks(got, wanted)
+                l.serves(wanted)
+                    || got > most
+                    || raw_for_nothing
+                    || l.outranks(got, wanted)
+                    || (raw_next && l.got() > got)
             }) {
                 continue;
             }
@@ -311,6 +339,8 @@ impl Picture {
                 full: image.full,
                 preview: image.preview,
                 settled: false,
+                sharpened: (kind == Kind::Develop).then_some(sharpen),
+                outdated: false,
                 generation,
             };
             self.loaded.insert(key, loaded);
@@ -363,10 +393,11 @@ impl Picture {
             let raw_past = loaded.preview.filter(|&p| long > p);
             let load = raw_past.unwrap_or(long);
             let develop = i == 0 && raw_past.is_some() && !self.undevelopable.contains(key);
-            // A raw already developed stays when it's better than the preview. A far bigger one
-            // does too when one of the right size is coming, since the preview would only take
-            // its place for a moment.
+            // A raw already developed stays when it's better than the preview. A far bigger or
+            // outdated one does too when the right one is coming, since the preview would only
+            // take its place for a moment. An outdated one stays too when its preview won't load.
             let stays = loaded.serves(load)
+                || loaded.settled
                 || loaded.outranks(load as usize, long)
                 || (develop && loaded.got() > load as usize);
             if !stays {
@@ -423,6 +454,7 @@ impl Picture {
             key: key.to_path_buf(),
             size,
             kind,
+            sharpen: kind == Kind::Develop && self.sharpen,
             generation: self.generations.of(key),
         };
         let loaded = self.up_to_date(key);
@@ -448,11 +480,33 @@ impl Picture {
         }
     }
 
+    /// Whether a raw is sharpened as it's developed.
+    #[cfg(test)]
+    pub(crate) fn sharpens_raws(&self) -> bool {
+        self.sharpen
+    }
+
     /// Whether no picture waits for a worker or is being made.
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         let slot = lock(&self.shared);
         slot.load.is_empty() && slot.develop.is_none() && slot.making.is_empty()
+    }
+
+    /// Sets whether a raw is sharpened as it's developed. When that changes, a developed raw stays
+    /// until the current photo's is made again, or a neighbour's preview has loaded. The pictures
+    /// made from JPEGs stay.
+    pub fn sharpen_raws(&mut self, sharpen: bool) {
+        if self.sharpen == sharpen {
+            return;
+        }
+        self.sharpen = sharpen;
+        for loaded in self.loaded.values_mut() {
+            loaded.outdated = loaded.sharpened.is_some_and(|s| s != sharpen);
+        }
+        lock(&self.shared).develop = None;
+        // The next frame asks for them.
+        self.ctx.request_repaint();
     }
 
     /// Starts over, for a folder opened again, so a photo changed since shows as it is now.
@@ -527,7 +581,7 @@ fn image(job: &Job) -> Option<Image> {
     let wanted = job.asked.size;
     let picture = match job.asked.kind {
         Kind::Load => load_picture(&job.photo, wanted),
-        Kind::Develop => develop_picture(&job.photo, wanted, true),
+        Kind::Develop => develop_picture(&job.photo, wanted, job.asked.sharpen),
     }
     .ok()?;
     let size = [picture.rgb.width as usize, picture.rgb.height as usize];
@@ -1269,8 +1323,140 @@ mod tests {
         assert_eq!(size(&picture, &a.0), Some([1000, 750]));
     }
 
-    /// Zooms, steps and pictures that come late, in thousands of random orders. However it went,
-    /// loading ends once the view rests, with a picture that fits.
+    /// Pictures with one photo's raw developed at `long` px, past its preview of 400 px.
+    fn developed(key: &Path, photo: &Photo, long: u32) -> Picture {
+        let mut picture = idle();
+        want(&mut picture, key, photo, long);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, key, photo, long);
+        let raw = take(&picture);
+        assert!(raw.kind == Kind::Develop && raw.sharpen);
+        let long = long as usize;
+        finish_raf(&mut picture, raw, Some([long, long * 3 / 4]), Some(400));
+        picture
+    }
+
+    #[test]
+    fn a_raw_is_developed_again_when_sharpening_changes() {
+        let (a, pa) = fake("a");
+        let mut picture = developed(&a, &pa, 1000);
+        picture.sharpen_raws(true);
+        want(&mut picture, &a, &pa, 1000);
+        assert!(!waiting(&picture), "nothing changed");
+
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 1000);
+        let soft = take(&picture);
+        assert_eq!((soft.kind, soft.sharpen), (Kind::Develop, false));
+        assert!(!waiting(&picture), "the preview would be a step down");
+        assert_eq!(size(&picture, &a), Some([1000, 750]), "until it comes");
+        // Back on before it comes: it's dropped, and the one shown is right again.
+        picture.sharpen_raws(true);
+        want(&mut picture, &a, &pa, 1000);
+        assert!(!waiting(&picture));
+        finish_raf(&mut picture, soft, Some([998, 748]), Some(400));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
+
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 1000);
+        let soft = take(&picture);
+        finish_raf(&mut picture, soft, Some([999, 749]), Some(400));
+        assert_eq!(size(&picture, &a), Some([999, 749]));
+        want(&mut picture, &a, &pa, 1000);
+        assert!(!waiting(&picture));
+    }
+
+    #[test]
+    fn a_raw_on_its_way_when_sharpening_changes_is_dropped_and_developed_again() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 1000);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, &a, &pa, 1000);
+        let sharp = take(&picture);
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 1000);
+        let soft = take(&picture);
+        assert_eq!((soft.kind, soft.sharpen), (Kind::Develop, false));
+        finish_raf(&mut picture, sharp, Some([1000, 750]), Some(400));
+        assert_eq!(size(&picture, &a), Some([400, 300]));
+        finish_raf(&mut picture, soft, Some([1000, 750]), Some(400));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
+    }
+
+    #[test]
+    fn a_raw_from_before_sharpening_changed_is_developed_even_when_its_preview_wont_load() {
+        let (a, pa) = fake("a");
+        let mut picture = developed(&a, &pa, 700);
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 400);
+        let preview = take(&picture);
+        finish(&mut picture, preview, None);
+        want(&mut picture, &a, &pa, 400);
+        assert!(!waiting(&picture), "it isn't tried each frame");
+        want(&mut picture, &a, &pa, 700);
+        let soft = take(&picture);
+        assert_eq!((soft.kind, soft.sharpen), (Kind::Develop, false));
+        assert!(!waiting(&picture));
+        finish_raf(&mut picture, soft, Some([699, 524]), Some(400));
+        assert_eq!(size(&picture, &a), Some([699, 524]));
+    }
+
+    #[test]
+    fn a_late_preview_doesnt_replace_a_raw_while_the_right_one_is_coming() {
+        let (a, pa) = fake("a");
+        let mut picture = developed(&a, &pa, 700);
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 400);
+        let preview = take(&picture);
+        // Zoomed in again before it comes.
+        want(&mut picture, &a, &pa, 700);
+        assert_eq!(take(&picture).kind, Kind::Develop);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        assert_eq!(size(&picture, &a), Some([700, 525]));
+    }
+
+    #[test]
+    fn where_the_preview_is_enough_it_replaces_a_raw_when_sharpening_changes() {
+        let photos = ["a", "b"].map(fake);
+        let [(a, pa), b] = &photos;
+        for neighbour in [false, true] {
+            let mut picture = developed(a, pa, 700);
+            picture.sharpen_raws(false);
+            if neighbour {
+                want_all(&mut picture, &[b.clone(), (a.clone(), pa.clone())], 700);
+                assert_eq!(take(&picture).key, b.0);
+            } else {
+                // Zoomed out, where the raw would do if it weren't for the change.
+                want(&mut picture, a, pa, 400);
+            }
+            let preview = take(&picture);
+            assert_eq!((preview.kind, preview.size), (Kind::Load, px(400)));
+            finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+            assert_eq!(size(&picture, a), Some([400, 300]), "{neighbour}");
+        }
+    }
+
+    #[test]
+    fn a_picture_from_a_jpeg_stays_when_sharpening_changes() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 100);
+        assert!(!waiting(&picture), "it's still on its way");
+        finish(&mut picture, asked, Some([100, 75]));
+        picture.sharpen_raws(true);
+        want(&mut picture, &a, &pa, 100);
+        assert!(!waiting(&picture));
+        assert_eq!(size(&picture, &a), Some([100, 75]));
+    }
+
+    /// Zooms, steps, turns, switches of sharpening and pictures that come late, in thousands of random
+    /// orders. However it went, loading ends once the view rests, with a picture that fits.
     #[test]
     fn loading_always_settles_on_a_picture_that_fits() {
         // The long side of each photo at 100%, that of its preview when it has only a RAF, and
@@ -1319,7 +1505,7 @@ mod tests {
                 picture.want(&near);
             };
             for _ in 0..random(100) {
-                match random(9) {
+                match random(11) {
                     0 => at = random(4),
                     1 => size = px(sizes[random(sizes.len())]),
                     2 => {
@@ -1328,7 +1514,9 @@ mod tests {
                             scale: [0.1, 0.25, 0.5, 1.0][random(4)],
                         }
                     }
-                    3..6 if !on_their_way.is_empty() => {
+                    3 => picture.sharpen_raws(!picture.sharpen),
+                    4 => picture.renew(&photos[random(4)].0),
+                    5..8 if !on_their_way.is_empty() => {
                         let next = on_their_way.swap_remove(random(on_their_way.len()));
                         make(&mut picture, next);
                     }
@@ -1361,6 +1549,15 @@ mod tests {
             assert!(
                 (long.min(most)..=2 * long).contains(&got),
                 "round {round}: {got} px shown for {long} px of {most}"
+            );
+            let sharpened = picture.loaded[&photos[at].0].sharpened;
+            assert!(
+                sharpened.is_none_or(|s| s == picture.sharpen),
+                "round {round}: a raw from before the switch"
+            );
+            assert!(
+                picture.up_to_date(&photos[at].0).is_some(),
+                "round {round}: a picture from before a turn"
             );
         }
     }
@@ -1405,6 +1602,7 @@ mod tests {
             key: PathBuf::from("a"),
             size: Size { within, scale },
             kind: Kind::Load,
+            sharpen: false,
             generation: 0,
         };
         let coming = asked([1000, 800], 1.0);
