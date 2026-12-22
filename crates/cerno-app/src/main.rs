@@ -2,11 +2,12 @@
 //! when Cerno last closed (D-77).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_core::{Cache, DEFAULT_LIMIT, cache};
+use cerno_core::{Cache, Settings, settings};
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -40,19 +41,35 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new(
                 &cc.egui_ctx,
                 given.or(last),
-                open_cache(),
+                open_cache(&load_settings()).map(Arc::new),
             )))
         }),
     )
 }
 
-/// The thumbnail cache in the system's cache folder (D-95). Without one, Cerno still runs and
-/// makes each thumbnail when it's shown.
-fn open_cache() -> Option<Cache> {
-    let path = cache::default_path()?;
-    Cache::open(&path, DEFAULT_LIMIT)
-        .inspect_err(|e| eprintln!("cerno: can't open the cache at {}: {e}", path.display()))
-        .ok()
+/// The settings from the last time (D-114), or the defaults when the file can't be used. The file
+/// stays as it is until the next save, which keeps a copy of it.
+fn load_settings() -> Settings {
+    let Some(path) = settings::default_path() else {
+        return Settings::default();
+    };
+    Settings::load(&path).unwrap_or_else(|e| {
+        eprintln!("cerno: can't use the settings in {}: {e}", path.display());
+        Settings::default()
+    })
+}
+
+/// The thumbnail cache, in the folder and with the limit that `settings` give (D-115). When the
+/// folder can't be used, Cerno still runs and makes each thumbnail when it's shown.
+fn open_cache(settings: &Settings) -> Option<Cache> {
+    let folder = settings.cache_folder_or_default()?;
+    let limit = settings.cache_limit();
+    let cache = Cache::new(&folder, limit);
+    // Opens it, and drops what's over a limit made smaller by hand since the last time.
+    if let Err(e) = cache.set_limit(limit) {
+        eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
+    }
+    Some(cache)
 }
 
 fn window_icon() -> egui::IconData {
@@ -64,6 +81,50 @@ fn window_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_opens_where_the_settings_say() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("cache");
+        let settings = Settings {
+            cache_folder: Some(folder.clone()),
+            ..Settings::default()
+        };
+        let cache = open_cache(&settings).unwrap();
+        assert_eq!(cache.size().unwrap(), 0);
+        assert!(folder.join("cerno-cache.db").exists());
+    }
+
+    #[test]
+    fn a_limit_made_smaller_by_hand_holds_from_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.jpg");
+        let pixels = [200, 0, 0].repeat(64 * 48);
+        let image = turbojpeg::Image {
+            pixels: pixels.as_slice(),
+            width: 64,
+            pitch: 64 * 3,
+            height: 48,
+            format: turbojpeg::PixelFormat::RGB,
+        };
+        let jpeg = turbojpeg::compress(image, 90, turbojpeg::Subsamp::Sub2x2).unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        let photo = cerno_core::pair([path]).remove(0);
+
+        let mut settings = Settings {
+            cache_folder: Some(tmp.path().join("cache")),
+            ..Settings::default()
+        };
+        let cache = open_cache(&settings).unwrap();
+        cache.thumbnail(&photo).unwrap();
+        drop(cache);
+        // Under the same limit it's still there.
+        assert!(open_cache(&settings).unwrap().size().unwrap() > 0);
+        settings.cache_limit_mb = 0;
+        assert_eq!(open_cache(&settings).unwrap().size().unwrap(), 0);
+    }
+
     #[test]
     fn the_window_icon_decodes() {
         let icon = super::window_icon();
