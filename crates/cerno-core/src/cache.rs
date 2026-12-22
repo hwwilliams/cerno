@@ -708,10 +708,13 @@ impl Stamp {
     }
 }
 
-/// The key for a file: its full path, so a path relative to one folder never matches the same
-/// path relative to another.
+/// The key for a file or a folder: its full path, so a path relative to one folder never matches
+/// the same path relative to another. Paths that are equal have the same key, such as one with a
+/// slash at its end and one without.
 fn key(path: &Path) -> io::Result<Vec<u8>> {
     Ok(std::path::absolute(path)?
+        .components()
+        .collect::<PathBuf>()
         .into_os_string()
         .into_encoded_bytes())
 }
@@ -1041,12 +1044,15 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE thumbs (path TEXT PRIMARY KEY, picture BLOB);
                  INSERT INTO thumbs VALUES ('a', x'00');
+                 CREATE TABLE last_photos (name TEXT);
+                 INSERT INTO last_photos VALUES ('a');
                  PRAGMA user_version = 99;",
             )
             .unwrap();
         }
         let cache = open(tmp.path());
         assert_eq!(rows(&cache), 0);
+        assert!(cache.last_photos().unwrap().is_empty());
         // The old file didn't give space back. The new layout does.
         let vacuum: i64 = with(&cache, |i| {
             i.db.pragma_query_value(None, "auto_vacuum", |r| r.get(0))
@@ -1082,6 +1088,16 @@ mod tests {
         assert_eq!(last_photo(&cache, "/s"), Some("/s/c.jpg".into()));
         assert_eq!(last_photo(&cache, "/s/x"), Some("/s/x/b.raf".into()));
         assert_eq!(last_photo(&cache, "/other"), None);
+    }
+
+    #[test]
+    fn a_folder_with_a_slash_at_its_end_is_the_same_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        set_last_photo(&cache, "/s/", "/s/a.jpg");
+        set_last_photo(&cache, "/s", "/s/b.jpg");
+        assert_eq!(last_photo(&cache, "/s"), Some("/s/b.jpg".into()));
+        assert_eq!(last_photo(&cache, "/s/"), Some("/s/b.jpg".into()));
     }
 
     #[cfg(target_os = "linux")]
