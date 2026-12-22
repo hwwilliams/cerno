@@ -2253,10 +2253,10 @@ fn the_overlay_reads_on_a_white_photo_and_has_the_photos_mark() {
     wait_for_label(&mut harness, "Picture of a");
     harness.run();
     let block = harness.get_by_label_contains("Shot details: ").rect();
-    // White text has 4.5 to 1 on a grey up to 118 (D-120).
+    // The details' text has 4.5 to 1 on a grey up to 105, and the name's white up to 118 (D-120).
     let at = block.center().round();
     let behind = pixels(&mut harness, egui::Rect::from_min_size(at, egui::Vec2::ONE))[0];
-    assert!(behind[..3].iter().all(|&c| c < 110), "{behind:?}");
+    assert!(behind[..3].iter().all(|&c| c <= 105), "{behind:?}");
     // The mark is at the right end.
     let right = block.with_min_x(block.right() - 80.0);
     let red = count_pixels(&mut harness, right, rgb(look::DELETE));
@@ -2276,4 +2276,48 @@ fn a_folder_too_long_for_the_overlay_shows_its_end() {
     let mut harness = open(tmp.path());
     press(&mut harness, egui::Key::G);
     wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400, …/picks");
+}
+
+#[test]
+fn the_overlay_shows_what_fits_on_a_small_picture() {
+    let tmp = in_order(&[("a.jpg", exposed_jpeg((1, 250), 28, 400))]);
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Delete);
+    let settings = cerno_core::Settings {
+        overlay: cerno_core::Detail::ALL.into(),
+        ..Default::default()
+    };
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(None, settings, None)
+    });
+    let all = "a, JPG only, 1/250, f/2.8, ISO 400, 23 mm, Delete";
+    wait_for_overlay(&mut harness, all);
+    // A picture too narrow for the word still has the mark's colour.
+    harness.set_size(egui::vec2(270.0, 700.0));
+    harness.run();
+    let block = harness.get_by_label_contains("Shot details: ").rect();
+    let red = count_pixels(&mut harness, block, rgb(look::DELETE));
+    assert!(red > 50, "{red} red pixels");
+    // The preview in the grid layout, too low for every line.
+    press(&mut harness, egui::Key::G);
+    harness.set_size(egui::vec2(1000.0, 160.0));
+    harness.run();
+    let overlay = harness.get_by_label_contains("Shot details: a, JPG only");
+    let label = overlay.accesskit_node().label().unwrap_or_default();
+    assert!(!label.contains("Delete"), "{label}");
+}
+
+#[test]
+fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
+    // A tall photo leaves room beside it.
+    let tmp = in_order(&[("a.jpg", jpeg(40, 90, WHITE))]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::G);
+    wait_for_overlay(&mut harness, "a");
+    let block = harness.get_by_label_contains("Shot details: ").rect();
+    let edge = egui::Rect::from_min_size(
+        block.left_bottom() + egui::vec2(2.0, -2.0),
+        [1.0, 3.0].into(),
+    );
+    let column = pixels(&mut harness, edge);
+    assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
 }

@@ -66,28 +66,33 @@ struct Placed {
 }
 
 /// Draws the `details` and the `tag` over the bottom of the picture in `space`, on as many lines as
-/// they need. A detail too wide for a line is cut short.
+/// they need. A detail too wide for a line is cut short, and lines the picture has no height for are
+/// left out.
 pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], tag: Option<Tag>) {
     let sizes = Sizes::for_width(space.width());
-    let width = space.width() - 2.0 * sizes.margin.x;
-    if width <= 0.0 {
+    let room = space.size() - 2.0 * sizes.margin;
+    if room.x <= 0.0 {
         return;
     }
-    let (placed, height) = place(ui, details, tag, width, &sizes);
-    if placed.is_empty() {
+    let mut placed = place(ui, details, tag, room.x, &sizes);
+    let line = ui.text_style_height(&sizes.style);
+    placed.retain(|part| part.at.y + line <= room.y);
+    let Some(last) = placed.last() else {
         return;
-    }
+    };
+    let height = last.at.y + line;
     let block = egui::Rect::from_min_max(
         egui::pos2(space.left(), space.bottom() - height - 2.0 * sizes.margin.y),
         space.max,
     );
     let clip = ui.clip_rect();
     // The shade goes to the panel's edges, past its margin.
-    let shaded = block.with_min_x(clip.left()).with_max_x(clip.right());
-    let painter = ui.painter_at(clip.with_min_y(space.top()).with_max_y(space.bottom()));
+    let shaded = clip.with_min_y(block.top());
+    let painter = ui.painter_at(clip.with_min_y(space.top()));
     painter.add(shade(shaded, sizes.fade));
     let origin = block.min.to_vec2() + sizes.margin;
-    let texts: Vec<&str> = placed.iter().map(|part| part.galley.text()).collect();
+    let texts = placed.iter().map(|part| part.galley.text());
+    let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
     let label = format!("Shot details: {}", texts.join(", "));
     for part in placed {
         let at = part.at + origin;
@@ -102,14 +107,14 @@ pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], 
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
-/// Lays the details and the tag out in lines `width` wide, and gives the height of them all.
+/// Lays the details and the tag out in lines `width` wide.
 fn place(
     ui: &egui::Ui,
     details: &[(Detail, String)],
     tag: Option<Tag>,
     width: f32,
     sizes: &Sizes,
-) -> (Vec<Placed>, f32) {
+) -> Vec<Placed> {
     let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
     let regular = sizes.style.resolve(ui.style());
     let bold = FontId::new(regular.size, look::bold());
@@ -142,6 +147,8 @@ fn place(
     }
     if let Some(Tag { texts, fill, ink }) = tag {
         let room = width - 2.0 * TAG_PADDING.x;
+        // With no room for any of them, the tag has no text. Its colour still shows the mark.
+        let texts = texts.chain(std::iter::once(String::new()));
         if let Some(galley) = look::first_that_fits(ui, texts, room, &sizes.style) {
             let wide = galley.size().x + 2.0 * TAG_PADDING.x;
             let left = width - TAG_PADDING.x - galley.size().x;
@@ -153,8 +160,7 @@ fn place(
             });
         }
     }
-    let height = placed.last().map_or(0.0, |part| part.at.y + line);
-    (placed, height)
+    placed
 }
 
 /// The shade behind the text in `block`. It's the same all over the text, so the text can be read
