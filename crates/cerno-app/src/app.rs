@@ -13,7 +13,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{self, Failed, HeldDigits, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
@@ -81,6 +81,8 @@ const HIDE_AFTER: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Move(Move),
+    /// X, 1–9 and 0.
+    Mark(MarkKey),
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -169,10 +171,11 @@ pub struct App {
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
+    notice: Notice,
+    digits: HeldDigits,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
-    notice: Notice,
 }
 
 impl App {
@@ -215,9 +218,10 @@ impl App {
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            notice: Notice::default(),
+            digits: HeldDigits::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
-            notice: Notice::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -931,13 +935,15 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), G, which switches the layout (D-13), and those that change how the
-    /// picture shows. A move's key, held down, acts once for each repeat. In the strip and in full
-    /// view, a repeat steps only once the current photo's picture has been on screen, so a held key
-    /// goes as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
-    /// count, so those stay free for other commands. The exception is ?, which counts with Shift
-    /// too. None acts while a dialog is open. Gives whether any key acted.
+    /// current photo (D-24), the marks (D-28), G, which switches the layout (D-13), and those that
+    /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
+    /// strip and in full view, a repeat steps only once the current photo's picture has been on
+    /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
+    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exception is ?,
+    /// which counts with Shift too. None acts while a dialog is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
+        // Even when the keys go elsewhere, or a digit let go of then would stay down.
+        ctx.input_mut(|input| self.digits.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
@@ -953,10 +959,10 @@ impl App {
             input.events.retain(|event| {
                 let egui::Event::Key {
                     key,
+                    physical_key,
                     pressed: true,
                     repeat,
                     modifiers,
-                    ..
                 } = event
                 else {
                     return true;
@@ -972,7 +978,9 @@ impl App {
                 let once = |act| (!*repeat).then_some(act);
                 // Full view's keys, held down, are still full view's, though they act once.
                 let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
+                let mark = MarkKey::for_key(*key, *physical_key);
                 let act = match key {
+                    _ if let Some(mark) = mark => once(Act::Mark(mark)),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
@@ -1006,10 +1014,13 @@ impl App {
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
                     Some(Act::Open(_)) => dialog = true,
+                    // It may go on to a photo that hasn't been on screen.
+                    Some(Act::Mark(_)) => drawn = false,
                     _ => {}
                 }
                 let consumed = act.is_some()
                     || held
+                    || mark.is_some()
                     || matches!(
                         key,
                         egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
@@ -1044,6 +1055,7 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
+                Act::Mark(key) => self.mark(key),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
@@ -1064,6 +1076,70 @@ impl App {
             }
         }
         true
+    }
+
+    /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
+    /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
+    fn mark(&mut self, key: MarkKey) {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let mark = match key {
+            MarkKey::Clear => None,
+            MarkKey::Delete => Some(Mark::Delete),
+            MarkKey::Target(i) if settings.targets[i].is_empty() => {
+                let text = format!("Move target {} isn't set. Press , to open Settings.", i + 1);
+                return self.notice.say(text);
+            }
+            // One typed into the settings file by hand.
+            MarkKey::Target(i) if settings.target_problem(i).is_some() => {
+                let n = i + 1;
+                let text = format!("Move target {n} can't be used. Press , to correct it.");
+                return self.notice.warn(text);
+            }
+            MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
+        };
+        if row.duplicate && mark.is_some() {
+            let name = display_name(&row.key);
+            let text = "Another file here has the same name, and they would share a sidecar.";
+            return self.notice.warn(format!("{name} can't be marked. {text}"));
+        }
+        let now = self.marks.read_now(row);
+        let same = match (&now, &mark) {
+            (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
+            _ => now == mark,
+        };
+        let mark = mark.filter(|_| !same);
+        if mark == now {
+            // There's no mark to clear, or there's one that can't be read.
+            if let Err(error) = marks::try_read(&row.photo) {
+                let name = row.photo.base().to_string_lossy();
+                let text = format!("Can't read the mark of {name}: {error}");
+                self.notice.warn(text);
+            }
+            return;
+        }
+        let marked = mark.is_some();
+        self.marks.set(row, mark);
+        if marked && settings.go_to_next {
+            self.current.go(&self.rows, Move::Next, 1);
+        } else {
+            // It stays current, even as a scan brings in photos before it.
+            self.current.pick(&self.rows, index);
+        }
+    }
+
+    /// Takes in the marks read, and says which ones couldn't be written.
+    fn poll_marks(&mut self) {
+        for Failed { photo, error } in self.marks.poll() {
+            let name = photo.base().to_string_lossy();
+            let text = format!("Can't change the mark of {name}: {error}");
+            self.notice.warn(text);
+        }
     }
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
@@ -1114,7 +1190,7 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
-        self.marks.poll();
+        self.poll_marks();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -1597,6 +1673,30 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
+    }
+
+    #[test]
+    fn a_photo_marked_or_cleared_stays_current_as_the_scan_goes_on() {
+        for key in [MarkKey::Delete, MarkKey::Clear] {
+            let tmp = shoot(&["b.jpg"]);
+            let folder = Some(tmp.path().to_path_buf());
+            let settings = Settings {
+                go_to_next: false,
+                ..Settings::default()
+            };
+            let mut app = App::new(&egui::Context::default(), folder, None)
+                .with_settings(None, settings, None);
+            settle(&mut app);
+            if key == MarkKey::Clear {
+                app.marks.set(&app.rows[0], Some(Mark::Delete));
+            }
+            app.mark(key);
+            let mut first = app.rows[0].clone();
+            first.key = tmp.path().join("a.jpg");
+            app.rows.insert(0, first);
+            app.current.find(&app.rows);
+            assert_eq!(app.current.index(), Some(1), "{key:?}");
+        }
     }
 
     #[test]

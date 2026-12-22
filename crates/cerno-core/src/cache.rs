@@ -19,7 +19,9 @@ use crate::details::{ShotDetails, details_with};
 use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::pairing::Photo;
-use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
+use crate::preview::jpeg_header;
+use crate::sidecar::shown_orientation;
+use crate::thumb::{Rgb, Thumbnail, make_turned};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
@@ -96,6 +98,12 @@ struct Stamp {
     path: Vec<u8>,
     size: i64,
     modified: i64,
+    /// The orientation in the photo's sidecar, which its thumbnail is turned by (D-105). None for a
+    /// photo without one, and for shot details, which no turn changes.
+    turned: Option<u16>,
+    /// When the RAF next to a JPEG was saved, or 0 when there's none. It's kept only with the
+    /// thumbnail of a JPEG with no orientation, which goes by the RAF's. Any RAF does for the others.
+    raf: Option<i64>,
 }
 
 impl Cache {
@@ -124,7 +132,8 @@ impl Cache {
         self.with_db_now(|_, _| Ok(()))
     }
 
-    /// The photo's thumbnail, from the cache if it's there and its file hasn't changed since.
+    /// The photo's thumbnail, from the cache if it's there and neither its file nor its turn has
+    /// changed since.
     /// Otherwise it's made and kept. A cache that can't be read or written doesn't stop the
     /// thumbnail being made.
     pub fn thumbnail(&self, photo: &Photo) -> io::Result<Thumbnail> {
@@ -132,7 +141,7 @@ impl Cache {
         if let Ok(Some(thumbnail)) = self.with_db(|inner, _| inner.get(&stamp)) {
             return Ok(thumbnail);
         }
-        self.make(photo, &stamp)
+        self.make(photo, stamp)
     }
 
     /// The photo's thumbnail as pixels, shrunk to `long` px on the long side (`Thumbnail::rgb`).
@@ -140,20 +149,23 @@ impl Cache {
     pub fn rgb(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
         match self.thumbnail(photo)?.rgb(long) {
             Ok(rgb) => Ok(rgb),
-            Err(_) => self.make(photo, &Stamp::of(photo)?)?.rgb(long),
+            Err(_) => self.make(photo, Stamp::of(photo)?)?.rgb(long),
         }
     }
 
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
     /// changed meanwhile, the next look misses and makes it again.
-    fn make(&self, photo: &Photo, stamp: &Stamp) -> io::Result<Thumbnail> {
-        let thumbnail = make_thumbnail(photo)?;
-        let _ = self.with_db(|inner, limit| inner.put(stamp, &thumbnail, limit));
+    fn make(&self, photo: &Photo, mut stamp: Stamp) -> io::Result<Thumbnail> {
+        let thumbnail = make_turned(photo, stamp.turned)?;
+        if stamp.turned.is_some() || !goes_by_raf(photo) {
+            stamp.raf = None;
+        }
+        let _ = self.with_db(|inner, limit| inner.put(&stamp, &thumbnail, limit));
         Ok(thumbnail)
     }
 
-    /// The photo's thumbnail if the cache has it and its file hasn't changed since. Counts as a
-    /// view.
+    /// The photo's thumbnail if the cache has it and neither its file nor its turn has changed since.
+    /// Counts as a view.
     pub fn get(&self, photo: &Photo) -> io::Result<Option<Thumbnail>> {
         let stamp = Stamp::of(photo)?;
         self.with_db(|inner, _| inner.get(&stamp))
@@ -458,28 +470,31 @@ impl Inner {
                 "DROP TABLE IF EXISTS thumbs;
                  DROP TABLE IF EXISTS views;
                  DROP TABLE IF EXISTS last_photos;
-                 DROP TABLE IF EXISTS details;",
+                 DROP TABLE IF EXISTS details_2;",
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
-        // photos or the shot details. Adding a table leaves SCHEMA as it is, so that Cerno can still
-        // use the cache. To keep other details, or read them another way, name a new table and drop
-        // this one.
+        // photos, the shot details or the turns. Adding a table or a column leaves SCHEMA as it is, so
+        // that Cerno can still use the cache. To keep other details, or read them another way, name the
+        // table details_3 and so on, and drop all those before it.
         //
-        // The JPEG comes last, so the other columns are read without it. Views have a table of
+        // The JPEG comes after the columns that are read without it. Views have a table of
         // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
         // the details is tiny, so it doesn't count towards the size limit. Details have a row for each
         // file, and `photo` is the path of their photo's thumbnail, which may be of its other file.
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS thumbs (
+            "DROP TABLE IF EXISTS details;
+             CREATE TABLE IF NOT EXISTS thumbs (
                  path BLOB PRIMARY KEY,
                  size INTEGER NOT NULL,
                  modified INTEGER NOT NULL,
                  width INTEGER NOT NULL,
                  height INTEGER NOT NULL,
                  bytes INTEGER NOT NULL,
-                 jpeg BLOB NOT NULL
+                 jpeg BLOB NOT NULL,
+                 turned INTEGER,
+                 raf INTEGER
              );
              CREATE TABLE IF NOT EXISTS views (
                  path BLOB PRIMARY KEY,
@@ -490,7 +505,7 @@ impl Inner {
                  folder BLOB PRIMARY KEY,
                  photo BLOB NOT NULL
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS details (
+             CREATE TABLE IF NOT EXISTS details_2 (
                  path BLOB PRIMARY KEY,
                  photo BLOB NOT NULL,
                  size INTEGER NOT NULL,
@@ -501,9 +516,19 @@ impl Inner {
                  focal_length REAL,
                  lens TEXT,
                  film_simulation TEXT,
-                 taken INTEGER
+                 taken INTEGER,
+                 focus_x REAL,
+                 focus_y REAL
              ) WITHOUT ROWID;",
         )?;
+        // Thumbnails from before Cerno read the turn have none, which is right for most of them. The
+        // others are made again. Those without a RAF's time do for any RAF.
+        for column in ["turned", "raf"] {
+            if tx.prepare(&format!("SELECT {column} FROM thumbs")).is_err() {
+                let add = format!("ALTER TABLE thumbs ADD COLUMN {column} INTEGER");
+                tx.execute(&add, [])?;
+            }
+        }
         tx.commit()?;
         // A database made by something else may not have given space back. Emptied, it is
         // quick to rebuild.
@@ -531,15 +556,25 @@ impl Inner {
             .db
             .prepare_cached(
                 "SELECT width, height, jpeg FROM thumbs
-                 WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                 WHERE path = ?1 AND size = ?2 AND modified = ?3 AND turned IS ?4
+                     AND (raf = ?5 OR raf IS NULL)",
             )?
-            .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
-                Ok(Thumbnail {
-                    width: r.get(0)?,
-                    height: r.get(1)?,
-                    jpeg: r.get(2)?,
-                })
-            })
+            .query_row(
+                params![
+                    stamp.path,
+                    stamp.size,
+                    stamp.modified,
+                    stamp.turned,
+                    stamp.raf
+                ],
+                |r| {
+                    Ok(Thumbnail {
+                        width: r.get(0)?,
+                        height: r.get(1)?,
+                        jpeg: r.get(2)?,
+                    })
+                },
+            )
             .optional()?;
         if found.is_some() {
             let view = self.view();
@@ -567,12 +602,15 @@ impl Inner {
             )
             .optional()?;
         tx.execute(
-            "INSERT OR REPLACE INTO thumbs (path, size, modified, width, height, bytes, jpeg)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO thumbs (path, size, modified, turned, raf, width, height, bytes,
+                 jpeg)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 stamp.path,
                 stamp.size,
                 stamp.modified,
+                stamp.turned,
+                stamp.raf,
                 thumbnail.width,
                 thumbnail.height,
                 bytes,
@@ -598,11 +636,13 @@ impl Inner {
     fn details(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<ShotDetails>> {
         self.db
             .prepare_cached(
-                "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken
-                 FROM details WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken,
+                     focus_x, focus_y
+                 FROM details_2 WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?
             .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
                 let taken: Option<i64> = r.get(6)?;
+                let (x, y): (Option<f64>, Option<f64>) = (r.get(7)?, r.get(8)?);
                 Ok(ShotDetails {
                     shutter: r.get(0)?,
                     aperture: r.get(1)?,
@@ -613,6 +653,7 @@ impl Inner {
                     taken: taken
                         .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
                         .map(|at| at.naive_utc()),
+                    focus: x.zip(y).map(<[f64; 2]>::from),
                 })
             })
             .optional()
@@ -627,9 +668,9 @@ impl Inner {
     ) -> rusqlite::Result<()> {
         self.db
             .prepare_cached(
-                "INSERT OR REPLACE INTO details (path, photo, size, modified, shutter, aperture,
-                     iso, focal_length, lens, film_simulation, taken)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT OR REPLACE INTO details_2 (path, photo, size, modified, shutter, aperture,
+                     iso, focal_length, lens, film_simulation, taken, focus_x, focus_y)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             )?
             .execute(params![
                 stamp.path,
@@ -644,6 +685,8 @@ impl Inner {
                 details.film_simulation,
                 // The camera's clock, kept as if it were UTC.
                 details.taken.map(|at| at.and_utc().timestamp()),
+                details.focus.map(|[x, _]| x),
+                details.focus.map(|[_, y]| y),
             ])?;
         Ok(())
     }
@@ -680,7 +723,7 @@ impl Inner {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
-            "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details; DELETE FROM last_photos;",
+            "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details_2; DELETE FROM last_photos;",
         )?;
         tx.commit()?;
         self.shrink()
@@ -708,7 +751,7 @@ impl Inner {
         )?;
         tx.execute_batch(
             "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs);
-             DELETE FROM details WHERE photo NOT IN (SELECT path FROM thumbs);",
+             DELETE FROM details_2 WHERE photo NOT IN (SELECT path FROM thumbs);",
         )?;
         tx.commit()?;
         self.views.clear();
@@ -790,9 +833,16 @@ fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite:
 }
 
 impl Stamp {
-    /// The stamp of the file the photo's thumbnail is made from.
+    /// The stamp of the photo's thumbnail: of the file it's made from, the photo's turn, and the RAF
+    /// of a pair.
     fn of(photo: &Photo) -> io::Result<Stamp> {
-        Stamp::of_file(thumbnail_file(photo)?)
+        let raf = photo.raf().filter(|_| photo.jpg().is_some());
+        let saved = raf.and_then(|raf| fs::metadata(raf).ok()?.modified().ok());
+        Ok(Stamp {
+            raf: Some(saved.map_or(0, nanos)),
+            turned: shown_orientation(photo),
+            ..Stamp::of_file(thumbnail_file(photo)?)?
+        })
     }
 
     fn of_file(path: &Path) -> io::Result<Stamp> {
@@ -801,8 +851,17 @@ impl Stamp {
             path: key(path)?,
             size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
             modified: nanos(meta.modified()?),
+            turned: None,
+            raf: None,
         })
     }
+}
+
+/// Whether the photo has a JPEG with no orientation of its own, so its RAF's counts, or would if it
+/// had one (`camera_orientation`).
+fn goes_by_raf(photo: &Photo) -> bool {
+    let own = |jpg| jpeg_header(jpg).is_ok_and(|header| header.orientation.is_some());
+    photo.jpg().is_some_and(|jpg| !own(jpg))
 }
 
 /// The file the photo's thumbnail is made from: its JPEG, or its RAF if it has no JPEG.
@@ -922,8 +981,9 @@ mod tests {
     use crate::details::shot_details;
     use crate::details::tests::detailed_jpeg;
     use crate::folders::tests::vars;
-    use crate::preview::tests::{photo, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
     use crate::sidecar::tests::{is_root, names};
+    use crate::thumb::Turn;
 
     fn open(folder: &Path) -> Cache {
         let cache = Cache::new(folder, DEFAULT_LIMIT);
@@ -1032,10 +1092,79 @@ mod tests {
         assert_eq!(cache.get(&p).unwrap(), None);
     }
 
+    #[test]
+    fn a_turned_photo_is_given_a_new_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let old = cache.thumbnail(&p).unwrap();
+        crate::turn_photo(&p, Turn::Left).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        let turned = cache.thumbnail(&p).unwrap();
+        assert_eq!((turned.width, turned.height), (48, 64));
+        assert_eq!(cache.get(&p).unwrap(), Some(turned));
+        // Turned further.
+        crate::turn_photo(&p, Turn::Left).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
+        assert_eq!(rows(&cache), 1, "each takes the old one's place");
+
+        // Another app takes the sidecar away.
+        fs::remove_file(tmp.path().join("a.xmp")).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        assert_eq!(cache.thumbnail(&p).unwrap(), old);
+    }
+
+    #[test]
+    fn a_jpeg_that_goes_by_its_rafs_orientation_is_made_again_without_the_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let jpg = ("a.jpg", solid_jpeg(64, 48, [200, 0, 0]));
+        let turned = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), Some(6), None, 0);
+        let pair = photo(tmp.path(), &[jpg.clone(), ("a.raf", raf_with(&turned))]);
+        assert_eq!(cache.thumbnail(&pair).unwrap().width, 48);
+        assert!(cache.get(&pair).unwrap().is_some());
+        // The RAF goes, and comes back later.
+        fs::remove_file(pair.raf().unwrap()).unwrap();
+        let alone = crate::pairing::pair([pair.jpg().unwrap().to_path_buf()]).remove(0);
+        assert_eq!(cache.get(&alone).unwrap(), None);
+        assert_eq!(cache.thumbnail(&alone).unwrap().width, 64);
+        fs::write(pair.raf().unwrap(), raf_with(&turned)).unwrap();
+        assert_eq!(cache.get(&pair).unwrap(), None);
+        assert_eq!(cache.thumbnail(&pair).unwrap().width, 48);
+        assert_eq!(rows(&cache), 1);
+    }
+
+    #[test]
+    fn a_cache_from_before_the_turns_keeps_its_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [p, turned] = ["a", "b"].map(|name| {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))])
+        });
+        let made = {
+            let cache = open(tmp.path());
+            let made = cache.thumbnail(&p).unwrap();
+            cache.thumbnail(&turned).unwrap();
+            for column in ["turned", "raf"] {
+                let old = format!("ALTER TABLE thumbs DROP COLUMN {column}");
+                with(&cache, |i| i.db.execute(&old, [])).unwrap();
+            }
+            made
+        };
+        crate::turn_photo(&turned, Turn::Left).unwrap();
+        let cache = open(tmp.path());
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
+        assert_eq!(cache.get(&turned).unwrap(), None);
+        assert_eq!(cache.thumbnail(&turned).unwrap().width, 48);
+        assert_eq!(rows(&cache), 2);
+    }
+
     /// The paths and shutter speeds of the details kept.
     fn kept_details(cache: &Cache) -> Vec<(Vec<u8>, Option<f64>)> {
         with(cache, |i| {
-            let mut select = i.db.prepare("SELECT path, shutter FROM details").unwrap();
+            let mut select = i.db.prepare("SELECT path, shutter FROM details_2").unwrap();
             let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
             rows.unwrap().map(Result::unwrap).collect()
         })
@@ -1046,7 +1175,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
         let read = shot_details(&p).unwrap();
-        assert!(read.lens.is_some() && read.taken.is_some());
+        assert!(read.lens.is_some() && read.taken.is_some() && read.focus.is_some());
         let cache = open(tmp.path());
         assert_eq!(cache.details(&p).unwrap(), read);
         assert_eq!(cache.details(&p).unwrap(), read);
@@ -1054,7 +1183,7 @@ mod tests {
 
         // Changed in the cache alone, to tell where they come from after reopening.
         let cache = open(tmp.path());
-        with(&cache, |i| i.db.execute("UPDATE details SET iso = 1", [])).unwrap();
+        with(&cache, |i| i.db.execute("UPDATE details_2 SET iso = 1", [])).unwrap();
         assert_eq!(cache.details(&p).unwrap().iso, Some(1));
 
         // A file that changed is read again, in the place of the old one.
@@ -1134,19 +1263,23 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_from_before_the_details_keeps_its_thumbnails() {
+    fn a_cache_from_before_the_focus_points_keeps_its_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
         let made = {
             let cache = open(tmp.path());
             let made = cache.thumbnail(&p).unwrap();
-            with(&cache, |i| i.db.execute_batch("DROP TABLE details;")).unwrap();
+            // As the first Cerno that kept the details laid them out.
+            let old = "DROP TABLE details_2; CREATE TABLE details (path BLOB PRIMARY KEY);";
+            with(&cache, |i| i.db.execute_batch(old)).unwrap();
             made
         };
         let cache = open(tmp.path());
         assert_eq!(cache.get(&p).unwrap(), Some(made));
         cache.details(&p).unwrap();
         assert_eq!(kept_details(&cache).len(), 1);
+        let old = with(&cache, |i| i.db.prepare("SELECT * FROM details").is_err());
+        assert!(old, "the old table stayed");
     }
 
     #[test]
@@ -1266,7 +1399,7 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE thumbs (path TEXT PRIMARY KEY, picture BLOB);
                  INSERT INTO thumbs VALUES ('a', x'00');
-                 CREATE TABLE details (path TEXT PRIMARY KEY);
+                 CREATE TABLE details_2 (path TEXT PRIMARY KEY);
                  CREATE TABLE last_photos (name TEXT);
                  INSERT INTO last_photos VALUES ('a');
                  PRAGMA user_version = 99;",
@@ -1449,7 +1582,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cache = open(tmp.path());
         let raf = crate::preview::tests::raf_with(&solid_jpeg(96, 64, [0, 0, 200]));
-        let jpg = solid_jpeg(64, 48, [200, 0, 0]);
+        // With an orientation, as every JPEG from a camera has.
+        let jpg = camera_jpeg(&solid_jpeg(64, 48, [200, 0, 0]), Some(1), None, 0);
         let p = photo(tmp.path(), &[("a.raf", raf.clone()), ("a.jpg", jpg)]);
         cache.thumbnail(&p).unwrap();
         // A changed RAF leaves the thumbnail as it was. A changed JPEG doesn't.
