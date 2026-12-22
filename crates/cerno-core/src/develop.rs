@@ -32,12 +32,14 @@ const MOST_RAF_BYTES: u64 = 256 << 20;
 /// where sRGB gamma is steepest, still land on separate values.
 const LEVELS: usize = 1 << 16;
 
-/// The Fujifilm maker notes' tags for the dynamic range.
+/// The Fujifilm maker notes' tags for the dynamic range. Exiv2 and ExifTool name the last two the
+/// other way round from each other. These are Exiv2's names, which fit the sample shot with D-Range
+/// Priority: it says Fixed, and has only 0x1444.
 const DEVELOPMENT_DYNAMIC_RANGE: u16 = 0x1403;
 const AUTO_DYNAMIC_RANGE: u16 = 0x140b;
 const D_RANGE_PRIORITY: u16 = 0x1443;
-const D_RANGE_PRIORITY_AUTO: u16 = 0x1444;
-const D_RANGE_PRIORITY_FIXED: u16 = 0x1445;
+const D_RANGE_PRIORITY_FIXED: u16 = 0x1444;
+const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -206,12 +208,16 @@ fn dynamic_range_stops(exif: &[u8]) -> Option<u8> {
 
 fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
     let get = |tag| fujifilm_tag(note, tag);
-    if get(D_RANGE_PRIORITY).is_some() {
-        // 1 for Weak and 2 for Strong, under Auto or Fixed.
-        let strength = get(D_RANGE_PRIORITY_FIXED)
-            .filter(|s| *s != 0)
-            .or(get(D_RANGE_PRIORITY_AUTO))?;
-        return match strength {
+    if let Some(priority) = get(D_RANGE_PRIORITY) {
+        // 0 for Auto and 1 for Fixed. Each has a strength of its own, and the one in use counts.
+        // The other is read only when that one is missing, in case a camera has them swapped.
+        let (used, other) = if priority == 0 {
+            (D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED)
+        } else {
+            (D_RANGE_PRIORITY_FIXED, D_RANGE_PRIORITY_AUTO)
+        };
+        // 1 for Weak and 2 for Strong.
+        return match get(used).or(get(other))? {
             1 => Some(1),
             2 => Some(2),
             _ => None,
@@ -287,9 +293,15 @@ mod tests {
 
     #[test]
     fn d_range_priority_counts_weak_as_dr200_and_strong_as_dr400() {
-        for (priority, auto, fixed, stops) in
-            [(0, 1, 0, 1), (0, 2, 0, 2), (1, 0, 1, 1), (1, 0, 2, 2)]
-        {
+        for (priority, auto, fixed, stops) in [
+            (0, 1, 0, 1),
+            (0, 2, 0, 2),
+            (1, 0, 1, 1),
+            (1, 0, 2, 2),
+            // The strength of the one not in use is left out.
+            (0, 1, 2, 1),
+            (1, 2, 1, 1),
+        ] {
             let note = maker_notes(&[
                 (D_RANGE_PRIORITY, priority),
                 (D_RANGE_PRIORITY_AUTO, auto),
@@ -301,9 +313,17 @@ mod tests {
                 "{priority} {auto} {fixed}"
             );
         }
-        // Without an Auto or Fixed strength, Fixed at 2 still reads.
-        let note = maker_notes(&[(D_RANGE_PRIORITY, 1), (D_RANGE_PRIORITY_FIXED, 2)]);
-        assert_eq!(stops_from_maker_notes(&note), Some(2));
+        // A camera writes only one strength, which counts whichever tag it's in.
+        for priority in [0, 1] {
+            for tag in [0x1444, 0x1445] {
+                let note = maker_notes(&[(D_RANGE_PRIORITY, priority), (tag, 2)]);
+                assert_eq!(
+                    stops_from_maker_notes(&note),
+                    Some(2),
+                    "{priority} {tag:#x}"
+                );
+            }
+        }
     }
 
     #[test]
