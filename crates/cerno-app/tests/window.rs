@@ -427,13 +427,8 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
             .unwrap();
     }
     let mut harness = open(tmp.path());
-    let cell = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect();
-    let (land, tall) = (
-        cell(&harness, "land  ·  JPG only"),
-        cell(&harness, "tall  ·  JPG only"),
-    );
-    // The thumbnail box is 138 × 92, 4 points in from the cell's corner.
-    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + 4.0 + x, rect.min.y + 4.0 + y);
+    let [land, tall] = ["land  ·", "tall  ·"].map(|label| thumbnail(&harness, label));
+    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + x, rect.min.y + y);
     // The landscape photo fills its box. The portrait one stands in the middle, about 61 wide,
     // with nothing either side.
     let thumbs = [
@@ -833,8 +828,9 @@ fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
 
 /// The line under the thumbnail of the photo with `label`.
 fn line_under(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
-    let inside = harness.get_by_label_contains(label).rect().shrink(4.0);
-    inside.with_min_y(inside.bottom() - 14.0)
+    let cell = harness.get_by_label_contains(label).rect();
+    let line = cell.shrink(4.0).with_max_y(cell.bottom() - 8.0);
+    line.with_min_y(line.bottom() - 14.0)
 }
 
 #[test]
@@ -850,19 +846,21 @@ fn the_line_under_a_thumbnail_has_the_names_end_and_a_badge_for_one_file() {
     let (text, weak) = (rgb(visuals.text_color()), rgb(visuals.weak_text_color()));
     for layout in ["strip", "grid"] {
         // The digits take about 30 points, and then comes the badge.
-        let parts = |harness: &mut Harness<'_, App>, label: &str, colour| {
+        let parts = |harness: &mut Harness<'_, App>, label: &str| {
             let line = line_under(harness, label);
             let middle = line.left() + 32.0;
-            let number = count_pixels(harness, line.with_max_x(middle), colour);
+            let number = line.with_max_x(middle);
             let badge = line.with_min_x(middle).with_max_x(middle + 40.0);
-            (number > 10, count_pixels(harness, badge, weak) > 10)
+            [(number, text), (number, weak), (badge, weak)]
+                .map(|(part, colour)| count_pixels(harness, part, colour) > 10)
         };
-        // The current photo's number is brighter.
-        let pair = parts(&mut harness, "DSCF0001  ·", text);
-        assert_eq!(pair, (true, false), "{layout}");
+        // The current photo's number is brighter. The edges of its digits are as dim as the
+        // others' numbers.
+        let [bright, _, badge] = parts(&mut harness, "DSCF0001  ·");
+        assert_eq!([bright, badge], [true, false], "{layout}");
         for one_file in ["DSCF0002  ·", "DSCF0003  ·"] {
-            let one = parts(&mut harness, one_file, weak);
-            assert_eq!(one, (true, true), "{one_file} in the {layout}");
+            let one = parts(&mut harness, one_file);
+            assert_eq!(one, [false, true, true], "{one_file} in the {layout}");
         }
         harness.key_press(egui::Key::G);
         harness.run();
@@ -896,11 +894,52 @@ fn a_move_mark_is_a_yellow_tag_under_the_photo() {
         let corner = (photo.right() - 11.0, photo.top() + 5.0);
         let checks = [(tag, rgb(look::MOVE)), (corner, RED)];
         wait_for_pixels(&mut harness, &checks, |_| true);
-        // However long its text, it leaves the end of the name and the badge alone.
-        let before = line.with_max_x(line.left() + 34.0);
-        assert_eq!(count_pixels(&mut harness, before, rgb(look::MOVE)), 0);
+        assert!(count_pixels(&mut harness, line, rgb(look::ON_MOVE)) > 10);
         assert_eq!(count_pixels(&mut harness, photo, rgb(look::MOVE)), 0);
     }
+}
+
+#[test]
+fn a_tag_leaves_the_badge_alone_and_the_outline_leaves_the_tag_alone() {
+    let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    let long = "/mnt/photos/2026/a very long folder name for picks";
+    mark(
+        &tmp.path().join("0000.jpg"),
+        cerno_core::Mark::Move(long.into()),
+    );
+    let mut harness = open(tmp.path());
+    let label = format!("0000  ·  JPG only  ·  marked to move to {long}");
+    wait_for_label(&mut harness, &label);
+    let line = line_under(&harness, &label);
+    let right_end = (line.right() - 2.5, line.center().y);
+    let above = |up: f32| (line.center().x + 20.0, line.top() - 1.0 - up);
+    let checks = [
+        (right_end, rgb(look::MOVE)),
+        (above(0.0), rgb(look::FILM)),
+        (above(3.0), rgb(look::HERE)),
+    ];
+    wait_for_pixels(&mut harness, &checks, |_| true);
+    // The name's end takes about 33 points and the badge 22 more, after a gap.
+    let before = line.with_max_x(line.left() + 58.0);
+    assert_eq!(count_pixels(&mut harness, before, rgb(look::MOVE)), 0);
+}
+
+#[test]
+fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
+    let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    mark(
+        &tmp.path().join("0000.jpg"),
+        cerno_core::Mark::Move("./picks".into()),
+    );
+    let mut harness = open(tmp.path());
+    let label = "0000  ·  JPG only  ·  marked to move to ./picks";
+    wait_for_label(&mut harness, label);
+    harness.key_press(egui::Key::G);
+    harness.set_size(egui::vec2(300.0, 300.0));
+    harness.run();
+    let line = line_under(&harness, label);
+    assert!(line.width() < 90.0, "{line:?} has room for the text");
+    assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
 }
 
 /// How many of the pixels in `rect` have `colour`, about.

@@ -57,7 +57,10 @@ const NAME_END: usize = 4;
 
 /// The end of a photo's name, for the line under its thumbnail.
 pub fn name_end(name: &str) -> &str {
-    match name.char_indices().nth_back(NAME_END - 1) {
+    // An accent may be a character of its own, after the letter it goes on.
+    let accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
+    let letters = name.char_indices().filter(|&(_, c)| !accent(c));
+    match letters.rev().nth(NAME_END - 1) {
         Some((start, _)) => &name[start..],
         None => name,
     }
@@ -78,6 +81,13 @@ pub fn move_tag(mark: &Mark) -> Option<&str> {
         Mark::Delete => None,
         Mark::Move(target) => Some(target),
     }
+}
+
+/// The end of a folder's path, such as "…/picks", for a tag with no room for all of it. None for a
+/// folder with nothing before its name.
+pub fn folder_end(folder: &str) -> Option<String> {
+    let (before, name) = folder.trim_end_matches('/').rsplit_once('/')?;
+    (!before.is_empty()).then(|| format!("…/{name}"))
 }
 
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
@@ -263,6 +273,11 @@ mod tests {
         // Characters, whatever their size in bytes.
         assert_eq!(name_end("fête-été"), "-été");
         assert_eq!(name_end("写真一二三"), "真一二三");
+        // Accents apart from their letters, as some files from a Mac have them.
+        assert_eq!(
+            name_end("fe\u{302}te-e\u{301}te\u{301}"),
+            "-e\u{301}te\u{301}"
+        );
     }
 
     #[test]
@@ -275,6 +290,17 @@ mod tests {
     fn a_move_tag_is_the_folder_as_it_was_saved() {
         assert_eq!(move_tag(&Mark::Move("./picks".into())), Some("./picks"));
         assert_eq!(move_tag(&Mark::Delete), None);
+    }
+
+    #[test]
+    fn a_folders_end_is_its_own_name() {
+        let end = |folder| folder_end(folder);
+        assert_eq!(end("/mnt/photos/2026/picks").as_deref(), Some("…/picks"));
+        assert_eq!(end("/mnt/photos/picks/").as_deref(), Some("…/picks"));
+        assert_eq!(end("./picks").as_deref(), Some("…/picks"));
+        for whole in ["picks", "/picks", "/", ""] {
+            assert_eq!(end(whole), None, "{whole:?}");
+        }
     }
 
     #[test]
