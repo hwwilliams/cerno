@@ -3,6 +3,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
@@ -30,13 +31,27 @@ fn open(folder: &Path) -> Harness<'static, App> {
 
 /// The window on `folder`, once its scan has ended. `set_up` changes the app before it's drawn.
 fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
+    start(folder, None, set_up)
+}
+
+/// The window on `folder` with its cache in `cache`, as when Cerno starts, once its scan has ended.
+fn open_cached(folder: &Path, cache: &Path) -> Harness<'static, App> {
+    let cache = cerno_core::Cache::new(cache, cerno_core::DEFAULT_LIMIT);
+    start(folder, Some(Arc::new(cache)), |app| app)
+}
+
+fn start(
+    folder: &Path,
+    cache: Option<Arc<cerno_core::Cache>>,
+    set_up: impl FnOnce(App) -> App + 'static,
+) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
     // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
     // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(30)
-        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
+        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), cache)));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
         assert!(Instant::now() < deadline, "the scan never ended");
@@ -2050,5 +2065,140 @@ fn a_question_mark_works_again_after_shift_was_let_go_first() {
         harness.event(key(egui::Key::Slash, false, egui::Modifiers::NONE));
         press(&mut harness, egui::Key::Escape);
         assert!(harness.query_by_label("Moving around").is_none());
+    }
+}
+
+/// Two folders, x and z, of 100 empty photos each. Sorted by time, those in z come first and each
+/// folder's names run backwards, so every photo moves as the scan reads the times.
+fn two_folders() -> tempfile::TempDir {
+    let files: Vec<_> = (0..200)
+        .map(|i| {
+            let folder = if i < 100 { "x" } else { "z" };
+            (format!("{folder}/p{i:03}.jpg"), 1000 - i)
+        })
+        .collect();
+    shoot(
+        &files
+            .iter()
+            .map(|(f, m)| (f.as_str(), *m))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Checks that `name` is the current photo, and that its thumbnail is all on screen.
+fn assert_current(harness: &Harness<'_, App>, name: &str) {
+    harness.get_by_label_contains(&format!("{name} · JPG only"));
+    let cell = harness
+        .get_by_label_contains(&format!("{name}  ·  JPG only"))
+        .rect();
+    let window = harness.ctx.content_rect();
+    assert!(window.contains_rect(cell), "{name} is at {cell}");
+}
+
+fn click_folder(harness: &mut Harness<'_, App>, folder: &str) {
+    harness.get_by_label(folder).click();
+    harness.run();
+}
+
+#[test]
+fn a_folder_picked_again_returns_to_the_photo_last_viewed_in_it() {
+    let tmp = two_folders();
+    for layout in [None, Some(egui::Key::G)] {
+        let mut harness = open(tmp.path());
+        if let Some(key) = layout {
+            press(&mut harness, key);
+        }
+        click_folder(&mut harness, "x");
+        assert_current(&harness, "p000");
+        press(&mut harness, egui::Key::End);
+        for _ in 0..40 {
+            press(&mut harness, egui::Key::ArrowLeft);
+        }
+        assert_current(&harness, "p059");
+        click_folder(&mut harness, "z");
+        assert_current(&harness, "p100");
+        press(&mut harness, egui::Key::End);
+        click_folder(&mut harness, "x");
+        assert_current(&harness, "p059");
+        click_folder(&mut harness, "z");
+        assert_current(&harness, "p199");
+        // Back at the first photo, the folder starts there.
+        press(&mut harness, egui::Key::Home);
+        click_folder(&mut harness, "x");
+        click_folder(&mut harness, "z");
+        assert_current(&harness, "p100");
+    }
+}
+
+#[test]
+fn each_folder_returns_to_its_last_photo_after_a_restart() {
+    let tmp = two_folders();
+    let cache = tempfile::tempdir().unwrap();
+    let mut harness = open_cached(tmp.path(), cache.path());
+    // The first by time.
+    assert_current(&harness, "p199");
+    for _ in 0..70 {
+        press(&mut harness, egui::Key::ArrowRight);
+    }
+    assert_current(&harness, "p129");
+    click_folder(&mut harness, "x");
+    harness.get_by_label_contains("p002  ·  JPG only").click();
+    harness.run();
+    drop(harness);
+
+    // The photo is far from where it was until the scan has read the times.
+    let mut harness = open_cached(tmp.path(), cache.path());
+    assert_current(&harness, "p129");
+    click_folder(&mut harness, "x");
+    assert_current(&harness, "p002");
+    drop(harness);
+
+    // A photo that's gone leaves its folder at the first one.
+    fs::remove_file(tmp.path().join("x/p002.jpg")).unwrap();
+    let mut harness = open_cached(tmp.path(), cache.path());
+    click_folder(&mut harness, "x");
+    assert_current(&harness, "p000");
+}
+
+#[test]
+fn emptying_the_cache_starts_each_folder_at_its_first_photo() {
+    let tmp = two_folders();
+    let cache = tempfile::tempdir().unwrap();
+    let mut harness = open_cached(tmp.path(), cache.path());
+    for folder in ["x", "z"] {
+        click_folder(&mut harness, folder);
+        press(&mut harness, egui::Key::End);
+    }
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Cache").click();
+    // The button is off while the cache is counted, and until it's empty.
+    let ready = |harness: &mut Harness<'_, App>| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            harness.run();
+            let button = harness.get_by_label("Empty the cache");
+            if !button.accesskit_node().is_disabled() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the cache stayed busy");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    ready(&mut harness);
+    harness.get_by_label("Empty the cache").click();
+    harness.step();
+    ready(&mut harness);
+    press(&mut harness, egui::Key::Escape);
+    // The folder in view stays where it is. The others start over, and so does it once left.
+    assert_current(&harness, "p199");
+    click_folder(&mut harness, "x");
+    assert_current(&harness, "p000");
+    click_folder(&mut harness, "z");
+    assert_current(&harness, "p100");
+    drop(harness);
+    let mut harness = open_cached(tmp.path(), cache.path());
+    for (folder, first) in [("x", "p000"), ("z", "p100")] {
+        click_folder(&mut harness, folder);
+        assert_current(&harness, first);
     }
 }

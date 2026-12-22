@@ -95,6 +95,11 @@ pub struct Current {
     /// Picked by a click or a key. Until then the first photo is current, even as the rows fill
     /// in and another photo comes first.
     picked: bool,
+    /// The photo last viewed in this folder, until it's found in the rows or another is picked
+    /// (D-104).
+    last: Option<PathBuf>,
+    /// A photo was picked since `take_viewed` last gave one.
+    viewed: bool,
     /// The last step went towards the first photo.
     backwards: bool,
 }
@@ -115,7 +120,15 @@ impl Current {
             self.key = Some(row.key.clone());
             self.index = Some(index);
             self.picked = true;
+            self.last = None;
+            self.viewed = true;
         }
+    }
+
+    /// The photo picked since the last call, to keep as the last one viewed in its folder.
+    pub fn take_viewed(&mut self) -> Option<&Path> {
+        let viewed = std::mem::take(&mut self.viewed);
+        self.key().filter(|_| viewed)
     }
 
     /// Makes `step` from the current photo. Whether the current photo changed.
@@ -153,9 +166,17 @@ impl Current {
 
     /// Finds the current photo again in rebuilt rows. A photo no longer in them gives its place
     /// to the one now there, or to the last. Rows left empty start over.
+    ///
+    /// The photo last viewed in the folder becomes current once it's in the rows. Until then, and
+    /// when it's gone, the first photo is.
     pub fn find(&mut self, rows: &[Row]) {
         if rows.is_empty() {
-            self.clear();
+            let last = self.last.take();
+            self.start_at(last);
+            return;
+        }
+        if let Some(i) = self.last.as_deref().and_then(|last| row_of(rows, last)) {
+            self.pick(rows, i);
             return;
         }
         let found = self
@@ -172,10 +193,23 @@ impl Current {
         self.key = index.map(|i| rows[i].key.clone());
     }
 
-    /// Forgets the current photo, for another folder.
-    pub fn clear(&mut self) {
-        *self = Current::default();
+    /// Starts over in another folder, at `last`, the photo last viewed in it.
+    pub fn start_at(&mut self, last: Option<PathBuf>) {
+        *self = Current {
+            last,
+            ..Current::default()
+        };
     }
+}
+
+/// The row of the photo that `path` is a file of. A photo that lost its JPEG, or got one, has
+/// another file for its key now, with the same base name (D-01).
+fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
+    let same_photo =
+        |key: &Path| (key.parent(), key.file_stem()) == (path.parent(), path.file_stem());
+    rows.iter()
+        .position(|row| row.key == path)
+        .or_else(|| rows.iter().position(|row| same_photo(&row.key)))
 }
 
 #[cfg(test)]
@@ -368,13 +402,73 @@ mod tests {
     }
 
     #[test]
-    fn clear_starts_over() {
+    fn another_folder_starts_over() {
         let mut current = Current::default();
         let a = rows(&["a", "b"]);
         current.pick(&a, 1);
-        current.clear();
+        current.start_at(None);
         assert_eq!(current.index(), None);
         current.find(&a);
         assert_eq!(name(&current, &a), Some("a"));
+    }
+
+    /// A folder's photo that was last viewed.
+    fn last(file: &str) -> Current {
+        let mut current = Current::default();
+        current.start_at(Some(Path::new("/s").join(file)));
+        current
+    }
+
+    #[test]
+    fn the_last_photo_viewed_is_current_once_the_scan_finds_it() {
+        let mut current = last("c.jpg");
+        // The scan has read nothing yet, and then only some of the photos.
+        current.find(&[]);
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("a"));
+        assert_eq!(current.take_viewed(), None);
+        let b = rows(&["a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("c"));
+        let c = rows(&["c", "a", "b"]);
+        current.find(&c);
+        assert_eq!(name(&current, &c), Some("c"), "it stays current");
+    }
+
+    #[test]
+    fn a_step_before_the_last_photo_is_found_stays_where_it_went() {
+        let mut current = last("c.jpg");
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        current.go(&a, Move::Next, 1);
+        let b = rows(&["a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("b"));
+    }
+
+    #[test]
+    fn a_last_photo_is_found_by_its_other_file_but_first_by_its_own() {
+        let mut current = last("b.raf");
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("b"));
+        // Two files that share a base name, so neither pairs (D-72).
+        let mut b = rows(&["a", "b", "b"]);
+        b[1].key = "/s/b.jpeg".into();
+        let mut current = last("b.jpg");
+        current.find(&b);
+        assert_eq!(current.index(), Some(2));
+    }
+
+    #[test]
+    fn only_a_photo_picked_counts_as_viewed_and_only_once() {
+        let mut current = Current::default();
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        assert_eq!(current.take_viewed(), None);
+        current.go(&a, Move::Next, 1);
+        assert_eq!(current.take_viewed(), Some(Path::new("/s/b.jpg")));
+        assert_eq!(current.take_viewed(), None);
     }
 }
