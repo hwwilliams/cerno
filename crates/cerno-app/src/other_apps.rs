@@ -4,6 +4,7 @@
 //! Paths are absolute. Both calls wait for the system's answer, which may come only when the other
 //! app closes. So each belongs on a thread that nothing waits for, unlike a `Task`'s.
 
+use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -18,8 +19,8 @@ const OPENER: &str = "xdg-open";
 /// Opens `file` in the default app for its type. On some Linux desktops this waits until that app
 /// closes.
 pub fn open(file: &Path) -> io::Result<()> {
-    // The system's own answer for a file that's gone doesn't say so.
-    file.metadata()?;
+    // The system's own answer doesn't say that a file is gone, or that it can't be read.
+    File::open(file)?;
     run(&mut opener(file), "no app could open it")
 }
 
@@ -35,11 +36,27 @@ pub fn show_in_folder(file: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn show_in_folder(file: &Path) -> io::Result<()> {
     file.metadata()?;
-    if select(file).is_ok() {
-        return Ok(());
+    show_with(file, select, |folder| {
+        run(&mut opener(folder), "no app could open its folder")
+    })
+}
+
+/// Shows `file` with `select`, or else its folder with `open_folder`.
+#[cfg(not(target_os = "macos"))]
+fn show_with(
+    file: &Path,
+    select: impl FnOnce(&Path) -> zbus::Result<()>,
+    open_folder: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match select(file) {
+        Ok(()) => Ok(()),
+        // The file manager was asked, and may still show the file. The folder would be a second
+        // window.
+        Err(zbus::Error::InputOutput(e)) if e.kind() == io::ErrorKind::TimedOut => {
+            Err(io::Error::other("the file manager didn't answer"))
+        }
+        Err(_) => open_folder(file.parent().unwrap_or(file)),
     }
-    let folder = file.parent().unwrap_or(file);
-    run(&mut opener(folder), "no app could open its folder")
 }
 
 fn opener(path: &Path) -> Command {
@@ -116,18 +133,60 @@ mod tests {
     /// A name with everything a shell or an address would read as something else.
     const ODD: &str = "/shoots/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF";
 
-    fn args(command: &Command) -> Vec<&str> {
-        command
-            .get_args()
-            .map(|arg| arg.to_str().unwrap())
-            .collect()
+    #[test]
+    fn a_name_is_given_as_it_is() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        for name in [OsStr::new(ODD), OsStr::from_bytes(b"/a\xff.jpg")] {
+            let command = opener(Path::new(name));
+            assert_eq!(command.get_program(), OPENER);
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [name]);
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                finder(Path::new(name)).get_args().collect::<Vec<_>>(),
+                [OsStr::new("-R"), name]
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_folder_opens_only_when_no_file_manager_takes_the_file() {
+        use std::sync::Arc;
+        let show = |selected: zbus::Result<()>| {
+            let mut opened = None;
+            let shown = show_with(
+                Path::new("/shoot/a.jpg"),
+                |_| selected,
+                |folder| {
+                    opened = Some(folder.to_path_buf());
+                    Ok(())
+                },
+            );
+            (shown.map_err(|e| e.to_string()), opened)
+        };
+        assert_eq!(show(Ok(())), (Ok(()), None));
+        let folder = Some("/shoot".into());
+        assert_eq!(show(Err(zbus::Error::Unsupported)), (Ok(()), folder));
+        // One that was asked may still answer.
+        let late = Arc::new(io::ErrorKind::TimedOut.into());
+        let (shown, opened) = show(Err(zbus::Error::InputOutput(late)));
+        assert_eq!(shown.unwrap_err(), "the file manager didn't answer");
+        assert_eq!(opened, None);
     }
 
     #[test]
-    fn a_name_is_given_as_it_is() {
-        assert_eq!(args(&opener(Path::new(ODD))), [ODD]);
-        #[cfg(target_os = "macos")]
-        assert_eq!(args(&finder(Path::new(ODD))), ["-R", ODD]);
+    fn a_file_that_cant_be_read_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked.jpg");
+        std::fs::write(&locked, "").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads anything, and then the file would open for real.
+        if File::open(&locked).is_err() {
+            let error = open(&locked).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
