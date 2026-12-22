@@ -49,6 +49,8 @@ pub struct Room {
     pub named: f32,
     /// When only the lit one has.
     pub short: f32,
+    /// When only the lit one shows. The photo's name gives way to it.
+    pub lit_only: f32,
 }
 
 /// How much of the keys shows.
@@ -58,8 +60,10 @@ enum Form {
     Named,
     /// Every key, and the lit one's name.
     Short,
-    /// The lit key alone.
+    /// The lit key alone, with its name.
     LitOnly,
+    /// The lit key alone, without it.
+    LitCap,
 }
 
 /// One key, laid out.
@@ -172,7 +176,7 @@ fn keys(ui: &egui::Ui, targets: &[MoveTarget]) -> Vec<Key> {
         cap: look::KEY_CAP,
         ink: ui.visuals().text_color(),
         lit: look::NO_MARK_LIT,
-        edge: egui::Stroke::new(1.0, look::EDGE),
+        edge: egui::Stroke::new(1.0, look::NO_MARK_EDGE),
     };
     let in_use = (targets.iter().enumerate()).filter(|(_, target)| !target.is_empty());
     let moves = in_use.map(|(i, target)| {
@@ -203,7 +207,11 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     if short <= room.short {
         return (Form::Short, short);
     }
-    (Form::LitOnly, widest(|key| key.width(true)))
+    let lit_only = widest(|key| key.width(true));
+    if lit_only <= room.lit_only {
+        return (Form::LitOnly, lit_only);
+    }
+    (Form::LitCap, widest(|key| key.width(false)))
 }
 
 /// Adds the keys to `ui`, with `lit` lit, and gives the one clicked. They don't take clicks when no
@@ -221,14 +229,18 @@ pub fn show(
     ui.add_enabled_ui(has_photo, |ui| {
         let size = egui::vec2(width, HEIGHT);
         let (space, _) = ui.allocate_exact_size(size, egui::Sense::empty());
+        let alone = matches!(form, Form::LitOnly | Form::LitCap);
         let mut left = space.left();
         for key in &keys {
             let is_lit = lit == Some(key.key);
-            if form == Form::LitOnly && !is_lit {
+            if alone && !is_lit {
                 continue;
             }
-            let named = is_lit || form == Form::Named;
+            let named = form == Form::Named || is_lit && form != Form::LitCap;
             let size = egui::vec2(key.width(named), HEIGHT);
+            if alone {
+                left = space.right() - size.x;
+            }
             let rect = egui::Rect::from_min_size(egui::pos2(left, space.top()), size);
             if key.show(ui, rect, is_lit, named) {
                 clicked = Some(key.key);
@@ -299,6 +311,7 @@ mod tests {
             let room = Room {
                 named: width,
                 short: width,
+                lit_only: width,
             };
             form(keys, &room)
         };
@@ -311,6 +324,9 @@ mod tests {
         let (one, alone) = of(&five, short - 1.0);
         assert_eq!(one, Form::LitOnly);
         assert!(alone < short);
+        let (cap, narrowest) = of(&five, alone - 1.0);
+        assert_eq!(cap, Form::LitCap);
+        assert!(narrowest < alone);
         assert_eq!(of(&six, f32::INFINITY).0, Form::Short);
     }
 

@@ -786,6 +786,37 @@ fn with_no_photo_the_mark_keys_are_off_and_none_is_lit() {
 }
 
 #[test]
+fn no_mark_key_is_lit_for_a_mark_that_cant_be_read() {
+    let tmp = numbered(2);
+    fs::write(tmp.path().join("p0000.xmp"), b"\xff\xfe").unwrap();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    // The marks are read in the background.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lit_keys(&harness) != ["0 No mark"] {
+        assert!(Instant::now() < deadline, "the marks never came");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    press(&mut harness, egui::Key::A);
+    assert_eq!(lit_keys(&harness), [""; 0]);
+}
+
+#[test]
+fn the_mark_keys_leave_room_for_names_too_long_for_a_slot() {
+    let name = "2026-12-20_BotanicalGarden_0001";
+    let tmp = shoot(&[(&format!("{name}.jpg"), 1)]);
+    let settings = with_targets(&["./a", "./b", "./c", "./d", "./e", "./f"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    for width in [700.0, 600.0, 500.0] {
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let status = harness.get_by_label(&format!("{name} · JPG only")).rect();
+        assert!(status.width() > 200.0, "at {width}: {status}");
+    }
+}
+
+#[test]
 fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
     let tmp = numbered(4);
     let files = ["p0000.jpg", "p0001.jpg", "p0002.jpg"].map(|name| tmp.path().join(name));
@@ -795,7 +826,13 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
     let mut settings = with_targets(&["./picks", "./family", "./prints"]);
     settings.targets[0].name = "A name wider than the others".into();
     // Every key has its name, then only the lit one, then that one is alone.
-    for (width, keys) in [(1200.0, [5; 4]), (560.0, [5; 4]), (360.0, [1, 1, 0, 1])] {
+    for (width, keys) in [
+        (1200.0, [5; 4]),
+        (560.0, [5; 4]),
+        (360.0, [1, 1, 0, 1]),
+        // Its name doesn't fit beside the counts.
+        (280.0, [1, 1, 0, 1]),
+    ] {
         let mut harness = open_to_mark(tmp.path(), settings.clone());
         wait_for_label(&mut harness, "1 to delete · 2 to move");
         harness.set_size(egui::vec2(width, 500.0));
@@ -807,6 +844,7 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
             let counts = harness.get_by_label("1 to delete · 2 to move").rect();
             assert!(keys.iter().all(|key| key.rect.left() >= counts.right()));
             press(&mut harness, egui::Key::D);
+            assert!(counts.left() >= 0.0, "at {width}: {counts}");
             (counts, keys)
         });
         for (counts, keys) in &seen {
