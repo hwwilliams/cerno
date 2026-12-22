@@ -146,7 +146,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
-            settings: SettingsDialog::new(None, cache),
+            settings: SettingsDialog::new(cache),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -741,6 +741,12 @@ impl App {
         }
     }
 
+    /// Whether the keys act on the photos. Settings takes them while it's open, and so does a text
+    /// field with the focus.
+    fn has_keys(&self, ctx: &egui::Context) -> bool {
+        !self.settings.is_open() && !ctx.text_edit_focused()
+    }
+
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
     /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
@@ -748,8 +754,7 @@ impl App {
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
     /// free for other commands. None acts while Settings is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // A text field takes its own keys.
-        if self.settings.is_open() || ctx.text_edit_focused() {
+        if !self.has_keys(ctx) {
             return false;
         }
         let mut steps: Vec<Act> = Vec::new();
@@ -900,7 +905,7 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
-        if enter && !self.settings.is_open() && !ctx.text_edit_focused() {
+        if enter && self.has_keys(&ctx) {
             ctx.memory_mut(|memory| {
                 if let Some(id) = memory.focused() {
                     memory.surrender_focus(id);
@@ -1622,9 +1627,8 @@ mod tests {
         wait(&mut harness, &|_| cache.size().unwrap() > 0);
 
         // One more thumbnail, not on screen, so it stays gone once the cache is emptied.
-        let other = tmp.path().join("other.jpg");
-        fs::write(&other, crate::thumbs::tests::jpeg(64, 48)).unwrap();
-        let other = cerno_core::pair([other]).remove(0);
+        let jpeg = crate::thumbs::tests::jpeg(64, 48);
+        let other = crate::thumbs::tests::photo(tmp.path(), "other", &jpeg);
         cache.thumbnail(&other).unwrap();
         harness.key_press(egui::Key::Comma);
         wait(&mut harness, &|app| app.settings.is_open());
