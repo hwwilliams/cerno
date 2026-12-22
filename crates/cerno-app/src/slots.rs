@@ -109,12 +109,12 @@ impl<'a> Slots<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::look;
 
     /// Runs `test` in a window with Cerno's look.
-    fn in_a_window(mut test: impl FnMut(&egui::Ui)) {
+    pub(crate) fn in_a_window(mut test: impl FnMut(&egui::Ui)) {
         let ctx = egui::Context::default();
         look::apply(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| test(ui));
