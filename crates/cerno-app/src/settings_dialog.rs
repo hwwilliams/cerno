@@ -14,6 +14,7 @@ use crate::task::Task;
 
 mod cache;
 mod marking;
+mod viewing;
 
 /// The dialog's size, in a window with room for it.
 const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
@@ -32,15 +33,17 @@ const LIST_WIDTH: f32 = 160.0;
 pub enum Section {
     #[default]
     Marking,
+    Viewing,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 2] = [Section::Marking, Section::Cache];
+    const ALL: [Section; 3] = [Section::Marking, Section::Viewing, Section::Cache];
 
     fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
+            Section::Viewing => "Viewing",
             Section::Cache => "Cache",
         }
     }
@@ -49,6 +52,7 @@ impl Section {
     pub fn key(self) -> &'static str {
         match self {
             Section::Marking => "marking",
+            Section::Viewing => "viewing",
             Section::Cache => "cache",
         }
     }
@@ -328,6 +332,7 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
+            Section::Viewing => false,
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -395,6 +400,7 @@ impl Open {
                         Section::Marking => {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
+                        Section::Viewing => self.viewing_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
