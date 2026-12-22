@@ -1,6 +1,7 @@
-//! Writes a file whole or not at all, so a crash never leaves half of one. Sidecars and settings
-//! are both written this way.
+//! What sidecars, settings and the cache share about files: writing one whole or not at all, so a
+//! crash never leaves half of one, and finding the system's folders.
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,20 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     }
+}
+
+/// A folder that the system keeps for programs, such as the one for caches: `folder` in the home
+/// folder, or the one the variable `xdg` gives. `var` reads a variable. None when there is no home
+/// folder.
+pub(crate) fn home_folder(
+    folder: &str,
+    xdg: Option<&str>,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    // Only a full path counts, as the XDG spec says.
+    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    xdg.and_then(absolute)
+        .or_else(|| Some(absolute("HOME")?.join(folder)))
 }
 
 /// Where a write goes: the file, or the one it links to, so the link stays a link.
