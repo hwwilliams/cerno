@@ -172,6 +172,10 @@ impl App {
             self.rows = list::rows(scan.scanned(), selected);
         }
         self.current.find(&self.rows);
+        if self.rows.is_empty() {
+            // Nothing shows a picture, so nothing else lets go of the last folder's.
+            self.picture.want(&[]);
+        }
         self.marks.want(&self.rows);
         self.stale = false;
         self.picked_folder = false;
@@ -1184,6 +1188,32 @@ mod tests {
         assert_eq!(names(&app), ["b", "c"]);
         assert_eq!(app.current_row().unwrap().name, "b");
         assert_eq!(app.root.as_deref(), Some(second.path()));
+    }
+
+    #[test]
+    fn a_folder_with_no_photos_lets_go_of_the_last_ones_pictures() {
+        let tmp = shoot(&["a.jpg", "x/notes.txt"]);
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        let row = app.current_row().unwrap();
+        let (key, photo) = (row.key.clone(), row.photo.clone());
+        app.picture.want(&[Wanted {
+            key: &key,
+            photo: &photo,
+            long: 100,
+        }]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // An empty file has no picture to load.
+        while !matches!(app.picture.get(&key), Shown::Failed) {
+            assert!(Instant::now() < deadline, "the picture never came");
+            app.picture.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        app.select_folder(tmp.path().join("x"));
+        app.refresh();
+        assert!(app.rows.is_empty());
+        assert!(matches!(app.picture.get(&key), Shown::Loading));
     }
 
     #[test]
