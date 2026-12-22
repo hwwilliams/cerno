@@ -220,12 +220,18 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
                     note: Some(note),
                 });
             }
+            // A file without a note has the name. The next one may be free.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&note);
+            }
+            // The copy may be the last one, so it keeps the note that makes a trash show it.
+            Err(e) if exists(&at).unwrap_or(true) => {
+                let why = format!("{e}. A copy of it may be in the trash");
+                return Err(io::Error::new(e.kind(), why));
+            }
             Err(e) => {
                 let _ = fs::remove_file(&note);
-                // A file without a note has the name. The next one may be free.
-                if e.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(e);
-                }
+                return Err(e);
             }
         }
     }
@@ -424,6 +430,33 @@ mod tests {
         trashed.put_back().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
         assert!(names(&bin.path().join("Trash/files")).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copied_file_that_cant_be_deleted_leaves_nothing_in_the_trash() {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
+            println!("skipped: there is no /dev/shm here");
+            return;
+        };
+        let file = tmp.path().join("a.raf");
+        fs::write(&file, "raf").unwrap();
+        let mode = |mode| {
+            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        if fs::write(tmp.path().join("b"), "").is_ok() {
+            println!("skipped: this user can write anywhere");
+            return;
+        }
+        let (bin, trash) = trash();
+        let error = trash.put(&file).unwrap_err();
+        mode(0o700);
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
+        assert!(names(&bin.path().join("Trash/files")).is_empty());
+        assert!(names(&bin.path().join("Trash/info")).is_empty());
     }
 
     /// Runs only where the Checks workflow does, since it uses the trash of whoever runs it.
