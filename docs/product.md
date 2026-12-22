@@ -139,6 +139,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-119 | The current photo has a blue outline in the strip and the grid, and the selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and the current filter have a blue bar on their left edge. |
 | D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
 | D-121 | A move target that is changed or removed in Settings leaves its marks as they were. A marked photo whose folder no target has then shows that folder in the line under its thumbnail, as it was saved, such as `./picks`. No key comes with it. |
+| D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Enter Full Screen. Closing the window quits Cerno, which has only one window. |
 
 ## Scope
 

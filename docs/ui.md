@@ -242,6 +242,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | E | Export |
 | , | Settings |
 | ? | Key map |
+| Cmd+M / Cmd+W | On macOS, minimise the window / quit Cerno (D-123) |
 
 In full view at fit, a click on the left or right quarter of the picture goes to the previous or next photo, and a double-click in the middle leaves full view. Zoomed in, the left button only pans.
 
