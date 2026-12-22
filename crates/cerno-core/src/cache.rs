@@ -1002,8 +1002,10 @@ mod tests {
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let cache = open(tmp.path());
         assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
-        assert_eq!(kept_details(&cache).len(), 1);
-        assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
+        // Asked of the database alone, since a miss would read the file and look the same.
+        let stamp = Stamp::of(&p).unwrap();
+        let kept = with(&cache, |i| i.details(&stamp)).unwrap();
+        assert_eq!(kept, Some(ShotDetails::default()));
     }
 
     #[test]

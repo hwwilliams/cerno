@@ -100,9 +100,13 @@ fn exif_segment(r: &mut BufReader<File>) -> io::Result<Option<Vec<u8>>> {
             r.read_exact(&mut b[..1])?;
         }
         let marker = b[0];
-        // Start of scan: the image data follows, and EXIF never comes after it.
-        if marker == 0xDA {
-            return Ok(None);
+        match marker {
+            // Start of scan, where the image data follows, or the end of the image. EXIF never comes
+            // after either.
+            0xDA | 0xD9 => return Ok(None),
+            // Markers that stand alone, with no length or contents.
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
         }
         r.read_exact(&mut b)?;
         let Some(len) = u16::from_be_bytes(b).checked_sub(2) else {
@@ -345,6 +349,18 @@ mod tests {
             jpeg.extend(vec![0u8; 0xFFFF - 2]);
         }
         jpeg.extend(&exif[2..]);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        assert_eq!(capture_time(&p), Some(utc("2026-12-20T13:25:48Z")));
+    }
+
+    #[test]
+    fn finds_exif_behind_a_marker_that_stands_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exif = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 13:25:48"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        let jpeg = [&exif[..2], &[0xFF, 0x01, 0xFF, 0xD0], &exif[2..]].concat();
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         assert_eq!(capture_time(&p), Some(utc("2026-12-20T13:25:48Z")));
     }
