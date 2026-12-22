@@ -856,7 +856,9 @@ impl App {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
-                    egui::Key::Questionmark => once(Act::Open(Dialog::KeyList)),
+                    // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
+                    // the next ? for a repeat.
+                    egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
