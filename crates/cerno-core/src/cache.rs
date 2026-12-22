@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
+use crate::file::home_folder;
 use crate::pairing::Photo;
 use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
 
@@ -26,13 +27,11 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    // Only a full path counts, as the XDG spec says.
-    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let folder = if macos {
-        absolute("HOME")?.join("Library").join("Caches")
+        home_folder("Library/Caches", None, var)
     } else {
-        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
-    };
+        home_folder(".cache", Some("XDG_CACHE_HOME"), var)
+    }?;
     Some(folder.join("cerno").join("thumbs.db"))
 }
 
