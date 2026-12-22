@@ -88,7 +88,7 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
             copy(&from, &day, BEFORE..BEFORE + PHOTOS);
             (began.elapsed(), Instant::now())
         });
-        let all = format!("{} photos", BEFORE + PHOTOS);
+        let all = format!(" · {} photos", BEFORE + PHOTOS);
         let mut times = Vec::new();
         let start = Instant::now();
         let shown = loop {

@@ -170,7 +170,7 @@ fn folder_texts(folder: &str) -> TagTexts<'_> {
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
 /// includes.
 pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
-    let photos = count(photos, "photo", "photos");
+    let photos = self::photos(photos);
     match subfolders {
         0 => format!("{} · {photos}", folder.display()),
         n => format!(
@@ -261,6 +261,11 @@ pub fn progress(listed: bool, done: bool) -> Option<&'static str> {
         (false, false) => Some("Listing folders…"),
         (true, false) => Some("Reading capture times…"),
     }
+}
+
+/// A number of photos, such as "1 photo" or "12 photos".
+pub fn photos(n: usize) -> String {
+    count(n, "photo", "photos")
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
