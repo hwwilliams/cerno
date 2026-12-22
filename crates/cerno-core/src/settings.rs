@@ -11,8 +11,14 @@
 //! [marking.targets]
 //! 1 = { name = "Picks", folder = "./picks" }
 //!
-//! [viewing]
-//! overlay = ["file-name", "exposure"]
+//! [viewing.overlay]
+//! file_name = true
+//! file_kind = false
+//! exposure = true
+//! focal_length = false
+//! lens = false
+//! film_simulation = false
+//! capture_time = false
 //!
 //! [cache]
 //! limit_mb = 1000
@@ -25,10 +31,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::cache::DEFAULT_LIMIT;
-use crate::file::{self, folder_of, home_folder};
+use crate::file::{self, folder_of};
+use crate::folders::cerno_folder;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
 pub const TARGETS: usize = 9;
@@ -44,12 +51,9 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let folder = if macos {
-        home_folder("Library/Application Support", None, var)
-    } else {
-        home_folder(".config", Some("XDG_CONFIG_HOME"), var)
-    }?;
-    Some(folder.join("cerno").join("settings.toml"))
+    let mac = "Library/Application Support";
+    let folder = cerno_folder(macos, mac, ".config", "XDG_CONFIG_HOME", var)?;
+    Some(folder.join("settings.toml"))
 }
 
 /// The choices made in Settings.
@@ -89,7 +93,7 @@ impl Settings {
     /// every value when there's no file. A file that isn't TOML, or that holds a value of the
     /// wrong kind, is an error.
     pub fn load(path: &Path) -> io::Result<Settings> {
-        match read(path)? {
+        match file::read(path)? {
             Some((bytes, _)) => Ok(parse(&bytes)?.1),
             None => Ok(Settings::default()),
         }
@@ -103,9 +107,9 @@ impl Settings {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(folder_of(path))?;
         let target = file::Target::of(path)?.path;
-        let old = read(&target)?;
-        let (mut doc, current) = match &old {
-            None => (DocumentMut::new(), None),
+        let old = file::read(&target)?;
+        let mut doc = match &old {
+            None => DocumentMut::new(),
             Some((_, permissions)) if permissions.readonly() => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -113,16 +117,16 @@ impl Settings {
                 ));
             }
             Some((bytes, permissions)) => match parse(bytes) {
-                Ok((doc, current)) => (doc, Some(current)),
+                Ok((doc, _)) => doc,
                 Err(_) => {
                     let mut copy = path.as_os_str().to_owned();
                     copy.push(".bak");
                     file::replace(copy.as_ref(), Some(permissions), bytes, || Ok(true))?;
-                    (DocumentMut::new(), None)
+                    DocumentMut::new()
                 }
             },
         };
-        self.write(&mut doc, &current.unwrap_or_default())?;
+        self.write(&mut doc)?;
         let permissions = old.as_ref().map(|(_, permissions)| permissions);
         file::replace(&target, permissions, doc.to_string().as_bytes(), || {
             Ok(true)
@@ -130,38 +134,31 @@ impl Settings {
         Ok(())
     }
 
-    /// Sets the values in `doc`, which now holds those of `current`.
-    fn write(&self, doc: &mut DocumentMut, current: &Settings) -> io::Result<()> {
+    /// Sets the values in `doc`.
+    fn write(&self, doc: &mut DocumentMut) -> io::Result<()> {
         let marking = section(doc.as_table_mut(), "marking");
         set(marking, "go_to_next", self.go_to_next);
-        if self.targets != current.targets {
-            let targets = section(marking, "targets");
-            for (i, target) in self.targets.iter().enumerate() {
-                let key = (i + 1).to_string();
-                if target.is_empty() && !targets.contains_key(&key) {
-                    continue;
-                }
-                let new = || Item::Value(InlineTable::new().into());
-                let entry = targets.entry(&key).or_insert_with(new);
-                if let Some(entry) = entry.as_table_like_mut() {
-                    set(entry, "name", target.name.as_str());
-                    set(entry, "folder", target.folder.as_str());
-                }
+        for (i, target) in self.targets.iter().enumerate() {
+            let key = (i + 1).to_string();
+            let listed = marking
+                .get("targets")
+                .and_then(Item::as_table_like)
+                .is_some_and(|targets| targets.contains_key(&key));
+            if target.is_empty() && !listed {
+                continue;
             }
+            let entry = section(marking, "targets")
+                .entry(&key)
+                .or_insert_with(|| toml_edit::value(InlineTable::new()))
+                .as_table_like_mut()
+                .expect(CHECKED);
+            set(entry, "name", target.name.as_str());
+            set(entry, "folder", target.folder.as_str());
         }
 
-        let viewing = section(doc.as_table_mut(), "viewing");
-        let new = || Item::Value(Array::new().into());
-        if let Some(shown) = viewing.entry("overlay").or_insert_with(new).as_array_mut() {
-            // A name Cerno doesn't know stays: a newer Cerno may have written it.
-            keep(shown, |v| {
-                detail(v).is_none_or(|d| self.overlay.contains(&d))
-            });
-            for d in &self.overlay {
-                if !shown.iter().any(|v| detail(v) == Some(*d)) {
-                    shown.push(d.name());
-                }
-            }
+        let overlay = section(section(doc.as_table_mut(), "viewing"), "overlay");
+        for detail in Detail::ALL {
+            set(overlay, detail.key(), self.overlay.contains(&detail));
         }
 
         let cache = section(doc.as_table_mut(), "cache");
@@ -177,22 +174,6 @@ impl Settings {
         set(cache, "folder", folder);
         Ok(())
     }
-}
-
-/// The file at `path` and its permissions, or None when there's no file. Refuses anything but a
-/// file, such as a named pipe, which would wait for a writer forever.
-fn read(path: &Path) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
-    let meta = match fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the settings file isn't a file",
-        ));
-    }
-    Ok(Some((fs::read(path)?, meta.permissions())))
 }
 
 /// The document in `bytes`, and the settings it holds.
@@ -216,10 +197,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
         if let Some(targets) = get(marking, "targets", "a table", Item::as_table_like)? {
             for (key, _) in targets.iter() {
-                let slot = key
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| settings.targets.get_mut(n.checked_sub(1)?))
+                let slot = (1..=TARGETS)
+                    .position(|n| n.to_string() == key)
+                    .map(|i| &mut settings.targets[i])
                     .ok_or_else(|| format!("a move target's key is 1 to 9, not {key}"))?;
                 if let Some(target) = get(targets, key, "a table", Item::as_table_like)? {
                     let text = |key| get(target, key, "text", Item::as_str);
@@ -230,9 +210,15 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)?
-        && let Some(shown) = get(viewing, "overlay", "a list", Item::as_array)?
+        && let Some(overlay) = get(viewing, "overlay", "a table", Item::as_table_like)?
     {
-        settings.overlay = shown.iter().filter_map(detail).collect();
+        for detail in Detail::ALL {
+            match get(overlay, detail.key(), "true or false", Item::as_bool)? {
+                Some(true) => settings.overlay.insert(detail),
+                Some(false) => settings.overlay.remove(&detail),
+                None => continue,
+            };
+        }
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
         let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
@@ -262,62 +248,21 @@ fn get<'a, T>(
     }
 }
 
-/// The detail an entry of the overlay's list names.
-fn detail(value: &Value) -> Option<Detail> {
-    let name = value.as_str()?;
-    Detail::ALL.into_iter().find(|d| d.name() == name)
-}
+/// Why a save can count on each table being one: `parse` read the file, or it's a new one.
+const CHECKED: &str = "a table, or `parse` would have failed";
 
-/// Drops the entries of `list` that `wanted` says no to, and keeps the comments beside them. TOML
-/// has a comment belong to the entry after it, so a dropped entry's comments go to the next one,
-/// or to the end of the list.
-fn keep(list: &mut Array, wanted: impl Fn(&Value) -> bool) {
-    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
-    let join = |comments: &str, rest: &str| {
-        let mut joined = comments.trim_end().to_owned();
-        // A comment runs to the end of its line, so what follows needs a new one.
-        if !joined.is_empty()
-            && !rest
-                .trim_start_matches([' ', '\t'])
-                .starts_with(['\n', '\r', '#'])
-        {
-            joined.push('\n');
-        }
-        joined + rest
-    };
-    let mut comments = String::new();
-    let mut i = 0;
-    while let Some(entry) = list.get_mut(i) {
-        let before = join(&comments, &text(entry.decor().prefix()));
-        if wanted(entry) {
-            if !comments.is_empty() {
-                entry.decor_mut().set_prefix(before);
-                comments.clear();
-            }
-            i += 1;
-        } else {
-            let around = join(&before, &text(entry.decor().suffix()));
-            comments = if around.contains('#') {
-                around
-            } else {
-                String::new()
-            };
-            list.remove(i);
-        }
-    }
-    if !comments.is_empty() {
-        let end = join(&comments, &text(Some(list.trailing())));
-        list.set_trailing(end);
-    }
-}
-
-/// The table `key` in `table`, made if it isn't there.
+/// The table `key` in `table`, made if it isn't there. A new one gets a header of its own only
+/// when it holds more than other tables.
 fn section<'a>(table: &'a mut dyn TableLike, key: &str) -> &'a mut dyn TableLike {
     table
         .entry(key)
-        .or_insert_with(|| Item::Table(Table::new()))
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        })
         .as_table_like_mut()
-        .expect("a section is a table, or reading the file would have failed")
+        .expect(CHECKED)
 }
 
 /// Sets `key` to `value`, and keeps the comment and the spacing around the old one.
@@ -329,7 +274,7 @@ fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
             *old = value;
         }
         None => {
-            table.insert(key, Item::Value(value));
+            table.insert(key, toml_edit::value(value));
         }
     }
 }
@@ -376,15 +321,15 @@ impl Detail {
     ];
 
     /// Its name in the settings file.
-    fn name(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
-            Detail::FileName => "file-name",
-            Detail::FileKind => "file-kind",
+            Detail::FileName => "file_name",
+            Detail::FileKind => "file_kind",
             Detail::Exposure => "exposure",
-            Detail::FocalLength => "focal-length",
+            Detail::FocalLength => "focal_length",
             Detail::Lens => "lens",
-            Detail::FilmSimulation => "film-simulation",
-            Detail::CaptureTime => "capture-time",
+            Detail::FilmSimulation => "film_simulation",
+            Detail::CaptureTime => "capture_time",
         }
     }
 }
@@ -392,16 +337,11 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folders::tests::vars;
+    use crate::sidecar::tests::names;
 
     #[test]
     fn the_settings_live_in_the_systems_settings_folder() {
-        let vars = |set: &'static [(&str, &str)]| {
-            move |name: &str| {
-                set.iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| OsString::from(v))
-            }
-        };
         let both = vars(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "/etc/u")]);
         let at = |path: &str| Some(PathBuf::from(path));
         assert_eq!(
@@ -457,21 +397,15 @@ mod tests {
         (tmp, path)
     }
 
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
     #[test]
     fn settings_survive_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("cerno").join("settings.toml");
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
-        for settings in [all_changed(), Settings::default()] {
+        // One target cleared leaves the others their keys.
+        let mut cleared = all_changed();
+        cleared.targets[0] = MoveTarget::default();
+        for settings in [all_changed(), cleared, Settings::default()] {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path).unwrap(), settings);
         }
@@ -493,8 +427,14 @@ go_to_next = true
 [marking.targets]
 1 = { name = "Picks", folder = "./picks" }
 
-[viewing]
-overlay = ["file-name", "exposure"]
+[viewing.overlay]
+file_name = true
+file_kind = false
+exposure = true
+focal_length = false
+lens = false
+film_simulation = false
+capture_time = false
 
 [cache]
 limit_mb = 1000
@@ -519,25 +459,24 @@ go_to_next = true # faster
 name = "Prints"
 
 [viewing]
-overlay = [
-  "file-name", # always
-  "sharpness", # from a newer Cerno
-  "exposure",
-]
 crop_dim = 60
+# details
+overlay = { sharpness = true, file_name = false }
 
 [cache]
 # the fast SSD
-folder = "/mnt/ssd/cerno"
+folder = "/mnt/ssd/cerno" # 2 TB
 limit_mb = 2_000
 "#,
         );
         let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.overlay, BTreeSet::from([Detail::Exposure]));
         settings.go_to_next = false;
         settings.targets[0].folder = "./best".into();
+        settings.targets[1] = MoveTarget::default();
         settings.targets[2].folder = "/prints".into();
-        settings.overlay = BTreeSet::from([Detail::FileName, Detail::Lens]);
-        settings.cache_folder = Some("/mnt/other".into());
+        settings.overlay = BTreeSet::from([Detail::Lens]);
+        settings.cache_folder = None;
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
         assert_eq!(
@@ -549,81 +488,23 @@ go_to_next = false # faster
 [marking.targets]
 # for the album
 1 = { name = "Picks", folder = "./best" }
-2 = { name = "Maybe", folder = "./maybe" } # look again
+2 = { name = "", folder = "" } # look again
 
 [marking.targets.3]
 name = "Prints"
 folder = "/prints"
 
 [viewing]
-overlay = [
-  "file-name", # always
-  "sharpness", "lens", # from a newer Cerno
-]
 crop_dim = 60
+# details
+overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
 
 [cache]
 # the fast SSD
-folder = "/mnt/other"
+folder = "" # 2 TB
 limit_mb = 2000
 "#
         );
-    }
-
-    #[test]
-    fn a_target_cleared_in_the_middle_leaves_the_others_their_keys() {
-        let (_tmp, path) = file("");
-        let mut settings = Settings::default();
-        for (i, slot) in settings.targets[..3].iter_mut().enumerate() {
-            *slot = target(&format!("{i}"), "./x");
-        }
-        settings.save(&path).unwrap();
-        settings.targets[1] = MoveTarget::default();
-        settings.save(&path).unwrap();
-        assert_eq!(Settings::load(&path).unwrap(), settings);
-    }
-
-    #[test]
-    fn clearing_values_keeps_the_comments_beside_them() {
-        let (_tmp, path) = file(
-            r#"[marking.targets]
-# above 1
-1 = { name = "Picks", folder = "./picks" } # beside 1
-[viewing]
-overlay = [ # first
-  "file-name", # name
-  # above kind
-  "file-kind", "exposure", # exposure
-  "lens" # lens
-  , "capture-time" # last
-]
-[cache]
-# above folder
-folder = "/mnt/ssd" # beside folder
-"#,
-        );
-        let text = fs::read_to_string(&path).unwrap();
-        let comments = |text: &str| text.matches('#').count();
-        let listed = Settings::load(&path).unwrap().overlay;
-        // Every choice of the details the file lists, and one it doesn't.
-        for choice in 0..1u32 << Detail::ALL.len() {
-            fs::write(&path, &text).unwrap();
-            let settings = Settings {
-                overlay: Detail::ALL
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, d)| {
-                        choice & (1 << i) != 0 && (listed.contains(d) || *d == Detail::FocalLength)
-                    })
-                    .map(|(_, d)| d)
-                    .collect(),
-                ..Settings::default()
-            };
-            settings.save(&path).unwrap();
-            let saved = fs::read_to_string(&path).unwrap();
-            assert_eq!(Settings::load(&path).unwrap(), settings, "{saved}");
-            assert_eq!(comments(&saved), comments(&text), "{saved}");
-        }
     }
 
     #[test]
@@ -634,9 +515,11 @@ folder = "/mnt/ssd" # beside folder
             b"marking = 1",
             b"[marking]\ngo_to_next = 1",
             b"[marking.targets]\n0 = { name = \"a\" }",
+            b"[marking.targets]\n01 = { name = \"a\" }",
             b"[marking.targets]\n10 = { name = \"a\" }",
             b"[marking.targets]\n1 = \"./picks\"",
-            b"[viewing]\noverlay = \"file-name\"",
+            b"[viewing]\noverlay = \"lens\"",
+            b"[viewing.overlay]\nlens = 1",
             b"[cache]\nlimit_mb = -1",
             b"[cache]\nfolder = 1",
         ] {
