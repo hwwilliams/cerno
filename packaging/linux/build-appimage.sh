@@ -3,9 +3,11 @@
 #
 # The binary links only to glibc and libgcc. eframe opens the display and OpenGL libraries while
 # it runs, and those come from the user's system, so the AppImage holds just the binary, its
-# desktop entry and its icon. Build on the oldest glibc the AppImage should run on.
+# desktop entry, its icon and the licence notices (#24). Build on the oldest glibc the AppImage
+# should run on.
 #
 # CERNO_VERSION, when set, names the version in place of the one in Cargo.toml.
+# CERNO_NOTICES, when set, is a notices file made earlier. Otherwise this script makes it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -16,7 +18,8 @@ if [[ $(uname -m) != x86_64 ]]; then
     exit 1
 fi
 
-# appimagetool and the AppImage runtime it embeds, pinned and checked.
+# appimagetool and the AppImage runtime it embeds, pinned and checked. The runtime's licences are in
+# packaging/notices/extra/appimage-runtime.txt.
 tool_url=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
@@ -46,6 +49,7 @@ fetch "$tool_url" "$tool_sha" "$tools/appimagetool"
 fetch "$runtime_url" "$runtime_sha" "$tools/runtime-x86_64"
 chmod +x "$tools/appimagetool"
 
+notices=${CERNO_NOTICES:-$(packaging/notices/build-notices.sh)}
 cargo build --release --locked -p cerno-app
 
 rm -rf "$appdir"
@@ -58,6 +62,7 @@ for size in 16 32 48 64 128 256 512; do
     install -D -m 644 "assets/logo/png/cerno-icon-$size.png" "$icons/${size}x${size}/apps/cerno.png"
 done
 install -D -m 644 assets/logo/svg/cerno-icon.svg "$icons/scalable/apps/cerno.svg"
+install -D -m 644 "$notices" "$appdir/usr/share/doc/cerno/notices.txt"
 # appimagetool wants the desktop entry and icon at the top, and AppRun as the entry point.
 ln -s usr/share/applications/cerno.desktop "$appdir/cerno.desktop"
 ln -s usr/share/icons/hicolor/512x512/apps/cerno.png "$appdir/cerno.png"
