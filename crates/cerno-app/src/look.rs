@@ -44,6 +44,8 @@ const LINE: Color32 = Color32::from_gray(0x38);
 pub const EDGE: Color32 = Color32::from_gray(0x70);
 /// A key's cap in the key list.
 pub const KEY_CAP: Color32 = Color32::from_gray(0x44);
+/// Over the picture, behind the shot details.
+pub const SHADE: Color32 = Color32::from_black_alpha(184);
 /// Over the window, behind a dialog.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// The button that finishes a dialog, such as Save.
