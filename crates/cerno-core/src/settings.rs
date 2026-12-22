@@ -114,15 +114,36 @@ impl Settings {
     }
 
     /// Saves the settings in the file at `path`, making it and its folder if needed. Every value
-    /// is set, so one changed by hand since the last `load` is lost.
+    /// is set, so one changed by hand since the last `load` is lost. `update` keeps those.
     ///
     /// A file that `load` can't use is first copied beside it, with `.bak` after its name. When
     /// that fails, nothing is saved.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        Settings::update(path, self, |settings| settings.clone_from(self))?;
+        Ok(())
+    }
+
+    /// Makes `change` to the settings in the file at `path`, and saves them as `save` does. Every
+    /// other value stays as the file has it, even one changed while Cerno saves. When the file
+    /// can't be used, the other values come from `otherwise`. Gives the settings saved.
+    pub fn update(
+        path: &Path,
+        otherwise: &Settings,
+        change: impl Fn(&mut Settings),
+    ) -> io::Result<Settings> {
         let target = file::Target::of(path, FILE)?.path;
         for _ in 0..TRIES {
-            if self.save_over(path, &target, file::read(&target, FILE)?)? {
-                return Ok(());
+            let old = file::read(&target, FILE)?;
+            let mut settings = match &old {
+                None => Settings::default(),
+                Some((bytes, _)) => match parse(bytes) {
+                    Ok((_, settings)) => settings,
+                    Err(_) => otherwise.clone(),
+                },
+            };
+            change(&mut settings);
+            if settings.save_over(path, &target, old)? {
+                return Ok(settings);
             }
         }
         Err(io::Error::other(
@@ -692,6 +713,40 @@ limit_mb = 2000
             fs::read_to_string(&path)
                 .unwrap()
                 .contains("# edited meanwhile")
+        );
+    }
+
+    #[test]
+    fn an_update_keeps_what_the_file_says_even_when_it_changes_partway() {
+        let (_tmp, path) = file("[marking]\ngo_to_next = true\n");
+        let tries = std::cell::Cell::new(0);
+        let saved = Settings::update(&path, &Settings::default(), |settings| {
+            // Someone edits the file after Cerno read it, the first time round.
+            if tries.replace(tries.get() + 1) == 0 {
+                fs::write(&path, "[marking]\ngo_to_next = false\n").unwrap();
+            }
+            settings.cache_limit_mb = 250;
+        })
+        .unwrap();
+        assert_eq!(tries.get(), 2);
+        assert!(!saved.go_to_next);
+        assert_eq!(saved.cache_limit_mb, 250);
+        assert_eq!(Settings::load(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn an_update_of_a_damaged_file_takes_the_other_values_given() {
+        let (_tmp, path) = file("not toml");
+        let otherwise = all_changed();
+        let saved = Settings::update(&path, &otherwise, |s| s.cache_limit_mb = 250).unwrap();
+        let expected = Settings {
+            cache_limit_mb: 250,
+            ..otherwise
+        };
+        assert_eq!(saved, expected);
+        assert_eq!(
+            fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
+            b"not toml"
         );
     }
 

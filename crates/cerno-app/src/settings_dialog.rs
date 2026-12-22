@@ -377,7 +377,8 @@ impl Open {
 
     /// The size limit typed, or None when it isn't one the dialog takes.
     fn limit_mb(&self) -> Option<u64> {
-        let limit = self.limit.trim().parse().ok()?;
+        // The file's numbers are signed.
+        let limit = u64::try_from(self.limit.trim().parse::<i64>().ok()?).ok()?;
         (limit >= LEAST_LIMIT_MB || limit == self.saved.cache_limit_mb).then_some(limit)
     }
 
@@ -577,25 +578,19 @@ struct Save {
 }
 
 impl Save {
-    /// Saves what was changed in the dialog, and puts it to use. The file is read again first, so
-    /// a value changed there while the dialog was open stays. This can take a while: a smaller
-    /// size limit drops thumbnails, and the new folder may be on a slow disk.
+    /// Saves what was changed in the dialog, and puts it to use. A value changed in the file while
+    /// the dialog was open stays. This can take a while: a smaller size limit drops thumbnails,
+    /// and the new folder may be on a slow disk.
     fn run(&self) -> Saved {
-        // A file that can't be used has nothing to keep, beyond the copy the save makes.
-        let mut now = Settings::load(&self.file).unwrap_or_else(|_| self.shown.clone());
-        if self.settings.cache_limit_mb != self.shown.cache_limit_mb {
-            now.cache_limit_mb = self.settings.cache_limit_mb;
-        }
+        let (shown, settings) = (&self.shown, &self.settings);
         let cache = self.cache.as_deref();
-        let moving = cache.filter(|_| self.settings.cache_folder != self.shown.cache_folder);
-        if self.settings.cache_folder != self.shown.cache_folder {
-            now.cache_folder = self.settings.cache_folder.clone();
-        }
+        let folder_changed = settings.cache_folder != shown.cache_folder;
+        let moving = cache.filter(|_| folder_changed);
 
         // The cache moves first, so a folder that can't be used is never saved.
         let mut left = None;
         if let Some(cache) = moving {
-            let Some(folder) = self.folder(&now) else {
+            let Some(folder) = self.folder(settings) else {
                 return Saved::Failed("There is no home folder to hold the cache.".to_owned());
             };
             match cache.move_to(folder) {
@@ -606,13 +601,24 @@ impl Save {
                 }
             }
         }
-        if let Err(e) = now.save(&self.file) {
-            // The next start goes by the file, so the cache goes back to where that says.
-            if let (Some(cache), Some(folder)) = (moving, self.folder(&self.shown)) {
-                let _ = cache.move_to(folder);
+        let saved = Settings::update(&self.file, shown, |now| {
+            if folder_changed {
+                now.cache_folder.clone_from(&settings.cache_folder);
             }
-            return Saved::Failed(format!("Can't save the settings: {e}"));
-        }
+            if settings.cache_limit_mb != shown.cache_limit_mb {
+                now.cache_limit_mb = settings.cache_limit_mb;
+            }
+        });
+        let now = match saved {
+            Ok(now) => now,
+            Err(e) => {
+                // The next start goes by the file, so the cache goes back to where that says.
+                if let (Some(cache), Some(folder)) = (moving, self.folder(shown)) {
+                    let _ = cache.move_to(folder);
+                }
+                return Saved::Failed(format!("Can't save the settings: {e}"));
+            }
+        };
         if let Some(cache) = cache
             && let Err(e) = cache.set_limit(now.cache_limit())
         {
@@ -813,7 +819,7 @@ mod tests {
     #[test]
     fn a_limit_that_isnt_valid_says_so_and_turns_save_off() {
         let (_tmp, _file, mut harness) = open("");
-        for text in ["99", "1.5", "lots", "-200", "99999999999999999999"] {
+        for text in ["99", "1.5", "lots", "-200", "9223372036854775808"] {
             type_limit(&mut harness, text);
             harness.get_by_label_contains("Type a whole number of MB");
             let save = harness.get_by_label("Save");
