@@ -84,14 +84,6 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
         .find(|(_, target)| !folder.is_empty() && same_folder(&target.folder, folder))
 }
 
-/// What a target is called: its name, or its number when it has none, such as "Target 2".
-pub fn target_name(key: usize, name: &str) -> String {
-    match name.trim() {
-        "" => format!("Target {key}"),
-        name => name.to_owned(),
-    }
-}
-
 /// Whether two move folders are the same path, though typed another way, as "./picks/" and
 /// "./picks" are.
 pub fn same_folder(a: &str, b: &str) -> bool {
@@ -109,7 +101,7 @@ pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTex
         return None;
     };
     Some(match target_for(targets, folder) {
-        Some((key, target)) => target_texts(key, target.name.trim()),
+        Some((key, target)) => target_texts(key, target),
         None => folder_texts(folder),
     })
 }
@@ -122,9 +114,19 @@ fn says_enough(part: &str) -> bool {
     part.graphemes(true).nth(2).is_some()
 }
 
+/// What the target with this key is called. One with no name is called by its key, such as
+/// "Target 2".
+pub fn target_name(key: usize, target: &MoveTarget) -> String {
+    match target.name.trim() {
+        "" => format!("Target {key}"),
+        name => name.to_owned(),
+    }
+}
+
 /// A target's key and name, then less and less of the name's start, then the key.
-fn target_texts(key: usize, name: &str) -> TagTexts<'_> {
-    let whole = move || format!("{key} {}", target_name(key, name));
+fn target_texts(key: usize, target: &MoveTarget) -> TagTexts<'_> {
+    let whole = move || format!("{key} {}", target_name(key, target));
+    let name = target.name.trim();
     let starts = name.grapheme_indices(true).rev().map(|(at, _)| &name[..at]);
     let starts = starts.take_while(|start| says_enough(start));
     Box::new(
@@ -226,6 +228,11 @@ pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Vec<(usize, &'s
             Mark::Move(_) => moves += 1,
         }
     }
+    counts(deletes, moves)
+}
+
+/// The counts for this many photos marked for delete, and for a move.
+pub fn counts(deletes: usize, moves: usize) -> Vec<(usize, &'static str)> {
     [(deletes, "to delete"), (moves, "to move")]
         .into_iter()
         .filter(|&(n, _)| n > 0)

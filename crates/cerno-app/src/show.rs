@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use cerno_core::{Mark, MoveTarget};
 
 use crate::list::{self, Row};
-use crate::marks::Marks;
+use crate::marks::{Marks, Unreadable};
 
 /// The photos the filter lets through.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,14 +25,14 @@ pub enum Filter {
 
 impl Filter {
     /// Whether a photo gets through, by what's known of its mark. None when that takes a mark that
-    /// isn't known yet.
-    fn takes(&self, known: Option<Option<&Mark>>) -> Option<bool> {
+    /// hasn't been read yet. One that can't be read gets through no filter by mark.
+    fn takes(&self, known: Option<Result<Option<&Mark>, Unreadable>>) -> Option<bool> {
         if *self == Filter::All {
             return Some(true);
         }
         known.map(|mark| match (self, mark) {
-            (Filter::Unmarked, None) | (Filter::Delete, Some(Mark::Delete)) => true,
-            (Filter::Target(folder), Some(Mark::Move(to))) => folder == Path::new(to),
+            (Filter::Unmarked, Ok(None)) | (Filter::Delete, Ok(Some(Mark::Delete))) => true,
+            (Filter::Target(folder), Ok(Some(Mark::Move(to)))) => folder == Path::new(to),
             _ => false,
         })
     }
@@ -83,7 +83,7 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
     };
     let targets = targets.map(|(key, target)| {
         let filter = Filter::Target(target.folder.clone().into());
-        choice(filter, Some(key), list::target_name(key, &target.name))
+        choice(filter, Some(key), list::target_name(key, target))
     });
     let marks = [
         choice(Filter::All, None, "All".to_owned()),
@@ -103,7 +103,7 @@ pub struct Show {
     /// its mark, and doesn't show yet.
     settled: HashMap<PathBuf, bool>,
     choices: Vec<Choice>,
-    /// How many photos' marks aren't known yet.
+    /// How many photos' marks haven't been read yet.
     unread: usize,
     /// What `choices` were counted with.
     targets: Vec<MoveTarget>,
@@ -385,6 +385,18 @@ mod tests {
         assert_eq!(folder.update().unwrap(), "ac");
         assert!(!folder.show.is_reading());
         assert_eq!(folder.update(), None, "nothing changed");
+    }
+
+    #[test]
+    fn a_photo_whose_sidecar_cant_be_read_shows_only_under_all() {
+        let mut folder = folder(&[None, None], &[]);
+        std::fs::write(folder.rows[0].key.with_extension("xmp"), b"\xff").unwrap();
+        folder.read_all();
+        assert_eq!(folder.update().unwrap(), "ab");
+        assert_eq!(folder.counts(), [2, 1, 0]);
+        assert!(!folder.show.is_reading());
+        assert_eq!(folder.pick(Filter::Unmarked), "b");
+        assert_eq!(folder.pick(Filter::Delete), "");
     }
 
     #[test]

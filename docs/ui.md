@@ -36,7 +36,7 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
 - Navigation, side by side and full view step only through the photos shown.
 - A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
-- A photo marked for a folder that no target has any more (D-121) shows only under All.
+- A photo marked for a folder that no target has any more (D-121) shows only under All. So does one whose sidecar can't be read.
 - When the filter's target is removed or gets another folder in Settings, the filter goes back to All.
 - When the filter shows no photo, the window says so.
 - Apply marks and Clear all act only on the photos shown (D-38).
@@ -90,6 +90,12 @@ A line under each thumbnail holds the last four characters of the file name (D-1
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
 
 The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
+
+- A click on a key does what the key does.
+- The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
+- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
+- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
