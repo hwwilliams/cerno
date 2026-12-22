@@ -20,6 +20,7 @@ pub mod overlay;
 pub mod photo_menu;
 pub mod picture;
 pub mod settings_dialog;
+pub mod show;
 pub mod slots;
 pub mod task;
 pub mod thumbs;
