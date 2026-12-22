@@ -20,7 +20,7 @@ use crate::file::{Id, Stamp, touched_since};
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
-use crate::stream::{Out, Update, key, send_times};
+use crate::stream::{Out, Update, send_times};
 
 /// How long changes are gathered before the folders are read again. After a read that took long, as
 /// of a huge folder, it's longer, so a copy into it doesn't keep a core busy.
@@ -502,7 +502,7 @@ impl<'a> Follower<'a> {
         self.add_changes(&whole.settled, &mut changes);
         let changes: Vec<Change> = changes.into_values().collect();
         for change in changes.iter().filter(|change| change.files) {
-            key(&change.photo).map(|key| self.timed.remove(key));
+            change.photo.key().map(|key| self.timed.remove(key));
         }
 
         // The times first, so each photo goes straight to its place.
@@ -612,7 +612,7 @@ impl<'a> Follower<'a> {
             self.watching.remove(&path);
             // Another folder may come by this name, with photos taken at other times.
             for photo in self.folders.remove(&path).into_iter().flatten() {
-                key(&photo).map(|key| self.timed.remove(key));
+                photo.key().map(|key| self.timed.remove(key));
             }
         }
     }
@@ -646,9 +646,9 @@ impl<'a> Follower<'a> {
         let now = folder.photos();
         let old = (self.folders).insert(folder.path().to_path_buf(), now.to_vec());
         let old = old.unwrap_or_default();
-        let mut left: HashSet<&Path> = old.iter().filter_map(key).collect();
+        let mut left: HashSet<&Path> = old.iter().filter_map(Photo::key).collect();
         for photo in now {
-            if let Some(key) = key(photo)
+            if let Some(key) = photo.key()
                 && (!left.remove(key) || other)
             {
                 let photo = photo.clone();
@@ -674,7 +674,7 @@ impl<'a> Follower<'a> {
             };
             let files = !matches!(file_type(path), Some(FileType::Xmp));
             for photo in named(photos, base) {
-                if let Some(key) = key(photo) {
+                if let Some(key) = photo.key() {
                     let photo = photo.clone();
                     let change = Change {
                         photo,
@@ -694,7 +694,7 @@ impl<'a> Follower<'a> {
         }
         let mut photos = Vec::new();
         for photo in self.folders.values().flatten() {
-            if let Some(key) = key(photo).filter(|key| !self.timed.contains(*key)) {
+            if let Some(key) = photo.key().filter(|key| !self.timed.contains(*key)) {
                 self.timed.insert(key.to_path_buf());
                 photos.push(photo.clone());
             }
@@ -1017,6 +1017,29 @@ mod tests {
             assert!(moved[0].sidecar().is_some(), "it isn't held back");
             assert!(!sent.try_iter().any(|update| said(&update)));
         });
+    }
+
+    #[test]
+    fn a_change_to_a_sidecar_alone_leaves_the_photos_as_they_are() {
+        let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        // Polls until the change comes, and gives whether the photos changed by then.
+        let mut write = |name: &str| {
+            fs::write(root.join(name), b"other").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut changed = false;
+            loop {
+                assert!(Instant::now() < deadline, "no change came");
+                changed |= scan.poll();
+                if !scan.take_changes().is_empty() {
+                    return changed;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert!(!write("a.xmp"));
+        assert!(write("a.jpg"));
     }
 
     /// The photos that the updates sent so far say changed, by their base names.
