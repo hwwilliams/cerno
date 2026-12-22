@@ -1120,7 +1120,11 @@ fn folder_row(
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
                     // The whole row is lit instead.
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                    ui.selectable_label(on, display_name(folder.path()))
+                    let mut name = egui::RichText::new(display_name(folder.path()));
+                    if on {
+                        name = name.family(look::bold());
+                    }
+                    ui.selectable_label(on, name)
                 })
                 .inner;
             if name.clicked() {
@@ -1383,6 +1387,12 @@ mod tests {
         wait(&mut app, [None, fit, fit, whole, whole, whole]);
     }
 
+    /// `app` for a harness, which draws it with a context of its own. That needs the look too.
+    fn styled(cc: &eframe::CreationContext<'_>, app: App) -> App {
+        look::apply(&cc.egui_ctx);
+        app
+    }
+
     /// Holds → for one frame, for `repeats` more presses, and gives the current photo after it.
     /// egui counts the first press since the key was let go as a press, and the rest as repeats.
     fn hold(harness: &mut Harness<'_, App>, repeats: usize) -> usize {
@@ -1409,7 +1419,7 @@ mod tests {
             let (_tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             app.picture = Picture::with_workers(&app.ctx, Vec::new());
@@ -1447,7 +1457,7 @@ mod tests {
             let (tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             let first = app.rows[0].key.clone();
@@ -1482,7 +1492,7 @@ mod tests {
             }
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             app.picture = Picture::new(&app.ctx);
@@ -1505,7 +1515,7 @@ mod tests {
             let (_tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size(size)
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.layout = layout;
             app.full_view = full_view;
