@@ -39,6 +39,8 @@ const PRESSED: Color32 = Color32::from_gray(0x4a);
 const LINE: Color32 = Color32::from_gray(0x38);
 /// An outline that has to be seen, such as a menu's.
 pub const EDGE: Color32 = Color32::from_gray(0x70);
+/// Over the window, behind a dialog.
+pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 

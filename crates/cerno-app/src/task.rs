@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 use eframe::egui;
 
@@ -10,7 +10,6 @@ use eframe::egui;
 /// work to end, so closing the window never stops it halfway.
 pub struct Task<T> {
     done: mpsc::Receiver<thread::Result<T>>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl<T: Send + 'static> Task<T> {
@@ -22,17 +21,14 @@ impl<T: Send + 'static> Task<T> {
     ) -> Task<T> {
         let (send, done) = mpsc::channel();
         let ctx = ctx.clone();
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 let _ = send.send(catch_unwind(AssertUnwindSafe(work)));
                 ctx.request_repaint();
             })
             .expect("a thread for a task");
-        Task {
-            done,
-            worker: Some(worker),
-        }
+        Task { done }
     }
 
     /// The result, once, when the work has ended. An error means that the work panicked.
@@ -43,9 +39,8 @@ impl<T: Send + 'static> Task<T> {
 
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        // Ends at once when `poll` has taken the result, since nothing more can come.
+        let _ = self.done.recv();
     }
 }
 
