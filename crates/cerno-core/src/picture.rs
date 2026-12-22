@@ -37,9 +37,10 @@ pub struct Picture {
 /// its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
 /// orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
 /// as at 100%, and when the preview won't load. A photo with only a RAF shows the developed raw
-/// when more is asked for than the preview holds (D-22, D-106). A JPEG is decoded at the smallest scale that
-/// still fills `long`, then shrunk to it with a proper filter.
-pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
+/// when more is asked for than the preview holds (D-22, D-106). Developing is slow, so `first` gets
+/// the preview before it starts. A JPEG is decoded at the smallest scale that still fills `long`,
+/// then shrunk to it with a proper filter.
+pub fn load_picture(photo: &Photo, long: u32, first: impl FnOnce(Picture)) -> io::Result<Picture> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // The JPEG, turned by its own orientation, or by `turned` when it's given.
     let whole = |jpg: &Path, turned: Option<u16>| -> io::Result<Picture> {
@@ -82,7 +83,12 @@ pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     if bigger.is_some() && long > w.max(h) {
         let loaded = match photo.jpg() {
             Some(jpg) => whole(jpg, Some(preview.orientation)),
-            None => develop_raw(raf, &preview, (w, h), long).map(|rgb| Picture { rgb, full }),
+            None => {
+                if let Ok(rgb) = picture(&preview, long) {
+                    first(Picture { rgb, full });
+                }
+                develop_raw(raf, &preview, (w, h), long).map(|rgb| Picture { rgb, full })
+            }
         };
         if let Ok(picture) = loaded {
             return Ok(picture);
@@ -162,6 +168,11 @@ fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+
+    /// The picture `load_picture` ends with.
+    fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
+        super::load_picture(photo, long, |_| {})
+    }
 
     /// Whether every pixel is near `rgb`.
     fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
@@ -485,6 +496,26 @@ mod tests {
         assert!(all(&more.rgb, [200, 0, 0]));
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
+    }
+
+    #[test]
+    fn only_a_raw_to_develop_gives_its_preview_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = |p: &Photo, long| {
+            let mut first = None;
+            super::load_picture(p, long, |picture| first = Some(picture)).unwrap();
+            first
+        };
+        let raf = raf_claiming(&solid_jpeg(300, 200, [200, 0, 0]), 900, 600);
+        let alone = photo(tmp.path(), &[("a.raf", raf.clone())]);
+        assert!(first(&alone, 300).is_none(), "the preview is enough");
+        let preview = first(&alone, 900).expect("the preview, before the raw");
+        assert!(all(&preview.rgb, [200, 0, 0]));
+        assert_eq!((preview.rgb.width, preview.rgb.height), (300, 200));
+        assert_eq!(preview.full, (900, 600));
+        let jpg = solid_jpeg(900, 600, [0, 0, 200]);
+        let pair = photo(tmp.path(), &[("b.raf", raf), ("b.jpg", jpg)]);
+        assert!(first(&pair, 900).is_none(), "a pair has its JPEG");
     }
 
     #[test]

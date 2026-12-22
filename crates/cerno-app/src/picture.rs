@@ -3,7 +3,8 @@
 //!
 //! One worker loads one picture at a time. A request waits in a single slot, and a newer one
 //! replaces it, so stepping quickly through photos loads only the one stopped on. A space that
-//! grows loads the picture again, larger.
+//! grows loads the picture again, larger. A raw that has to be developed shows its preview until
+//! it's ready (D-22).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -293,10 +294,26 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                 slot = shared.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
         };
+        // The preview shown while a raw is developed. It's sent as asked for at its own size, so
+        // it doesn't count as the picture on its way.
+        let first = |preview: cerno_core::Picture| {
+            let asked = Asked {
+                long: preview.rgb.width.max(preview.rgb.height),
+                ..job.asked.clone()
+            };
+            let image = Some(image(preview));
+            // It fails only once the window is gone, which the send below finds too.
+            let _ = send.send(Done { asked, image });
+            ctx.request_repaint();
+        };
         // A panic fails this picture, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(&job.photo, job.asked.long)))
-            .ok()
-            .flatten();
+        let image = catch_unwind(AssertUnwindSafe(|| {
+            load_picture(&job.photo, job.asked.long, first)
+                .ok()
+                .map(image)
+        }))
+        .ok()
+        .flatten();
         let done = Done {
             asked: job.asked,
             image,
@@ -308,17 +325,16 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     }
 }
 
-fn image(photo: &Photo, long: u32) -> Option<(egui::ColorImage, [usize; 2])> {
-    let cerno_core::Picture {
-        rgb: Rgb {
-            width,
-            height,
-            pixels,
-        },
-        full: (full_width, full_height),
-    } = load_picture(photo, long).ok()?;
+/// A loaded picture as egui takes it, with the photo's width and height at 100%.
+fn image(picture: cerno_core::Picture) -> (egui::ColorImage, [usize; 2]) {
+    let Rgb {
+        width,
+        height,
+        pixels,
+    } = picture.rgb;
     let image = egui::ColorImage::from_rgb([width as usize, height as usize], &pixels);
-    Some((image, [full_width as usize, full_height as usize]))
+    let (full_width, full_height) = picture.full;
+    (image, [full_width as usize, full_height as usize])
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
@@ -474,6 +490,57 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([100, 50]));
         finish(&mut picture, bigger, Some([200, 100]));
         assert_eq!(size(&picture, &a), Some([200, 100]));
+    }
+
+    #[test]
+    fn a_raw_to_develop_sends_its_preview_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (jpg, _) = photo(tmp.path(), "a", 300, 200);
+        let preview = std::fs::read(jpg).unwrap();
+        // A RAF whose header says its raw develops to 900 × 600. It has no raw data, so the
+        // preview is also what it ends with.
+        let mut raf = b"FUJIFILMCCD-RAW 0201FF383501".to_vec();
+        raf.resize(84, 0);
+        let end = 100 + preview.len() as u32;
+        for number in [100, preview.len() as u32, end, 12] {
+            raf.extend(number.to_be_bytes());
+        }
+        raf.extend(&preview);
+        raf.extend(1u32.to_be_bytes());
+        raf.extend([0x01, 0x11, 0x00, 0x04]);
+        raf.extend(600u16.to_be_bytes());
+        raf.extend(900u16.to_be_bytes());
+        let key = tmp.path().join("b.raf");
+        std::fs::write(&key, raf).unwrap();
+        let p = cerno_core::pair([key.clone()]).remove(0);
+
+        let mut picture = Picture::new(&egui::Context::default());
+        picture.want(&key, &p, 900);
+        for long in [300, 900] {
+            let done = picture.done.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(done.asked.long, long);
+            let (image, full) = done.image.unwrap();
+            assert_eq!((image.resolution(), full), ([300, 200], [900, 600]));
+        }
+    }
+
+    #[test]
+    fn a_preview_shows_until_its_developed_raw_comes() {
+        let (a, pa) = fake("a");
+        let mut picture = Picture::with_worker(&egui::Context::default(), false);
+        picture.want(&a, &pa, 1000);
+        let raw = take(&picture);
+        let preview = Asked {
+            long: 400,
+            ..raw.clone()
+        };
+        finish(&mut picture, preview, Some([400, 300]));
+        assert_eq!(size(&picture, &a), Some([400, 300]));
+        picture.want(&a, &pa, 1000);
+        assert!(!waiting(&picture), "the raw is still on its way");
+        finish(&mut picture, raw, Some([1000, 750]));
+        assert_eq!(size(&picture, &a), Some([1000, 750]));
+        assert!(lock(&picture.shared).making.is_empty());
     }
 
     #[test]
