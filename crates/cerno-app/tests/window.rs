@@ -450,6 +450,8 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
             .unwrap();
     }
     let mut harness = open(tmp.path());
+    // The shot details would cover the bottom of the picture.
+    press(&mut harness, egui::Key::I);
     let [land, tall] = ["land  ·", "tall  ·"].map(|label| thumbnail(&harness, label));
     let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + x, rect.min.y + y);
     // The landscape photo fills its box. The portrait one stands in the middle, about 61 wide,
@@ -1713,11 +1715,13 @@ fn enter_full_view(harness: &mut Harness<'_, App>) {
     harness.run();
 }
 
+/// One photo in full view, with its shot details off, since they'd cover the bottom of it.
 fn open_full_photo(bytes: Vec<u8>) -> (tempfile::TempDir, Harness<'static, App>) {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("photo.jpg"), bytes).unwrap();
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
+    press(&mut harness, egui::Key::I);
     wait_for_label(&mut harness, "Picture of photo");
     (tmp, harness)
 }
@@ -2129,9 +2133,9 @@ fn in_order(photos: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     tmp
 }
 
-fn escape(repeat: bool) -> egui::Event {
+fn key_down(key: egui::Key, repeat: bool) -> egui::Event {
     egui::Event::Key {
-        key: egui::Key::Escape,
+        key,
         physical_key: None,
         pressed: true,
         repeat,
@@ -2188,10 +2192,10 @@ fn enter_with_a_folder_focused_opens_full_view_and_leaves_the_folder() {
 #[test]
 fn esc_held_while_zoomed_goes_back_to_fit_and_stays_in_full_view() {
     let (_tmp, mut harness) = bordered_photo_at_100_percent();
-    harness
-        .input_mut()
-        .events
-        .extend([escape(false), escape(true)]);
+    harness.input_mut().events.extend([
+        key_down(egui::Key::Escape, false),
+        key_down(egui::Key::Escape, true),
+    ]);
     harness.run();
     assert!(harness.query_by_label("Open folder").is_none());
     // At fit, the photo's blue border shows at its left edge.
@@ -2215,7 +2219,7 @@ fn esc_after_enter_twice_while_zoomed_leaves_full_view() {
         enter(false),
         enter(true),
         enter(false),
-        escape(false),
+        key_down(egui::Key::Escape, false),
     ]);
     harness.run();
     harness.get_by_label("Open folder");
@@ -2382,12 +2386,14 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
 }
 
 #[test]
-fn h_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
+fn h_i_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     scroll_to_the_end(&mut harness, "p0000  ·");
-    press(&mut harness, egui::Key::H);
-    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    for key in [egui::Key::H, egui::Key::I] {
+        press(&mut harness, key);
+        assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    }
     for (opens, _) in DIALOGS {
         press(&mut harness, opens);
         press(&mut harness, egui::Key::Escape);
@@ -2695,4 +2701,199 @@ fn h_held_down_acts_once_and_h_with_a_modifier_or_in_a_dialog_doesnt() {
         harness.run();
         wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
     }
+}
+
+fn overlay_shows(harness: &Harness<'_, App>) -> bool {
+    (harness.query_by_label_contains("Shot details: ")).is_some()
+}
+
+fn wait_for_overlay(harness: &mut Harness<'_, App>, texts: &str) {
+    wait_for_label(harness, &format!("Shot details: {texts}"));
+}
+
+/// Two photos, the first with an exposure and the second with no EXIF.
+fn exposed_then_plain() -> tempfile::TempDir {
+    in_order(&[
+        ("a.jpg", exposed_jpeg((1, 250), 28, 400)),
+        ("b.jpg", jpeg(60, 40, WHITE)),
+    ])
+}
+
+#[test]
+fn i_hides_and_shows_the_shot_details_in_every_view() {
+    let tmp = exposed_then_plain();
+    let mut harness = open(tmp.path());
+    let details = "a, 1/250, f/2.8, ISO 400";
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        wait_for_overlay(&mut harness, details);
+        press(&mut harness, egui::Key::I);
+        assert!(!overlay_shows(&harness), "{view}");
+        // It stays off while stepping.
+        press(&mut harness, egui::Key::D);
+        assert!(!overlay_shows(&harness), "{view}");
+        press(&mut harness, egui::Key::I);
+        // With no EXIF, there's the name and no error.
+        wait_for_overlay(&mut harness, "b");
+        press(&mut harness, egui::Key::A);
+    }
+}
+
+#[test]
+fn i_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
+    let tmp = exposed_then_plain();
+    let mut harness = open(tmp.path());
+    for repeat in [false, true, true] {
+        harness.event(key_down(egui::Key::I, repeat));
+        harness.run();
+        assert!(!overlay_shows(&harness));
+    }
+    harness.event(key(egui::Key::I, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::I);
+    for (opens, _) in DIALOGS {
+        press(&mut harness, opens);
+        press(&mut harness, egui::Key::I);
+        press(&mut harness, egui::Key::Escape);
+        assert!(overlay_shows(&harness));
+    }
+}
+
+#[test]
+fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
+    let tmp = exposed_then_plain();
+    let file = tmp.path().join("settings.toml");
+    let settings = cerno_core::Settings {
+        overlay: cerno_core::Detail::ALL.into(),
+        ..Default::default()
+    };
+    settings.save(&file).unwrap();
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(Some(file), settings, None)
+    });
+    // The photo has no lens, film simulation or capture time.
+    wait_for_overlay(&mut harness, "a, JPG only, 1/250, f/2.8, ISO 400, 23 mm");
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Viewing").click();
+    harness.run();
+    for detail in ["File name", "Shutter, aperture and ISO", "Focal length"] {
+        harness.get_by_label(detail).click();
+        harness.run();
+    }
+    harness.get_by_label("Save").click();
+    wait_for_overlay(&mut harness, "JPG only");
+}
+
+#[test]
+fn with_no_detail_picked_nothing_covers_the_picture() {
+    let tmp = exposed_then_plain();
+    let settings = cerno_core::Settings {
+        overlay: Default::default(),
+        ..Default::default()
+    };
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(None, settings, None)
+    });
+    wait_for_label(&mut harness, "a · JPG only · 1/250 · f/2.8 · ISO 400");
+    assert!(!overlay_shows(&harness));
+}
+
+#[test]
+fn the_mouse_acts_on_the_picture_under_the_overlay() {
+    let tmp = exposed_then_plain();
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
+    let text = harness.get_by_label_contains("Shot details: ").rect();
+    // On the right quarter, where a click goes to the next photo.
+    let at = egui::pos2(990.0, text.center().y);
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(pointer_button(at, egui::PointerButton::Primary, pressed));
+    }
+    harness.run();
+    wait_for_overlay(&mut harness, "b");
+}
+
+#[test]
+fn the_overlay_reads_on_a_white_photo_and_has_the_photos_mark() {
+    let tmp = in_order(&[("a.jpg", jpeg(3000, 2100, WHITE))]);
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_overlay(&mut harness, "a, Delete");
+    wait_for_label(&mut harness, "Picture of a");
+    harness.run();
+    let block = harness.get_by_label_contains("Shot details: ").rect();
+    // The details' text has 4.5 to 1 on a grey up to 105, and the name's white up to 118 (D-120).
+    let at = block.center().round();
+    let behind = pixels(&mut harness, egui::Rect::from_min_size(at, egui::Vec2::ONE))[0];
+    assert!(behind[..3].iter().all(|&c| c <= 105), "{behind:?}");
+    // The mark is at the right end.
+    let right = block.with_min_x(block.right() - 80.0);
+    let red = count_pixels(&mut harness, right, rgb(look::DELETE));
+    assert!(red > 300, "{red} red pixels");
+    press(&mut harness, egui::Key::I);
+    assert_eq!(count_pixels(&mut harness, right, rgb(look::DELETE)), 0);
+}
+
+#[test]
+fn a_folder_too_long_for_the_overlay_shows_its_end() {
+    let tmp = exposed_then_plain();
+    let folder = format!(
+        "{}/picks",
+        "a long folder name/".repeat(5).trim_end_matches('/')
+    );
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Move(folder));
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::G);
+    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400, …/picks");
+}
+
+#[test]
+fn the_overlay_shows_what_fits_on_a_small_picture() {
+    let tmp = in_order(&[("a.jpg", exposed_jpeg((1, 250), 28, 400))]);
+    mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Delete);
+    let settings = cerno_core::Settings {
+        overlay: cerno_core::Detail::ALL.into(),
+        ..Default::default()
+    };
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(None, settings, None)
+    });
+    let all = "a, JPG only, 1/250, f/2.8, ISO 400, 23 mm, Delete";
+    wait_for_overlay(&mut harness, all);
+    // A picture too narrow for the word still has the mark's colour.
+    harness.set_size(egui::vec2(270.0, 700.0));
+    harness.run();
+    let block = harness.get_by_label_contains("Shot details: ").rect();
+    let red = count_pixels(&mut harness, block, rgb(look::DELETE));
+    assert!(red > 50, "{red} red pixels");
+    // The preview in the grid layout, too low for every line.
+    press(&mut harness, egui::Key::G);
+    harness.set_size(egui::vec2(1000.0, 160.0));
+    harness.run();
+    let overlay = harness.get_by_label_contains("Shot details: a, JPG only");
+    let label = overlay.accesskit_node().label().unwrap_or_default();
+    assert!(!label.contains("Delete"), "{label}");
+}
+
+#[test]
+fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
+    // A tall photo leaves room beside it.
+    let tmp = in_order(&[("a.jpg", jpeg(40, 90, WHITE))]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::G);
+    wait_for_overlay(&mut harness, "a");
+    let block = harness.get_by_label_contains("Shot details: ").rect();
+    let edge = egui::Rect::from_min_size(
+        block.left_bottom() + egui::vec2(2.0, -2.0),
+        [1.0, 3.0].into(),
+    );
+    let column = pixels(&mut harness, edge);
+    assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
 }
