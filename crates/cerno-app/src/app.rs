@@ -9,7 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
 use crate::marks::Marks;
-use crate::picture::{Picture, Shown};
+use crate::picture::{Picture, Shown, Wanted};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
@@ -172,6 +172,10 @@ impl App {
             self.rows = list::rows(scan.scanned(), selected);
         }
         self.current.find(&self.rows);
+        if self.rows.is_empty() {
+            // Nothing shows a picture, so nothing else lets go of the last folder's.
+            self.picture.want(&[]);
+        }
         self.marks.want(&self.rows);
         self.stale = false;
         self.picked_folder = false;
@@ -350,7 +354,11 @@ impl App {
         }
         // Pixels, not points, so the picture is sharp on a high-density screen.
         let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        self.picture.want(&row.key, &row.photo, long.ceil() as u32);
+        self.picture.want(&[Wanted {
+            key: &row.key,
+            photo: &row.photo,
+            long: long.ceil() as u32,
+        }]);
         let shown = self.picture.get(&row.key);
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -473,7 +481,11 @@ impl App {
             .map_or(f32::INFINITY, |[w, h]| w.max(h) as f32);
         let long = (rect.size().max_elem() * ppp).min(most);
         if long >= 1.0 {
-            self.picture.want(&key, &photo, long.ceil() as u32);
+            self.picture.want(&[Wanted {
+                key: &key,
+                photo: &photo,
+                long: long.ceil() as u32,
+            }]);
         }
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
@@ -1176,6 +1188,32 @@ mod tests {
         assert_eq!(names(&app), ["b", "c"]);
         assert_eq!(app.current_row().unwrap().name, "b");
         assert_eq!(app.root.as_deref(), Some(second.path()));
+    }
+
+    #[test]
+    fn a_folder_with_no_photos_lets_go_of_the_last_ones_pictures() {
+        let tmp = shoot(&["a.jpg", "x/notes.txt"]);
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        let row = app.current_row().unwrap();
+        let (key, photo) = (row.key.clone(), row.photo.clone());
+        app.picture.want(&[Wanted {
+            key: &key,
+            photo: &photo,
+            long: 100,
+        }]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // An empty file has no picture to load.
+        while !matches!(app.picture.get(&key), Shown::Failed) {
+            assert!(Instant::now() < deadline, "the picture never came");
+            app.picture.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        app.select_folder(tmp.path().join("x"));
+        app.refresh();
+        assert!(app.rows.is_empty());
+        assert!(matches!(app.picture.get(&key), Shown::Loading));
     }
 
     #[test]
