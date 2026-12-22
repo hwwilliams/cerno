@@ -9,7 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
 use crate::marks::Marks;
-use crate::picture::{Picture, Shown};
+use crate::picture::{Picture, Shown, Wanted};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
@@ -350,7 +350,11 @@ impl App {
         }
         // Pixels, not points, so the picture is sharp on a high-density screen.
         let long = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        self.picture.want(&row.key, &row.photo, long.ceil() as u32);
+        self.picture.want(&[Wanted {
+            key: &row.key,
+            photo: &row.photo,
+            long: long.ceil() as u32,
+        }]);
         let shown = self.picture.get(&row.key);
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -473,7 +477,11 @@ impl App {
             .map_or(f32::INFINITY, |[w, h]| w.max(h) as f32);
         let long = (rect.size().max_elem() * ppp).min(most);
         if long >= 1.0 {
-            self.picture.want(&key, &photo, long.ceil() as u32);
+            self.picture.want(&[Wanted {
+                key: &key,
+                photo: &photo,
+                long: long.ceil() as u32,
+            }]);
         }
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
