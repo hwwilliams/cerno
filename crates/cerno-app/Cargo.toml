@@ -20,7 +20,9 @@ eframe = { version = "0.38", features = ["persistence"] }
 
 # eframe's default features turn on egui-wgpu's `macos-window-resize-jitter-fix`, and there is no
 # switch for that alone. With it, a window that grows by its green button stops for a second at a
-# time (#79). So this lists the features Cerno uses, without egui-wgpu's defaults.
+# time (#79). So this lists the features Cerno uses, without egui-wgpu's defaults. Builds with the
+# dev-dependencies, such as the tests, still have it on, through egui_kittest. The Checks workflow
+# looks at the features of the app alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
