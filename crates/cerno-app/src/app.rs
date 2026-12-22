@@ -106,6 +106,15 @@ enum Act {
     Open(Dialog),
 }
 
+/// U, from when it's pressed until it's let go.
+#[derive(Default)]
+struct HeldU {
+    /// Shift was down when it was pressed. Letting go of Shift first doesn't turn it round.
+    back: bool,
+    /// It found no more photos, and a message said so.
+    ended: bool,
+}
+
 /// A dialog that a key opens over the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Dialog {
@@ -184,6 +193,7 @@ pub struct App {
     notice: Notice,
     flash: Flash,
     digits: HeldDigits,
+    held_u: HeldU,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
@@ -233,6 +243,7 @@ impl App {
             notice: Notice::default(),
             flash: Flash::default(),
             digits: HeldDigits::default(),
+            held_u: HeldU::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
         };
@@ -995,6 +1006,12 @@ impl App {
                 if dialog || !plain && !undo {
                     return true;
                 }
+                if *key == egui::Key::U && !*repeat {
+                    self.held_u = HeldU {
+                        back: shift,
+                        ended: false,
+                    };
+                }
                 // Held down, these act once, rather than back and forth, or past fit and out.
                 let once = |act| (!*repeat).then_some(act);
                 // Full view's keys, held down, are still full view's, though they act once.
@@ -1003,7 +1020,9 @@ impl App {
                 let act = match key {
                     _ if undo => once(Act::Undo),
                     _ if let Some(mark) = mark => once(Act::Mark(mark)),
-                    egui::Key::U => Some(Act::Unmarked { back: shift }),
+                    egui::Key::U => (!self.held_u.ended).then_some(Act::Unmarked {
+                        back: self.held_u.back,
+                    }),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
@@ -1046,7 +1065,11 @@ impl App {
                     || mark.is_some()
                     || matches!(
                         key,
-                        egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                        egui::Key::G
+                            | egui::Key::U
+                            | egui::Key::Enter
+                            | egui::Key::H
+                            | egui::Key::I
                     );
                 steps.extend(act);
                 !consumed
@@ -1128,6 +1151,7 @@ impl App {
             format!("No unmarked photo {way} this one.")
         };
         self.notice.say(text);
+        self.held_u.ended = true;
     }
 
     /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
@@ -2063,6 +2087,27 @@ mod tests {
                 at = now;
                 assert!(Instant::now() < deadline, "stuck at {at}");
                 std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn u_held_down_waits_for_the_picture_too() {
+        for full_view in [false, true] {
+            let (_tmp, app) = open_jpegs(5);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(|cc| styled(cc, app));
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            app.drawn = None;
+            harness.step();
+            for _ in 0..2 {
+                let presses = std::iter::repeat_n(key_down(egui::Key::U), 3);
+                harness.input_mut().events.extend(presses);
+                harness.step();
+                assert_eq!(harness.state().current.index(), Some(1));
             }
         }
     }
