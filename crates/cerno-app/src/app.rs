@@ -14,6 +14,7 @@ use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
+use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
@@ -171,6 +172,7 @@ pub struct App {
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
+    notice: Notice,
 }
 
 impl App {
@@ -215,6 +217,7 @@ impl App {
             key_list: KeyList::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
+            notice: Notice::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -1063,9 +1066,9 @@ impl App {
         true
     }
 
-    /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
-    /// starts empty fills again with the thumbnails on screen and the details of the photos near the
-    /// current one, and has no last photos (D-104).
+    /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
+    /// message over that. A cache that starts empty fills again with the thumbnails on screen and
+    /// the details of the photos near the current one, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
@@ -1078,8 +1081,9 @@ impl App {
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
-            self.other_apps.start(action, file);
+            self.other_apps.start(ctx, action, file);
         }
+        self.notice.show(ctx);
     }
 
     /// The OS window title: the selected folder's name.
@@ -1111,6 +1115,9 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.picture.poll();
         self.marks.poll();
+        for failure in self.other_apps.poll() {
+            self.notice.warn(failure);
+        }
         self.details.poll();
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
@@ -2188,6 +2195,31 @@ mod tests {
         // The current photo stays as it was.
         assert_eq!(harness.state().current_row().unwrap().name, "a");
         assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_file_that_cant_be_opened_says_why_in_the_window() {
+        for full_view in [false, true] {
+            let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], full_view);
+            harness.state_mut().other_apps =
+                OtherApps::with_run(|_, _| Err(std::io::Error::other("why")));
+            for (entry, message) in [
+                ("Open with the default app", "Can't open a.jpg: why"),
+                ("Show in folder", "Can't show a.jpg in its folder: why"),
+            ] {
+                let image = egui::accesskit::Role::Image;
+                harness.get_by_role(image).click_secondary();
+                harness.step();
+                harness.step();
+                harness.get_by_label(&format!("{entry}: a.jpg")).click();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while harness.query_by_label(message).is_none() {
+                    assert!(Instant::now() < deadline, "no message came");
+                    harness.step();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
     }
 
     #[test]

@@ -9,8 +9,12 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
+
+use eframe::egui;
+
+use crate::app::display_name;
 
 /// What another app can do with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,9 +26,10 @@ pub enum Action {
 impl Action {
     /// What didn't happen, when it fails.
     fn failure(self, file: &Path) -> String {
+        let name = display_name(file);
         match self {
-            Action::Open => format!("can't open {}", file.display()),
-            Action::ShowInFolder => format!("can't show {} in its folder", file.display()),
+            Action::Open => format!("Can't open {name}"),
+            Action::ShowInFolder => format!("Can't show {name} in its folder"),
         }
     }
 
@@ -42,6 +47,8 @@ type Run = dyn Fn(Action, &Path) -> io::Result<()> + Send + Sync;
 /// Hands files to other apps in the background.
 pub struct OtherApps {
     run: Arc<Run>,
+    send: mpsc::Sender<String>,
+    failed: mpsc::Receiver<String>,
 }
 
 impl Default for OtherApps {
@@ -55,17 +62,32 @@ impl OtherApps {
     pub(crate) fn with_run(
         run: impl Fn(Action, &Path) -> io::Result<()> + Send + Sync + 'static,
     ) -> OtherApps {
-        OtherApps { run: Arc::new(run) }
+        let (send, failed) = mpsc::channel();
+        OtherApps {
+            run: Arc::new(run),
+            send,
+            failed,
+        }
     }
 
-    /// Starts `action` with `file`. Nothing waits for it, so closing Cerno doesn't either.
-    pub fn start(&self, action: Action, file: PathBuf) {
-        let run = self.run.clone();
+    /// What didn't work since the last call, and why. Call it once a frame.
+    pub fn poll(&self) -> impl Iterator<Item = String> {
+        self.failed.try_iter()
+    }
+
+    /// Starts `action` with `file`, and wakes the window when it fails. Nothing waits for it, so
+    /// closing Cerno doesn't either.
+    pub fn start(&self, ctx: &egui::Context, action: Action, file: PathBuf) {
+        let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
             .name("other app".into())
             .spawn(move || {
                 if let Err(e) = run(action, &file) {
-                    eprintln!("cerno: {}: {e}", action.failure(&file));
+                    let failure = action.failure(&file);
+                    // The window gives only the file's name, which another folder may have too.
+                    eprintln!("cerno: {failure}: {e}. The file is {}", file.display());
+                    let _ = send.send(format!("{failure}: {e}"));
+                    ctx.request_repaint();
                 }
             })
             .expect("a thread for another app");
@@ -202,6 +224,21 @@ mod tests {
 
     /// A name with everything a shell or an address would read as something else.
     const ODD: &str = "/shoots/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF";
+
+    #[test]
+    fn a_failure_wakes_the_window() {
+        let ctx = egui::Context::default();
+        let (send, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = send.send(());
+        });
+        let apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
+        apps.start(&ctx, Action::Open, "/shoots/a.jpg".into());
+        let deadline = std::time::Duration::from_secs(10);
+        woken.recv_timeout(deadline).expect("the window wakes");
+        let failures: Vec<_> = apps.poll().collect();
+        assert_eq!(failures, ["Can't open a.jpg: why"]);
+    }
 
     #[test]
     fn a_name_is_given_as_it_is() {
