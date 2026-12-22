@@ -52,6 +52,9 @@ pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// The button that finishes a dialog, such as Save.
 const FINISH: Color32 = TEXT;
 const ON_FINISH: Color32 = Color32::from_gray(0x14);
+/// A message at the bottom of the window. What's drawn on it is `ON_NOTICE`.
+pub const NOTICE: Color32 = TEXT;
+pub const ON_NOTICE: Color32 = ON_FINISH;
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
@@ -339,6 +342,7 @@ mod tests {
             (ON_MOVE, MOVE),
             (ON_WARNING, WARNING),
             (ON_FINISH, FINISH),
+            (ON_NOTICE, NOTICE),
         ];
         for behind in [PANEL, VIEW, FILM, ROW] {
             pairs.extend([
