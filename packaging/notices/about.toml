@@ -17,8 +17,6 @@ accepted = [
     # Cerno's own crates.
     "GPL-3.0-or-later",
 ]
-# The platforms the release builds are for. build-notices.sh has the same list.
-targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 ignore-dev-dependencies = true
 
 # egui's default fonts. Font licences are accepted for this crate alone, since they cover the font
