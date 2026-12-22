@@ -138,6 +138,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-118 | Cerno is always dark, even when the system is set to light. It has no colour themes, because a photo viewer shouldn't distract from the photo. |
 | D-119 | The current photo has a blue outline in the strip and the grid, and the selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and the current filter have a blue bar on their left edge. |
 | D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
+| D-121 | A move target that is changed or removed in Settings leaves its marks as they were. A marked photo whose folder no target has then shows that folder in the line under its thumbnail, as it was saved, such as `./picks`. No key comes with it. |
 
 ## Scope
 
@@ -147,7 +148,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | Full view; next and previous with preloading; fit and 100% zoom |
 | First build | RAF and JPEG pairing (D-01) |
 | First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
-| First build | Cerno's own look: colours, typeface, thumbnail line, mark keys, outlines and contrast (D-109 to D-112, D-118 to D-120) |
+| First build | Cerno's own look: colours, typeface, thumbnail line, mark keys, outlines and contrast (D-109 to D-112, D-118 to D-121) |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | First build | Release builds for Linux and macOS (D-78, D-79, D-80) |
 | First build | README with screenshots (D-81) |

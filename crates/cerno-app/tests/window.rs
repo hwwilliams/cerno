@@ -86,7 +86,7 @@ fn clicking_a_subfolder_narrows_the_list() {
 fn the_status_bar_names_the_first_photo_then_the_one_clicked() {
     let tmp = shoot(&[("a.jpg", 3), ("x/y/c.raf", 1)]);
     let mut harness = open(tmp.path());
-    harness.get_by_label("c · in x/y · RAF only");
+    harness.get_by_label("c · RAF only · in x/y");
     harness.get_by_label("a  ·  JPG only").click();
     harness.run();
     harness.get_by_label("a · JPG only");
@@ -670,6 +670,71 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     harness.key_press(egui::Key::D);
     harness.run();
     harness.get_by_label("p0001 · JPG only");
+}
+
+#[test]
+fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
+    let long = "20261222_Smith-Wedding_DSCF";
+    // The typeface's 1 is much narrower than its 0. The long names are too wide for a shared
+    // slot, and the last ones differ in length.
+    for names in [
+        ["DSCF0000", "DSCF1111", "DSCF7171"].map(str::to_owned),
+        ["0000", "1111", "7171"].map(|digits| format!("{long}{digits}")),
+        ["1", "DSCF0000", "DSCF1111-edited"].map(str::to_owned),
+    ] {
+        let file = |i: usize, kind: &str| format!("x/{}.{kind}", names[i]);
+        let tmp = shoot(&[
+            (&file(0, "jpg"), 1),
+            (&file(1, "raf"), 2),
+            (&file(2, "jpg"), 3),
+            (&file(2, "raf"), 3),
+        ]);
+        let mut harness = open(tmp.path());
+        // The line ends with the subfolder, which is the same for all of them.
+        let ends = [(0, "JPG only"), (1, "RAF only"), (2, "RAF+JPG")].map(|(i, kind)| {
+            let text = format!("{} · {kind} · in x", names[i]);
+            let end = harness.get_by_label(&text).rect().right();
+            harness.key_press(egui::Key::D);
+            harness.run();
+            end
+        });
+        assert!((ends[0] - ends[1]).abs() < 0.1, "{names:?}: {ends:?}");
+        assert!((ends[0] - ends[2]).abs() < 0.1, "{names:?}: {ends:?}");
+    }
+}
+
+#[test]
+fn a_long_status_is_cut_short_before_the_counts() {
+    let subfolder = "a folder with quite a long name";
+    let tmp = shoot(&[(&format!("{subfolder}/a.jpg"), 1)]);
+    mark(
+        &tmp.path().join(subfolder).join("a.jpg"),
+        cerno_core::Mark::Delete,
+    );
+    let mut harness = open(tmp.path());
+    let status = format!("a · JPG only · in {subfolder} · marked for delete");
+    wait_for_label(&mut harness, &status);
+    let whole = harness.get_by_label(&status).rect().width();
+    harness.set_size(egui::vec2(320.0, 300.0));
+    harness.run();
+    let (photo, counts) = (
+        harness.get_by_label(&status).rect(),
+        harness.get_by_label("1 to delete").rect(),
+    );
+    assert!(photo.width() < whole, "it isn't cut short");
+    assert!(photo.right() <= counts.left(), "{photo:?} meets {counts:?}");
+    assert!(counts.right() <= 320.0, "{counts:?}");
+}
+
+#[test]
+fn the_picked_folders_name_is_bold() {
+    let tmp = shoot(&[("a.jpg", 1), ("morning/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    let width = |harness: &Harness<'_, App>| harness.get_by_label("morning").rect().width();
+    let regular = width(&harness);
+    harness.get_by_label("morning").click();
+    harness.run();
+    assert!(width(&harness) > regular + 1.0);
 }
 
 #[test]
