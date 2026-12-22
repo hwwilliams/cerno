@@ -99,6 +99,8 @@ pub struct Current {
     /// The photo last viewed in this folder, until it's found in the rows or another is picked
     /// (D-104).
     last: Option<PathBuf>,
+    /// `last` was current before the rows changed, so it doesn't come from the cache.
+    was_current: bool,
     /// A photo was picked since `take_viewed` last gave one.
     viewed: bool,
     /// The last step went towards the first photo.
@@ -126,9 +128,12 @@ impl Current {
         }
     }
 
-    /// Forgets the photo last viewed in this folder, if it hasn't been found yet.
+    /// Forgets the photo last viewed in this folder, if it hasn't been found yet. For a cache that
+    /// starts empty, so a photo kept by `start_over` stays.
     pub fn forget_last(&mut self) {
-        self.last = None;
+        if !self.was_current {
+            self.last = None;
+        }
     }
 
     /// The photo picked since the last call, to keep as the last one viewed in its folder.
@@ -177,8 +182,9 @@ impl Current {
     /// when it's gone, the first photo is.
     pub fn find(&mut self, rows: &[Row]) {
         if rows.is_empty() {
-            let last = self.last.take();
+            let (last, was_current) = (self.last.take(), self.was_current);
             self.start_at(last);
+            self.was_current = was_current;
             return;
         }
         if let Some(i) = self.last.as_deref().and_then(|last| row_of(rows, last)) {
@@ -203,8 +209,10 @@ impl Current {
     /// current once it's in them. Until then, and when it isn't, the first photo is. One that wasn't
     /// in the last rows either is current again, unless another was picked since.
     pub fn start_over(&mut self) {
+        let was_current = self.last.is_none() || self.was_current;
         let last = self.last.take().or(self.key.take());
         self.start_at(last);
+        self.was_current = was_current;
     }
 
     /// Starts over in another folder, at `last`, the photo last viewed in it.
@@ -452,6 +460,8 @@ mod tests {
             current.start_over();
             current.find(&others);
             assert_eq!(current.index(), (!others.is_empty()).then_some(0));
+            // Emptying the cache doesn't touch it.
+            current.forget_last();
             current.start_over();
             current.find(&all);
             assert_eq!(name(&current, &all), Some("c"));

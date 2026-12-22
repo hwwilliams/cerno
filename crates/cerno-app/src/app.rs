@@ -1261,15 +1261,16 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.refresh();
-        self.thumbs.poll();
-        self.picture.poll();
+        // First, so the rows are built once with all that came in.
         self.poll_marks();
         if !(self.show.filter()).is_offered(&self.settings.in_use.targets) {
             // Its target was changed or removed in Settings.
             self.pick_filter(Filter::All);
         }
+        self.refresh();
         self.update_rows();
+        self.thumbs.poll();
+        self.picture.poll();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
