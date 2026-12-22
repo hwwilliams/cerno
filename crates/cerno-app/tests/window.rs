@@ -1903,64 +1903,152 @@ fn enter_on_a_settings_button_clicks_it_and_leaves_the_view() {
     harness.get_by_label("Open folder");
 }
 
-#[test]
-fn a_key_pressed_right_after_the_comma_leaves_the_photo_alone() {
-    let tmp = numbered(3);
-    let mut harness = open(tmp.path());
-    let key = |key| egui::Event::Key {
+/// Each key that opens a dialog, with a label that only its dialog has.
+const DIALOGS: [(egui::Key, &str); 2] = [
+    (egui::Key::Comma, "Size limit (MB)"),
+    (egui::Key::Questionmark, "Moving around"),
+];
+
+fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
         key,
         physical_key: None,
-        pressed: true,
+        pressed,
         repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    // Both in one frame.
-    let keys = [key(egui::Key::Comma), key(egui::Key::End)];
-    harness.input_mut().events.extend(keys);
-    harness.run();
-    harness.get_by_label("Size limit (MB)");
-    harness.get_by_label("p0000 · JPG only");
+        modifiers,
+    }
 }
 
 #[test]
-fn a_click_outside_settings_closes_it_and_doesnt_step_the_photo() {
+fn a_key_pressed_right_after_one_that_opens_a_dialog_leaves_the_photo_alone() {
+    for (opens, label) in DIALOGS {
+        let tmp = numbered(3);
+        let mut harness = open(tmp.path());
+        // Both in one frame.
+        let keys = [opens, egui::Key::End].map(|k| key(k, true, egui::Modifiers::NONE));
+        harness.input_mut().events.extend(keys);
+        harness.run();
+        harness.get_by_label(label);
+        harness.get_by_label("p0000 · JPG only");
+    }
+}
+
+#[test]
+fn a_click_outside_a_dialog_closes_it_and_doesnt_step_the_photo() {
     let tmp = numbered(3);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    press(&mut harness, egui::Key::Comma);
     // On the right quarter, where a click in full view goes to the next photo.
     let edge = egui::pos2(995.0, 350.0);
-    harness.hover_at(edge);
-    harness.run();
-    for pressed in [true, false] {
-        harness.event(pointer_button(edge, egui::PointerButton::Primary, pressed));
+    for (opens, label) in DIALOGS {
+        press(&mut harness, opens);
+        harness.get_by_label(label);
+        harness.hover_at(edge);
         harness.run();
+        for pressed in [true, false] {
+            harness.event(pointer_button(edge, egui::PointerButton::Primary, pressed));
+            harness.run();
+        }
+        assert!(harness.query_by_label(label).is_none());
+        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        assert!(picture.accesskit_node().label().unwrap().ends_with("p0000"));
     }
-    assert!(harness.query_by_label("Size limit (MB)").is_none());
-    let picture = harness.get_by_role(egui::accesskit::Role::Image);
-    assert!(picture.accesskit_node().label().unwrap().ends_with("p0000"));
 }
 
 #[test]
-fn the_pointer_shows_over_settings_in_full_view() {
+fn the_pointer_shows_over_a_dialog_in_full_view() {
     let tmp = numbered(3);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    // Long enough for full view to hide the pointer.
-    harness.run_steps(200);
     let cursor = |harness: &Harness<'_, App>| harness.output().platform_output.cursor_icon;
-    assert_eq!(cursor(&harness), egui::CursorIcon::None);
-    press(&mut harness, egui::Key::Comma);
-    harness.run_steps(200);
-    assert_ne!(cursor(&harness), egui::CursorIcon::None);
+    for (opens, _) in DIALOGS {
+        // Long enough for full view to hide the pointer.
+        harness.run_steps(200);
+        assert_eq!(cursor(&harness), egui::CursorIcon::None);
+        press(&mut harness, opens);
+        harness.run_steps(200);
+        assert_ne!(cursor(&harness), egui::CursorIcon::None);
+        press(&mut harness, egui::Key::Escape);
+    }
 }
 
 #[test]
-fn opening_settings_leaves_a_scrolled_strip_where_it_is() {
+fn opening_a_dialog_leaves_a_scrolled_strip_where_it_is() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     scroll_to_the_end(&mut harness, "p0000  ·");
-    press(&mut harness, egui::Key::Comma);
-    press(&mut harness, egui::Key::Escape);
-    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    for (opens, _) in DIALOGS {
+        press(&mut harness, opens);
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    }
+}
+
+/// Presses ? as most keyboards type it, with Shift held.
+fn press_question_mark(harness: &mut Harness<'_, App>) {
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Questionmark);
+    harness.run();
+}
+
+#[test]
+fn a_question_mark_opens_the_key_list_and_the_photo_keys_wait_until_it_closes() {
+    let tmp = numbered(40);
+    let mut harness = open(tmp.path());
+    let picture = |harness: &Harness<'_, App>| {
+        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        picture.accesskit_node().label().unwrap()
+    };
+    for full_view in [false, true] {
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        press_question_mark(&mut harness);
+        harness.get_by_label("Moving around");
+        for key in [
+            egui::Key::ArrowRight,
+            egui::Key::End,
+            egui::Key::G,
+            egui::Key::Z,
+            egui::Key::Comma,
+        ] {
+            press(&mut harness, key);
+            harness.get_by_label("Moving around");
+            assert!(harness.query_by_label("Size limit (MB)").is_none());
+            assert!(picture(&harness).ends_with("p0000"), "after {key:?}");
+        }
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label("Moving around").is_none());
+        // Esc closed the list alone, so the view behind it is still the same one.
+        assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
+    }
+}
+
+#[test]
+fn a_question_mark_typed_without_shift_opens_the_key_list_but_not_with_ctrl() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+    harness.key_press_modifiers(ctrl_shift, egui::Key::Questionmark);
+    harness.run();
+    assert!(harness.query_by_label("Moving around").is_none());
+    press(&mut harness, egui::Key::Questionmark);
+    harness.get_by_label("Moving around");
+}
+
+#[test]
+fn a_question_mark_works_again_after_shift_was_let_go_first() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    for time in ["first", "second"] {
+        harness.event(key(egui::Key::Questionmark, true, egui::Modifiers::SHIFT));
+        harness.run();
+        assert!(
+            harness.query_by_label("Moving around").is_some(),
+            "the {time} time"
+        );
+        // Without Shift, the same key comes up as a /.
+        harness.event(key(egui::Key::Slash, false, egui::Modifiers::NONE));
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label("Moving around").is_none());
+    }
 }
