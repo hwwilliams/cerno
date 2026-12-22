@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Writes the licence notices of everything built into Cerno to target/notices/notices.txt (#24).
+# One file covers the Linux and macOS builds, and it comes out the same on either system.
+#
+# cargo-about lists the crates and their licences. It stops when a crate's licence isn't accepted
+# in about.toml. notices.jq checks the list and turns it into text.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+
+# cargo-about, pinned and checked.
+about_version=0.9.3
+case $(uname -sm) in
+    "Linux x86_64")
+        platform=x86_64-unknown-linux-musl
+        sha=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        ;;
+    "Darwin arm64")
+        platform=aarch64-apple-darwin
+        sha=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349
+        ;;
+    *)
+        echo "This script runs on x86_64 Linux and on Apple Silicon Macs." >&2
+        exit 1
+        ;;
+esac
+# The platforms in about.toml.
+targets=(x86_64-unknown-linux-gnu aarch64-apple-darwin)
+
+here=packaging/notices
+work=target/notices
+out=$work/notices.txt
+name=cargo-about-$about_version-$platform
+archive=$work/$name.tar.gz
+mkdir -p "$work"
+rm -f "$out"
+
+check_sha() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum --check --status
+    else
+        shasum -a 256 --check --status
+    fi
+}
+if [[ ! -f $archive ]] || ! echo "$sha  $archive" | check_sha; then
+    curl --proto =https --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
+        "https://github.com/EmbarkStudios/cargo-about/releases/download/$about_version/$name.tar.gz"
+    if ! echo "$sha  $archive" | check_sha; then
+        echo "$archive doesn't have the expected checksum" >&2
+        exit 1
+    fi
+fi
+tar -xzf "$archive" -C "$work"
+
+# cargo-about only warns when it can't use a licence file named in about.toml, and then writes
+# another text in its place. Any warning stops the script.
+if ! "$work/$name/cargo-about" --color never generate --locked --fail --format json \
+    --manifest-path crates/cerno-app/Cargo.toml --config "$here/about.toml" \
+    --output-file "$work/about.json" 2>"$work/about.log"; then
+    cat "$work/about.log" >&2
+    exit 1
+fi
+cat "$work/about.log" >&2
+if grep -q WARN "$work/about.log"; then
+    echo "cargo-about gave a warning, so its list may be wrong" >&2
+    exit 1
+fi
+
+# The crates cargo itself says go into the app, to compare with cargo-about's list.
+for target in "${targets[@]}"; do
+    cargo tree --locked --package cerno-app --edges normal,build --target "$target" \
+        --prefix none --format '{p}'
+done | awk '{ print $1, substr($2, 2) }' | sort -u >"$work/crates.txt"
+
+jq --raw-output --from-file "$here/notices.jq" --rawfile tree "$work/crates.txt" \
+    "$work/about.json" >"$work/notices.tmp"
+mv "$work/notices.tmp" "$out"
+echo "$out"

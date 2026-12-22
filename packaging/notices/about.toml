@@ -1,0 +1,25 @@
+# What cargo-about needs to list the licences of the crates in Cerno. build-notices.sh reads it.
+#
+# Cerno is GPL-3.0-or-later (D-89), so a licence goes on this list only when it can be combined
+# with GPL-3.0. Where a crate offers a choice, cargo-about takes the licence that comes first here.
+# Apache-2.0 leads because its text has no copyright line for each crate to fill in.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "LGPL-2.1",
+    # Cerno's own crates.
+    "GPL-3.0-or-later",
+]
+# The platforms the release builds are for. build-notices.sh has the same list.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+ignore-dev-dependencies = true
+
+# egui's default fonts. Font licences are accepted for this crate alone, since they cover the font
+# files inside it and none of its code.
+[epaint_default_fonts]
+accepted = ["OFL-1.1", "Ubuntu-font-1.0"]
