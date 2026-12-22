@@ -4,6 +4,11 @@
 #
 # cargo-about lists the crates and their licences. It stops when a crate's licence isn't accepted
 # in about.toml. notices.jq checks the list and turns it into text.
+#
+# Anything cargo-about can't see, such as a font or a C library, has a file in extra/. The first
+# line is its name. A "Crate: <name> <version>" line follows for each crate it belongs to, if any,
+# so a new version of the crate stops the script until someone has read the notice again. Then come
+# a blank line and the notice.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -73,7 +78,11 @@ for target in "${targets[@]}"; do
         --prefix none --format '{p}'
 done | awk '{ print $1, substr($2, 2) }' | sort -u >"$work/crates.txt"
 
+for file in "$here"/extra/*.txt; do
+    jq --null-input --arg file "$file" --rawfile text "$file" '$ARGS.named'
+done >"$work/extra.json"
+
 jq --raw-output --from-file "$here/notices.jq" --rawfile tree "$work/crates.txt" \
-    "$work/about.json" >"$work/notices.tmp"
+    --slurpfile extra "$work/extra.json" "$work/about.json" >"$work/notices.tmp"
 mv "$work/notices.tmp" "$out"
 echo "$out"
