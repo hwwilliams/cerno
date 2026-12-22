@@ -210,6 +210,8 @@ impl SettingsDialog {
         let saved = open.take_in_save();
         if saved {
             self.in_use.clone_from(&open.saved);
+            // What's behind the dialog is drawn already, with the old settings.
+            ctx.request_discard("settings were saved");
             if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
                 && held.folder != folder
             {
