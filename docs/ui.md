@@ -94,7 +94,12 @@ Right-clicking the picture or a thumbnail opens a menu (D-102):
 - **Open with the default app** opens the file in the app the system uses for its type.
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
 
-Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG.
+Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG. The file's name stands over its entries.
+
+- The menu opens in full view too.
+- It belongs to the photo that was clicked. The current photo stays the same.
+- While it's open, the keys don't act on the photos. ↑ and ↓ move through the entries, Enter picks one, and Esc closes the menu.
+- Cerno doesn't wait for the other app, so culling can go on.
 
 ### Full view
 

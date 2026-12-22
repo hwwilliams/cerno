@@ -12,6 +12,7 @@ use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
+use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
@@ -147,6 +148,8 @@ pub struct App {
     marks: Marks,
     settings: SettingsDialog,
     key_list: KeyList,
+    /// Opens on a right-click on a photo (D-102).
+    menu: PhotoMenu,
 }
 
 impl App {
@@ -184,6 +187,7 @@ impl App {
             marks: Marks::new(ctx),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            menu: PhotoMenu::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -462,7 +466,11 @@ impl App {
             Shown::Loading => format!("Loading the picture of {}", row.name),
             Shown::Failed => format!("Can't show {}", row.name),
         };
-        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        // Not `Sense::click()`, which takes keyboard focus too.
+        let response = ui.allocate_rect(rect, egui::Sense::CLICK);
+        if let Some(at) = menu_asked(&response) {
+            self.menu.open(ui.ctx(), &row.photo, at);
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         match shown {
             Shown::Ready(texture) => {
@@ -506,6 +514,9 @@ impl App {
             ui.make_persistent_id("full view"),
             egui::Sense::click_and_drag(),
         );
+        if let Some(at) = menu_asked(&response) {
+            self.menu.open(ui.ctx(), &photo, at);
+        }
         // The photo's size at 100%, or until that's known, the size of what's loaded.
         let shown = match self.picture.get(&key) {
             Shown::Ready(texture) => Some(texture.resolution_vec2()),
@@ -552,7 +563,8 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        if response.clicked() && self.zoom.is_fit() {
+        // A click that closes the menu does nothing else.
+        if response.clicked() && self.zoom.is_fit() && !self.menu.is_open() {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
                 Some(x) if x > 0.75 => Some(Move::Next),
@@ -704,6 +716,7 @@ impl App {
         );
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
+        let mut asked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
@@ -729,7 +742,7 @@ impl App {
                 ui.skip_ahead_auto_ids(first);
                 for (row, i) in shown.iter().zip(first..) {
                     let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
+                    let response = photo_cell(
                         ui,
                         rect,
                         row,
@@ -737,15 +750,20 @@ impl App {
                         targets,
                         current == Some(i),
                         thumbs,
-                    )
-                    .clicked()
-                    {
+                    );
+                    if response.clicked() {
                         picked = Some(i);
+                    }
+                    if let Some(at) = menu_asked(&response) {
+                        asked = Some((i, at));
                     }
                 }
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+        }
+        if let Some((i, at)) = asked {
+            self.menu.open(ui.ctx(), &self.rows[i].photo, at);
         }
     }
 
@@ -765,6 +783,7 @@ impl App {
         let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
+        let mut asked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
@@ -791,7 +810,7 @@ impl App {
                 ui.skip_ahead_auto_ids(first);
                 for (row, i) in shown.iter().zip(first..) {
                     let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
+                    let response = photo_cell(
                         ui,
                         rect,
                         row,
@@ -799,20 +818,26 @@ impl App {
                         targets,
                         current == Some(i),
                         thumbs,
-                    )
-                    .clicked()
-                    {
+                    );
+                    if response.clicked() {
                         picked = Some(i);
+                    }
+                    if let Some(at) = menu_asked(&response) {
+                        asked = Some((i, at));
                     }
                 }
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
+        if let Some((i, at)) = asked {
+            self.menu.open(ui.ctx(), &self.rows[i].photo, at);
+        }
     }
 
+    /// Whether something over the window has the keys and the pointer: a dialog, or a photo's menu.
     fn dialog_open(&self) -> bool {
-        self.settings.is_open() || self.key_list.is_open()
+        self.settings.is_open() || self.key_list.is_open() || self.menu.is_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -945,14 +970,15 @@ impl App {
         true
     }
 
-    /// Draws Settings or the key list over the window when it's open. A cache that starts empty
-    /// fills again with the thumbnails on screen.
+    /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
+    /// starts empty fills again with the thumbnails on screen.
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
+        self.menu.show(ctx);
     }
 
     /// The OS window title: the selected folder's name.
@@ -1234,6 +1260,12 @@ fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
+/// Where a photo's menu opens, when `response`, the photo, was right-clicked.
+fn menu_asked(response: &egui::Response) -> Option<egui::Pos2> {
+    let clicked = response.secondary_clicked();
+    clicked.then(|| response.interact_pointer_pos()).flatten()
+}
+
 /// A photo's name, kind, subfolder and mark, as a screen reader says them.
 fn label(row: &Row, mark: Option<&Mark>) -> String {
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
@@ -1376,7 +1408,10 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use std::fs::{self, File};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    use crate::photo_menu::Action;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -1794,6 +1829,168 @@ mod tests {
             harness.run_ok();
         }
         wait(&mut harness, &|_| cache.size().unwrap() > 0);
+    }
+
+    /// The window on empty photo files with these names, and what its photo menus were asked to do.
+    /// No other app opens.
+    fn with_menu(
+        files: &[&str],
+        full_view: bool,
+    ) -> (
+        tempfile::TempDir,
+        Harness<'static, App>,
+        mpsc::Receiver<(Action, PathBuf)>,
+    ) {
+        let tmp = shoot(files);
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        app.full_view = full_view;
+        let (send, asked) = mpsc::channel();
+        app.menu = PhotoMenu::with_run(move |action, file| {
+            send.send((action, file.to_path_buf())).unwrap();
+            Ok(())
+        });
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        (tmp, harness, asked)
+    }
+
+    fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
+        asked.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn a_pairs_menu_opens_and_shows_each_of_its_files() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b #1.JPG", "b #1.RAF"], false);
+        for (entry, action, file) in [
+            ("Open with the default app", Action::Open, "b #1.RAF"),
+            ("Open with the default app", Action::Open, "b #1.JPG"),
+            ("Show in folder", Action::ShowInFolder, "b #1.RAF"),
+            ("Show in folder", Action::ShowInFolder, "b #1.JPG"),
+        ] {
+            harness.get_by_label("b #1  ·  RAF+JPG").click_secondary();
+            harness.run();
+            harness.get_by_label(&format!("{entry}: {file}")).click();
+            harness.run();
+            assert_eq!(picked(&asked), (action, tmp.path().join(file)));
+            assert!(!harness.state().menu.is_open());
+        }
+        // The current photo stays as it was.
+        assert_eq!(harness.state().current_row().unwrap().name, "a");
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_photo_with_one_file_lists_that_one() {
+        for (file, label) in [("a.jpg", "a  ·  JPG only"), ("a.raf", "a  ·  RAF only")] {
+            for layout in [Layout::Strip, Layout::Grid] {
+                let (_tmp, mut harness, _asked) = with_menu(&[file], false);
+                harness.state_mut().layout = layout;
+                harness.run();
+                harness.get_by_label(label).click_secondary();
+                harness.run();
+                harness.get_by_label(file);
+                for entry in ["Open with the default app: ", "Show in folder: "] {
+                    let found = harness.get_all_by_label_contains(entry);
+                    assert_eq!(found.count(), 1, "{file}, {layout:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_picture_has_the_current_photos_menu() {
+        for full_view in [false, true] {
+            let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b.jpg"], full_view);
+            harness.key_press(egui::Key::ArrowRight);
+            harness.run();
+            harness
+                .get_by_role(egui::accesskit::Role::Image)
+                .click_secondary();
+            harness.run();
+            harness.get_by_label("Show in folder: b.jpg").click();
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
+            assert_eq!(picked(&asked), expected);
+            assert_eq!(harness.state().full_view, full_view);
+        }
+    }
+
+    #[test]
+    fn keys_go_to_the_menu_while_its_open() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b.jpg"], true);
+        let image = egui::accesskit::Role::Image;
+        harness.get_by_role(image).click_secondary();
+        harness.run();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert_eq!(harness.state().current_row().unwrap().name, "a");
+        // Esc closes the menu, and leaves full view as it is.
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().full_view);
+        // The arrow keys and Enter pick an entry.
+        harness.get_by_role(image).click_secondary();
+        harness.run();
+        for _ in 0..2 {
+            harness.key_press(egui::Key::ArrowDown);
+            harness.run();
+        }
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(
+            picked(&asked),
+            (Action::ShowInFolder, tmp.path().join("a.jpg"))
+        );
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().full_view);
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_doesnt_step_to_another_photo() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg"], true);
+        let right_edge = egui::pos2(850.0, 100.0);
+        let image = egui::accesskit::Role::Image;
+        harness.get_by_role(image).click_secondary();
+        harness.run();
+        for name in ["a", "b"] {
+            harness.hover_at(right_edge);
+            harness.run();
+            harness.drag_at(right_edge);
+            harness.drop_at(right_edge);
+            harness.run();
+            assert!(!harness.state().menu.is_open());
+            assert_eq!(harness.state().current_row().unwrap().name, name);
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_another_photo_moves_the_menu_there() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], false);
+        // The menu opened on one covers the next two.
+        for name in ["a", "d"] {
+            let label = format!("{name}  ·  JPG only");
+            harness.get_by_label(&label).click_secondary();
+            harness.run();
+            harness.get_by_label(&format!("Show in folder: {name}.jpg"));
+        }
+        assert!(harness.query_by_label("Show in folder: a.jpg").is_none());
+    }
+
+    #[test]
+    fn the_menu_keeps_its_photo_when_the_list_changes() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg"], false);
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        // As new capture times can, while the scan runs.
+        harness.state_mut().rows.reverse();
+        harness.run();
+        harness.get_by_label("Show in folder: a.jpg");
     }
 
     #[test]
