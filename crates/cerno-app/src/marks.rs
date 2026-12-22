@@ -10,8 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -26,7 +25,7 @@ const BATCH: Duration = Duration::from_millis(50);
 
 /// The marks of the photos in view.
 pub struct Marks {
-    jobs: Option<mpsc::Sender<Job>>,
+    shared: Arc<Shared>,
     done: mpsc::Receiver<Done>,
     /// Lets a test send what the worker would.
     #[cfg(test)]
@@ -34,35 +33,36 @@ pub struct Marks {
     /// The photos asked for, by their row's key.
     asked: HashSet<PathBuf>,
     /// The marks read or made so far. A photo that isn't here hasn't been read yet.
-    marks: HashMap<PathBuf, Option<Mark>>,
-    /// The last write of each photo written, by its row's key.
-    writes: HashMap<PathBuf, u64>,
+    marks: HashMap<PathBuf, Held>,
     /// How many writes there have been. Each one's number tells it apart.
-    write_count: u64,
+    writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
-    /// What the worker checks between photos, so it drops work no longer wanted.
-    live: Arc<Live>,
     worker: Option<JoinHandle<()>>,
 }
 
+/// A photo's mark, as far as the window knows.
+struct Held {
+    mark: Option<Mark>,
+    /// The number of its last write. None for a mark that was only read.
+    write: Option<u64>,
+}
+
 #[derive(Default)]
-struct Live {
-    /// The generation now asked for. A job from an older one is left unread.
-    generation: AtomicU64,
-    /// Set when the window closes. Writes are still finished then.
-    stop: AtomicBool,
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
 }
 
-enum Job {
-    Read(Read),
-    Write(Write),
-}
-
-/// Photos to read the marks of, by their rows' keys.
-struct Read {
+#[derive(Default)]
+struct Queue {
+    writes: VecDeque<Write>,
+    /// The photos to read, by their rows' keys.
+    reads: VecDeque<(PathBuf, Photo)>,
+    /// The generation that `reads` belongs to.
     generation: u64,
-    photos: VecDeque<(PathBuf, Photo)>,
+    /// Set when the window closes. The writes are still finished then.
+    stop: bool,
 }
 
 /// A photo's new mark, to write to its sidecar.
@@ -71,6 +71,18 @@ struct Write {
     key: PathBuf,
     photo: Photo,
     mark: Option<Mark>,
+}
+
+/// What the worker does next.
+enum Job {
+    Write(Write),
+    Read {
+        key: PathBuf,
+        photo: Photo,
+        generation: u64,
+        /// No other photo is waiting to be read.
+        last: bool,
+    },
 }
 
 enum Done {
@@ -94,47 +106,31 @@ pub struct Failed {
 
 impl Marks {
     pub fn new(ctx: &egui::Context) -> Marks {
-        let (jobs, inbox) = mpsc::channel::<Job>();
-        let (send, done) = mpsc::channel();
-        let live = Arc::new(Live::default());
-        let worker = {
-            let (live, send, ctx) = (live.clone(), send.clone(), ctx.clone());
-            thread::Builder::new()
-                .name("marks".into())
-                .spawn(move || work(&inbox, &live, &send, &ctx))
-                .expect("a thread for marks")
-        };
-        Marks::with(jobs, send, done, live, Some(worker))
+        let (mut marks, send) = Marks::without_worker();
+        let (shared, ctx) = (marks.shared.clone(), ctx.clone());
+        let worker = thread::Builder::new()
+            .name("marks".into())
+            .spawn(move || work(&shared, &send, &ctx))
+            .expect("a thread for marks");
+        marks.worker = Some(worker);
+        marks
     }
 
-    /// Marks with no worker, and the jobs it would get, for a test to look at.
-    #[cfg(test)]
-    fn without_worker() -> (Marks, mpsc::Receiver<Job>) {
-        let (jobs, inbox) = mpsc::channel::<Job>();
+    /// Marks with no worker yet, and where it sends what it has done.
+    fn without_worker() -> (Marks, mpsc::Sender<Done>) {
         let (send, done) = mpsc::channel();
-        (Marks::with(jobs, send, done, Arc::default(), None), inbox)
-    }
-
-    fn with(
-        jobs: mpsc::Sender<Job>,
-        #[cfg_attr(not(test), allow(unused_variables))] send: mpsc::Sender<Done>,
-        done: mpsc::Receiver<Done>,
-        live: Arc<Live>,
-        worker: Option<JoinHandle<()>>,
-    ) -> Marks {
-        Marks {
-            jobs: Some(jobs),
+        let marks = Marks {
+            shared: Arc::default(),
             done,
             #[cfg(test)]
-            send,
+            send: send.clone(),
             asked: HashSet::new(),
             marks: HashMap::new(),
-            writes: HashMap::new(),
-            write_count: 0,
+            writes: 0,
             generation: 0,
-            live,
-            worker,
-        }
+            worker: None,
+        };
+        (marks, send)
     }
 
     /// Takes in the marks read since the last frame, and gives the writes that failed. Call it once
@@ -146,7 +142,7 @@ impl Marks {
                 Done::Read { generation, marks } if generation == self.generation => {
                     for (key, mark) in marks {
                         // One made since it was read is newer.
-                        self.marks.entry(key).or_insert(mark);
+                        self.marks.entry(key).or_insert(Held { mark, write: None });
                     }
                 }
                 Done::Read { .. } => {}
@@ -156,8 +152,10 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
-                    if self.writes.get(&write.key) == Some(&write.number) {
-                        self.marks.insert(write.key, holds);
+                    if let Some(held) = self.marks.get_mut(&write.key)
+                        && held.write == Some(write.number)
+                    {
+                        held.mark = holds;
                     }
                     let photo = write.photo;
                     failures.push(Failed { photo, error });
@@ -169,130 +167,138 @@ impl Marks {
 
     /// Asks for the marks of `rows`. Photos asked for before aren't read again.
     pub fn want(&mut self, rows: &[Row]) {
-        let photos: VecDeque<(PathBuf, Photo)> = rows
-            .iter()
-            .filter(|r| !self.asked.contains(&r.key))
-            .map(|r| (r.key.clone(), r.photo.clone()))
-            .collect();
-        self.asked.extend(photos.iter().map(|(key, _)| key.clone()));
-        if photos.is_empty() {
-            return;
+        let mut queue = lock(&self.shared);
+        for row in rows {
+            if !self.asked.contains(&row.key) {
+                self.asked.insert(row.key.clone());
+                queue.reads.push_back((row.key.clone(), row.photo.clone()));
+            }
         }
-        self.send(Job::Read(Read {
-            generation: self.generation,
-            photos,
-        }));
-    }
-
-    fn send(&self, job: Job) {
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(job);
-        }
+        self.shared.wake.notify_one();
     }
 
     /// Gives `row`'s photo this mark, or none, in place of the one it has. It shows at once, and is
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
-        self.write_count += 1;
-        self.marks.insert(row.key.clone(), mark.clone());
-        self.writes.insert(row.key.clone(), self.write_count);
-        self.send(Job::Write(Write {
-            number: self.write_count,
+        self.writes += 1;
+        let held = Held {
+            mark: mark.clone(),
+            write: Some(self.writes),
+        };
+        self.marks.insert(row.key.clone(), held);
+        lock(&self.shared).writes.push_back(Write {
+            number: self.writes,
             key: row.key.clone(),
             photo: row.photo.clone(),
             mark,
-        }));
+        });
+        self.shared.wake.notify_one();
     }
 
     /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
     /// the photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let read = || read(&row.photo);
-        self.marks
-            .entry(row.key.clone())
-            .or_insert_with(read)
-            .clone()
+        let held = self.marks.entry(row.key.clone()).or_insert_with(|| Held {
+            mark: read(&row.photo),
+            write: None,
+        });
+        held.mark.clone()
     }
 
     /// The photo's mark, by its row's key. None when it has none, or it hasn't been read yet.
     pub fn get(&self, key: &Path) -> Option<&Mark> {
-        self.marks.get(key)?.as_ref()
+        self.marks.get(key)?.mark.as_ref()
     }
 
-    /// Starts over, for a folder opened again, so marks changed since are read afresh.
+    /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
+    /// still waiting go first.
     pub fn clear(&mut self) {
         self.asked.clear();
         self.marks.clear();
-        self.writes.clear();
         self.generation += 1;
-        self.live
-            .generation
-            .store(self.generation, Ordering::Relaxed);
+        let mut queue = lock(&self.shared);
+        queue.reads.clear();
+        queue.generation = self.generation;
     }
 }
 
 impl Drop for Marks {
     fn drop(&mut self) {
-        // The worker leaves the photos still to read, and finishes its writes.
-        self.live.stop.store(true, Ordering::Relaxed);
-        self.jobs = None;
+        {
+            let mut queue = lock(&self.shared);
+            queue.stop = true;
+            queue.reads.clear();
+        }
+        self.shared.wake.notify_one();
+        // The worker finishes its writes first.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-/// The worker: writes and reads marks until the window stops, and finishes the writes even then.
-/// Each write goes before the photos still to read.
-fn work(inbox: &mpsc::Receiver<Job>, live: &Live, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
-    let mut reads: VecDeque<Read> = VecDeque::new();
-    let mut marks = Vec::new();
-    let mut since = Instant::now();
+impl Queue {
+    /// Takes the next job. A write goes before every read.
+    fn next(&mut self) -> Option<Job> {
+        if let Some(write) = self.writes.pop_front() {
+            return Some(Job::Write(write));
+        }
+        let (key, photo) = self.reads.pop_front()?;
+        Some(Job::Read {
+            key,
+            photo,
+            generation: self.generation,
+            last: self.reads.is_empty(),
+        })
+    }
+}
+
+/// The worker: writes and reads marks until the window stops.
+fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
+    // The marks read and not sent yet, the generation they were read for, and since when.
+    let (mut marks, mut read_for, mut since) = (Vec::new(), 0, Instant::now());
     loop {
-        let job = if reads.is_empty() {
-            match inbox.recv() {
-                Ok(job) => Some(job),
-                Err(_) => return,
+        let job = {
+            let mut queue = lock(shared);
+            loop {
+                if let Some(job) = queue.next() {
+                    break job;
+                }
+                if queue.stop {
+                    return;
+                }
+                queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
-        } else {
-            inbox.try_recv().ok()
         };
         match job {
-            Some(Job::Write(write)) => {
+            Job::Write(write) => {
                 if let Err(error) = write_now(&write) {
                     let holds = read(&write.photo);
-                    let _ = send.send(Done::Failed {
+                    let failed = Done::Failed {
                         write,
                         error,
                         holds,
-                    });
+                    };
+                    let _ = send.send(failed);
                     ctx.request_repaint();
                 }
             }
-            Some(Job::Read(read)) => reads.push_back(read),
-            None => {
-                let Some(Read { generation, photos }) = reads.front_mut() else {
-                    continue;
-                };
-                let generation = *generation;
-                let dropped = live.stop.load(Ordering::Relaxed)
-                    || live.generation.load(Ordering::Relaxed) != generation;
-                if dropped {
-                    reads.pop_front();
+            Job::Read {
+                key,
+                photo,
+                generation,
+                last,
+            } => {
+                if read_for != generation {
                     marks.clear();
-                    continue;
+                    read_for = generation;
                 }
                 if marks.is_empty() {
                     since = Instant::now();
                 }
-                if let Some((key, photo)) = photos.pop_front() {
-                    marks.push((key, read(&photo)));
-                }
-                if !photos.is_empty() && since.elapsed() < BATCH {
+                marks.push((key, read(&photo)));
+                if !last && since.elapsed() < BATCH {
                     continue;
-                }
-                if photos.is_empty() {
-                    reads.pop_front();
                 }
                 let marks = std::mem::take(&mut marks);
                 // Photos with no mark change nothing shown, so they needn't wake the window.
@@ -319,6 +325,11 @@ fn write_now(write: &Write) -> io::Result<()> {
         write_mark(&write.photo, write.mark.as_ref())
     }))
     .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
+}
+
+fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
+    // The queue is whole between any two lines that change it, so a panic leaves it usable.
+    shared.queue.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -372,26 +383,25 @@ mod tests {
     fn a_photo_asked_for_again_isnt_read_again() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
-        let (mut marks, jobs) = Marks::without_worker();
-        let read = |job| match job {
-            Job::Read(read) => read,
-            Job::Write(_) => panic!("nothing was marked"),
-        };
-        let keys = |job| {
-            let photos = read(job).photos.into_iter();
-            photos.map(|(k, _)| k).collect::<Vec<_>>()
+        let (mut marks, _send) = Marks::without_worker();
+        // The photos to read, taken off the queue.
+        let taken = |marks: &Marks| {
+            let reads = std::mem::take(&mut lock(&marks.shared).reads);
+            reads.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
         };
         marks.want(&rows[..1]);
-        assert_eq!(keys(jobs.try_recv().unwrap()), [rows[0].key.clone()]);
+        assert_eq!(taken(&marks), [rows[0].key.clone()]);
         marks.want(&rows);
-        assert_eq!(keys(jobs.try_recv().unwrap()), [rows[1].key.clone()]);
+        assert_eq!(taken(&marks), [rows[1].key.clone()]);
         marks.want(&rows);
-        assert!(jobs.try_recv().is_err(), "nothing new to read");
-        // After clear() they're all read again, in a new generation.
+        assert!(taken(&marks).is_empty(), "nothing new to read");
+        // After clear() they're all read again, in a new generation, and only once.
         marks.clear();
         marks.want(&rows);
-        let job = read(jobs.try_recv().unwrap());
-        assert_eq!((job.generation, job.photos.len()), (1, 2));
+        marks.clear();
+        marks.want(&rows);
+        assert_eq!(lock(&marks.shared).generation, 2);
+        assert_eq!(taken(&marks).len(), 2);
     }
 
     #[test]
@@ -444,7 +454,7 @@ mod tests {
     fn a_mark_read_late_doesnt_replace_one_made_since() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
-        let (mut marks, _jobs) = Marks::without_worker();
+        let (mut marks, _send) = Marks::without_worker();
         marks.set(&rows[0], None);
         marks.set(&rows[1], Some(Mark::Delete));
         let late = Done::Read {
@@ -465,7 +475,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
         write_mark(&rows[0].photo, Some(&Mark::Delete)).unwrap();
-        let (mut marks, _jobs) = Marks::without_worker();
+        let (mut marks, _send) = Marks::without_worker();
         marks.want(&rows);
         assert_eq!(marks.get(&rows[0].key), None);
         assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
@@ -505,11 +515,9 @@ mod tests {
     fn a_failed_write_leaves_a_newer_mark_and_another_folders_marks_alone() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
-        let (mut marks, jobs) = Marks::without_worker();
+        let (mut marks, send) = Marks::without_worker();
         let fail = |marks: &Marks| {
-            let Ok(Job::Write(write)) = jobs.try_recv() else {
-                panic!("nothing was written");
-            };
+            let write = lock(&marks.shared).writes.pop_front().unwrap();
             let error = io::Error::other("no");
             let holds = None;
             let failed = Done::Failed {
@@ -517,7 +525,7 @@ mod tests {
                 error,
                 holds,
             };
-            marks.send.send(failed).unwrap();
+            send.send(failed).unwrap();
         };
         marks.set(&rows[0], Some(Mark::Delete));
         fail(&marks);
@@ -531,83 +539,21 @@ mod tests {
         assert!(marks.marks.is_empty());
     }
 
-    /// Runs the worker on `jobs` until they're done, and gives what it sent back.
-    fn run(live: &Live, jobs: Vec<Job>) -> Vec<Done> {
-        let (send_job, inbox) = mpsc::channel();
-        for job in jobs {
-            send_job.send(job).unwrap();
-        }
-        drop(send_job);
-        let (send, done) = mpsc::channel();
-        work(&inbox, live, &send, &egui::Context::default());
-        done.try_iter().collect()
-    }
-
-    fn job(generation: u64, rows: &[Row]) -> Job {
-        Job::Read(Read {
-            generation,
-            photos: rows
-                .iter()
-                .map(|r| (r.key.clone(), r.photo.clone()))
-                .collect(),
-        })
-    }
-
-    /// The photos read, in the order they were.
-    fn read_keys(done: &[Done]) -> Vec<&PathBuf> {
-        done.iter()
-            .flat_map(|done| match done {
-                Done::Read { marks, .. } => &marks[..],
-                Done::Failed { .. } => &[],
-            })
-            .map(|(key, _)| key)
-            .collect()
-    }
-
-    fn write(row: &Row, mark: Mark) -> Job {
-        Job::Write(Write {
-            number: 1,
-            key: row.key.clone(),
-            photo: row.photo.clone(),
-            mark: Some(mark),
-        })
-    }
-
     #[test]
     fn a_write_goes_before_the_photos_still_to_read() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
-        let jobs = vec![job(0, &rows), write(&rows[1], Mark::Delete)];
-        let done = run(&Live::default(), jobs);
-        let [Done::Read { marks, .. }] = &done[..] else {
-            panic!("the reads come back together");
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.set(&rows[1], Some(Mark::Delete));
+        let mut queue = lock(&marks.shared);
+        let mut next = || match queue.next().unwrap() {
+            Job::Write(write) => (write.key, None),
+            Job::Read { key, last, .. } => (key, Some(last)),
         };
-        assert_eq!(marks[1], (rows[1].key.clone(), Some(Mark::Delete)));
-    }
-
-    #[test]
-    fn the_worker_leaves_a_job_from_before_a_clear_unread() {
-        let tmp = tempfile::tempdir().unwrap();
-        let rows = rows(tmp.path(), &["a", "b"]);
-        let live = Live::default();
-        live.generation.store(1, Ordering::Relaxed);
-        let done = run(&live, vec![job(0, &rows), job(1, &rows[1..])]);
-        assert_eq!(
-            read_keys(&done),
-            [&rows[1].key],
-            "only the job in the generation asked for"
-        );
-    }
-
-    #[test]
-    fn the_worker_leaves_the_reads_but_not_the_writes_when_the_window_closes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let rows = rows(tmp.path(), &["a"]);
-        let live = Live::default();
-        live.stop.store(true, Ordering::Relaxed);
-        let jobs = vec![job(0, &rows), write(&rows[0], Mark::Delete)];
-        assert!(run(&live, jobs).is_empty());
-        assert!(holds(&rows[0], Some(&Mark::Delete)));
+        assert_eq!(next(), (rows[1].key.clone(), None));
+        assert_eq!(next(), (rows[0].key.clone(), Some(false)));
+        assert_eq!(next(), (rows[1].key.clone(), Some(true)));
     }
 
     #[test]
