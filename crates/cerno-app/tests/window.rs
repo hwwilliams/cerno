@@ -1862,9 +1862,10 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         ("pano.jpg", jpeg(600, 60, [90; 3])),
         ("keep.jpg", jpeg(300, 200, [90; 3])),
     ]);
-    let marked = ["land  ·", "tall  ·", "pano  ·"];
-    for name in ["land.jpg", "tall.jpg", "pano.jpg"] {
-        mark(&tmp.path().join(name), cerno_core::Mark::Delete);
+    let marked = ["land", "tall", "pano"];
+    for name in marked {
+        let photo = tmp.path().join(format!("{name}.jpg"));
+        mark(&photo, cerno_core::Mark::Delete);
     }
     let file = tmp.path().join("settings.toml");
     let mut harness = open_with(tmp.path(), move |app| {
@@ -1873,28 +1874,27 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
     });
     wait_for_label(&mut harness, "3 to delete");
     // How many pixels of a photo's thumbnail are the dot's red, and how many the cross's.
-    let reds = |harness: &mut Harness<'_, App>, label: &str| {
-        let photo = thumbnail(harness, label);
+    let reds = |harness: &mut Harness<'_, App>, name: &str| {
+        let photo = thumbnail(harness, &format!("{name}  ·"));
         [look::DELETE, look::DELETE_CROSS].map(|red| count_pixels(harness, photo, rgb(red)))
     };
-    for grid in [false, true] {
-        if grid {
-            press(&mut harness, egui::Key::G);
-        }
-        for (choice, cross) in [
-            ("A red cross over the photo", true),
-            ("A red dot in its corner", false),
-        ] {
-            press(&mut harness, egui::Key::Comma);
-            harness.get_by_label(choice).click();
-            harness.run();
-            save_settings(&mut harness);
-            for label in marked {
-                let [dot_red, cross_red] = reds(&mut harness, label);
-                assert_eq!(dot_red > 10, !cross, "{label} {choice}: {dot_red}");
-                assert_eq!(cross_red > 40, cross, "{label} {choice}: {cross_red}");
+    for (choice, cross) in [
+        ("A red cross over the photo", true),
+        ("A red dot in its corner", false),
+    ] {
+        press(&mut harness, egui::Key::Comma);
+        harness.get_by_label(choice).click();
+        harness.run();
+        save_settings(&mut harness);
+        // In the strip and the grid, whichever is open first.
+        for _ in 0..2 {
+            for name in marked {
+                let [dot_red, cross_red] = reds(&mut harness, name);
+                assert_eq!(dot_red > 10, !cross, "{name} {choice}: {dot_red}");
+                assert_eq!(cross_red > 40, cross, "{name} {choice}: {cross_red}");
             }
-            assert_eq!(reds(&mut harness, "keep  ·"), [0; 2]);
+            assert_eq!(reds(&mut harness, "keep"), [0; 2]);
+            press(&mut harness, egui::Key::G);
         }
     }
 }

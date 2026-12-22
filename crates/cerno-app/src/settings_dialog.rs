@@ -678,6 +678,12 @@ mod tests {
         harness.get_by_label(label).accesskit_node().is_disabled()
     }
 
+    /// Whether the checkbox or the choice called `label` is on.
+    pub(super) fn is_ticked(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
+        let node = harness.get_by_label(label).accesskit_node();
+        node.toggled() == Some(egui::accesskit::Toggled::True)
+    }
+
     pub(super) fn click(harness: &mut Harness<'_, SettingsDialog>, label: &str) {
         harness.get_by_label(label).click();
         // A save draws its spinner until it ends, so the frames may never settle.
