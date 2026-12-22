@@ -115,6 +115,14 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-95 | The cache (D-55) is an SQLite database, built into Cerno through rusqlite. It lives in the system's cache folder: `~/.cache/cerno` on Linux and `~/Library/Caches/cerno` on macOS. A thumbnail is kept against the path, size and time saved of the file it came from (the JPEG, or the RAF when there is no JPEG), so a changed file gets a new one. |
 | D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C and its dot without the square, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
 | D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The imaging spike found it looks the same as the camera JPEG. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
+| D-98 | With shot details on, a small square marks where the camera focused. Cerno reads the point from `FocusPixel` in the Fujifilm maker notes. Shift+Z zooms to 100% centred on that point. A photo with no focus point shows no square, and Shift+Z then zooms like Z. |
+| D-99 | Frames from one burst or bracket are grouped in the strip and grid. Cerno groups them by `SequenceNumber` in the Fujifilm maker notes. A frame numbered 1 starts a group. The next photo in the same folder joins it when its number is higher than the one before. The status bar shows a grouped frame's place, such as "Burst 2 of 5". |
+| D-100 | H shows clipped highlights. A pixel whose red, green and blue are all at full brightness shows in solid red. It reads the picture on screen, and stays on while stepping until H is pressed again. |
+| D-101 | U goes to the next unmarked photo in view, and Shift+U to the previous one. The filter stays as it is. When no unmarked photo is left in that direction, the photo stays and the status bar says so. |
+| D-102 | Right-clicking the picture or a thumbnail opens a menu. It has "Open with the default app" and "Show in folder" for each file of the photo, so a pair lists its RAF and its JPEG. "Show in folder" selects the file where the file manager supports it. |
+| D-103 | Cerno watches the folders in view. A photo that another app adds joins the strip or grid in its sorted place, and one that another app removes leaves it. A sidecar that another app changes is read again, and the photo's mark follows it. |
+| D-104 | Cerno keeps the last photo viewed in each folder in the cache (D-95). Selecting the folder again, or starting Cerno on it, returns to that photo. When that photo is gone or the cache was emptied, the view starts at the first photo. |
+| D-105 | [ and ] turn a photo 90° left and right. The turn is saved in the sidecar as `tiff:Orientation`, and the photo files never change. The picture, the thumbnail and the export all show the turn. A saved crop turns with the photo. |
 | D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. |
 
 ## Scope
@@ -139,6 +147,14 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
+| Later | Show the focus point, and zoom to it (D-98) |
+| Later | Group bursts and brackets in the strip and grid (D-99) |
+| Later | Show clipped highlights (D-100) |
+| Later | Go to the next unmarked photo (D-101) |
+| Later | Open a photo in another app, or show it in its folder (D-102) |
+| Later | Pick up photos and sidecars that other apps add or change (D-103) |
+| Later | Return to the last photo viewed in each folder (D-104) |
+| Later | Turn a photo 90° (D-105) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
@@ -201,6 +217,14 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - exiftool shows the white balance shift as Red +20, Blue −40. The camera shows the same shift as R+1, B−2, so Cerno divides the stored values by 20.
   - D-Range Priority was read from one test shot (DSCF2446) on 2026-12-21. With it on, the maker notes hold `DRangePriority` (Fixed) and `DRangePriorityAuto` (Strong), and they leave out the dynamic range setting. Highlight and shadow tone both read 0.
   - Smooth Skin is the unnamed tag 0x104A, which exiftool doesn't decode. It reads 0 for Off, 32 for Weak (DSCF2446 and DSCF2453) and 64 for Strong (DSCF2460).
+- **Focus point:** read with exiftool on 2026-12-21 from all thirteen samples (D-98).
+  - The Fujifilm maker notes hold `FocusPixel`, the focus point as x and y in pixels.
+  - In the RAF the point is measured on the 4416 × 2944 preview. In the camera JPEG it is measured on the full 7728 × 5152 image. DSCF2453 reads 1899 1778 in the RAF and 3324 3113 in the JPEG.
+  - Eleven samples have the point at the centre, every portrait among them. Whether the point is measured before or after the orientation tag still needs an off-centre portrait to check.
+- **Bursts and brackets:** read with exiftool on 2026-12-21 (D-99).
+  - `SequenceNumber` reads 0 on a single shot. Through an auto bracket (`AutoBracketing` On) it counts 1, 2, 3. 2026-12-20_0022 and 0024 read 1 and 3, taken 0.44 s apart.
+  - `DriveMode` reads Single on every sample, bracketed ones too.
+  - None of the samples comes from continuous shooting. Testing D-99 on a burst needs such a sample.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:
   - Full size at quality 85: 2.7–9.1 MB.
   - 6000 px long edge (24 MP) at quality 90: 2.9–8.6 MB.
