@@ -57,9 +57,20 @@ struct Queue {
     wanted: Vec<Job>,
     /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
-    /// Goes up each time the window starts over, so thumbnails asked for before are left out.
+    /// Goes up each time the window starts over or a photo changes, so thumbnails asked for before
+    /// are left out.
     generation: u64,
+    /// The generation each photo that changed since the window started over is in.
+    changed: HashMap<PathBuf, u64>,
+    /// The generation of the other photos.
+    started: u64,
     stop: bool,
+}
+
+impl Queue {
+    fn generation(&self, key: &Path) -> u64 {
+        self.changed.get(key).copied().unwrap_or(self.started)
+    }
 }
 
 struct Job {
@@ -80,6 +91,8 @@ struct Slot {
     /// None when the thumbnail failed.
     texture: Option<egui::TextureHandle>,
     shown: u64,
+    /// The photo changed since, so this shows only until the new one comes.
+    outdated: bool,
 }
 
 impl Thumbs {
@@ -145,7 +158,6 @@ impl Thumbs {
             queue.wanted.clear();
         }
         self.asked = false;
-        let generation = queue.generation;
         let added = !done.is_empty();
         for Done {
             key,
@@ -155,7 +167,7 @@ impl Thumbs {
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            if made_for != generation {
+            if made_for != queue.generation(&key) {
                 continue;
             }
             let texture = image.map(|image| {
@@ -166,7 +178,12 @@ impl Thumbs {
                 )
             });
             let shown = self.frame;
-            self.slots.insert(key, Slot { texture, shown });
+            let slot = Slot {
+                texture,
+                shown,
+                outdated: false,
+            };
+            self.slots.insert(key, slot);
         }
         drop(queue);
         if added && self.slots.len() > MOST_SLOTS {
@@ -191,17 +208,17 @@ impl Thumbs {
     pub fn want<'a>(&mut self, photos: impl Iterator<Item = (&'a Path, &'a Photo)>) {
         self.asked = true;
         let mut queue = lock(&self.shared);
-        let generation = queue.generation;
         // Pixels, not points, so a thumbnail is sharp on a high-density screen.
         let long = (self.long * self.pixels_per_point)
             .ceil()
             .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
+        let has = |key: &Path| self.slots.get(key).is_some_and(|slot| !slot.outdated);
         let wanted: Vec<Job> = photos
-            .filter(|(key, _)| !self.slots.contains_key(*key) && !queue.making.contains(*key))
+            .filter(|(key, _)| !has(key) && !queue.making.contains(*key))
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
                 photo: photo.clone(),
-                generation,
+                generation: queue.generation(key),
                 long,
             })
             .collect();
@@ -222,6 +239,21 @@ impl Thumbs {
         }
     }
 
+    /// Has the photo's thumbnail made again, since its file changed. The one there is shows until then,
+    /// and one that failed is tried again.
+    pub fn refresh(&mut self, key: &Path) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.outdated = true;
+            if slot.texture.is_none() {
+                self.slots.remove(key);
+            }
+        }
+        let mut queue = lock(&self.shared);
+        queue.generation += 1;
+        let generation = queue.generation;
+        queue.changed.insert(key.to_path_buf(), generation);
+    }
+
     /// Starts over, for a folder opened again: every thumbnail is loaded afresh, through the
     /// cache, so a photo changed since shows as it is now, and one that failed is tried again.
     /// Thumbnails asked for before are left out when they come.
@@ -230,6 +262,8 @@ impl Thumbs {
         let mut queue = lock(&self.shared);
         queue.wanted.clear();
         queue.generation += 1;
+        queue.started = queue.generation;
+        queue.changed.clear();
     }
 }
 
@@ -403,6 +437,48 @@ pub(crate) mod tests {
         assert!(matches!(thumbs.get(key(&bad)), Thumb::Loading));
         load(&mut thumbs, &[&good, &bad]);
         assert!(matches!(thumbs.get(key(&good)), Thumb::Ready(_)));
+    }
+
+    #[test]
+    fn a_photo_that_changed_shows_its_old_thumbnail_until_the_new_one_comes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
+        let bad = photo(tmp.path(), "bad", b"half");
+        let mut thumbs = thumbs(1);
+        load(&mut thumbs, &[&a, &b, &bad]);
+        let size = |thumbs: &mut Thumbs| match thumbs.get(key(&a)) {
+            Thumb::Ready(texture) => texture.resolution(),
+            _ => panic!("no thumbnail"),
+        };
+        for photo in [&a, &bad] {
+            std::fs::write(key(photo), jpeg(20, 40)).unwrap();
+            thumbs.refresh(key(photo));
+        }
+        assert_eq!(size(&mut thumbs), [30, 20]);
+        assert!(matches!(thumbs.get(key(&bad)), Thumb::Loading));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while size(&mut thumbs) != [20, 40] || !matches!(thumbs.get(key(&bad)), Thumb::Ready(_)) {
+            assert!(Instant::now() < deadline, "the new ones never came");
+            thumbs.want([&a, &b, &bad].map(|p| (key(p), p)).into_iter());
+            std::thread::sleep(Duration::from_millis(1));
+            thumbs.poll();
+        }
+        thumbs.want([&a, &b, &bad].map(|p| (key(p), p)).into_iter());
+        assert!(queued(&thumbs).is_empty(), "it would load without end");
+    }
+
+    #[test]
+    fn a_thumbnail_on_its_way_when_its_photo_changes_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
+        let mut thumbs = thumbs(0);
+        thumbs.refresh(key(&a));
+        for photo in [&a, &b] {
+            done(&thumbs, key(photo), 0);
+        }
+        thumbs.poll();
+        assert!(matches!(thumbs.get(key(&a)), Thumb::Loading));
+        assert!(matches!(thumbs.get(key(&b)), Thumb::Ready(_)));
     }
 
     #[test]

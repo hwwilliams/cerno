@@ -40,8 +40,13 @@ pub struct Picture {
     undevelopable: HashSet<PathBuf>,
     /// Whether a raw is sharpened as it's developed (D-108).
     sharpen: bool,
-    /// Goes up each time the window starts over, so pictures asked for before are left out.
+    /// Goes up each time the window starts over or a photo changes, so pictures asked for before are
+    /// left out.
     generation: u64,
+    /// The generation each photo that changed since the window started over is in.
+    changed: HashMap<PathBuf, u64>,
+    /// The generation of the other photos.
+    started: u64,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -161,8 +166,11 @@ struct Loaded {
     settled: bool,
     /// Whether the raw it's developed from was sharpened. None when it's made from a JPEG.
     sharpened: Option<bool>,
-    /// `sharpened` isn't what's wanted now, so it shows only until another picture comes.
+    /// `sharpened` isn't what's wanted now, or the photo changed, so it shows only until another
+    /// picture comes.
     outdated: bool,
+    /// The photo changed since, so any other picture is better, and so is none.
+    changed: bool,
 }
 
 impl Loaded {
@@ -226,6 +234,8 @@ impl Picture {
             undevelopable: HashSet::new(),
             sharpen: true,
             generation: 0,
+            changed: HashMap::new(),
+            started: 0,
             workers,
         }
     }
@@ -246,8 +256,8 @@ impl Picture {
         }
         drop(slot);
         for Done { asked, image } in done {
-            // Asked for before the window started over.
-            if asked.generation != self.generation {
+            // Asked for before the window started over or the photo changed.
+            if asked.generation != self.generation(&asked.key) {
                 continue;
             }
             let Asked {
@@ -270,7 +280,8 @@ impl Picture {
             let Some(wanted) = self.wanted.iter().find(|w| w.0 == key).map(|w| w.1) else {
                 continue;
             };
-            let shown = self.loaded.get_mut(&key).filter(|l| l.texture.is_some());
+            let shown = self.loaded.get_mut(&key);
+            let shown = shown.filter(|l| l.texture.is_some() && !l.changed);
             let Some(image) = image else {
                 match shown {
                     // A picture of another size that failed leaves the one shown, now as good
@@ -285,6 +296,7 @@ impl Picture {
                             settled: false,
                             sharpened: None,
                             outdated: false,
+                            changed: false,
                         };
                         self.loaded.insert(key, failed);
                     }
@@ -335,6 +347,7 @@ impl Picture {
                 settled: false,
                 sharpened: (kind == Kind::Develop).then_some(sharpen),
                 outdated: false,
+                changed: false,
             };
             self.loaded.insert(key, loaded);
         }
@@ -441,7 +454,7 @@ impl Picture {
             size,
             kind,
             sharpen: kind == Kind::Develop && self.sharpen,
-            generation: self.generation,
+            generation: self.generation(key),
         };
         let loaded = self.loaded.get(key);
         let making = slot.making.iter().any(|a| a.covers(&asked, loaded));
@@ -449,6 +462,10 @@ impl Picture {
             asked,
             photo: photo.clone(),
         })
+    }
+
+    fn generation(&self, key: &Path) -> u64 {
+        self.changed.get(key).copied().unwrap_or(self.started)
     }
 
     /// The photo's width and height at 100%, by its key, once a picture of it has loaded.
@@ -488,11 +505,27 @@ impl Picture {
         }
         self.sharpen = sharpen;
         for loaded in self.loaded.values_mut() {
-            loaded.outdated = loaded.sharpened.is_some_and(|s| s != sharpen);
+            loaded.outdated = loaded.changed || loaded.sharpened.is_some_and(|s| s != sharpen);
         }
         lock(&self.shared).develop = None;
         // The next frame asks for them.
         self.ctx.request_repaint();
+    }
+
+    /// Has the photo's picture made again, since its file changed. The one there is shows until then,
+    /// and one that failed is tried again.
+    pub fn refresh(&mut self, key: &Path) {
+        self.generation += 1;
+        self.changed.insert(key.to_path_buf(), self.generation);
+        self.undevelopable.remove(key);
+        if let Some(loaded) = self.loaded.get_mut(key) {
+            loaded.outdated = true;
+            loaded.changed = true;
+            loaded.settled = false;
+            if loaded.texture.is_none() {
+                self.loaded.remove(key);
+            }
+        }
     }
 
     /// Starts over, for a folder opened again, so a photo changed since shows as it is now.
@@ -501,6 +534,8 @@ impl Picture {
         self.loaded.clear();
         self.undevelopable.clear();
         self.generation += 1;
+        self.started = self.generation;
+        self.changed.clear();
         let mut slot = lock(&self.shared);
         slot.load.clear();
         slot.develop = None;
@@ -1596,6 +1631,47 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([80, 60]));
         want(&mut picture, &a, &pa, 1000);
         assert!(!waiting(&picture), "it would load again without end");
+    }
+
+    #[test]
+    fn a_photo_that_changes_keeps_its_picture_until_the_new_one_comes_or_fails() {
+        for new in [Some([80, 60]), None] {
+            let (a, pa) = fake("a");
+            let mut picture = idle();
+            want(&mut picture, &a, &pa, 100);
+            let asked = take(&picture);
+            finish(&mut picture, asked, Some([100, 75]));
+            picture.refresh(&a);
+            want(&mut picture, &a, &pa, 100);
+            let before = take(&picture);
+            // It changes once more while the new one loads.
+            picture.refresh(&a);
+            want(&mut picture, &a, &pa, 100);
+            let after = take(&picture);
+            finish(&mut picture, before, None);
+            assert_eq!(size(&picture, &a), Some([100, 75]));
+            finish(&mut picture, after, new);
+            assert_eq!(matches!(picture.get(&a), Shown::Failed), new.is_none());
+            want(&mut picture, &a, &pa, 100);
+            assert!(!waiting(&picture), "it would load again without end");
+            // One that failed is tried again once the photo changes.
+            picture.refresh(&a);
+            want(&mut picture, &a, &pa, 100);
+            assert!(waiting(&picture));
+        }
+    }
+
+    #[test]
+    fn a_changed_photo_stays_outdated_when_sharpening_changes() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 75]));
+        picture.refresh(&a);
+        picture.sharpen_raws(false);
+        want(&mut picture, &a, &pa, 100);
+        assert!(waiting(&picture));
     }
 
     #[test]

@@ -30,7 +30,7 @@ struct Loading {
     key: PathBuf,
     /// Gives None for a photo whose file can't be read.
     task: Task<Option<ShotDetails>>,
-    /// Asked for before the window started over, so what it gives is left out.
+    /// Asked for before the window started over or the photo changed, so what it gives is left out.
     old: bool,
 }
 
@@ -99,6 +99,15 @@ impl Details {
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
         self.loaded.get(key)
+    }
+
+    /// Has the photo's details read again, since its file changed. Until then it has none.
+    pub fn refresh(&mut self, key: &Path) {
+        self.loaded.remove(key);
+        self.failed.remove(key);
+        if let Some(loading) = self.loading.as_mut().filter(|l| l.key == key) {
+            loading.old = true;
+        }
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed
@@ -171,6 +180,24 @@ mod tests {
         details.want([(key(&a), &a)]);
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
+    }
+
+    #[test]
+    fn a_photo_that_changed_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
+        let mut details = Details::new(&egui::Context::default(), None);
+        details.want([(key(&a), &a)]);
+        // While it's read, and then once it has been.
+        for _ in 0..2 {
+            details.refresh(key(&a));
+            finish(&mut details);
+            assert_eq!(details.get(key(&a)), None);
+            details.want([(key(&a), &a)]);
+            details.refresh(key(&b));
+            finish(&mut details);
+            assert!(details.get(key(&a)).is_some());
+        }
     }
 
     #[test]
