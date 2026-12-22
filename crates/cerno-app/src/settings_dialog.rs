@@ -571,7 +571,7 @@ impl Open {
         held: Option<&Held>,
     ) -> Option<Button> {
         let mut clicked = None;
-        ui.strong("Thumbnail cache");
+        ui.label(egui::RichText::new("Thumbnail cache").family(look::bold()));
         ui.weak(
             "Holds a thumbnail of each photo, so folders open fast. Emptying it loses nothing. \
              Thumbnails are made again as you browse.",
@@ -773,12 +773,17 @@ mod tests {
 
     fn shown(mut dialog: SettingsDialog) -> Harness<'static, SettingsDialog> {
         dialog.open();
+        let mut looks = false;
         let mut harness = Harness::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_ui_state(
-                |ui, dialog: &mut SettingsDialog| {
-                    look::apply(ui.ctx());
+                move |ui, dialog: &mut SettingsDialog| {
+                    // The typeface is ready from the frame after.
+                    if !std::mem::replace(&mut looks, true) {
+                        look::apply(ui.ctx());
+                        return;
+                    }
                     let _ = dialog.show(ui.ctx());
                 },
                 dialog,
