@@ -4,6 +4,7 @@ pub mod app;
 pub mod browse;
 pub mod clipped;
 pub mod details;
+mod dialog;
 pub mod flash;
 mod generations;
 pub mod key_list;
