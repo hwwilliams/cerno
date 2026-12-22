@@ -1,6 +1,6 @@
-//! Measures picture waits at four steps a second, held-key speed and peak memory. Nothing is drawn
-//! on a GPU, so the pictures' own memory is counted from egui's list of textures, apart from the
-//! program's. The samples are in memory after the first pass, so no disk reads are measured.
+//! Measures picture waits at four steps a second, with clipped highlights (H) off and on, held-key
+//! speed at fit, off and on too, and peak memory. Nothing is drawn on a GPU, so the pictures' own
+//! memory is counted from egui's list of textures, apart from the program's. The samples are in memory after the first pass, so no disk reads are measured.
 //! The 3,000 photos link to RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the repo root.
 //! Run with `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture`.
 //! This test is ignored because it needs a release build, real samples and a quiet machine.
@@ -239,6 +239,23 @@ fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32
     current
 }
 
+/// Lets the right arrow key go, and waits for the photo it stopped at.
+fn let_go(harness: &mut Harness<'_, App>, current: &Picture) {
+    harness
+        .input_mut()
+        .events
+        .push(key(egui::Key::ArrowRight, false));
+    harness.step();
+    wait_for_picture(harness, current.index, &[1]);
+}
+
+/// Goes back to the first photo, and waits for it.
+fn first_picture(harness: &mut Harness<'_, App>, least: &[usize]) -> Picture {
+    tap(harness, egui::Key::Home);
+    harness.step();
+    wait_for_picture(harness, 0, least)
+}
+
 fn peak_rss() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -289,17 +306,25 @@ fn stepping_through_3000_photos_keeps_up() {
     harness.get_by_label_contains(" · 3000 photos");
     tap(&mut harness, egui::Key::Enter);
     harness.step();
-    wait_for_picture(&mut harness, 0, &[1]);
 
-    let (instant, worst) = steady_pace(&mut harness, "Fit", 200, &[1]);
-    let current = wait_for_picture(&mut harness, 200, &[1]);
-    let current = hold_right(&mut harness, current, 10);
-    let shown = current.index - 200 - usize::from(!current.shown);
-    println!(
-        "Held key: {shown} photos shown in 10 s ({:.1} photos/s)",
-        shown as f64 / 10.0
-    );
-    assert!(shown > 0, "the held key did not show any new photos");
+    let mut paces = Vec::new();
+    let mut current = first_picture(&mut harness, &[1]);
+    for (name, press_h) in [("Fit, H off", false), ("Fit, H on", true)] {
+        if press_h {
+            tap(&mut harness, egui::Key::H);
+        }
+        first_picture(&mut harness, &[1]);
+        paces.push((name, 200, steady_pace(&mut harness, name, 200, &[1])));
+        current = wait_for_picture(&mut harness, 200, &[1]);
+        current = hold_right(&mut harness, current, 10);
+        let shown = current.index - 200 - usize::from(!current.shown);
+        println!(
+            "{name}, held key: {shown} photos shown in 10 s ({:.1} photos/s)",
+            shown as f64 / 10.0
+        );
+        assert!(shown > 0, "the held key did not show any new photos");
+        let_go(&mut harness, &current);
+    }
 
     let start = peak_rss();
     let before_walk = current.index;
@@ -322,16 +347,9 @@ fn stepping_through_3000_photos_keeps_up() {
         println!("Peak resident memory: skipped outside Linux");
     }
     println!("Peak texture memory at fit: {:.1} MiB", textures());
-    harness
-        .input_mut()
-        .events
-        .push(key(egui::Key::ArrowRight, false));
-    harness.step();
-    wait_for_picture(&mut harness, current.index, &[1]);
+    let_go(&mut harness, &current);
 
-    tap(&mut harness, egui::Key::Home);
-    harness.step();
-    wait_for_picture(&mut harness, 0, &[1]);
+    first_picture(&mut harness, &[1]);
     tap(&mut harness, egui::Key::Z);
     harness.step();
     assert!(
@@ -342,23 +360,30 @@ fn stepping_through_3000_photos_keeps_up() {
         }),
         "Z did not zoom the picture beyond the window"
     );
-    wait_for_picture(&mut harness, 0, &full);
-    let (instant_zoomed, worst_zoomed) = steady_pace(&mut harness, "100% zoom", 40, &full);
+    for (name, press_h) in [("100% zoom, H on", false), ("100% zoom, H off", true)] {
+        if press_h {
+            tap(&mut harness, egui::Key::H);
+        }
+        first_picture(&mut harness, &full);
+        paces.push((name, 40, steady_pace(&mut harness, name, 40, &full)));
+    }
     if let Some(peak) = peak_rss() {
         println!("Peak resident memory at 100%: {:.1} MiB", mib(peak));
     }
     println!("Peak texture memory at 100%: {:.1} MiB", textures());
 
-    assert!(instant >= 190, "only {instant}/200 showed at once");
-    assert!(worst < PRESS_INTERVAL, "worst picture wait was {worst:?}");
-    assert!(
-        instant_zoomed >= 36,
-        "only {instant_zoomed}/40 showed at once at 100%"
-    );
-    assert!(
-        worst_zoomed < PRESS_INTERVAL,
-        "worst picture wait at 100% was {worst_zoomed:?}"
-    );
+    for (name, steps, (instant, worst)) in paces {
+        // A few may take a moment, on a machine that is busy with something else.
+        let least = if steps == 200 { 190 } else { 36 };
+        assert!(
+            instant >= least,
+            "{name}: only {instant}/{steps} showed at once"
+        );
+        assert!(
+            worst < PRESS_INTERVAL,
+            "{name}: worst picture wait was {worst:?}"
+        );
+    }
     let most = most_textures.load(Ordering::Relaxed);
     assert!(
         most <= MOST_TEXTURE_BYTES,
