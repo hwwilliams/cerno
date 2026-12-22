@@ -9,9 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::file::{
-    self, Copied, Stamp, TempFile, copy_beside, folder_of, remove_unchanged, rename_new,
-};
+use crate::file::{self, Stamp, TempFile, copy_beside, folder_of, remove_unchanged, rename_new};
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
@@ -212,16 +210,15 @@ impl Going<'_> {
         let sidecar = self.new_sidecar()?;
         let mut copies = Vec::new();
         for file in self.photo.files() {
-            let Copied { temp, stamp } =
-                copy_beside(file, self.folder).map_err(|e| about(file, e))?;
-            copies.push((file, temp, stamp));
+            let copy = copy_beside(file, self.folder).map_err(|e| about(file, e))?;
+            copies.push((file, copy));
         }
         let mut originals: Vec<(&Path, Stamp)> = Vec::new();
         let mut steps = Steps::default();
         let copied = self.add_sidecar(&mut steps, sidecar).and_then(|()| {
-            for (file, temp, stamp) in copies {
-                steps.add(temp, &self.at(file))?;
-                originals.push((file, stamp));
+            for (file, copy) in copies {
+                steps.add(copy.temp, &self.at(file))?;
+                originals.push((file, copy.stamp));
             }
             Ok(())
         });
