@@ -51,7 +51,21 @@ impl Filter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub filter: Filter,
+    /// The number key of a move target.
+    pub key: Option<usize>,
+    /// What it's called, without its key, such as "Picks".
+    pub name: String,
     pub count: usize,
+}
+
+impl Choice {
+    /// Its key and name, such as "1 Picks".
+    pub fn label(&self) -> String {
+        match self.key {
+            Some(key) => format!("{key} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// The filters for these `targets`, with nothing counted yet. Of two targets with the same folder,
@@ -61,12 +75,22 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
         list::target_for(targets, &target.folder).is_some_and(|(first, _)| first == *key)
     };
     let targets = (1..).zip(targets).filter(is_first);
-    let targets = targets.map(|(_, target)| Filter::Target(target.folder.clone().into()));
-    [Filter::All, Filter::Unmarked, Filter::Delete]
-        .into_iter()
-        .chain(targets)
-        .map(|filter| Choice { filter, count: 0 })
-        .collect()
+    let choice = |filter, key, name| Choice {
+        filter,
+        key,
+        name,
+        count: 0,
+    };
+    let targets = targets.map(|(key, target)| {
+        let filter = Filter::Target(target.folder.clone().into());
+        choice(filter, Some(key), list::target_name(key, target))
+    });
+    let marks = [
+        choice(Filter::All, None, "All".to_owned()),
+        choice(Filter::Unmarked, None, "Unmarked".to_owned()),
+        choice(Filter::Delete, None, "Delete".to_owned()),
+    ];
+    marks.into_iter().chain(targets).collect()
 }
 
 /// The folder's photos, and the filter that says which of them show.
@@ -103,9 +127,30 @@ impl Show {
         &self.choices
     }
 
+    /// The current filter's choice, unless that's All, which hides nothing.
+    pub fn picked(&self) -> Option<&Choice> {
+        let mut choices = self.choices.iter();
+        choices.find(|choice| choice.filter == self.filter && choice.filter != Filter::All)
+    }
+
     /// Whether some photos' marks aren't known yet, so more may come to show.
     pub fn is_reading(&self) -> bool {
         self.unread > 0
+    }
+
+    /// Why no photo shows, and how to see the photos that the filter hides. None when it hides none.
+    pub fn why_empty(&self) -> Option<String> {
+        let choice = self.picked().filter(|_| !self.photos.is_empty())?;
+        if self.is_reading() {
+            return Some("Reading marks…".to_owned());
+        }
+        let are = match choice.filter {
+            Filter::Delete => list::mark_label(&Mark::Delete),
+            Filter::Target(_) => format!("marked for {}", choice.label()),
+            _ => "unmarked".to_owned(),
+        };
+        let text = format!("No photos here are {are}. Pick All under Show to see every photo.");
+        Some(text)
     }
 
     /// Goes to another folder, with no photos yet. The filter stays.
@@ -132,8 +177,8 @@ impl Show {
 
     /// Lets this photo through until another filter or folder is picked, whatever its mark.
     pub fn keep(&mut self, key: &Path) {
-        self.settled.insert(key.to_path_buf(), true);
-        self.stale = true;
+        let before = self.settled.insert(key.to_path_buf(), true);
+        self.stale |= before != Some(true);
     }
 
     /// Takes in the marks known now, and counts them. Gives the photos that show, in order, when they
@@ -147,6 +192,11 @@ impl Show {
         self.targets = targets.to_vec();
         self.choices = choices(targets);
         self.unread = 0;
+        if !self.settled.values().any(|shows| *shows) {
+            // No photo is in view that has to stay where it is. One that a failed write gave its old
+            // mark back can show now.
+            self.settled.clear();
+        }
         for Row { key, .. } in &self.photos {
             let known = marks.known(key);
             self.unread += usize::from(known.is_none());
@@ -263,6 +313,34 @@ mod tests {
             .collect();
         assert_eq!(shown, ["abcdefgh", "ae", "bg", "ch", "f"]);
         assert_eq!(folder.counts(), [8, 2, 2, 2, 1]);
+        // The last target's key is still 4, and it has no name.
+        assert_eq!(folder.show.picked().unwrap().label(), "4 Target 4");
+        folder.targets[3].name = " Family ".into();
+        folder.update();
+        assert_eq!(folder.show.picked().unwrap().label(), "4 Family");
+        folder.pick(Filter::All);
+        assert_eq!(folder.show.picked(), None);
+    }
+
+    #[test]
+    fn an_empty_view_says_what_the_filter_found_none_of() {
+        let mut folder = folder(&[None], &["./picks"]);
+        let all = |are: &str| {
+            let text = format!("No photos here are {are}. Pick All under Show to see every photo.");
+            Some(text)
+        };
+        folder.pick(Filter::Delete);
+        assert_eq!(folder.show.why_empty().unwrap(), "Reading marks…");
+        folder.read_all();
+        folder.update();
+        assert_eq!(folder.show.why_empty(), all("marked for delete"));
+        folder.pick(Filter::Target("./picks".into()));
+        assert_eq!(folder.show.why_empty(), all("marked for 1 Target 1"));
+        folder.marks.set(&folder.rows[0], Some(Mark::Delete));
+        folder.pick(Filter::Unmarked);
+        assert_eq!(folder.show.why_empty(), all("unmarked"));
+        folder.show.start_over();
+        assert_eq!(folder.show.why_empty(), None);
     }
 
     #[test]
