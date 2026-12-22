@@ -14,6 +14,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
+use crate::mark_keys;
 use crate::marks::{self, HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
@@ -73,6 +74,9 @@ const NAME_SLOT_MAX: f32 = 220.0;
 /// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
 /// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
 const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
+
+/// The space left of the mark keys in the status bar, besides the one between any two parts of it.
+const KEYS_LEFT: f32 = 8.0;
 
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
@@ -375,12 +379,23 @@ impl App {
             let names = self.rows.iter().map(|row| row.name.as_str());
             slots::widest(ui, names, &bold, NAME_SLOT_MAX)
         });
+        let slots = StatusSlots::new(ui, name_slot);
         let progress = self.scan.as_ref().and_then(|s| {
             let scanned = s.scanned();
             list::progress(scanned.is_listed(), scanned.is_done())
         });
         let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
+        let targets = &self.settings.in_use.targets;
+        let row = self.current_row();
+        let mark = row.and_then(|row| self.marks.get(&row.key));
+        // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
+        let known = row.is_some_and(|row| self.marks.is_known(&row.key));
+        let lit = mark_keys::lit(mark, targets).filter(|_| known);
+        let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
+            let room = room_for_keys(ui, &slots, self.rows.len());
+            clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
+            ui.add_space(KEYS_LEFT);
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
             }
@@ -390,11 +405,12 @@ impl App {
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                match self.current_row() {
+                match row {
                     Some(row) => {
-                        let (mark, details) =
-                            (self.marks.get(&row.key), self.details.get(&row.key));
-                        let text = photo_status(ui, row, mark, details, name_slot, &bold);
+                        let details = self.details.get(&row.key);
+                        // The lit key says it for the others.
+                        let unlit = mark.filter(|_| lit.is_none());
+                        let text = photo_status(ui, row, unlit, details, &slots, &bold);
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -404,6 +420,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), line);
         });
+        if let Some(key) = clicked {
+            self.mark(key);
+            self.reveal = true;
+            ui.ctx().request_discard("a mark key was clicked");
+        }
     }
 
     /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
@@ -1344,48 +1365,99 @@ impl eframe::App for App {
     }
 }
 
-/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, its
-/// exposure, and then what only some photos have. The slots keep the text still while stepping
-/// (D-110). Details that haven't loaded, or that the photo doesn't have, leave their slots empty.
+/// The width of each slot in the status bar's text about a photo. They keep the text still while
+/// stepping (D-110).
+struct StatusSlots {
+    /// The least width of the name's.
+    name: f32,
+    kind: f32,
+    exposure: [f32; 3],
+    /// The dot before each slot after the name's.
+    dot: f32,
+}
+
+/// What stands between the parts of the status bar's text.
+const DOT: &str = " · ";
+
+impl StatusSlots {
+    fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let fit = |text: &str| slots::fit(ui, text, &font);
+        StatusSlots {
+            name,
+            kind: (list::KINDS.iter())
+                .map(|&kind| fit(list::kind_label(kind)))
+                .fold(0.0, f32::max),
+            exposure: EXPOSURE_SLOTS.map(fit),
+            dot: fit(DOT),
+        }
+    }
+
+    /// The width of those after the name's.
+    fn after_name(&self) -> f32 {
+        let slots = std::iter::once(&self.kind).chain(&self.exposure);
+        slots.map(|slot| self.dot + slot).sum()
+    }
+}
+
+/// The status bar's text for `row`: its name, its kind, its exposure, and then what only some photos
+/// have. `mark` is one that no mark key is lit for. Details that haven't loaded, or that the photo
+/// doesn't have, leave their slots empty.
 fn photo_status(
     ui: &egui::Ui,
     row: &Row,
     mark: Option<&Mark>,
     details: Option<&ShotDetails>,
-    name_slot: f32,
+    slots: &StatusSlots,
     bold: &egui::FontId,
 ) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let kind_slot = (list::KINDS.iter())
-        .map(|&kind| slots::fit(ui, list::kind_label(kind), &font))
-        .fold(0.0, f32::max);
     let mut line = Slots::new(ui);
     // A name too long for the others' slot still gets one that fits it whatever its digits.
     let own_slot = slots::fit(ui, &row.name, bold);
-    line.slot(&row.name, own_slot.max(name_slot), bold, text);
-    line.text(" · ", &font, weak);
-    line.slot(list::kind_label(row.kind), kind_slot, &font, weak);
+    line.slot(&row.name, own_slot.max(slots.name), bold, text);
+    line.text(DOT, &font, weak);
+    line.slot(list::kind_label(row.kind), slots.kind, &font, weak);
     let exposure = details.map(list::exposure).unwrap_or_default();
-    for (detail, widest) in exposure.iter().zip(EXPOSURE_SLOTS) {
-        let slot = slots::fit(ui, widest, &font);
+    for (detail, slot) in exposure.iter().zip(slots.exposure) {
         match detail {
             Some(detail) => {
-                line.text(" · ", &font, weak);
+                line.text(DOT, &font, weak);
                 line.slot(detail, slot, &font, text);
             }
-            None => line.gap(slots::fit(ui, " · ", &font) + slot),
+            None => line.gap(slots.dot + slot),
         }
     }
-    for note in list::status_notes(row) {
-        line.text(" · ", &font, weak);
-        line.text(&note, &font, weak);
-    }
     if let Some(mark) = mark {
-        line.text(" · ", &font, weak);
+        line.text(DOT, &font, weak);
         line.text(&list::mark_label(mark), &font, text);
     }
+    for note in list::status_notes(row) {
+        line.text(DOT, &font, weak);
+        line.text(&note, &font, weak);
+    }
     line.finish()
+}
+
+/// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
+/// leave at their widest for the `photos` in view, so the keys stay as they are while stepping and
+/// marking.
+fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize) -> mark_keys::Room {
+    let counts = count_status(ui, &list::counts(photos, photos));
+    let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
+    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - gaps;
+    // No name has a slot when they're all too long for one.
+    let name = match slots.name {
+        0.0 => NAME_SLOT_MAX,
+        name => name,
+    };
+    mark_keys::Room {
+        named: room - name - slots.after_name(),
+        short: room - name,
+        lit_only: room,
+    }
 }
 
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
@@ -1395,7 +1467,7 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
     let mut line = Slots::new(ui);
     for (i, &(n, what)) in counts.iter().enumerate() {
         if i > 0 {
-            line.text(" · ", &font, weak);
+            line.text(DOT, &font, weak);
         }
         line.number(n, &font, colour);
         line.text(&format!(" {what}"), &font, colour);
