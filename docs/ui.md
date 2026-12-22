@@ -240,7 +240,7 @@ Settings opens on the section used last. A list on the left switches between six
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, recipe name, film simulation, and capture date and time. |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, recipe name, film simulation, and capture date and time. Whether to sharpen developed raws, on by default (D-108). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
