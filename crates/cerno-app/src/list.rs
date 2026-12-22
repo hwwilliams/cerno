@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Kind, Mark, MoveTarget, Photo, Scanned};
+use cerno_core::{Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
@@ -159,8 +159,17 @@ pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// What the status bar says about the current photo after its name and kind, which are there for
-/// every photo, and before its mark.
+/// The shutter speed, the aperture and the ISO, such as "1/250", "f/2.8" and "ISO 400".
+pub fn exposure(details: &ShotDetails) -> [Option<String>; 3] {
+    [
+        details.shutter_text(),
+        details.aperture_text(),
+        details.iso_text(),
+    ]
+}
+
+/// What the status bar says about the current photo after its name, kind and exposure, which have
+/// slots for every photo, and before its mark.
 pub fn status_notes(row: &Row) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(sub) = &row.subfolder {

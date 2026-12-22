@@ -85,6 +85,11 @@ impl<'a> Slots<'a> {
         self.before = self.spare(text, slot, font);
     }
 
+    /// Leaves a gap `width` wide, for a part that isn't there.
+    pub fn gap(&mut self, width: f32) {
+        self.before += width;
+    }
+
     /// Adds the number `n` at the right of a slot that fits any number with as many digits.
     pub fn number(&mut self, n: usize, font: &FontId, colour: Color32) {
         let text = n.to_string();
