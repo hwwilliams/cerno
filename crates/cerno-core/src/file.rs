@@ -3,7 +3,7 @@
 //! another file.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -243,7 +243,7 @@ pub(crate) struct Stamp {
 
 impl Stamp {
     /// The stamp of the file at `path`. A link or a folder is an error.
-    fn of(path: &Path) -> io::Result<Stamp> {
+    pub(crate) fn of(path: &Path) -> io::Result<Stamp> {
         let meta = fs::symlink_metadata(path)?;
         if !meta.is_file() {
             let why = "it isn't a file any more";
@@ -263,22 +263,48 @@ pub(crate) struct Copied {
     pub(crate) stamp: Stamp,
 }
 
-/// Copies the file at `from` to a hidden file in `folder`, whole and safely on the disk, with its
-/// permissions and the time it was saved. A file that changes while it's copied is an error. After any
-/// error, nothing is left of the copy.
+/// Copies the file at `from` to a hidden file in `folder`, whole and safely on the disk. Its
+/// permissions, the time it was saved and its attributes go along as far as the disk can keep them. A
+/// file that changes while it's copied is an error. After any error, nothing is left of the copy.
 pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
     let stamp = Stamp::of(from)?;
-    let (temp, file) = TempFile::new(folder, true)?;
-    // Written through its own name, since `fs::copy` can also copy what the system keeps beside a
-    // file, such as a Mac's tags.
-    let copied = fs::copy(from, &temp.path)?;
-    // Some disks can't keep the exact time, and the copy goes on without.
+    let original = File::open(from)?;
+    let permissions = original.metadata()?.permissions();
+    let (temp, mut file) = TempFile::new(folder, true)?;
+    // `fs::copy` would give up on a disk that can't keep the permissions. On macOS, it would also lock
+    // the copy of a locked file, which then couldn't be deleted.
+    let copied = io::copy(&mut BufReader::with_capacity(1 << 20, &original), &mut file)?;
+    // Before the permissions, since a read-only file takes no attributes.
+    copy_attributes(&original, &file);
+    copy_permissions(&file, &permissions);
     let _ = file.set_modified(stamp.modified);
     file.sync_all()?;
     if copied != stamp.len || file.metadata()?.len() != stamp.len || Stamp::of(from)? != stamp {
         return Err(io::Error::other("it changed while Cerno copied it"));
     }
     Ok(Copied { temp, stamp })
+}
+
+/// Gives `to` the attributes other apps keep beside a file, such as a file manager's tags. What the
+/// disk can't keep is left out.
+fn copy_attributes(from: &File, to: &File) {
+    use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
+    // As long as they may be on Linux, and plenty for a tag on macOS.
+    const MOST: usize = 64 << 10;
+    let mut names = Vec::with_capacity(MOST);
+    if flistxattr(from, rustix::buffer::spare_capacity(&mut names)).is_err() {
+        return;
+    }
+    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        // The others belong to the system, such as who may read the file.
+        if cfg!(target_os = "linux") && !name.starts_with(b"user.") {
+            continue;
+        }
+        let mut value = Vec::with_capacity(MOST);
+        if fgetxattr(from, name, rustix::buffer::spare_capacity(&mut value)).is_ok() {
+            let _ = fsetxattr(to, name, &value, XattrFlags::empty());
+        }
+    }
 }
 
 /// Deletes the file at `path`, as long as it's still as it was when it got its `stamp`.
@@ -490,6 +516,31 @@ mod tests {
         assert_eq!(meta.permissions(), permissions);
         remove_unchanged(&file, stamp).unwrap();
         assert!(!exists(&file).unwrap());
+    }
+
+    #[test]
+    fn a_copy_keeps_what_a_file_manager_put_beside_the_file() {
+        use rustix::fs::{XattrFlags, getxattr, setxattr};
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "a").unwrap();
+        let tag = "user.xdg.tags";
+        if let Err(e) = setxattr(&file, tag, b"harbour", XattrFlags::empty()) {
+            println!("skipped: the temp folder's disk keeps no attributes: {e}");
+            return;
+        }
+        // A read-only file takes no more attributes, and its copy needs them all the same.
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        let to = tmp.path().join("b");
+        (copy_beside(&file, tmp.path()).unwrap().temp)
+            .place(&to)
+            .unwrap();
+        let mut kept = Vec::with_capacity(100);
+        getxattr(&to, tag, rustix::buffer::spare_capacity(&mut kept)).unwrap();
+        assert_eq!(kept, b"harbour");
+        assert!(fs::metadata(&to).unwrap().permissions().readonly());
     }
 
     #[test]

@@ -286,7 +286,7 @@ fn read(path: &Path) -> io::Result<Option<Sidecar>> {
 /// Whether the sidecar at `path` is still as Cerno read it (`old`), so a write never loses a
 /// change another app made in the meantime. Its permissions count too, so a sidecar made
 /// read-only in the meantime is left alone (D-92).
-fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
+pub(crate) fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
     Ok(match old {
         None => !exists(path)?,
         Some(old) => read(path)?
