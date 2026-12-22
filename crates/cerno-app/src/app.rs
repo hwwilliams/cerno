@@ -1031,9 +1031,6 @@ impl App {
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
-        for failure in self.other_apps.poll() {
-            self.notice.warn(failure);
-        }
         self.notice.show(ctx);
     }
 
@@ -1066,6 +1063,9 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.picture.poll();
         self.marks.poll();
+        for failure in self.other_apps.poll() {
+            self.notice.warn(failure);
+        }
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
