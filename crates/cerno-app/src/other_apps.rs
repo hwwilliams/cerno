@@ -9,8 +9,12 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
+
+use eframe::egui;
+
+use crate::app::display_name;
 
 /// What another app can do with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,9 +26,10 @@ pub enum Action {
 impl Action {
     /// What didn't happen, when it fails.
     fn failure(self, file: &Path) -> String {
+        let name = display_name(file);
         match self {
-            Action::Open => format!("can't open {}", file.display()),
-            Action::ShowInFolder => format!("can't show {} in its folder", file.display()),
+            Action::Open => format!("Can't open {name}"),
+            Action::ShowInFolder => format!("Can't show {name} in its folder"),
         }
     }
 
@@ -42,6 +47,8 @@ type Run = dyn Fn(Action, &Path) -> io::Result<()> + Send + Sync;
 /// Hands files to other apps in the background.
 pub struct OtherApps {
     run: Arc<Run>,
+    send: mpsc::Sender<String>,
+    failed: mpsc::Receiver<String>,
 }
 
 impl Default for OtherApps {
@@ -55,17 +62,29 @@ impl OtherApps {
     pub(crate) fn with_run(
         run: impl Fn(Action, &Path) -> io::Result<()> + Send + Sync + 'static,
     ) -> OtherApps {
-        OtherApps { run: Arc::new(run) }
+        let (send, failed) = mpsc::channel();
+        OtherApps {
+            run: Arc::new(run),
+            send,
+            failed,
+        }
     }
 
-    /// Starts `action` with `file`. Nothing waits for it, so closing Cerno doesn't either.
-    pub fn start(&self, action: Action, file: PathBuf) {
-        let run = self.run.clone();
+    /// What didn't work since the last call, and why. Call it once a frame.
+    pub fn poll(&self) -> impl Iterator<Item = String> {
+        self.failed.try_iter()
+    }
+
+    /// Starts `action` with `file`, and wakes the window when it fails. Nothing waits for it, so
+    /// closing Cerno doesn't either.
+    pub fn start(&self, ctx: &egui::Context, action: Action, file: PathBuf) {
+        let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
             .name("other app".into())
             .spawn(move || {
                 if let Err(e) = run(action, &file) {
-                    eprintln!("cerno: {}: {e}", action.failure(&file));
+                    let _ = send.send(format!("{}: {e}", action.failure(&file)));
+                    ctx.request_repaint();
                 }
             })
             .expect("a thread for another app");
