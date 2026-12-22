@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Rgb, Size, develop_picture, scan_folder};
+use cerno_core::{Photo, Rgb, Size, develop_picture, scan_folder};
 use turbojpeg::{Image, PixelFormat, Subsamp};
 
 /// How many times each raw is developed.
@@ -21,17 +21,17 @@ fn main() {
     );
     let out = args.next().map(PathBuf::from);
     let photos = scan_folder(&folder).expect("the folder can be read");
-    let rafs: Vec<&Path> = photos.iter().filter_map(|p| p.raf()).collect();
+    let rafs: Vec<(&Path, &Photo)> = photos.iter().filter_map(|p| Some((p.raf()?, p))).collect();
     if rafs.is_empty() {
         return println!("no RAFs");
     }
     let whole = Size::long_side(u32::MAX);
     for (name, sharpened) in [("soft", false), ("sharp", true)] {
         let mut times: Vec<Duration> = Vec::new();
-        for raf in &rafs {
+        for (raf, photo) in &rafs {
             for round in 0..ROUNDS {
                 let start = Instant::now();
-                let picture = develop_picture(raf, whole, sharpened).expect("the raw develops");
+                let picture = develop_picture(photo, whole, sharpened).expect("the raw develops");
                 times.push(start.elapsed());
                 if let (0, Some(out)) = (round, &out) {
                     save(out, name, raf, &picture.rgb);

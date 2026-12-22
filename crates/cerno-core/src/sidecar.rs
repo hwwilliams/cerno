@@ -43,6 +43,12 @@ pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
     find(photo)?.map_or(Ok(None), |sidecar| xmp::orientation(&sidecar.text))
 }
 
+/// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
+/// counts as having none, so the photo still shows.
+pub(crate) fn shown_orientation(photo: &Photo) -> Option<u16> {
+    read_orientation(photo).ok().flatten()
+}
+
 /// The photo's sidecar, read from disk. A duplicate has none (D-86).
 fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
     if photo.is_duplicate() {
