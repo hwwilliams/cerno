@@ -242,6 +242,7 @@ footer{display:flex;align-items:center;background:var(--panel);border-top:1px so
 .mk button{min-width:34px;display:flex;align-items:center;gap:6px;padding:3px 8px;flex:none}
 .mk button.x kbd{background:var(--del);color:#fff}
 .mk button.m kbd{background:var(--mov);color:#1d1600}
+.mk button.on.z{border-color:var(--dim);background:var(--raise);color:var(--ink)}
 .mk button.on.x{border-color:var(--del);background:var(--del);color:#fff}
 .mk button.on.m{border-color:var(--acc);background:var(--mov);color:#1d1600}
 .mk button.on kbd{background:rgba(0,0,0,.25);color:inherit}
@@ -275,6 +276,7 @@ input[type=radio]{accent-color:#cfcfcf}
 /* side by side: captions under each picture */
 #viewer:has(#paneB:not([hidden])){background:var(--view)}
 #viewer:has(#paneB:not([hidden])) .pane img{height:calc(100% - 38px)}
+body.full.info #viewer:has(#paneB:not([hidden])) #ov{display:none}
 .pane+.pane{border-left:1px solid var(--film)}
 .lab{position:absolute;display:flex;align-items:center;white-space:nowrap;top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--dim);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}
 .pane.act .lab{top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--ink);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}
@@ -659,12 +661,12 @@ function renderStatus(){
  const f=cur(),fs=frames();renderFilter();
  const bb=f&&burst(f);
  $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${f.ss}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
- const mb=(m,l)=>`<button type="button" data-m="${m}" class="${m==='x'?'x':m?'m':'z'}${f&&f.mark&&f.mark===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
+ const mb=(m,l)=>`<button type="button" data-m="${m}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
  $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark');
  // With more than five targets the names don't fit, so only the lit key keeps its name.
  $('#mk').classList.toggle('short',T.filter(t=>t.dir).length>5);
  $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'')+(S.flt!=='all'?` · ${fltName(S.flt)}`:'');
- const n=ALL.filter(x=>x.mark&&match(x)).length;$('#bApply').textContent=n?`Apply ${n} ${n===1?'mark':'marks'}`:'Apply marks';$('#bApply').disabled=$('#bClear').disabled=!n;
+ const n=fs.filter(x=>x.mark).length,sc=scope(),more=F.some(d=>!sc.includes(d)&&marked(d));$('#bApply').textContent=n?`Apply ${n} ${n===1?'mark':'marks'}`:'Apply marks';$('#bApply').disabled=$('#bClear').disabled=!n&&!more;
 }
 function renderTools(){
  $('#bStrip').classList.toggle('on',S.layout==='strip');$('#bGrid').classList.toggle('on',S.layout==='grid');
@@ -732,9 +734,11 @@ function undo(){
 
 /* Zoom and pan */
 function baseRect(){const f=cur();return f?imgRect(f):null}
+// Side by side, a 38px caption takes the bottom of each pane, so the picture's space is that much shorter.
+const paneH=()=>paneA.clientHeight-(S.cmp?38:0);
 function clampZ(){
  if(S.z.s<=1.001){S.z={s:1,x:0,y:0};return}
- const B=baseRect();if(!B)return;const s=S.z.s,pw=paneA.clientWidth,ph=paneA.clientHeight;
+ const B=baseRect();if(!B)return;const s=S.z.s,pw=paneA.clientWidth,ph=paneH();
  S.z.x=B.w*s>=pw?clamp(S.z.x,pw-(B.x+B.w)*s,-B.x*s):pw/2-(B.x+B.w/2)*s;
  S.z.y=B.h*s>=ph?clamp(S.z.y,ph-(B.y+B.h)*s,-B.y*s):ph/2-(B.y+B.h/2)*s;
 }
@@ -748,7 +752,7 @@ function zoomAt(mx,my,s2){
  if(s2<=1.01)S.z={s:1,x:0,y:0};else{S.z.x=mx-(mx-S.z.x)*(s2/s1);S.z.y=my-(my-S.z.y)*(s2/s1);S.z.s=s2}
  applyZoom();renderCrop();
 }
-function toggleZoom(){if(!cur())return;if(S.z.s>1)zoomAt(0,0,1);else{const m=S.mouse||{x:paneA.clientWidth/2,y:paneA.clientHeight/2};zoomAt(m.x,m.y,3.2)}}
+function toggleZoom(){if(!cur())return;if(S.z.s>1)zoomAt(0,0,1);else{const m=S.mouse||{x:paneA.clientWidth/2,y:paneH()/2};zoomAt(m.x,m.y,3.2)}}
 function paneXY(e){const p=(e.target.closest&&e.target.closest('.pane'))||paneA,r=p.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
 
 /* Crop */
@@ -756,7 +760,7 @@ const imgAR=f=>f.portrait?2/3:3/2;
 function ratio(a,f){if(a==='Free')return null;const[w,h]=a.split(':').map(Number),r=Math.max(w,h)/Math.min(w,h);return f.portrait?1/r:r}
 function autoCrop(a,f){const R=ratio(a,f),ar=imgAR(f);let w=1,h=ar/R;if(h>1){h=1;w=R/ar}return{x:(1-w)/2,y:(1-h)/2,w,h,a}}
 function imgRectZ(f){const R=imgRect(f),s=S.z.s;return{x:R.x*s+S.z.x,y:R.y*s+S.z.y,w:R.w*s,h:R.h*s}}
-function imgRect(f){const pw=paneA.clientWidth,ph=paneA.clientHeight,ar=imgAR(f);let w=pw,h=pw/ar;if(h>ph){h=ph;w=ph*ar}return{x:(pw-w)/2,y:(ph-h)/2,w,h}}
+function imgRect(f){const pw=paneA.clientWidth,ph=paneH(),ar=imgAR(f);let w=pw,h=pw/ar;if(h>ph){h=ph;w=ph*ar}return{x:(pw-w)/2,y:(ph-h)/2,w,h}}
 function renderCrop(){
  const f=cur(),ed=S.crop,c=ed||(f&&f.crop&&S.info&&S.z.s===1&&!S.cmp?f.crop:null),free=!!ed&&ed.a==='Free';
  viewer.classList.toggle('cropping',!!ed);viewer.classList.toggle('free',free);viewer.classList.toggle('nobox',free&&!ed.w);

@@ -27,7 +27,7 @@ The tree starts at a top folder picked with the Open folder button or given on t
 
 The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls.
 
-**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks".
+**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks". Both buttons are off only when no photo in view and no photo in another folder has a mark.
 
 - The title bar and the status bar name the filter while it's on.
 - Navigation, side by side and full view step only through the photos shown.
@@ -126,7 +126,7 @@ S shows two photos next to each other (D-26, D-29). If exactly two photos are se
 - Marks go to the active side's photo. After a mark, the active side steps to the next photo.
 - Zoom and pan stay in step on both sides.
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
-- A caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out.
+- A caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. In full view, the captions replace the shot details overlay.
 
 ### Crop
 
