@@ -1114,6 +1114,28 @@ fn a_digit_let_go_with_shift_down_works_the_next_time() {
 }
 
 #[test]
+fn letting_go_of_a_digit_leaves_another_one_held() {
+    use egui::Key::{Num1, Num4, Quote};
+    let tmp = numbered(5);
+    let targets = with_targets(&["./1", "./2", "./3", "./4"]);
+    let mut harness = open_to_mark(tmp.path(), targets);
+    // On a French keyboard, where 4 types a ' without Shift.
+    for (types, sits, pressed) in [
+        (Quote, Num4, true),
+        (Num1, Num1, true),
+        (Num1, Num1, false),
+        // The 4 repeats.
+        (Quote, Num4, true),
+        (Quote, Num4, true),
+    ] {
+        harness.event(typed(types, sits, pressed, false));
+        harness.run();
+    }
+    harness.get_by_label("p0002 · JPG only");
+    harness.get_by_label("2 to move");
+}
+
+#[test]
 fn the_number_pad_without_num_lock_marks_nothing() {
     let tmp = numbered(3);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
