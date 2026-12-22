@@ -20,11 +20,20 @@ pub(crate) fn missing_disk(_folder: &Path, _from: &Path) -> Option<PathBuf> {
 
 /// `folder` with its links followed, as far as it's there.
 #[cfg(target_os = "linux")]
-fn real(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn real(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().find_map(|there| {
         let real = std::fs::canonicalize(there).ok()?;
         Some(real.join(folder.strip_prefix(there).ok()?))
     })
+}
+
+/// The top folder of the disk that `folder` is on, from the text of `/proc/self/mountinfo`. `folder`
+/// has no links in it.
+#[cfg(target_os = "linux")]
+pub(crate) fn top_of(folder: &Path, mounted: &[u8]) -> Option<PathBuf> {
+    places(mounted, 4)
+        .filter(|place| folder.starts_with(place))
+        .max_by_key(|place| place.components().count())
 }
 
 /// Does what `missing_disk` does, from the text of the two files.
@@ -139,6 +148,18 @@ mod tests {
         };
         assert_eq!(missing(&photos.join("2026")), None);
         assert_eq!(missing(Path::new("/mnt")), Some(photos.into()));
+    }
+
+    #[test]
+    fn the_top_of_a_disk_is_the_deepest_place_that_holds_the_folder() {
+        let top = |folder: &str| top_of(Path::new(folder), ROOT.as_bytes());
+        for (folder, disk) in [
+            ("/mnt/nas/2026", "/mnt/nas"),
+            ("/mnt/nas", "/mnt/nas"),
+            ("/mnt/nas-old", "/"),
+        ] {
+            assert_eq!(top(folder), Some(disk.into()), "{folder}");
+        }
     }
 
     #[test]
