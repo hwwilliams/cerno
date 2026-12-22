@@ -9,6 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
+use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::thumbs::{Thumb, Thumbs};
@@ -30,6 +31,12 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
+
+/// The size of the warning sign in place of a thumbnail that can't be made.
+const FAILED_SIGN: f32 = 28.0;
+
+/// The space between a photo and the outline around it.
+const OUTLINE_GAP: f32 = 1.0;
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
@@ -105,6 +112,7 @@ impl App {
     /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
     /// made each time they're shown.
     pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
+        look::apply(ctx);
         let mut app = App {
             ctx: ctx.clone(),
             scan: None,
@@ -227,9 +235,9 @@ impl App {
             }
             if let (Some(path), Some(folder)) = (&self.selected, self.selected_folder()) {
                 let text = list::title(path, folder.total_photos(), folder.total_subfolders());
-                ui.label(text);
+                ui.weak(text);
             } else if let Some(path) = &self.selected {
-                ui.label(path.display().to_string());
+                ui.weak(path.display().to_string());
             }
         });
     }
@@ -277,6 +285,9 @@ impl App {
         // comes and goes.
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
         if let Some(preview) = preview {
+            // To the panel's edges, past its margin.
+            let around = ui.clip_rect().with_min_y(tree.bottom());
+            ui.painter().rect_filled(around, 0.0, look::VIEW);
             self.picture(ui, preview);
         }
     }
@@ -322,12 +333,12 @@ impl App {
         let scanned = scan.scanned();
         if let Some(e) = scanned.error() {
             let path = self.root.as_deref().unwrap_or(Path::new(""));
-            ui.centered_and_justified(|ui| ui.label(format!("Can't open {}: {e}", path.display())));
+            look::warning_page(ui, &format!("Can't open {}: {e}", path.display()));
             return;
         }
         if let Some(e) = self.selected_folder().and_then(Folder::error) {
             let path = self.selected.as_deref().unwrap_or(Path::new(""));
-            ui.centered_and_justified(|ui| ui.label(format!("Can't read {}: {e}", path.display())));
+            look::warning_page(ui, &format!("Can't read {}: {e}", path.display()));
             return;
         }
         if self.rows.is_empty() {
@@ -351,6 +362,9 @@ impl App {
         let picture =
             space.with_max_y((strip.top() - ui.spacing().item_spacing.y).max(space.top()));
         self.picture(ui, picture);
+        // To the panel's edges, past its margin.
+        let film = ui.clip_rect().with_min_y(picture.bottom());
+        ui.painter().rect_filled(film, 0.0, look::FILM);
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
     }
 
@@ -381,16 +395,7 @@ impl App {
                 _ => None,
             },
             Shown::Failed => {
-                let galley = egui::WidgetText::from(egui::RichText::new(label).weak()).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    rect.width(),
-                    egui::TextStyle::Body,
-                );
-                let at = rect.center() - galley.size() / 2.0;
-                ui.painter()
-                    .with_clip_rect(rect)
-                    .galley(at, galley, ui.visuals().text_color());
+                look::warn_in(ui, rect, &label);
                 None
             }
         };
@@ -506,12 +511,7 @@ impl App {
                     paint_fitted(ui, texture, rect, egui::Color32::WHITE);
                 }
             }
-            Shown::Failed => {
-                let text = egui::RichText::new(label).weak();
-                ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
-                    ui.centered_and_justified(|ui| ui.label(text));
-                });
-            }
+            Shown::Failed => look::warn_in(ui, space, &label),
         }
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
@@ -664,6 +664,7 @@ impl App {
         if width < 1.0 {
             return;
         }
+        ui.painter().rect_filled(ui.clip_rect(), 0.0, look::FILM);
         let columns = self.columns;
         let cell_width = (width / columns as f32).floor();
         let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
@@ -870,7 +871,7 @@ impl eframe::App for App {
         }
         if self.full_view {
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color))
+                .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
             return;
         }
@@ -882,7 +883,10 @@ impl eframe::App for App {
             .min_size(200.0)
             .max_size(500.0)
             .show(ui, |ui| self.side(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.browser(ui));
+        let around = egui::Frame::central_panel(ui.style()).fill(look::VIEW);
+        egui::CentralPanel::default()
+            .frame(around)
+            .show(ui, |ui| self.browser(ui));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -911,23 +915,14 @@ fn photo_cell(
     named: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
-    let response = ui.allocate_rect(rect, egui::Sense::click());
+    // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
+    // and a focused one would look like a second current one.
+    let response = ui.allocate_rect(rect, egui::Sense::CLICK);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row, mark))
     });
     if !ui.is_rect_visible(rect) {
         return response;
-    }
-    // Drawn as egui draws a selectable label.
-    let visuals = ui.style().interact_selectable(&response, on);
-    if on || response.hovered() || response.has_focus() {
-        ui.painter().rect(
-            rect,
-            visuals.corner_radius,
-            visuals.weak_bg_fill,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
     }
     let mut frame = rect.shrink(CELL_MARGIN);
     if named {
@@ -944,7 +939,13 @@ fn photo_cell(
         );
         // A cell too narrow for even "…" leaves the name out rather than spill past its edge.
         if galley.size().x <= rect.width() {
-            ui.painter().galley(at, galley, visuals.text_color());
+            let visuals = ui.visuals();
+            let colour = if on {
+                visuals.text_color()
+            } else {
+                visuals.weak_text_color()
+            };
+            ui.painter().galley(at, galley, colour);
         }
     }
     // The badge goes on the photo's own corner, which for a portrait photo is inside the box.
@@ -968,10 +969,32 @@ fn photo_cell(
             ui.painter().rect_stroke(
                 frame,
                 2.0,
-                ui.visuals().widgets.noninteractive.bg_stroke,
+                egui::Stroke::new(1.0, look::EDGE),
                 egui::StrokeKind::Inside,
             );
+            let side = frame.size().min_elem().min(FAILED_SIGN);
+            let sign = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(side));
+            look::warning_sign(ui.painter(), sign);
         }
+    }
+    // Around the photo itself, with a gap that keeps it apart from the photo's own colours
+    // (D-119). It fits in the cell's margin.
+    let outline = if on {
+        Some((3.0, look::HERE))
+    } else if response.hovered() {
+        Some((1.0, look::EDGE))
+    } else {
+        None
+    };
+    if let Some(stroke) = outline
+        && corner.is_positive()
+    {
+        ui.painter().rect_stroke(
+            corner.expand(OUTLINE_GAP),
+            0.0,
+            stroke,
+            egui::StrokeKind::Outside,
+        );
     }
     if let Some(mark) = mark {
         badge(ui, corner, mark);
@@ -990,16 +1013,19 @@ fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
     let scale = (frame.width().min(frame.height()) / 22.0).min(1.0);
     let (radius, inset) = (9.0 * scale, 2.0 * scale);
     let centre = frame.right_top() + egui::vec2(-radius - inset, radius + inset);
-    let fill = match mark {
-        Mark::Delete => ui.visuals().error_fg_color,
-        Mark::Move(_) => ui.visuals().selection.bg_fill,
+    let (fill, sign) = match mark {
+        Mark::Delete => (look::DELETE, look::ON_DELETE),
+        Mark::Move(_) => (look::MOVE, look::ON_MOVE),
     };
     let painter = ui.painter();
     painter.circle_filled(centre, radius, fill);
-    let stroke = egui::Stroke::new(2.0 * scale, egui::Color32::WHITE);
+    let stroke = egui::Stroke::new(2.0 * scale, sign);
     let d = radius * 0.45;
     match mark {
         Mark::Delete => {
+            // A ring, so the badge stands out on a red photo too.
+            let ring = egui::Stroke::new(1.5 * scale, sign);
+            painter.circle_stroke(centre, radius + ring.width / 2.0, ring);
             painter.line_segment(
                 [centre + egui::vec2(-d, -d), centre + egui::vec2(d, d)],
                 stroke,
@@ -1057,7 +1083,8 @@ fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
 }
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
-/// subfolders under it. The top folder starts open.
+/// subfolders under it. The top folder starts open. The selected folder's row is lit, with a
+/// blue bar on its left (D-119).
 fn folder_row(
     ui: &mut egui::Ui,
     folder: &Folder,
@@ -1065,6 +1092,9 @@ fn folder_row(
     selected: Option<&Path>,
     picked: &mut Option<PathBuf>,
 ) {
+    let on = selected == Some(folder.path());
+    // Keeps a place under the row's text, for the light that's drawn once its height is known.
+    let under = ui.painter().add(egui::Shape::Noop);
     let row =
         |ui: &mut egui::Ui, picked: &mut Option<PathBuf>| {
             // The count and the read error are laid out first and keep their full width. The name
@@ -1077,25 +1107,19 @@ fn folder_row(
                         .into_galley(ui, extend, f32::INFINITY, egui::TextStyle::Body)
                 });
             let error = folder.error().map(|e| {
-                let text = egui::RichText::new("can't read").color(ui.visuals().warn_fg_color);
-                let galley = egui::WidgetText::from(text).into_galley(
-                    ui,
-                    extend,
-                    f32::INFINITY,
-                    egui::TextStyle::Body,
-                );
-                (galley, e.to_string())
+                let warning = look::Warning::new(ui, "can't read", f32::INFINITY);
+                (warning, e.to_string())
             });
             let gap = ui.spacing().item_spacing.x;
-            let tail: f32 = count
-                .iter()
-                .chain(error.iter().map(|(g, _)| g))
-                .map(|g| g.size().x + gap)
+            let tail: f32 = (count.iter().map(|c| c.size()))
+                .chain(error.iter().map(|(warning, _)| warning.size()))
+                .map(|size| size.x + gap)
                 .sum();
-            let on = selected == Some(folder.path());
             let name = ui
                 .scope(|ui| {
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
+                    // The whole row is lit instead.
+                    ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
                     ui.selectable_label(on, display_name(folder.path()))
                 })
                 .inner;
@@ -1105,25 +1129,43 @@ fn folder_row(
             if let Some(count) = count {
                 ui.add(egui::Label::new(count));
             }
-            if let Some((galley, why)) = error {
-                ui.add(egui::Label::new(galley)).on_hover_text(why);
+            if let Some((warning, why)) = error {
+                warning.show(ui).on_hover_text(why);
             }
         };
-    if folder.children().is_empty() {
+    let shown = if folder.children().is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
             row(ui, picked);
-        });
-        return;
+        })
+    } else {
+        let id = ui.make_persistent_id(folder.path());
+        let (arrow, header, _) = CollapsingState::load_with_default_open(ui.ctx(), id, top)
+            .show_header(ui, |ui| row(ui, picked))
+            .body(|ui| {
+                for child in folder.children() {
+                    folder_row(ui, child, false, selected, picked);
+                }
+            });
+        // egui's own arrow looks the same with keyboard focus as without.
+        if arrow.has_focus() {
+            let outline = egui::Stroke::new(2.0, look::HERE);
+            let kind = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(arrow.rect, 2.0, outline, kind);
+        }
+        header
+    };
+    if on {
+        // Across the whole panel, past its margin.
+        let across = ui.clip_rect().x_range();
+        let lit = egui::Rect::from_x_y_ranges(across, shown.response.rect.y_range());
+        let bar = lit.with_max_x(lit.left() + 3.0);
+        let light = vec![
+            egui::Shape::rect_filled(lit, 0.0, look::ROW),
+            egui::Shape::rect_filled(bar, 0.0, look::HERE),
+        ];
+        ui.painter().set(under, light);
     }
-    let id = ui.make_persistent_id(folder.path());
-    CollapsingState::load_with_default_open(ui.ctx(), id, top)
-        .show_header(ui, |ui| row(ui, picked))
-        .body(|ui| {
-            for child in folder.children() {
-                folder_row(ui, child, false, selected, picked);
-            }
-        });
 }
 
 /// A folder's own name, or the whole path for a folder that has none, such as `/`.
