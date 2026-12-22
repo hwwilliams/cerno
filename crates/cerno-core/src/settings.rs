@@ -30,13 +30,14 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::cache::{self, DEFAULT_LIMIT};
 use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
+use crate::xmp;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
 pub const TARGETS: usize = 9;
@@ -114,7 +115,7 @@ impl Settings {
     }
 
     /// Saves the settings in the file at `path`, making it and its folder if needed. Every value
-    /// is set, so one changed by hand since the last `load` is lost. `update` keeps those.
+    /// is set, so one changed by hand since the last `load` is lost. `save_changes` keeps those.
     ///
     /// A file that `load` can't use is first copied beside it, with `.bak` after its name. When
     /// that fails, nothing is saved.
@@ -123,10 +124,82 @@ impl Settings {
         Ok(())
     }
 
+    /// Why target `i`, counted from 0, can't be used. None when it can, and when it isn't in use.
+    /// A target needs no name.
+    pub fn target_problem(&self, i: usize) -> Option<TargetProblem> {
+        let target = &self.targets[i];
+        if target.is_empty() {
+            return None;
+        }
+        let folder = target.folder.as_str();
+        if folder.trim().is_empty() {
+            return Some(TargetProblem::NoFolder);
+        }
+        if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
+            return Some(TargetProblem::BadCharacter);
+        }
+        if let Some(inside) = folder.strip_prefix("./") {
+            let mut parts = Path::new(inside).components();
+            let names = parts
+                .clone()
+                .any(|part| matches!(part, Component::Normal(_)));
+            if !names || parts.any(|part| part == Component::ParentDir) {
+                return Some(TargetProblem::NotInside);
+            }
+        } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
+            return Some(TargetProblem::NotFull);
+        }
+        // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
+        // paths, since "./picks/" is "./picks" too.
+        let same = |other: &usize| Path::new(&self.targets[*other].folder) == Path::new(folder);
+        (0..TARGETS)
+            .find(|other| *other != i && same(other))
+            .map(TargetProblem::SameAs)
+    }
+
+    /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
+    /// other value stays as the file has it, even one changed by hand since `before` was loaded.
+    /// When the file can't be used, those come from `before`. Gives the settings saved.
+    pub fn save_changes(&self, path: &Path, before: &Settings) -> io::Result<Settings> {
+        Settings::update(path, before, |now| self.copy_changes(before, now))
+    }
+
+    /// Sets each value in `now` that differs between these settings and `before`. Each part of a
+    /// move target counts on its own, and so does each shot detail.
+    fn copy_changes(&self, before: &Settings, now: &mut Settings) {
+        // Taken apart, so that the compiler asks for every new value here.
+        let Settings {
+            targets,
+            go_to_next,
+            overlay,
+            cache_folder,
+            cache_limit_mb,
+        } = self;
+        for ((target, before), now) in targets.iter().zip(&before.targets).zip(&mut now.targets) {
+            let MoveTarget { name, folder } = target;
+            copy_change(name, &before.name, &mut now.name);
+            copy_change(folder, &before.folder, &mut now.folder);
+        }
+        copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
+        for detail in overlay.symmetric_difference(&before.overlay) {
+            if overlay.contains(detail) {
+                now.overlay.insert(*detail);
+            } else {
+                now.overlay.remove(detail);
+            }
+        }
+        copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
+        copy_change(
+            cache_limit_mb,
+            &before.cache_limit_mb,
+            &mut now.cache_limit_mb,
+        );
+    }
+
     /// Makes `change` to the settings in the file at `path`, and saves them as `save` does. Every
     /// other value stays as the file has it, even one changed while Cerno saves. When the file
     /// can't be used, the other values come from `otherwise`. Gives the settings saved.
-    pub fn update(
+    fn update(
         path: &Path,
         otherwise: &Settings,
         change: impl Fn(&mut Settings),
@@ -222,6 +295,13 @@ impl Settings {
         })?;
         set(cache, "folder", folder);
         Ok(())
+    }
+}
+
+/// Sets `now` to `value` when that differs from `before`.
+fn copy_change<T: Clone + PartialEq>(value: &T, before: &T, now: &mut T) {
+    if value != before {
+        now.clone_from(value);
     }
 }
 
@@ -375,7 +455,8 @@ fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MoveTarget {
     pub name: String,
-    /// The folder as written: inside the shoot, such as `./picks`, or a full path (D-41).
+    /// The folder as written: inside the shoot, such as `./picks`, or a full path, which
+    /// may start with `~/` (D-41).
     pub folder: String,
 }
 
@@ -384,6 +465,22 @@ impl MoveTarget {
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.folder.is_empty()
     }
+}
+
+/// Why a move target can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetProblem {
+    /// It has a name, and no folder.
+    NoFolder,
+    /// The folder has a character that a sidecar can't hold, or the sign that stands in for a part
+    /// that isn't UTF-8 text.
+    BadCharacter,
+    /// The folder starts with `./`, and isn't one inside the shoot.
+    NotInside,
+    /// The folder starts with none of `./`, `~/` and `/`.
+    NotFull,
+    /// This other target has the same folder. Counted from 0.
+    SameAs(usize),
 }
 
 /// A shot detail the overlay can show, in the order they're listed.
@@ -748,6 +845,78 @@ limit_mb = 2000
             fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
             b"not toml"
         );
+    }
+
+    #[test]
+    fn a_target_that_cant_be_used_says_why() {
+        use TargetProblem::*;
+        for (name, folder, problem) in [
+            ("", "", None),
+            ("Picks", "./picks", None),
+            ("", "./picks", None),
+            ("Best", "./2026/best of", None),
+            ("Prints", "/photos/été/prints", None),
+            ("Prints", "~/Pictures/Prints", None),
+            ("Hidden", "./.picks", None),
+            ("Picks", "", Some(NoFolder)),
+            ("Picks", " ", Some(NoFolder)),
+            ("Bell", "./a\u{7}b", Some(BadCharacter)),
+            ("Cafe", "/photos/caf\u{fffd}", Some(BadCharacter)),
+            ("Shoot", "./", Some(NotInside)),
+            ("Shoot", "././", Some(NotInside)),
+            ("Beside", "./../other", Some(NotInside)),
+            ("Shoot", "./picks/..", Some(NotInside)),
+            ("Picks", "picks", Some(NotFull)),
+            ("Picks", ".", Some(NotFull)),
+            ("Beside", "../picks", Some(NotFull)),
+            ("Home", "~", Some(NotFull)),
+            ("Someone", "~someone/picks", Some(NotFull)),
+        ] {
+            let mut settings = Settings::default();
+            settings.targets[1] = target(name, folder);
+            assert_eq!(settings.target_problem(1), problem, "{name:?} {folder:?}");
+            assert_eq!(settings.target_problem(0), None);
+        }
+    }
+
+    #[test]
+    fn two_targets_with_one_folder_name_each_other() {
+        let mut settings = all_changed();
+        settings.targets[4] = target("Again", "./picks/");
+        assert_eq!(settings.target_problem(0), Some(TargetProblem::SameAs(4)));
+        assert_eq!(settings.target_problem(4), Some(TargetProblem::SameAs(0)));
+        assert_eq!(settings.target_problem(8), None);
+    }
+
+    #[test]
+    fn only_the_values_changed_are_saved() {
+        let (_tmp, path) = file("");
+        let before = Settings::load(&path).unwrap();
+        // Edited by hand after that.
+        let mut by_hand = all_changed();
+        by_hand.save(&path).unwrap();
+        assert_eq!(before.save_changes(&path, &before).unwrap(), by_hand);
+
+        let mut settings = before.clone();
+        settings.targets[1] = target("Family", "./family");
+        settings.targets[8].name = "Prints".into();
+        settings.overlay = BTreeSet::from([Detail::FileName, Detail::FileKind]);
+        let saved = settings.save_changes(&path, &before).unwrap();
+        by_hand.targets[1] = target("Family", "./family");
+        by_hand.targets[8].name = "Prints".into();
+        by_hand.overlay.insert(Detail::FileKind);
+        assert_eq!(saved, by_hand);
+        assert_eq!(Settings::load(&path).unwrap(), by_hand);
+
+        // Every value changed is every value saved, also back to its default.
+        for (before, settings) in [
+            (Settings::default(), all_changed()),
+            (all_changed(), Settings::default()),
+        ] {
+            before.save(&path).unwrap();
+            settings.save_changes(&path, &before).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), settings);
+        }
     }
 
     #[test]

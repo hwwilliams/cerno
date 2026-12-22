@@ -1866,7 +1866,7 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
             enter_full_view(&mut harness);
         }
         press(&mut harness, egui::Key::Comma);
-        harness.get_by_label("Size limit (MB)");
+        harness.get_by_label("Go to the next photo");
         for key in [
             egui::Key::ArrowRight,
             egui::Key::D,
@@ -1876,13 +1876,13 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
             egui::Key::Comma,
         ] {
             press(&mut harness, key);
-            harness.get_by_label("Size limit (MB)");
+            harness.get_by_label("Go to the next photo");
             let picture = harness.get_by_role(egui::accesskit::Role::Image);
             let label = picture.accesskit_node().label().unwrap();
             assert!(label.ends_with("p0000"), "after {key:?}: {label}");
         }
         press(&mut harness, egui::Key::Escape);
-        assert!(harness.query_by_label("Size limit (MB)").is_none());
+        assert!(harness.query_by_label("Go to the next photo").is_none());
         // Esc closed the dialog alone, so the view behind it is still the same one.
         assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
         press(&mut harness, egui::Key::ArrowRight);
@@ -1906,7 +1906,7 @@ fn enter_on_a_settings_button_clicks_it_and_leaves_the_view() {
 
 /// Each key that opens a dialog, with a label that only its dialog has.
 const DIALOGS: [(egui::Key, &str); 2] = [
-    (egui::Key::Comma, "Size limit (MB)"),
+    (egui::Key::Comma, "Go to the next photo"),
     (egui::Key::Questionmark, "Moving around"),
 ];
 
@@ -2016,7 +2016,7 @@ fn a_question_mark_opens_the_key_list_and_the_photo_keys_wait_until_it_closes() 
         ] {
             press(&mut harness, key);
             harness.get_by_label("Moving around");
-            assert!(harness.query_by_label("Size limit (MB)").is_none());
+            assert!(harness.query_by_label("Go to the next photo").is_none());
             assert!(picture(&harness).ends_with("p0000"), "after {key:?}");
         }
         press(&mut harness, egui::Key::Escape);
