@@ -1,7 +1,7 @@
 //! The Marking section of the Settings dialog: the move targets (D-17), and whether marking a photo
 //! goes on to the next one (D-18).
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{MoveTarget, Settings, TargetProblem};
@@ -31,10 +31,15 @@ impl SettingsDialog {
         let Click::Browse(i) = click;
         let Some(open) = &mut self.open else { return };
         let folder = &mut open.draft.targets[i].folder;
-        let from = Some(Path::new(folder.as_str())).filter(|from| from.is_absolute());
-        if let Some(picked) = (self.pick_folder)(from) {
+        let from = match folder.strip_prefix("~/") {
+            Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
+            None => Some(PathBuf::from(folder.as_str())),
+        };
+        let from = from.filter(|from| from.is_absolute());
+        if let Some(picked) = (self.pick_folder)(from.as_deref()) {
             // A name that isn't UTF-8 text gets a sign that `target_problem` finds.
             *folder = picked.to_string_lossy().into_owned();
+            open.typed.remove(&field_id(i, "folder"));
         }
     }
 }
@@ -63,6 +68,18 @@ fn field_id(i: usize, what: &str) -> egui::Id {
 }
 
 impl Open {
+    /// Drops the spaces around the names and folders typed. One picked, or written by hand, keeps
+    /// its own.
+    pub(super) fn trim_typed(&self, targets: &mut [MoveTarget; TARGETS]) {
+        for (i, target) in targets.iter_mut().enumerate() {
+            for (what, text) in [("name", &mut target.name), ("folder", &mut target.folder)] {
+                if self.typed.contains(&field_id(i, what)) {
+                    *text = text.trim().to_owned();
+                }
+            }
+        }
+    }
+
     pub(super) fn marking_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Click> {
         if !can_save {
             ui.disable();
@@ -102,8 +119,7 @@ impl Open {
             let fields = width - KEY_WIDTH - BROWSE_WIDTH - 3.0 * gap;
             (fields * 0.4, fields * 0.6)
         } else {
-            let field = width - KEY_WIDTH - gap;
-            (field, field)
+            (width - KEY_WIDTH - gap, width)
         };
         if side_by_side {
             ui.horizontal(|ui| {
@@ -124,35 +140,30 @@ impl Open {
 
         let mut clicked = None;
         let edited = self.edited();
-        let targets = self.draft.targets.iter_mut().zip(&self.saved.targets);
-        for (i, (target, saved)) in targets.take(self.targets_listed).enumerate() {
+        let targets = self.draft.targets.iter_mut().take(self.targets_listed);
+        for (i, target) in targets.enumerate() {
             let key = i + 1;
             ui.horizontal_wrapped(|ui| {
                 let height = ui.spacing().interact_size.y;
                 ui.add_sized([KEY_WIDTH, height], egui::Label::new(key.to_string()));
-                for (what, text, saved, hint, width) in [
-                    ("name", &mut target.name, &saved.name, "Name", name_width),
+                for (what, text, hint, width) in [
+                    ("name", &mut target.name, "Name", name_width),
                     (
                         "folder",
                         &mut target.folder,
-                        &saved.folder,
                         "./folder or ~/path",
                         folder_width,
                     ),
                 ] {
+                    let id = field_id(i, what);
                     let field = egui::TextEdit::singleline(text)
-                        .id(field_id(i, what))
+                        .id(id)
                         .hint_text(hint)
                         .desired_width(width);
                     let field = look::text_box(ui, field);
                     look::name_for_readers(&field, format!("Target {key} {what}"));
-                    // Spaces around what's typed are dropped. A space at the end may still have a
-                    // word after it. One written by hand stays.
                     if field.changed() {
-                        text.drain(..text.len() - text.trim_start().len());
-                    }
-                    if field.lost_focus() && text != saved {
-                        text.truncate(text.trim_end().len());
+                        self.typed.insert(id);
                     }
                 }
                 let browse = ui.button("Browse…");
@@ -177,7 +188,7 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -318,8 +329,15 @@ mod tests {
         let by_hand = "[marking.targets]\n1 = { name = \" Picks \", folder = \"./picks \" }\n";
         let (_tmp, file, mut harness) = open(by_hand);
         click(&mut harness, "Add a target");
-        type_in(&mut harness, "Target 2 name", " My family ");
+        type_in(&mut harness, "Target 2 name", "family ");
+        // One key at a time, from the start of the field.
+        harness.key_press(egui::Key::Home);
+        for key in [" ", "M", "y", " "] {
+            harness.event(egui::Event::Text(key.into()));
+            harness.run();
+        }
         type_in(&mut harness, "Target 2 folder", " ./family ");
+        assert!(!is_off(&harness, "Save"));
         click_save(&mut harness);
         let targets = saved(&file).targets;
         assert_eq!(targets[0], target(" Picks ", "./picks "));
@@ -330,7 +348,11 @@ mod tests {
     fn a_folder_picked_keeps_a_space_at_its_end() {
         let (_tmp, file, mut harness) = open(THREE);
         harness.state_mut().pick_folder = Box::new(|_| Some("/photos/best ".into()));
+        // The field is typed in before, and has the keyboard focus before and after.
+        type_in(&mut harness, "Target 1 folder", "./best");
         click(&mut harness, "Browse… for target 1");
+        harness.get_by_label("Target 1 folder").focus();
+        harness.run();
         click_save(&mut harness);
         assert_eq!(saved(&file).targets[0].folder, "/photos/best ");
     }
@@ -360,9 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn a_clash_with_a_target_changed_by_hand_is_shown_after_the_save() {
+        let (_tmp, file, mut harness) = open(THREE);
+        fs::write(&file, THREE.replace("./picks", "./best")).unwrap();
+        type_in(&mut harness, "Target 2 folder", "./best");
+        click_save(&mut harness);
+        assert_eq!(saved(&file).targets[1].folder, "./best");
+        harness.get_by_label_contains("changed by hand");
+        harness.get_by_label("Target 2 has this folder too.");
+        assert!(!harness.state().open.as_ref().unwrap().is_changed());
+    }
+
+    #[test]
     fn browse_starts_at_the_targets_folder_when_it_is_a_full_path() {
-        let (_tmp, _file, mut harness) = open(THREE);
-        for (key, start) in [(1, None), (3, Some(PathBuf::from("/photos/prints")))] {
+        let four = format!("{THREE}4 = {{ folder = \"~/Best\" }}\n");
+        let (_tmp, _file, mut harness) = open(&four);
+        let home = std::env::home_dir().map(|home| home.join("Best"));
+        for (key, start) in [(1, None), (3, Some("/photos/prints".into())), (4, home)] {
             harness.state_mut().pick_folder = Box::new(move |from| {
                 assert_eq!(from.map(Path::to_path_buf), start);
                 None
