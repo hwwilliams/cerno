@@ -12,6 +12,7 @@ use crate::list::{self, Row};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
+use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
@@ -41,6 +42,9 @@ const OUTLINE_GAP: f32 = 1.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
+/// The widest slot for the file name in the status bar. A longer name takes its own width.
+const NAME_SLOT_MAX: f32 = 220.0;
+
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
@@ -68,6 +72,8 @@ pub struct App {
     selected: Option<PathBuf>,
     /// The photos in view, in order.
     rows: Vec<Row>,
+    /// The width of the file name's slot in the status bar, once it's drawn for these rows.
+    name_slot: Option<f32>,
     current: Current,
     layout: Layout,
     /// How many cells fit across the grid, as last drawn. ↑ and ↓ move this many photos.
@@ -119,6 +125,7 @@ impl App {
             root: None,
             selected: None,
             rows: Vec::new(),
+            name_slot: None,
             current: Current::default(),
             layout: Layout::default(),
             columns: 1,
@@ -184,6 +191,7 @@ impl App {
         }
         if let Some(selected) = &self.selected {
             self.rows = list::rows(scan.scanned(), selected);
+            self.name_slot = None;
         }
         self.current.find(&self.rows);
         if self.rows.is_empty() {
@@ -242,10 +250,21 @@ impl App {
         });
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
+        let name_slot = *self.name_slot.get_or_insert_with(|| {
+            self.rows
+                .iter()
+                .map(|row| slots::width(ui, &row.name, &bold))
+                .filter(|&width| width <= NAME_SLOT_MAX)
+                .fold(0.0, f32::max)
+        });
         ui.horizontal(|ui| {
             match self.current_row() {
-                Some(row) => ui.label(list::status(row, self.marks.get(&row.key))),
+                Some(row) => {
+                    let mark = self.marks.get(&row.key);
+                    ui.label(photo_status(ui, row, mark, name_slot, &bold))
+                }
                 None => ui.weak("No photo selected"),
             };
             let progress = self.scan.as_ref().and_then(|s| {
@@ -254,8 +273,8 @@ impl App {
             });
             let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(counts) = counts {
-                    ui.label(counts);
+                if !counts.is_empty() {
+                    ui.label(count_status(ui, &counts));
                 }
                 if let Some(text) = progress {
                     ui.spinner();
@@ -901,6 +920,46 @@ impl eframe::App for App {
         }
         self.saved_root = Some(root);
     }
+}
+
+/// The status bar's text for `row`: its name in a slot `name_slot` wide, its kind, and then what
+/// only some photos have. The slots keep the text still while stepping (D-110).
+fn photo_status(
+    ui: &egui::Ui,
+    row: &Row,
+    mark: Option<&Mark>,
+    name_slot: f32,
+    bold: &egui::FontId,
+) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let kind_slot = (list::KINDS.iter())
+        .map(|&kind| slots::width(ui, list::kind_label(kind), &font))
+        .fold(0.0, f32::max);
+    let mut line = Slots::new(ui);
+    line.add(&row.name, name_slot, bold, text);
+    line.add(" · ", 0.0, &font, weak);
+    line.add(list::kind_label(row.kind), kind_slot, &font, weak);
+    for note in list::status_notes(row, mark) {
+        line.add(" · ", 0.0, &font, weak);
+        line.add(&note, 0.0, &font, text);
+    }
+    line.finish()
+}
+
+/// The status bar's mark counts, such as "3 to delete · 5 to move".
+fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let colour = ui.visuals().text_color();
+    let mut line = Slots::new(ui);
+    for (i, &(n, what)) in counts.iter().enumerate() {
+        if i > 0 {
+            line.add(" · ", 0.0, &font, colour);
+        }
+        line.add_number(n, &font, colour);
+        line.add(&format!(" {what}"), 0.0, &font, colour);
+    }
+    line.finish()
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and in the
