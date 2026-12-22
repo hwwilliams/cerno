@@ -234,9 +234,19 @@ fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
     let text = str::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
     let doc: DocumentMut = text
         .parse()
-        .map_err(|e: toml_edit::TomlError| invalid(e.to_string()))?;
+        .map_err(|e: toml_edit::TomlError| invalid(one_line(text, &e)))?;
     let settings = settings_in(&doc).map_err(invalid)?;
     Ok((doc, settings))
+}
+
+/// What's wrong with `text`, and on which line. The error's own words quote the file too, over
+/// several lines.
+fn one_line(text: &str, e: &toml_edit::TomlError) -> String {
+    let why = e.message().lines().collect::<Vec<_>>().join(", ");
+    match e.span().and_then(|span| text.get(..span.start)) {
+        Some(before) => format!("line {}: {why}", before.matches('\n').count() + 1),
+        None => why,
+    }
 }
 
 /// The settings `doc` holds, with the default for each one it leaves out. The error says which
@@ -704,6 +714,14 @@ limit_mb = 2000
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_file_that_isnt_toml_gives_its_line_and_the_reason_on_one_line() {
+        let (_tmp, path) = file("[cache]\nlimit_mb = lots\n");
+        let e = Settings::load(&path).unwrap_err().to_string();
+        assert!(e.starts_with("line 2: "), "{e}");
+        assert!(e.len() > "line 2: ".len() && !e.contains('\n'), "{e}");
+    }
+
     #[test]
     fn a_link_to_nothing_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
