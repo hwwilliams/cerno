@@ -74,10 +74,12 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
 /// photo that paired (D-86). A read-only sidecar is left as it is.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
+    let mut before = None;
     write(photo, |old| {
-        let before = old.map_or(Ok(None), xmp::mark)?;
-        Ok((xmp::with_mark(old, mark)?, before))
-    })
+        before = old.map_or(Ok(None), xmp::mark)?;
+        xmp::with_mark(old, mark)
+    })?;
+    Ok(before)
 }
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
@@ -89,24 +91,23 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
     write(photo, |old| {
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
-        let text = xmp::with_orientation(old, (new != camera).then_some(new))?;
-        Ok((text, ()))
+        xmp::with_orientation(old, (new != camera).then_some(new))
     })
 }
 
 /// Writes the photo's sidecar, unless it's a duplicate (D-86). `edit` gives its new text from its
-/// old, with `None` for no file, and what this gives back.
-fn write<T>(
+/// old, with `None` for no file. It runs again when the sidecar changes during the write.
+fn write(
     photo: &Photo,
-    edit: impl Fn(Option<&str>) -> io::Result<(Option<String>, T)>,
-) -> io::Result<T> {
+    mut edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
+) -> io::Result<()> {
     refuse_duplicate(photo)?;
     // A write that panicked leaves the sidecar whole.
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
     for _ in 0..TRIES {
-        if let Some(given) = write_once(&target, &edit)? {
-            return Ok(given);
+        if write_once(&target, &mut edit)? {
+            return Ok(());
         }
     }
     Err(io::Error::other(
@@ -126,12 +127,12 @@ fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
     Ok(())
 }
 
-/// One try at a write. Gives what `edit` gave. `None` means the sidecar changed after Cerno read it,
-/// so nothing was written.
-fn write_once<T>(
+/// One try at a write. `false` means the sidecar changed after Cerno read it, so nothing was
+/// written.
+fn write_once(
     target: &Target,
-    edit: impl Fn(Option<&str>) -> io::Result<(Option<String>, T)>,
-) -> io::Result<Option<T>> {
+    edit: impl FnOnce(Option<&str>) -> io::Result<Option<String>>,
+) -> io::Result<bool> {
     let old = read(&target.path)?;
     if old.as_ref().is_some_and(|o| o.permissions.readonly()) {
         return Err(io::Error::new(
@@ -139,20 +140,18 @@ fn write_once<T>(
             "the sidecar is read-only",
         ));
     }
-    let (new, given) = edit(old.as_ref().map(|o| o.text.as_str()))?;
-    let new = match new {
+    let new = match edit(old.as_ref().map(|o| o.text.as_str()))? {
         // Through a link Cerno deletes nothing, since the link may be another app's. It leaves
         // the file empty instead.
         None if target.linked && old.is_some() => Some(xmp::NEW_SIDECAR.to_owned()),
         new => new,
     };
-    let written = match (old, new) {
-        (None, None) => true,
-        (Some(old), Some(new)) if old.text == new => true,
-        (old, Some(new)) => replace(&target.path, old.as_ref(), new.as_bytes())?,
-        (Some(old), None) => remove(&target.path, &old)?,
-    };
-    Ok(written.then_some(given))
+    match (old, new) {
+        (None, None) => Ok(true),
+        (Some(old), Some(new)) if old.text == new => Ok(true),
+        (old, Some(new)) => replace(&target.path, old.as_ref(), new.as_bytes()),
+        (Some(old), None) => remove(&target.path, &old),
+    }
 }
 
 /// The usual name for a photo's sidecar: its base name with `.xmp`, in its folder.
@@ -435,8 +434,9 @@ pub(crate) mod tests {
         std::thread::scope(|s| {
             s.spawn(|| (0..41).for_each(|_| turn_photo(&a, Turn::Right).unwrap()));
             for i in 0..41 {
-                let mark = (i % 2 == 0).then(|| moved("./picks"));
-                write_mark(&a, mark.as_ref()).unwrap();
+                let picks = |on: bool| on.then(|| moved("./picks"));
+                let before = write_mark(&a, picks(i % 2 == 0).as_ref()).unwrap();
+                assert_eq!(before, picks(i % 2 == 1));
             }
         });
         assert_eq!(read_orientation(&a).unwrap(), Some(6));
