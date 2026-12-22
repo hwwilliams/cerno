@@ -1,6 +1,8 @@
 //! A line of text whose parts stay put while the numbers in them change. The typeface's digits
 //! differ in width (D-110), so each such part gets a slot: a fixed width, or its own if it's wider.
 
+use std::collections::HashMap;
+
 use eframe::egui::{
     self, Color32, FontId,
     text::{LayoutJob, TextFormat},
@@ -9,14 +11,30 @@ use eframe::egui::{
 /// The typeface's widest digit.
 const WIDEST_DIGIT: char = '0';
 
-/// How wide `text` is in `font`, or would be with the widest digits in place of its own. Texts that
-/// differ only in their digits all fit in it.
-pub fn width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+/// The slot that fits each of `texts` in `font`, whatever their digits. A text wider than `most`
+/// is left out, and takes its own width when it's shown.
+pub fn widest<'t>(
+    ui: &egui::Ui,
+    texts: impl Iterator<Item = &'t str>,
+    font: &FontId,
+    most: f32,
+) -> f32 {
+    // Thousands of file names use the same few characters.
+    let mut widths: HashMap<char, f32> = HashMap::new();
     ui.fonts_mut(|fonts| {
-        text.chars()
-            .map(|c| if c.is_ascii_digit() { WIDEST_DIGIT } else { c })
-            .map(|c| fonts.glyph_width(font, c))
-            .sum()
+        texts
+            .map(|text| {
+                text.chars()
+                    .map(|c| if c.is_ascii_digit() { WIDEST_DIGIT } else { c })
+                    .map(|c| {
+                        *widths
+                            .entry(c)
+                            .or_insert_with(|| fonts.glyph_width(font, c))
+                    })
+                    .sum()
+            })
+            .filter(|&width| width <= most)
+            .fold(0.0, f32::max)
     })
 }
 
@@ -24,8 +42,8 @@ pub fn width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
 pub struct Slots<'a> {
     ui: &'a egui::Ui,
     job: LayoutJob,
-    /// What the last part left of its slot.
-    left: f32,
+    /// The space before the next part, which the last one left of its slot.
+    before: f32,
 }
 
 impl<'a> Slots<'a> {
@@ -33,24 +51,29 @@ impl<'a> Slots<'a> {
         Slots {
             ui,
             job: LayoutJob::default(),
-            left: 0.0,
+            before: 0.0,
         }
     }
 
-    /// Adds `text` at the left of a slot `slot` wide. With a slot of 0, the text takes its own
-    /// width.
-    pub fn add(&mut self, text: &str, slot: f32, font: &FontId, colour: Color32) {
-        let spare = (slot - self.width_of(text, font)).max(0.0);
-        self.append(text, 0.0, font, colour);
-        self.left = spare;
+    /// Adds `text` in its own width.
+    pub fn text(&mut self, text: &str, font: &FontId, colour: Color32) {
+        let before = std::mem::take(&mut self.before);
+        let format = TextFormat::simple(font.clone(), colour);
+        self.job.append(text, before, format);
+    }
+
+    /// Adds `text` at the left of a slot `slot` wide.
+    pub fn slot(&mut self, text: &str, slot: f32, font: &FontId, colour: Color32) {
+        self.text(text, font, colour);
+        self.before = self.spare(text, slot, font);
     }
 
     /// Adds the number `n` at the right of a slot that fits any number with as many digits.
-    pub fn add_number(&mut self, n: usize, font: &FontId, colour: Color32) {
+    pub fn number(&mut self, n: usize, font: &FontId, colour: Color32) {
         let text = n.to_string();
-        let slot = width(self.ui, &text, font);
-        let spare = (slot - self.width_of(&text, font)).max(0.0);
-        self.append(&text, spare, font, colour);
+        let slot = widest(self.ui, [text.as_str()].into_iter(), font, f32::INFINITY);
+        self.before += self.spare(&text, slot, font);
+        self.text(&text, font, colour);
     }
 
     /// The line, to show as one label.
@@ -58,17 +81,12 @@ impl<'a> Slots<'a> {
         self.job
     }
 
-    fn append(&mut self, text: &str, before: f32, font: &FontId, colour: Color32) {
-        let space = std::mem::take(&mut self.left) + before;
-        let format = TextFormat::simple(font.clone(), colour);
-        self.job.append(text, space, format);
-    }
-
-    fn width_of(&self, text: &str, font: &FontId) -> f32 {
+    /// What `text` leaves of a slot `slot` wide.
+    fn spare(&self, text: &str, slot: f32, font: &FontId) -> f32 {
         let galley = self.ui.fonts_mut(|fonts| {
             fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
         });
-        galley.size().x
+        (slot - galley.size().x).max(0.0)
     }
 }
 
@@ -106,7 +124,7 @@ mod tests {
     fn end(ui: &egui::Ui, font: &FontId, fill: impl FnOnce(&mut Slots<'_>)) -> f32 {
         let mut slots = Slots::new(ui);
         fill(&mut slots);
-        slots.add("|", 0.0, font, Color32::WHITE);
+        slots.text("|", font, Color32::WHITE);
         let job = slots.finish();
         ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x
     }
@@ -115,10 +133,10 @@ mod tests {
     fn text_after_a_slot_stays_put_whatever_the_digits() {
         in_a_window(|ui| {
             for font in fonts() {
-                let slot = width(ui, "DSCF0000", &font);
+                let slot = widest(ui, ["DSCF1111", "a"].into_iter(), &font, 200.0);
                 let end = |name: &str| {
                     end(ui, &font, |slots| {
-                        slots.add(name, slot, &font, Color32::WHITE);
+                        slots.slot(name, slot, &font, Color32::WHITE);
                     })
                 };
                 for name in ["DSCF1111", "DSCF4847", "DSCF7171", "DSCF0000", "a"] {
@@ -131,12 +149,24 @@ mod tests {
     }
 
     #[test]
+    fn a_text_too_wide_for_a_slot_leaves_the_slot_to_the_others() {
+        in_a_window(|ui| {
+            let [font, _] = fonts();
+            let widest = |texts: &[&str]| widest(ui, texts.iter().copied(), &font, 100.0);
+            let long = "a name far too long for a slot";
+            assert_eq!(widest(&["DSCF0001", long]), widest(&["DSCF0001"]));
+            assert_eq!(widest(&[long]), 0.0);
+            assert_eq!(widest(&[]), 0.0);
+        });
+    }
+
+    #[test]
     fn text_after_a_number_stays_put_until_it_gets_another_digit() {
         in_a_window(|ui| {
             let [font, _] = fonts();
             let end = |n: usize| {
                 end(ui, &font, |slots| {
-                    slots.add_number(n, &font, Color32::WHITE);
+                    slots.number(n, &font, Color32::WHITE);
                 })
             };
             for n in [11, 47, 71] {

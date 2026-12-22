@@ -253,11 +253,8 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
         let name_slot = *self.name_slot.get_or_insert_with(|| {
-            self.rows
-                .iter()
-                .map(|row| slots::width(ui, &row.name, &bold))
-                .filter(|&width| width <= NAME_SLOT_MAX)
-                .fold(0.0, f32::max)
+            let names = self.rows.iter().map(|row| row.name.as_str());
+            slots::widest(ui, names, &bold, NAME_SLOT_MAX)
         });
         ui.horizontal(|ui| {
             match self.current_row() {
@@ -933,16 +930,15 @@ fn photo_status(
 ) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let kind_slot = (list::KINDS.iter())
-        .map(|&kind| slots::width(ui, list::kind_label(kind), &font))
-        .fold(0.0, f32::max);
+    let kinds = list::KINDS.into_iter().map(list::kind_label);
+    let kind_slot = slots::widest(ui, kinds, &font, f32::INFINITY);
     let mut line = Slots::new(ui);
-    line.add(&row.name, name_slot, bold, text);
-    line.add(" · ", 0.0, &font, weak);
-    line.add(list::kind_label(row.kind), kind_slot, &font, weak);
+    line.slot(&row.name, name_slot, bold, text);
+    line.text(" · ", &font, weak);
+    line.slot(list::kind_label(row.kind), kind_slot, &font, weak);
     for note in list::status_notes(row, mark) {
-        line.add(" · ", 0.0, &font, weak);
-        line.add(&note, 0.0, &font, text);
+        line.text(" · ", &font, weak);
+        line.text(&note, &font, text);
     }
     line.finish()
 }
@@ -954,10 +950,10 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
     let mut line = Slots::new(ui);
     for (i, &(n, what)) in counts.iter().enumerate() {
         if i > 0 {
-            line.add(" · ", 0.0, &font, colour);
+            line.text(" · ", &font, colour);
         }
-        line.add_number(n, &font, colour);
-        line.add(&format!(" {what}"), 0.0, &font, colour);
+        line.number(n, &font, colour);
+        line.text(&format!(" {what}"), &font, colour);
     }
     line.finish()
 }
