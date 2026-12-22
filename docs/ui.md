@@ -110,11 +110,22 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 │                                                       │
 │              picture fills the window                 │
 │                                                       │
-│ DSCF1234 · 1/250 f/2.8 ISO 400            ✕ delete    │ ← overlay, can be hidden
+│ DSCF1234  1/250  f/2.8  ISO 400              Delete   │ ← overlay, can be hidden
 └───────────────────────────────────────────────────────┘
 ```
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
+
+### Shot details
+
+The status bar shows the current photo's file name, file kind, shutter, aperture and ISO. A detail the photo doesn't have leaves its slot empty.
+
+The overlay is light text along the bottom of the picture, on a dark shade that fades out above it. It shows in the browser view and in full view.
+- It is on when Cerno starts, and I turns it off and on.
+- Settings picks its details (D-117). A detail the photo doesn't have is left out.
+- The photo's mark sits at the right end.
+- The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
+- Clicks and drags go through it to the picture.
 
 ### Focus and highlights
 
