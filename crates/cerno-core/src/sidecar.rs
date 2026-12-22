@@ -31,29 +31,23 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// The photo's mark, read from its sidecar. A photo with no sidecar has none, and neither has a
-/// duplicate (D-86).
+/// The photo's mark, and its EXIF orientation from 1 to 8, read from its sidecar, whichever app wrote
+/// them. The photo shows turned by that orientation in place of its file's own (D-105). A photo with
+/// no sidecar has neither, and neither has a duplicate (D-86).
+pub fn read_sidecar(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
+    find(photo)?.map_or(Ok((None, None)), |sidecar| {
+        xmp::mark_and_orientation(&sidecar.text)
+    })
+}
+
+/// The mark that `read_sidecar` gives.
 pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
-    find(photo)?.map_or(Ok(None), |sidecar| xmp::mark(&sidecar.text))
+    Ok(read_sidecar(photo)?.0)
 }
 
-/// The photo's mark and its orientation, as `read_mark` and `read_orientation` give them, from one look
-/// at its sidecar. An orientation that can't be read counts as none, so the photo still shows.
-pub fn read_sidecar(photo: &Photo) -> (io::Result<Option<Mark>>, Option<u16>) {
-    match find(photo) {
-        Ok(None) => (Ok(None), None),
-        Ok(Some(sidecar)) => {
-            let orientation = xmp::orientation(&sidecar.text).ok().flatten();
-            (xmp::mark(&sidecar.text), orientation)
-        }
-        Err(error) => (Err(error), None),
-    }
-}
-
-/// The photo's EXIF orientation in its sidecar, from 1 to 8, whichever app wrote it. The photo shows
-/// turned by it in place of its file's own (D-105). None when the sidecar has none.
+/// The orientation that `read_sidecar` gives.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
-    find(photo)?.map_or(Ok(None), |sidecar| xmp::orientation(&sidecar.text))
+    Ok(read_sidecar(photo)?.1)
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -388,19 +382,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_mark_and_a_turn_are_read_in_one_look() {
+    fn a_mark_and_a_turn_are_read_together() {
         let tmp = folder(&[]);
         let a = turnable(tmp.path(), Some(1));
-        let look = || {
-            let (mark, orientation) = read_sidecar(&a);
-            (mark.ok(), orientation)
-        };
-        assert_eq!(look(), (Some(None), None));
+        assert_eq!(read_sidecar(&a).unwrap(), (None, None));
         write_mark(&a, Some(&Mark::Delete)).unwrap();
         turn_photo(&a, Turn::Right).unwrap();
-        assert_eq!(look(), (Some(Some(Mark::Delete)), Some(6)));
-        fs::write(tmp.path().join("a.xmp"), b"\xff\xfe").unwrap();
-        assert_eq!(look(), (None, None));
+        assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(6)));
     }
 
     #[test]

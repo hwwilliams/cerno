@@ -837,16 +837,9 @@ fn a_mark_and_a_turn_from_another_app_show() {
     wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
     put(tmp.path(), "a.xmp", rated(3).as_bytes());
     wait_for_label(&mut harness, "a  ·  JPG only");
-    // The picture and the thumbnail turn. The red half was on the left.
     let photo = cerno_core::pair([file]).remove(0);
     cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
-    let cell = thumbnail(&harness, "a  ·").center();
-    let picture = harness.get_by_label("Picture of a").rect().center();
-    let halves = [cell, picture].map(|at| {
-        let above = ((at.x, at.y - 15.0), RED);
-        [above, ((at.x, at.y + 15.0), BLUE)]
-    });
-    wait_for_pixels(&mut harness, halves.as_flattened(), |_| true);
+    wait_for_both_upright(&mut harness, "a  ·");
 }
 
 /// A sidecar as another app writes it, with this rating.
@@ -3497,6 +3490,17 @@ fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3
     wait_for_pixels(harness, &checks, |_| true);
 }
 
+/// Waits until the current photo, a `split_jpeg` of red and blue, shows turned right in the picture and
+/// in the thumbnail, whose cell has `label`.
+fn wait_for_both_upright(harness: &mut Harness<'_, App>, label: &str) {
+    let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let checks = [picture, thumbnail(harness, label)].map(|space| {
+        let (at, by) = (space.center(), space.height() * 0.3);
+        [((at.x, at.y - by), RED), ((at.x, at.y + by), BLUE)]
+    });
+    wait_for_pixels(harness, checks.as_flattened(), |_| true);
+}
+
 #[test]
 fn the_bracket_keys_turn_the_photo_in_full_view_and_four_turns_bring_it_back() {
     let bytes = split_jpeg(RED, BLUE);
@@ -3522,16 +3526,6 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("photo.jpg"), &bytes).unwrap();
-    let upright = |harness: &mut Harness<'_, App>| {
-        let mut checks = Vec::new();
-        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
-        for space in [picture, thumbnail(harness, "photo  ·")] {
-            let (at, by) = (space.center(), space.height() * 0.3);
-            checks.push(((at.x, at.y - by), RED));
-            checks.push(((at.x, at.y + by), BLUE));
-        }
-        wait_for_pixels(harness, &checks, |_| true);
-    };
     let mut harness = open_cached(tmp.path(), cache.path());
     let thumb = thumbnail(&harness, "photo  ·").center();
     // The thumbnail is in the cache as the camera shot it.
@@ -3541,7 +3535,7 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     ];
     wait_for_pixels(&mut harness, &before, |_| true);
     press_in_one_frame(&mut harness, &[RIGHT]);
-    upright(&mut harness);
+    wait_for_both_upright(&mut harness, "photo  ·");
     // Turned and marked in one moment, and the window closed right after, it keeps both.
     press_in_one_frame(&mut harness, &[LEFT, X, RIGHT]);
     harness.step();
@@ -3554,7 +3548,7 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     let mut harness = open_cached(tmp.path(), cache.path());
     // The mark dims the thumbnail.
     press_in_one_frame(&mut harness, &[(egui::Key::Num0, egui::Modifiers::NONE)]);
-    upright(&mut harness);
+    wait_for_both_upright(&mut harness, "photo  ·");
     assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
 }
 
