@@ -205,11 +205,11 @@ impl Current {
 /// The row of the photo that `path` is a file of. A photo that lost its JPEG, or got one, has
 /// another file for its key now, with the same base name (D-01).
 fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
-    let same_photo =
-        |key: &Path| (key.parent(), key.file_stem()) == (path.parent(), path.file_stem());
-    rows.iter()
-        .position(|row| row.key == path)
-        .or_else(|| rows.iter().position(|row| same_photo(&row.key)))
+    let wanted = (path.parent(), path.file_stem());
+    rows.iter().position(|row| row.key == path).or_else(|| {
+        rows.iter()
+            .position(|row| (row.key.parent(), row.key.file_stem()) == wanted)
+    })
 }
 
 #[cfg(test)]

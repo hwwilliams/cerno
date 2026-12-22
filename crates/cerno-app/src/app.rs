@@ -138,8 +138,8 @@ pub struct App {
     window_title: String,
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
-    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it starts
-    /// at the top even when it was shown, and scrolled, before.
+    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it doesn't
+    /// open scrolled to where it was left.
     opens: u64,
     picks: u64,
     thumbs: Thumbs,
@@ -187,7 +187,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
-            last_photos: LastPhotos::new(cache.clone()),
+            last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
         };
@@ -749,10 +749,8 @@ impl App {
             if reveal && let Some(i) = current {
                 ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
             }
-            *in_view = current.is_some_and(|i| {
-                let left = i as f32 * cell.x;
-                left < viewport.max.x && left + cell.x > viewport.min.x
-            });
+            *in_view =
+                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
             // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
             // is loading before it scrolls into view.
             let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
@@ -822,10 +820,8 @@ impl App {
             if reveal && let Some(i) = current {
                 ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
             }
-            *in_view = current.is_some_and(|i| {
-                let top = (i / columns) as f32 * cell.y;
-                top < viewport.max.y && top + cell.y > viewport.min.y
-            });
+            *in_view =
+                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
             let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
             let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
             let first = (first_line * columns).min(rows.len());
