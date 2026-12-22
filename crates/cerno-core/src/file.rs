@@ -107,13 +107,7 @@ pub(crate) fn replace(
     contents: &[u8],
     still_wanted: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let (mut temp, mut file) = TempFile::new(folder_of(path), permissions.is_some())?;
-    file.write_all(contents)?;
-    if let Some(permissions) = permissions {
-        copy_permissions(&file, permissions);
-    }
-    file.sync_all()?;
-    drop(file);
+    let mut temp = TempFile::holding(folder_of(path), permissions, contents)?;
     if !still_wanted()? {
         return Ok(false);
     }
@@ -203,15 +197,18 @@ impl TempFile {
         }
     }
 
-    /// A new temp file in `folder` that holds `contents`, and has `permissions`.
+    /// A new temp file in `folder` that holds `contents`, safely on the disk, with `permissions` if
+    /// given.
     pub(crate) fn holding(
         folder: &Path,
-        permissions: &fs::Permissions,
+        permissions: Option<&fs::Permissions>,
         contents: &[u8],
     ) -> io::Result<TempFile> {
-        let (temp, mut file) = TempFile::new(folder, true)?;
+        let (temp, mut file) = TempFile::new(folder, permissions.is_some())?;
         file.write_all(contents)?;
-        copy_permissions(&file, permissions);
+        if let Some(permissions) = permissions {
+            copy_permissions(&file, permissions);
+        }
         file.sync_all()?;
         Ok(temp)
     }

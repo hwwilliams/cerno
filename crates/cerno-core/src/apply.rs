@@ -184,7 +184,8 @@ impl Going<'_> {
     /// The new sidecar, written to the disk but without its name yet.
     fn new_sidecar(&self) -> io::Result<Option<TempFile>> {
         let (path, old) = self.sidecar;
-        let new = |text: &str| TempFile::holding(self.folder, &old.permissions, text.as_bytes());
+        let permissions = Some(&old.permissions);
+        let new = |text: &str| TempFile::holding(self.folder, permissions, text.as_bytes());
         self.text
             .map(new)
             .transpose()
