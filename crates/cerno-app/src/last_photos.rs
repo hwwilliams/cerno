@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::{self, JoinHandle};
 
 use cerno_core::Cache;
+use eframe::egui;
+
+use crate::task::Task;
 
 /// A folder, and the photo last viewed in it.
 type Viewed = (PathBuf, PathBuf);
@@ -17,20 +19,21 @@ type Viewed = (PathBuf, PathBuf);
 pub struct LastPhotos {
     photos: HashMap<PathBuf, PathBuf>,
     /// None without a cache. The photos are then kept until Cerno closes.
-    writer: Option<(Sender<Viewed>, JoinHandle<()>)>,
+    ///
+    /// The sender drops first, which ends the writer once it has written what was sent.
+    writer: Option<(Sender<Viewed>, Task<()>)>,
 }
 
 impl LastPhotos {
-    pub fn new(cache: Option<Arc<Cache>>) -> LastPhotos {
+    pub fn new(ctx: &egui::Context, cache: Option<Arc<Cache>>) -> LastPhotos {
         // A cache that can't be read is like an empty one: each folder starts at its first photo.
         let photos = cache.as_ref().and_then(|cache| cache.last_photos().ok());
         let writer = cache.map(|cache| {
             let (send, viewed) = mpsc::channel();
-            let writer = thread::Builder::new()
-                .name("last photos".into())
-                .spawn(move || write(&cache, &viewed))
-                .expect("a thread for the last photos");
-            (send, writer)
+            (
+                send,
+                Task::start(ctx, "last photos", move || write(&cache, &viewed)),
+            )
         });
         LastPhotos {
             photos: photos.unwrap_or_default(),
@@ -48,26 +51,16 @@ impl LastPhotos {
         if self.get(folder) == Some(photo) {
             return;
         }
-        let viewed = (folder.to_path_buf(), photo.to_path_buf());
+        let (folder, photo) = (folder.to_path_buf(), photo.to_path_buf());
         if let Some((send, _)) = &self.writer {
-            let _ = send.send(viewed.clone());
+            let _ = send.send((folder.clone(), photo.clone()));
         }
-        self.photos.extend([viewed]);
+        self.photos.insert(folder, photo);
     }
 
     /// Forgets every folder's photo, after the cache was emptied or moved.
     pub fn clear(&mut self) {
         self.photos.clear();
-    }
-}
-
-impl Drop for LastPhotos {
-    fn drop(&mut self) {
-        if let Some((send, writer)) = self.writer.take() {
-            // The writer ends once it has written what was sent.
-            drop(send);
-            let _ = writer.join();
-        }
     }
 }
 
@@ -87,6 +80,10 @@ fn write(cache: &Cache, viewed: &Receiver<Viewed>) {
 mod tests {
     use super::*;
 
+    fn open(cache: Option<Arc<Cache>>) -> LastPhotos {
+        LastPhotos::new(&egui::Context::default(), cache)
+    }
+
     fn cache(folder: &Path) -> Option<Arc<Cache>> {
         Some(Arc::new(Cache::new(folder, cerno_core::DEFAULT_LIMIT)))
     }
@@ -95,7 +92,7 @@ mod tests {
     fn the_last_photo_set_is_in_the_cache_once_dropped() {
         let tmp = tempfile::tempdir().unwrap();
         let (s, x) = (Path::new("/s"), Path::new("/s/x"));
-        let mut last = LastPhotos::new(cache(tmp.path()));
+        let mut last = open(cache(tmp.path()));
         assert_eq!(last.get(s), None);
         last.set(x, Path::new("/s/x/b.jpg"));
         for i in 0..100 {
@@ -103,7 +100,7 @@ mod tests {
         }
         assert_eq!(last.get(s), Some(Path::new("/s/99.jpg")));
         drop(last);
-        let last = LastPhotos::new(cache(tmp.path()));
+        let last = open(cache(tmp.path()));
         assert_eq!(last.get(s), Some(Path::new("/s/99.jpg")));
         assert_eq!(last.get(x), Some(Path::new("/s/x/b.jpg")));
     }
@@ -112,20 +109,20 @@ mod tests {
     fn a_photo_set_again_after_a_clear_is_written_again() {
         let tmp = tempfile::tempdir().unwrap();
         let (s, photo) = (Path::new("/s"), Path::new("/s/a.jpg"));
-        LastPhotos::new(cache(tmp.path())).set(s, photo);
+        open(cache(tmp.path())).set(s, photo);
         let emptied = cache(tmp.path());
-        let mut last = LastPhotos::new(emptied.clone());
+        let mut last = open(emptied.clone());
         emptied.unwrap().empty().unwrap();
         last.clear();
         assert_eq!(last.get(s), None);
         last.set(s, photo);
         drop(last);
-        assert_eq!(LastPhotos::new(cache(tmp.path())).get(s), Some(photo));
+        assert_eq!(open(cache(tmp.path())).get(s), Some(photo));
     }
 
     #[test]
     fn without_a_cache_photos_are_kept_until_the_end() {
-        let mut last = LastPhotos::new(None);
+        let mut last = open(None);
         last.set(Path::new("/s"), Path::new("/s/a.jpg"));
         assert_eq!(last.get(Path::new("/s")), Some(Path::new("/s/a.jpg")));
     }
