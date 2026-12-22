@@ -1155,7 +1155,7 @@ impl App {
         }
         self.key_list.show(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
-            self.other_apps.start(action, file);
+            self.other_apps.start(ctx, action, file);
         }
         self.notice.show(ctx);
     }
@@ -1189,6 +1189,9 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.picture.poll();
         self.poll_marks();
+        for failure in self.other_apps.poll() {
+            self.notice.warn(failure);
+        }
         self.details.poll();
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
@@ -2290,6 +2293,31 @@ mod tests {
         // The current photo stays as it was.
         assert_eq!(harness.state().current_row().unwrap().name, "a");
         assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_file_that_cant_be_opened_says_why_in_the_window() {
+        for full_view in [false, true] {
+            let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], full_view);
+            harness.state_mut().other_apps =
+                OtherApps::with_run(|_, _| Err(std::io::Error::other("why")));
+            for (entry, message) in [
+                ("Open with the default app", "Can't open a.jpg: why"),
+                ("Show in folder", "Can't show a.jpg in its folder: why"),
+            ] {
+                let image = egui::accesskit::Role::Image;
+                harness.get_by_role(image).click_secondary();
+                harness.step();
+                harness.step();
+                harness.get_by_label(&format!("{entry}: a.jpg")).click();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while harness.query_by_label(message).is_none() {
+                    assert!(Instant::now() < deadline, "no message came");
+                    harness.step();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
     }
 
     #[test]
