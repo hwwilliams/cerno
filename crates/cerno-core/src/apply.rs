@@ -7,9 +7,12 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::file::{self, Stamp, TempFile, copy_beside, folder_of, remove_unchanged, rename_new};
+use crate::file::{
+    self, Stamp, TempFile, copy_beside, exists, folder_of, remove_unchanged, rename_new,
+};
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
@@ -45,9 +48,14 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     let (sidecar_path, sidecar) = check(photo, &mark)?;
     // A link may hold a path that starts at its own folder, so it would lead nowhere from another.
     for path in photo.files().chain([sidecar_path.as_path()]) {
-        if fs::symlink_metadata(path)?.is_symlink() {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.is_symlink() {
             let why = "it's a link to another file, and Cerno doesn't move links";
             return Err(about(path, io::Error::new(io::ErrorKind::Unsupported, why)));
+        }
+        if is_locked(&meta) {
+            let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
+            return Err(about(path, why));
         }
     }
     if sidecar.permissions.readonly() {
@@ -64,6 +72,19 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
         }
     })?;
     Ok(Moved { folder, left })
+}
+
+/// Whether the file is locked in the Finder, so that it can be copied but not deleted.
+#[cfg(target_os = "macos")]
+fn is_locked(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    // `UF_IMMUTABLE` and `SF_IMMUTABLE`, set by the user and by the system.
+    meta.st_flags() & 0x0002_0002 != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_locked(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 /// Moves the photo to `folder`, which is there. Gives what couldn't be deleted from the old one.
@@ -97,10 +118,15 @@ fn move_into(
         sidecar,
         text: text.as_deref(),
     };
-    match going.rename() {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => going.copy(),
-        other => other,
+    let disk = |folder: &Path| fs::metadata(folder).map(|meta| meta.dev());
+    if disk(folder)? == disk(folder_of(sidecar.0))? {
+        match going.rename() {
+            // One disk that is connected in two places can still refuse it.
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+            other => return other,
+        }
     }
+    going.copy()
 }
 
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
@@ -224,27 +250,55 @@ impl Going<'_> {
         });
         copied.map_err(|e| steps.undo(e))?;
         file::sync_folder(&self.at(self.sidecar.0));
-        self.remove_originals(originals, steps)
+        self.remove_originals(&originals, steps)
     }
 
     /// Deletes the files whose copies are in place (`steps`), and then the old sidecar. Gives what
     /// couldn't be deleted.
+    ///
+    /// The copies are taken back only while every original is known to be there. When one is gone, or
+    /// its disk doesn't answer, its copy may be the last one.
     fn remove_originals(
         &self,
-        originals: Vec<(&Path, Stamp)>,
+        originals: &[(&Path, Stamp)],
         mut steps: Steps,
     ) -> io::Result<Option<String>> {
+        let all_there = || {
+            let there = |(file, _): &(&Path, _)| exists(file).unwrap_or(false);
+            originals.iter().all(there)
+        };
+        // A copy takes a while, so another app may have saved something since.
+        if let Err(e) = self.refuse_changed(originals)
+            && all_there()
+        {
+            return Err(steps.undo(e));
+        }
         let mut left = Vec::new();
-        for (i, (file, stamp)) in originals.into_iter().enumerate() {
-            match remove_unchanged(file, stamp).map_err(|e| about(file, e)) {
+        for (file, stamp) in originals {
+            match remove_unchanged(file, *stamp) {
                 Ok(()) => {}
-                // Every original is still there, so the copies can go.
-                Err(e) if i == 0 => return Err(steps.undo(e)),
-                Err(e) => left.push(e.to_string()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if all_there() => return Err(steps.undo(about(file, e))),
+                Err(e) => left.push(about(file, e).to_string()),
             }
         }
         left.extend(self.remove_sidecar());
         Ok((!left.is_empty()).then(|| left.join("; ")))
+    }
+
+    /// An error when the sidecar or one of the photo's files isn't as it was when it was copied.
+    fn refuse_changed(&self, originals: &[(&Path, Stamp)]) -> io::Result<()> {
+        let (path, old) = self.sidecar;
+        let mut changed = (!sidecar::unchanged(path, Some(old))?).then_some(path);
+        for (file, stamp) in originals {
+            if Stamp::of(file)? != *stamp {
+                changed = Some(file);
+            }
+        }
+        changed.map_or(Ok(()), |path| {
+            let why = "it changed while Cerno copied the photo";
+            Err(about(path, io::Error::other(why)))
+        })
     }
 
     /// Where `file` goes: it keeps its name.
@@ -624,6 +678,26 @@ mod tests {
         fails(tmp.path(), duplicate, "./picks");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_keeps_the_photo_where_it_is() {
+        for locked in ["a.raf", "a.jpg", "a.xmp"] {
+            let (tmp, a) = marked("./picks");
+            let chflags = |flag: &str| {
+                let status = std::process::Command::new("chflags")
+                    .arg(flag)
+                    .arg(tmp.path().join(locked))
+                    .status();
+                assert!(status.unwrap().success());
+            };
+            chflags("uchg");
+            let error = fails(tmp.path(), &a, "./picks");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{locked}");
+            // So that the temp folder can be deleted.
+            chflags("nouchg");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_and_read_only_sidecars_stay() {
@@ -757,34 +831,54 @@ mod tests {
         assert_eq!(fs::read_to_string(&new).unwrap(), "new");
     }
 
+    /// Copies the photo to a new folder as `Going::copy` does, and runs `meanwhile` on its own folder
+    /// just before the originals go.
+    fn copied_while(
+        tmp: &Path,
+        a: &Photo,
+        meanwhile: impl FnOnce(&Path),
+    ) -> (tempfile::TempDir, io::Result<Option<String>>) {
+        let to = tempfile::tempdir().unwrap();
+        let result = going(a, to.path(), |going| {
+            let mut steps = Steps::default();
+            let mut originals = Vec::new();
+            for file in a.files() {
+                let copy = copy_beside(file, to.path()).unwrap();
+                steps.add(copy.temp, &going.at(file)).unwrap();
+                originals.push((file, copy.stamp));
+            }
+            meanwhile(tmp);
+            going.remove_originals(&originals, steps)
+        });
+        (to, result)
+    }
+
     #[test]
-    fn an_original_that_changed_after_its_copy_is_never_deleted() {
-        for (changed, moves) in [("a.raf", false), ("a.jpg", true)] {
+    fn a_photo_that_changed_during_its_copy_stays() {
+        for changed in ["a.raf", "a.jpg", "a.xmp"] {
             let (tmp, a) = marked("./picks");
-            let to = tempfile::tempdir().unwrap();
-            let result = going(&a, to.path(), |going| {
-                let mut steps = Steps::default();
-                let mut originals = Vec::new();
-                for file in a.files() {
-                    let copy = copy_beside(file, to.path()).unwrap();
-                    steps.add(copy.temp, &going.at(file)).unwrap();
-                    originals.push((file, copy.stamp));
-                }
-                fs::write(tmp.path().join(changed), "changed since").unwrap();
-                going.remove_originals(originals, steps)
+            let (to, result) = copied_while(tmp.path(), &a, |dir| {
+                fs::write(dir.join(changed), "changed since").unwrap();
             });
+            assert!(result.unwrap_err().to_string().contains(changed));
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
             let now = fs::read_to_string(tmp.path().join(changed)).unwrap();
             assert_eq!(now, "changed since");
-            if moves {
-                // The RAF's original was gone by then, so the photo stays in the new folder.
-                assert!(result.unwrap().unwrap().contains(changed));
-                assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
-            } else {
-                result.unwrap_err();
-                assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
-                assert!(names(to.path()).is_empty());
-            }
+            assert!(names(to.path()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_copy_that_may_be_the_last_one_is_kept() {
+        let (tmp, a) = marked("./picks");
+        // Another app takes the RAF away, and saves the JPEG again.
+        let (to, result) = copied_while(tmp.path(), &a, |dir| {
+            fs::remove_file(dir.join("a.raf")).unwrap();
+            fs::write(dir.join("a.jpg"), "changed since").unwrap();
+        });
+        assert!(result.unwrap().unwrap().contains("a.jpg"));
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
     }
 
     #[test]
@@ -857,17 +951,25 @@ mod tests {
                 });
                 moves.map(|m| m.join().unwrap())
             });
-            // Either one may give way, but the photo is whole in one place, and only there.
+            // Either one may give way, but the photo is whole somewhere, and never split.
             let picks = tmp.path().join("picks");
             let places = [tmp.path(), &picks, to[0].path(), to[1].path()];
             let files = |dir: &Path| {
                 let both = ["a.raf", "a.jpg"].map(|f| dir.join(f));
                 both.into_iter().filter(|f| f.is_file()).count()
             };
-            let mut held: Vec<usize> = places.map(files).to_vec();
-            held.sort();
-            assert_eq!(held, [0, 0, 0, 2], "round {round}, {won:?}");
-            assert!(won.iter().filter(|won| **won).count() <= 1, "round {round}");
+            let held = places.map(files);
+            let whole = held.iter().filter(|held| **held == 2).count();
+            let what = format!("round {round}, {won:?}, {held:?}");
+            if round % 5 == 4 || (round & 3) == 0 {
+                // Only renames.
+                assert_eq!((whole, held.iter().sum()), (1, 2), "{what}");
+                assert!(won != [true, true], "{what}");
+            } else {
+                // One that copies can't tell whether the other took a file away or deleted it, so it
+                // keeps its copy. The photo may then be in both folders.
+                assert!(whole >= 1 && held[1..].iter().all(|n| n % 2 == 0), "{what}");
+            }
         }
     }
 
@@ -875,7 +977,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_photo_moves_to_another_disk() {
-        use std::os::unix::fs::MetadataExt;
         let Ok(disk) = tempfile::tempdir_in("/dev/shm") else {
             println!("skipped: there is no /dev/shm here");
             return;
@@ -883,7 +984,15 @@ mod tests {
         let to = disk.path().join("picks").to_str().unwrap().to_owned();
         let (tmp, a) = marked(&to);
         let dev = |path: &Path| fs::metadata(path).unwrap().dev();
-        assert_ne!(dev(tmp.path()), dev(disk.path()));
+        if dev(tmp.path()) == dev(disk.path()) {
+            println!("skipped: the temp folder is on that disk too");
+            return;
+        }
+        // A rename alone can't do it, and says so in a way the move goes by.
+        let before = all(tmp.path());
+        let error = going(&a, disk.path(), |going| going.rename()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::CrossesDevices);
+        assert_eq!(all(tmp.path()), before);
         assert_eq!(move_photo(&a, &to, None).unwrap().left, None);
         assert!(names(tmp.path()).is_empty());
         assert_eq!(paths(disk.path()), ["picks/a.jpg", "picks/a.raf"]);
@@ -913,11 +1022,11 @@ mod tests {
             println!("skipped: this system can't give the test a small disk");
             return;
         }
-        let test = r#""$CERNO_TESTS" --exact apply::tests::on_a_full_disk --ignored"#;
+        let test = r#""$CERNO_TESTS" --exact apply::tests::on_a_full_disk --ignored --nocapture"#;
         let output = run(&format!("{mount} && {test}")).unwrap();
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && said.contains("1 passed"),
+            output.status.success() && said.contains("1 passed") && !said.contains("skipped"),
             "{said}"
         );
     }
@@ -926,7 +1035,10 @@ mod tests {
     #[test]
     #[ignore = "run by a_disk_that_fills_up_partway_keeps_the_photo_where_it_was"]
     fn on_a_full_disk() {
-        let disk = PathBuf::from(std::env::var_os("CERNO_SMALL_DISK").expect("a small disk"));
+        let Some(disk) = std::env::var_os("CERNO_SMALL_DISK").map(PathBuf::from) else {
+            println!("skipped: only the test that makes a small disk runs this one");
+            return;
+        };
         let to = disk.join("picks").to_str().unwrap().to_owned();
         // The first fills it with the RAF, the second with the JPEG after the RAF fit.
         for (raf, jpg) in [(1_500_000, 10), (700_000, 700_000)] {
