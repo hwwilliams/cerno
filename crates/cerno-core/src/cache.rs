@@ -19,7 +19,8 @@ use crate::details::{ShotDetails, details_with};
 use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::pairing::Photo;
-use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
+use crate::sidecar::shown_orientation;
+use crate::thumb::{Rgb, Thumbnail, make_turned};
 
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
@@ -40,7 +41,7 @@ fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<Pa
 }
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 
 /// When the cache passes its limit, it drops photos until it's this share of the limit, so it
 /// doesn't drop one photo for each new one.
@@ -96,6 +97,9 @@ struct Stamp {
     path: Vec<u8>,
     size: i64,
     modified: i64,
+    /// The orientation in the photo's sidecar, which its thumbnail is turned by (D-105). None for a
+    /// photo without one, and for shot details, which no turn changes.
+    turned: Option<u16>,
 }
 
 impl Cache {
@@ -124,7 +128,8 @@ impl Cache {
         self.with_db_now(|_, _| Ok(()))
     }
 
-    /// The photo's thumbnail, from the cache if it's there and its file hasn't changed since.
+    /// The photo's thumbnail, from the cache if it's there and neither its file nor its turn has
+    /// changed since.
     /// Otherwise it's made and kept. A cache that can't be read or written doesn't stop the
     /// thumbnail being made.
     pub fn thumbnail(&self, photo: &Photo) -> io::Result<Thumbnail> {
@@ -147,13 +152,13 @@ impl Cache {
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
     /// changed meanwhile, the next look misses and makes it again.
     fn make(&self, photo: &Photo, stamp: &Stamp) -> io::Result<Thumbnail> {
-        let thumbnail = make_thumbnail(photo)?;
+        let thumbnail = make_turned(photo, stamp.turned)?;
         let _ = self.with_db(|inner, limit| inner.put(stamp, &thumbnail, limit));
         Ok(thumbnail)
     }
 
-    /// The photo's thumbnail if the cache has it and its file hasn't changed since. Counts as a
-    /// view.
+    /// The photo's thumbnail if the cache has it and neither its file nor its turn has changed since.
+    /// Counts as a view.
     pub fn get(&self, photo: &Photo) -> io::Result<Option<Thumbnail>> {
         let stamp = Stamp::of(photo)?;
         self.with_db(|inner, _| inner.get(&stamp))
@@ -476,6 +481,7 @@ impl Inner {
                  path BLOB PRIMARY KEY,
                  size INTEGER NOT NULL,
                  modified INTEGER NOT NULL,
+                 turned INTEGER,
                  width INTEGER NOT NULL,
                  height INTEGER NOT NULL,
                  bytes INTEGER NOT NULL,
@@ -531,15 +537,18 @@ impl Inner {
             .db
             .prepare_cached(
                 "SELECT width, height, jpeg FROM thumbs
-                 WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                 WHERE path = ?1 AND size = ?2 AND modified = ?3 AND turned IS ?4",
             )?
-            .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
-                Ok(Thumbnail {
-                    width: r.get(0)?,
-                    height: r.get(1)?,
-                    jpeg: r.get(2)?,
-                })
-            })
+            .query_row(
+                params![stamp.path, stamp.size, stamp.modified, stamp.turned],
+                |r| {
+                    Ok(Thumbnail {
+                        width: r.get(0)?,
+                        height: r.get(1)?,
+                        jpeg: r.get(2)?,
+                    })
+                },
+            )
             .optional()?;
         if found.is_some() {
             let view = self.view();
@@ -567,12 +576,13 @@ impl Inner {
             )
             .optional()?;
         tx.execute(
-            "INSERT OR REPLACE INTO thumbs (path, size, modified, width, height, bytes, jpeg)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO thumbs (path, size, modified, turned, width, height, bytes, jpeg)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 stamp.path,
                 stamp.size,
                 stamp.modified,
+                stamp.turned,
                 thumbnail.width,
                 thumbnail.height,
                 bytes,
@@ -790,9 +800,12 @@ fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite:
 }
 
 impl Stamp {
-    /// The stamp of the file the photo's thumbnail is made from.
+    /// The stamp of the photo's thumbnail: of the file it's made from, and the photo's turn.
     fn of(photo: &Photo) -> io::Result<Stamp> {
-        Stamp::of_file(thumbnail_file(photo)?)
+        Ok(Stamp {
+            turned: shown_orientation(photo),
+            ..Stamp::of_file(thumbnail_file(photo)?)?
+        })
     }
 
     fn of_file(path: &Path) -> io::Result<Stamp> {
@@ -801,6 +814,7 @@ impl Stamp {
             path: key(path)?,
             size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
             modified: nanos(meta.modified()?),
+            turned: None,
         })
     }
 }
@@ -924,6 +938,7 @@ mod tests {
     use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
     use crate::sidecar::tests::{is_root, names};
+    use crate::thumb::Turn;
 
     fn open(folder: &Path) -> Cache {
         let cache = Cache::new(folder, DEFAULT_LIMIT);
@@ -1030,6 +1045,25 @@ mod tests {
         // A file that grew.
         fs::write(jpg, solid_jpeg(80, 60, [0, 200, 0])).unwrap();
         assert_eq!(cache.get(&p).unwrap(), None);
+    }
+
+    #[test]
+    fn a_turned_photo_is_given_a_new_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let old = cache.thumbnail(&p).unwrap();
+        crate::turn_photo(&p, Turn::Left).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        let turned = cache.thumbnail(&p).unwrap();
+        assert_eq!((turned.width, turned.height), (48, 64));
+        assert_eq!(cache.get(&p).unwrap(), Some(turned));
+        assert_eq!(rows(&cache), 1, "it takes the old one's place");
+
+        // Another app takes the sidecar away.
+        fs::remove_file(tmp.path().join("a.xmp")).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        assert_eq!(cache.thumbnail(&p).unwrap(), old);
     }
 
     /// The paths and shutter speeds of the details kept.
