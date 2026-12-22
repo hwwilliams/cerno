@@ -383,7 +383,7 @@ impl App {
         }
         // The current photo's picture, with a strip of thumbnails under it.
         let space = ui.available_rect_before_wrap();
-        let strip_height = cell_size(ui, STRIP_BOX).y + ui.spacing().scroll.allocated_width();
+        let strip_height = cell_height(ui, STRIP_BOX.y) + ui.spacing().scroll.allocated_width();
         // Kept inside the space, so a short window squeezes the picture to nothing first.
         let strip = space.with_min_y((space.bottom() - strip_height).max(space.top()));
         let picture =
@@ -635,7 +635,10 @@ impl App {
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
     /// loaded (D-33). A key that moves the current photo scrolls it into view.
     fn strip(&mut self, ui: &mut egui::Ui) {
-        let cell = cell_size(ui, STRIP_BOX);
+        let cell = egui::vec2(
+            STRIP_BOX.x + 2.0 * CELL_MARGIN,
+            cell_height(ui, STRIP_BOX.y),
+        );
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
@@ -693,9 +696,8 @@ impl App {
         ui.painter().rect_filled(ui.clip_rect(), 0.0, look::FILM);
         let columns = self.columns;
         let cell_width = (width / columns as f32).floor();
-        let thumb_width = (cell_width - 2.0 * CELL_MARGIN).max(0.0);
-        let thumb_box = egui::vec2(thumb_width, (thumb_width * 2.0 / 3.0).round());
-        let cell = egui::vec2(cell_width, cell_size(ui, thumb_box).y);
+        let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
+        let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
@@ -974,11 +976,10 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
     line.finish()
 }
 
-/// The size of a cell whose thumbnail fits in `thumb_box`: that box, the line under it and the
-/// space around them.
-fn cell_size(ui: &egui::Ui, thumb_box: egui::Vec2) -> egui::Vec2 {
-    let line = ui.text_style_height(&egui::TextStyle::Small);
-    thumb_box + egui::vec2(2.0 * CELL_MARGIN, line + 3.0 * CELL_MARGIN)
+/// The height of a cell whose thumbnail fits in a box `thumb_height` high: that box, the line under
+/// it and the space around them.
+fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
+    thumb_height + ui.text_style_height(&egui::TextStyle::Small) + 3.0 * CELL_MARGIN
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
@@ -1065,14 +1066,15 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
     let painter = ui.painter_at(line);
     let font = egui::TextStyle::Small.resolve(ui.style());
     let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let number = (list::name_end(&row.name), if on { text } else { weak });
-    let badge = list::kind_badge(row.kind).map(|badge| (badge, weak));
-    let mut left = line.left();
-    for (part, colour) in std::iter::once(number).chain(badge) {
-        let galley = painter.layout_no_wrap(part.to_owned(), font.clone(), colour);
+    let write = |left: f32, part: &str, colour| {
         let at = egui::pos2(left, line.top());
-        left += galley.size().x + LINE_GAP;
-        painter.galley(at, galley, colour);
+        let written = painter.text(at, egui::Align2::LEFT_TOP, part, font.clone(), colour);
+        written.right() + LINE_GAP
+    };
+    let number = if on { text } else { weak };
+    let mut left = write(line.left(), list::name_end(&row.name), number);
+    if let Some(badge) = list::kind_badge(row.kind) {
+        left = write(left, badge, weak);
     }
     let Some(tag) = mark.and_then(list::move_tag) else {
         return;
@@ -1082,7 +1084,7 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
     if room < font.size {
         return;
     }
-    let tag = egui::RichText::new(tag).font(egui::FontId::new(font.size, look::bold()));
+    let tag = egui::RichText::new(tag).family(look::bold());
     let truncate = Some(egui::TextWrapMode::Truncate);
     let galley =
         egui::WidgetText::from(tag).into_galley(ui, truncate, room, egui::TextStyle::Small);

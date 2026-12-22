@@ -772,12 +772,10 @@ fn a_photo_marked_for_delete_shows_dimmed_with_a_red_dot() {
     let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "drop  ·  JPG only  ·  marked for delete");
     wait_for_label(&mut harness, "tall  ·  JPG only  ·  marked for delete");
-    let keep = harness.get_by_label("keep  ·  JPG only").rect();
-    let drop = harness.get_by_label_contains("drop  ·").rect();
-    let tall = harness.get_by_label_contains("tall  ·").rect();
-    // The thumbnails fill their 138 × 92 boxes, 4 points in from each cell's corner. The dot
-    // sits in the box's top right corner, so the left of the box is photo.
-    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + 4.0 + x, rect.min.y + 4.0 + y);
+    let [keep, drop, tall] =
+        ["keep  ·", "drop  ·", "tall  ·"].map(|label| thumbnail(&harness, label));
+    // The dot sits in the box's top right corner, so the left of the box is photo.
+    let at = |rect: egui::Rect, x: f32, y: f32| (rect.min.x + x, rect.min.y + y);
     let checks = [
         (at(keep, 20.0, 60.0), [220, 0, 0]),
         // 220 × 100 / 255 ≈ 86.
@@ -848,8 +846,8 @@ fn the_line_under_a_thumbnail_has_the_names_end_and_a_badge_for_one_file() {
         ("DSCF0003.raf", 3),
     ]);
     let mut harness = open(tmp.path());
-    let text = rgb(harness.ctx.style_of(egui::Theme::Dark).visuals.text_color());
-    let weak = rgb(egui::Color32::from_gray(0xb8));
+    let visuals = harness.ctx.style_of(egui::Theme::Dark).visuals.clone();
+    let (text, weak) = (rgb(visuals.text_color()), rgb(visuals.weak_text_color()));
     for layout in ["strip", "grid"] {
         // The digits take about 30 points, and then comes the badge.
         let parts = |harness: &mut Harness<'_, App>, label: &str, colour| {
@@ -1011,10 +1009,10 @@ fn the_delete_mark_shrinks_to_stay_on_a_thin_panorama() {
     mark(&path, cerno_core::Mark::Delete);
     let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
-    let cell = harness.get_by_label_contains("pano  ·").rect();
+    let photo = thumbnail(&harness, "pano  ·");
     let dot = rgb(look::DELETE);
     // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
-    let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
+    let at = |x: f32, y: f32| (photo.min.x + x, photo.min.y + y);
     wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
         // Just under the photo's top right corner, where a dot too big for it would reach.
         !near(at(132.0, 51.5), dot)
