@@ -7,7 +7,7 @@ use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
 use crate::pairing::Photo;
-use crate::preview::{Preview, preview, whole_jpeg};
+use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
 
 /// A thumbnail's long side, in pixels (D-55).
@@ -94,14 +94,15 @@ impl Thumbnail {
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
 /// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
-/// else by its file's own. A picture smaller than 512 px stays its own size.
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size.
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
     make_turned(photo, shown_orientation(photo))
 }
 
 /// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
-/// its file's own when that's None.
+/// the camera's when that's None.
 pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
+    let turned = turned.or_else(|| camera_orientation(photo).ok());
     let preview = preview(photo)?.turned_by(turned);
     let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
@@ -363,6 +364,18 @@ mod tests {
         let t = make_thumbnail(&p).unwrap();
         assert_eq!((t.width, t.height), (341, 512));
         assert!(shows(&t, 170, 10, RED) && shows(&t, 170, 500, BLUE));
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_has_no_orientation_is_turned_by_its_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raf = raf_with(&camera_jpeg(&solid_jpeg(60, 40, RED), Some(8), None, 0));
+        let p = photo(
+            tmp.path(),
+            &[("a.raf", raf), ("a.jpg", solid_jpeg(60, 40, RED))],
+        );
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (40, 60));
     }
 
     #[test]

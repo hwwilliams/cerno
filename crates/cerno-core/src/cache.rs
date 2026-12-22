@@ -1063,7 +1063,11 @@ mod tests {
         let turned = cache.thumbnail(&p).unwrap();
         assert_eq!((turned.width, turned.height), (48, 64));
         assert_eq!(cache.get(&p).unwrap(), Some(turned));
-        assert_eq!(rows(&cache), 1, "it takes the old one's place");
+        // Turned further.
+        crate::turn_photo(&p, Turn::Left).unwrap();
+        assert_eq!(cache.get(&p).unwrap(), None);
+        assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
+        assert_eq!(rows(&cache), 1, "each takes the old one's place");
 
         // Another app takes the sidecar away.
         fs::remove_file(tmp.path().join("a.xmp")).unwrap();
