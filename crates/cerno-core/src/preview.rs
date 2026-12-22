@@ -45,6 +45,24 @@ pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     }
 }
 
+/// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
+/// JPEG has none, as for the picture (D-97). A photo with neither is upright.
+pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
+    let jpg = photo.jpg().map(jpeg_header);
+    if let Some(Ok(header)) = &jpg
+        && let Some(orientation) = header.orientation
+    {
+        return Ok(orientation);
+    }
+    let raf = photo.raf().map(raf_preview);
+    match (raf, jpg) {
+        (Some(Ok(preview)), _) => Ok(preview.orientation),
+        (_, Some(Ok(_))) => Ok(1),
+        (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
+        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+    }
+}
+
 fn jpeg_preview(path: &Path) -> io::Result<Preview> {
     let headers = Headers::read(&mut BufReader::new(File::open(path)?), true)?;
     let orientation = headers.orientation();
@@ -738,5 +756,27 @@ pub(crate) mod tests {
         assert_eq!(raf_raw_size(&path).unwrap(), None);
         fs::write(&path, b"not a raf").unwrap();
         assert!(raf_raw_size(&path).is_err());
+    }
+
+    #[test]
+    fn the_cameras_orientation_is_the_jpegs_or_else_the_rafs() {
+        let picture = |o| camera_jpeg(&solid_jpeg(60, 40, [0; 3]), o, None, 0);
+        let damaged = b"FUJIFILM".to_vec();
+        let of = |files: &[(&str, Vec<u8>)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            camera_orientation(&photo(tmp.path(), files)).ok()
+        };
+        let raf = raf_with(&picture(Some(8)));
+        assert_eq!(of(&[("a.raf", raf.clone())]), Some(8));
+        assert_eq!(
+            of(&[("a.raf", raf.clone()), ("a.jpg", picture(Some(6)))]),
+            Some(6)
+        );
+        assert_eq!(of(&[("a.raf", raf), ("a.jpg", picture(None))]), Some(8));
+        assert_eq!(
+            of(&[("a.raf", damaged.clone()), ("a.jpg", picture(None))]),
+            Some(1)
+        );
+        assert_eq!(of(&[("a.raf", damaged)]), None);
     }
 }

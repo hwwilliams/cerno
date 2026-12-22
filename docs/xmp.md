@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. A duplicate (D-72) has no sidecar of its own, so it can't be marked (D-86).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. A duplicate (D-72) has no sidecar of its own, so it can't be marked or turned (D-86).
 
 ## What it holds
 
@@ -60,8 +60,8 @@ A photo marked for target 1 with a crop:
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
-- **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
-- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked (D-92).
+- **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark or turn `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
+- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked or turned (D-92).
 
 ## What happens to it
 
