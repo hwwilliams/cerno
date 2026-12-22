@@ -62,7 +62,7 @@ impl Section {
 /// The dialog, open or closed.
 pub struct SettingsDialog {
     /// The settings file. None when there's no home folder to hold it.
-    file: Option<PathBuf>,
+    pub file: Option<PathBuf>,
     cache: Option<Arc<Cache>>,
     /// The section shown, or shown last.
     pub section: Section,
