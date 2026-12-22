@@ -30,8 +30,8 @@ case $(uname -sm) in
         exit 1
         ;;
 esac
-# The platforms in about.toml.
-targets=(x86_64-unknown-linux-gnu aarch64-apple-darwin)
+# The platforms the release builds are for.
+targets=(--target x86_64-unknown-linux-gnu --target aarch64-apple-darwin)
 
 here=packaging/notices
 work=target/notices
@@ -41,17 +41,17 @@ archive=$work/$name.tar.gz
 mkdir -p "$work"
 rm -f "$out"
 
-check_sha() {
-    if command -v sha256sum >/dev/null; then
-        sha256sum --check --status
-    else
-        shasum -a 256 --check --status
+archive_ok() {
+    local check=(sha256sum)
+    if ! command -v sha256sum >/dev/null; then
+        check=(shasum -a 256)
     fi
+    [[ -f $archive ]] && echo "$sha  $archive" | "${check[@]}" --check --status
 }
-if [[ ! -f $archive ]] || ! echo "$sha  $archive" | check_sha; then
+if ! archive_ok; then
     curl --proto =https --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
         "https://github.com/EmbarkStudios/cargo-about/releases/download/$about_version/$name.tar.gz"
-    if ! echo "$sha  $archive" | check_sha; then
+    if ! archive_ok; then
         echo "$archive doesn't have the expected checksum" >&2
         exit 1
     fi
@@ -60,23 +60,26 @@ tar -xzf "$archive" -C "$work"
 
 # cargo-about only warns when it can't use a licence file named in about.toml, and then writes
 # another text in its place. Any warning stops the script.
-if ! "$work/$name/cargo-about" --color never generate --locked --fail --format json \
+"$work/$name/cargo-about" --color never generate --locked --fail --format json "${targets[@]}" \
     --manifest-path crates/cerno-app/Cargo.toml --config "$here/about.toml" \
-    --output-file "$work/about.json" 2>"$work/about.log"; then
-    cat "$work/about.log" >&2
-    exit 1
-fi
-cat "$work/about.log" >&2
+    --output-file "$work/about.json" 2>&1 | tee "$work/about.log" >&2
 if grep -q WARN "$work/about.log"; then
     echo "cargo-about gave a warning, so its list may be wrong" >&2
     exit 1
 fi
 
 # The crates cargo itself says go into the app, to compare with cargo-about's list.
-for target in "${targets[@]}"; do
-    cargo tree --locked --package cerno-app --edges normal,build --target "$target" \
-        --prefix none --format '{p}'
-done | awk '{ print $1, substr($2, 2) }' | sort -u >"$work/crates.txt"
+cargo tree --locked --package cerno-app --edges normal,build "${targets[@]}" \
+    --prefix none --format '{p}' |
+    awk 'NF { print $1, substr($2, 2) }' | sort -u >"$work/crates.txt"
+
+# The AppImage runtime isn't a crate, so its version is checked here.
+runtime=$(sed -n 's|^runtime_url=.*/download/\([^/]*\)/.*|\1|p' packaging/linux/build-appimage.sh)
+if ! grep -qF "release $runtime." "$here/extra/appimage-runtime.txt"; then
+    echo "extra/appimage-runtime.txt isn't about release $runtime, which build-appimage.sh uses." >&2
+    echo "Read that release's licences, then correct the file." >&2
+    exit 1
+fi
 
 for file in "$here"/extra/*.txt; do
     jq --null-input --arg file "$file" --rawfile text "$file" '$ARGS.named'

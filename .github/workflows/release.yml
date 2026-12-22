@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check the scripts
-        run: shellcheck packaging/linux/*.sh packaging/macos/*.sh
+        run: shellcheck packaging/*/*.sh
       # A tag names the version, and must start with the version in Cargo.toml: v0.1.0, or
       # v0.1.0-rc.1 for a test build. The suffix goes into file names, so it takes letters,
       # digits, dots and hyphens only. A pull request uses the version in Cargo.toml.

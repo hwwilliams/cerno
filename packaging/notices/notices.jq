@@ -27,6 +27,13 @@ def entry:
       text: ($parts[1:] | join("\n\n"))
     }
   | if .text | test("\\S") then . else error("\($file) has no notice after its first blank line") end;
+# Writes out one notice, from {name, crates, text}.
+def section:
+  (.name | heading),
+  "",
+  (select(.crates != []) | "Used by:", (.crates | bullets), ""),
+  (.text | tidy),
+  "";
 
 ($extra | map(entry)) as $entries
 | [$entries[].crates[]] as $covered
@@ -54,16 +61,6 @@ def entry:
       (.[0].repository // empty | "    \(.)")),
   "",
   (.licenses | map(select(blank | not)) | sort_by(.id)[]
-    | ("\(.name) (\(.id))" | heading),
-      "",
-      "Used by:",
-      ([.used_by[].crate | id] | unique | bullets),
-      "",
-      (.text | tidy),
-      ""),
-  ($entries[]
-    | (.name | heading),
-      "",
-      (select(.crates != []) | "Used by:", (.crates | bullets), ""),
-      (.text | tidy),
-      "")
+    | {name: "\(.name) (\(.id))", crates: ([.used_by[].crate | id] | unique), text}
+    | section),
+  ($entries[] | section)
