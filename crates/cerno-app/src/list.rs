@@ -278,7 +278,7 @@ mod tests {
             focal_length: Some(23.0),
             lens: Some("XF23mmF2".into()),
             film_simulation: Some("Acros".into()),
-            taken: None,
+            ..Default::default()
         };
         let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
             let texts = overlay(row, details, &picked.iter().copied().collect());

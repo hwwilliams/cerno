@@ -17,6 +17,8 @@ kamadak-exif = "0.6.2"
 quick-xml = "0.43.0"
 # Develops raw files, in Rust (D-66).
 rawler = "0.8.0"
+# Shares the work on a developed raw between the cores. rawler uses it too.
+rayon = "1.12.0"
 # SQLite built in, so the release files need no copy of it (D-95).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).

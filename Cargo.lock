@@ -668,6 +668,7 @@ dependencies = [
  "kamadak-exif",
  "quick-xml 0.43.0",
  "rawler",
+ "rayon",
  "rusqlite",
  "tempfile",
  "toml_edit 0.25.22+spec-1.1.0",
