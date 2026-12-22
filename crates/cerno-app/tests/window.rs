@@ -10,6 +10,8 @@ use cerno_app::look;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use exif::experimental::Writer;
+use exif::{Field, In, Rational, Tag, Value};
 
 /// Empty photo files under a temp folder. Each sorts by its modified time, given in minutes.
 fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
@@ -700,6 +702,69 @@ fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
         });
         assert!((ends[0] - ends[1]).abs() < 0.1, "{names:?}: {ends:?}");
         assert!((ends[0] - ends[2]).abs() < 0.1, "{names:?}: {ends:?}");
+    }
+}
+
+/// A small JPEG whose EXIF has this exposure: the shutter speed, the aperture in tenths and the ISO.
+fn exposed_jpeg(shutter: (u32, u32), tenths: u32, iso: u16) -> Vec<u8> {
+    let rational = |num, denom| Value::Rational(vec![Rational { num, denom }]);
+    let fields = [
+        (Tag::ExposureTime, rational(shutter.0, shutter.1)),
+        (Tag::FNumber, rational(tenths, 10)),
+        (Tag::PhotographicSensitivity, Value::Short(vec![iso])),
+        (Tag::FocalLength, rational(23, 1)),
+    ];
+    let fields = fields.map(|(tag, value)| Field {
+        tag,
+        ifd_num: In::PRIMARY,
+        value,
+    });
+    let mut writer = Writer::new();
+    for field in &fields {
+        writer.push_field(field);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    let segment = [b"Exif\0\0".as_slice(), tiff.get_ref()].concat();
+    let jpeg = jpeg(60, 40, [90; 3]);
+    let length = (segment.len() as u16 + 2).to_be_bytes();
+    [&jpeg[..2], &[0xFF, 0xE1], &length, &segment, &jpeg[2..]].concat()
+}
+
+#[test]
+fn the_status_bar_has_the_exposure_and_stepping_leaves_the_text_after_it_where_it_was() {
+    let photos = [
+        (
+            "a",
+            Some(((1, 8000), 56, 12800)),
+            " · 1/8000 · f/5.6 · ISO 12800",
+        ),
+        ("b", Some(((1, 11), 20, 100)), " · 1/11 · f/2 · ISO 100"),
+        ("c", Some(((5, 2), 110, 1111)), " · 2.5 s · f/11 · ISO 1111"),
+        // With no EXIF, there's its name and no error.
+        ("d", None, ""),
+    ];
+    let files = photos.map(|(name, exposure, _)| {
+        let jpeg = match exposure {
+            Some((shutter, tenths, iso)) => exposed_jpeg(shutter, tenths, iso),
+            None => jpeg(60, 40, [90; 3]),
+        };
+        (format!("x/{name}.jpg"), jpeg)
+    });
+    let files = files
+        .each_ref()
+        .map(|(name, jpeg)| (name.as_str(), jpeg.clone()));
+    let tmp = in_order(&files);
+    let mut harness = open(tmp.path());
+    let ends = photos.map(|(name, _, exposure)| {
+        let text = format!("{name} · JPG only{exposure} · in x");
+        wait_for_label(&mut harness, &text);
+        let end = harness.get_by_label(&text).rect().right();
+        press(&mut harness, egui::Key::D);
+        end
+    });
+    for end in ends {
+        assert!((end - ends[0]).abs() < 0.1, "{ends:?}");
     }
 }
 
@@ -1708,6 +1773,7 @@ fn in_order(photos: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     for (minute, (name, bytes)) in photos.iter().enumerate() {
         let path = tmp.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * (minute as u64 + 1));
         File::options()
