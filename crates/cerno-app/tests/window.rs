@@ -909,15 +909,17 @@ fn pictured(harness: &Harness<'_, App>) -> String {
 #[test]
 fn u_skips_marked_photos_in_both_layouts_and_in_full_view() {
     for opens in [None, Some(egui::Key::G), Some(egui::Key::Enter)] {
-        let tmp = numbered(7);
+        let tmp = numbered(8);
         for (i, to) in [
             (0, cerno_core::Mark::Delete),
             (2, cerno_core::Mark::Delete),
             (3, cerno_core::Mark::Move("./picks".into())),
-            (6, cerno_core::Mark::Delete),
+            (7, cerno_core::Mark::Delete),
         ] {
             mark(&tmp.path().join(format!("p000{i}.jpg")), to);
         }
+        // Its mark can't be read, so it isn't known to be unmarked.
+        fs::write(tmp.path().join("p0006.xmp"), b"\xff\xfe").unwrap();
         let mut harness = open(tmp.path());
         if let Some(opens) = opens {
             press(&mut harness, opens);

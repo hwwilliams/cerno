@@ -1194,19 +1194,22 @@ impl App {
 
     /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
     /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
-    /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to.
+    /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
+    /// that can't be read doesn't count as unmarked, as in the filter.
     fn go_to_unmarked(&mut self, back: bool) {
         if self.rows.is_empty() {
             return;
         }
-        let unmarked = |row: &Row| self.marks.read_now(row).is_none();
+        let unmarked =
+            |row: &Row| self.marks.read_now(row).is_none() && self.marks.is_known(&row.key);
         if self.current.seek(&self.rows, back, unmarked) {
             self.reveal = true;
             return;
         }
         let way = if back { "before" } else { "after" };
-        let text = if self.is_scanning() {
-            // The scan may still bring one in.
+        // The Unmarked filter shows a photo only once its mark has been read.
+        let waiting = *self.show.filter() == Filter::Unmarked && self.show.is_reading();
+        let text = if waiting || self.is_scanning() {
             format!("No unmarked photo {way} this one yet. Cerno is still reading the folder.")
         } else {
             format!("No unmarked photo {way} this one.")
@@ -1932,6 +1935,42 @@ mod tests {
         app.marks.clear();
         app.go_to_unmarked(true);
         assert_eq!(app.current.index(), Some(0));
+    }
+
+    #[test]
+    fn u_says_that_the_unmarked_filter_may_still_let_a_photo_in() {
+        for (filter, text) in [
+            (Filter::All, "No unmarked photo after this one."),
+            (
+                Filter::Unmarked,
+                "No unmarked photo after this one yet. Cerno is still reading the folder.",
+            ),
+        ] {
+            let (_tmp, mut app) = open_jpegs(1);
+            read_marks(&mut app);
+            app.pick_filter(filter);
+            // Nothing asks for them again until the rows are rebuilt.
+            app.marks.clear();
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(|cc| styled(cc, app));
+            harness.input_mut().events.push(key_down(egui::Key::U));
+            harness.run_steps(2);
+            harness.get_by_label(text);
+        }
+    }
+
+    #[test]
+    fn u_goes_through_the_photos_the_filter_shows() {
+        let (_tmp, mut app) = deletes_shown();
+        app.go_to_unmarked(false);
+        assert_eq!(shown(&app), "Bce", "d and f are hidden");
+        // One whose mark changed stays in view.
+        app.current.pick(&app.rows, 2);
+        app.mark(MarkKey::Clear);
+        app.current.pick(&app.rows, 0);
+        app.go_to_unmarked(false);
+        assert_eq!(shown(&app), "bcE");
     }
 
     #[test]
