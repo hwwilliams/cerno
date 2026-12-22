@@ -1,10 +1,11 @@
 //! Reads and writes a photo's mark (D-16) and turn (D-105) in its XMP sidecar file. The text
 //! inside is the `xmp` module's job. This one finds the file, and writes it whole or not at all.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::file::{self, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
@@ -34,13 +35,13 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
 /// The photo's mark, read from its sidecar. A photo with no sidecar has none, and neither has a
 /// duplicate (D-86).
 pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
-    find(photo)?.map_or(Ok(None), |sidecar| xmp::mark(&sidecar.text))
+    find(photo)?.map_or(Ok(None), |(_, sidecar)| xmp::mark(&sidecar.text))
 }
 
 /// The photo's EXIF orientation in its sidecar, from 1 to 8, whichever app wrote it. The photo shows
 /// turned by it in place of its file's own (D-105). None when the sidecar has none.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
-    find(photo)?.map_or(Ok(None), |sidecar| xmp::orientation(&sidecar.text))
+    find(photo)?.map_or(Ok(None), |(_, sidecar)| xmp::orientation(&sidecar.text))
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -49,8 +50,8 @@ pub(crate) fn shown_orientation(photo: &Photo) -> Option<u16> {
     read_orientation(photo).ok().flatten()
 }
 
-/// The photo's sidecar, read from disk. A duplicate has none (D-86).
-fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
+/// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86).
+pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     if photo.is_duplicate() {
         return Ok(None);
     }
@@ -64,7 +65,7 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
             None => return Ok(None),
         },
     };
-    read(&path)
+    Ok(read(&path)?.map(|sidecar| (path, sidecar)))
 }
 
 /// Writes `mark` to the photo's sidecar, or clears its mark when `mark` is `None`. Creates the
@@ -72,7 +73,8 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
 /// mark the photo had before.
 ///
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
-/// photo that paired (D-86). A read-only sidecar is left as it is.
+/// photo that paired (D-86). A read-only sidecar is left as it is. A photo that was moved, trashed or
+/// deleted since isn't marked either, so that no sidecar is left where it was.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     let mut before = None;
     write(photo, |old| {
@@ -99,11 +101,19 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
 /// old, with `None` for no file. It runs again when the sidecar changes during the write.
 fn write(
     photo: &Photo,
+    edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
+) -> io::Result<()> {
+    let _writing = lock();
+    write_locked(photo, edit)
+}
+
+/// Does what `write` does, for a caller that holds the `lock`.
+pub(crate) fn write_locked(
+    photo: &Photo,
     mut edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
     refuse_duplicate(photo)?;
-    // A write that panicked leaves the sidecar whole.
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    refuse_gone(photo)?;
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
     for _ in 0..TRIES {
         if write_once(&target, &mut edit)? {
@@ -115,9 +125,28 @@ fn write(
     ))
 }
 
+/// Keeps every sidecar from being written for as long as it's held.
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
+    // A write that panicked leaves the sidecar whole.
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An error for a photo that has none of its files left where they were.
+fn refuse_gone(photo: &Photo) -> io::Result<()> {
+    for file in photo.files() {
+        if exists(file)? {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "the photo isn't there any more",
+    ))
+}
+
 /// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
 /// (D-86).
-fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
+pub(crate) fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
     if photo.is_duplicate() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -165,27 +194,33 @@ fn new_path(photo: &Photo) -> PathBuf {
     file.with_file_name(name)
 }
 
-/// Whether a file has the photo's base name with `.xmp` in any letter case, such as `a.XMP`. Its
-/// eight spellings take eight quick looks, where reading the folder would take far longer.
+/// Whether a file has the photo's base name with `.xmp` in any letter case, such as `a.XMP`.
 fn any_case_exists(photo: &Photo) -> io::Result<bool> {
-    let usual = new_path(photo);
-    for spelling in 0..8u8 {
-        let ext: String = "xmp"
-            .chars()
-            .enumerate()
-            .map(|(i, c)| {
-                if spelling & (1 << i) != 0 {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                }
-            })
-            .collect();
-        if exists(&usual.with_extension(ext))? {
-            return Ok(true);
+    let folder = folder_of(&new_path(photo)).to_owned();
+    Ok(any_case(&folder, photo.base(), "xmp")?.is_some())
+}
+
+/// What `folder` has under the name `base` with the extension `ext`, in any letter case. The eight
+/// spellings of `xmp` take eight quick looks, where reading the folder would take far longer. A disk
+/// that ignores letter case may give another spelling than the file's own.
+pub(crate) fn any_case(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Option<PathBuf>> {
+    for spelling in 0..1u32 << ext.len() {
+        let mut name = base.to_owned();
+        name.push(".");
+        for (i, c) in ext.chars().enumerate() {
+            let c = if spelling & (1 << i) != 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            };
+            name.push(c.encode_utf8(&mut [0; 4]));
+        }
+        let path = folder.join(name);
+        if exists(&path)? {
+            return Ok(Some(path));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// The sidecar a write goes to: the one the scan found, one that has appeared since with the
@@ -234,9 +269,9 @@ fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
 }
 
 /// A sidecar as Cerno read it.
-struct Sidecar {
-    text: String,
-    permissions: fs::Permissions,
+pub(crate) struct Sidecar {
+    pub(crate) text: String,
+    pub(crate) permissions: fs::Permissions,
 }
 
 /// The sidecar at `path`, or `None` when there's no file.
@@ -270,7 +305,7 @@ fn replace(path: &Path, old: Option<&Sidecar>, contents: &[u8]) -> io::Result<bo
 
 /// Deletes the sidecar at `path`, as long as it's still as Cerno read it (`old`). `false` means
 /// it changed, so nothing was deleted.
-fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
+pub(crate) fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
     if !unchanged(path, Some(old))? {
         return Ok(false);
     }
@@ -289,7 +324,7 @@ pub(crate) mod tests {
     use crate::scan_folder;
 
     /// Another app's sidecar, with a rating and a keyword.
-    const OTHER_APP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+    pub(crate) const OTHER_APP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
     xmlns:xmp="http://ns.adobe.com/xap/1.0/"
@@ -302,7 +337,7 @@ pub(crate) mod tests {
 "#;
 
     /// A temp folder holding `files`, each given its contents.
-    fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub(crate) fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         for (name, text) in files {
             fs::write(tmp.path().join(name), text).unwrap();
@@ -312,7 +347,7 @@ pub(crate) mod tests {
 
     /// The photo with base name `base`, as a fresh scan finds it. Rescanning stands in for a
     /// restart.
-    fn photo(dir: &Path, base: &str) -> Photo {
+    pub(crate) fn photo(dir: &Path, base: &str) -> Photo {
         scan_folder(dir)
             .unwrap()
             .into_iter()
@@ -526,6 +561,20 @@ pub(crate) mod tests {
             read_mark(&photo(tmp.path(), "a")).unwrap(),
             Some(moved("./picks"))
         );
+    }
+
+    #[test]
+    fn a_photo_that_is_gone_gets_no_sidecar() {
+        let tmp = folder(&[("a.raf", ""), ("a.jpg", "")]);
+        let a = photo(tmp.path(), "a");
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        // One file is still a photo.
+        fs::remove_file(tmp.path().join("a.raf")).unwrap();
+        write_mark(&a, None).unwrap();
+        fs::remove_file(tmp.path().join("a.jpg")).unwrap();
+        let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(names(tmp.path()).is_empty());
     }
 
     #[test]
