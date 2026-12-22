@@ -1,7 +1,7 @@
 //! Moving through the photos of the browser view, in its strip and grid layouts (D-13, D-24).
 //! Kept apart from drawing, so it can be tested.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cerno_core::Kind;
@@ -134,25 +134,6 @@ impl Current {
         self.last = None;
     }
 
-    /// Steps off the current photo when it's in the rows from `before` and gone from `rows`: to the
-    /// next one still there, or else to the last before it. `find` then finds that one.
-    pub fn leave(&mut self, before: &[Row], rows: &[Row]) {
-        let (Some(key), Some(index)) = (&self.key, self.index) else {
-            return;
-        };
-        if !self.picked || rows.is_empty() || index >= before.len() || same_row(rows, key).is_some()
-        {
-            return;
-        }
-        let there: HashSet<&Path> = rows.iter().map(|row| row.key.as_path()).collect();
-        let (earlier, later) = before.split_at(index);
-        let mut near = later.iter().chain(earlier.iter().rev());
-        if let Some(row) = near.find(|row| there.contains(row.key.as_path())) {
-            self.key = Some(row.key.clone());
-            self.viewed = true;
-        }
-    }
-
     /// Forgets the photo last viewed in this folder, if it hasn't been found yet.
     pub fn forget_last(&mut self) {
         self.last = None;
@@ -197,13 +178,13 @@ impl Current {
             })
     }
 
-    /// Finds the current photo again in rebuilt rows. One that lost its JPEG, or got one, is still the
-    /// same photo. A photo no longer in them gives its place
-    /// to the one now there, or to the last. Rows left empty start over.
+    /// Finds the current photo again in `rows`, which were rebuilt from `before`. One that got or lost
+    /// a JPEG is still the same photo. One no longer in them gives way to the next that is, or else to
+    /// the last before it. Rows left empty start over.
     ///
     /// The photo last viewed in the folder becomes current once it's in the rows. Until then, and
     /// when it's gone, the first photo is.
-    pub fn find(&mut self, rows: &[Row]) {
+    pub fn rebuilt(&mut self, before: &[Row], rows: &[Row]) {
         if rows.is_empty() {
             let last = self.last.take();
             self.start_at(last);
@@ -213,18 +194,23 @@ impl Current {
             self.pick(rows, i);
             return;
         }
-        let found = self
-            .key
-            .as_ref()
-            .filter(|_| self.picked)
-            .and_then(|key| same_row(rows, key));
-        let index = match found {
-            Some(i) => Some(i),
-            None if self.picked => Some(self.index.unwrap_or(0).min(rows.len() - 1)),
-            None => Some(0),
+        let index = match self.key.as_deref().filter(|_| self.picked) {
+            None => 0,
+            Some(key) => row_of(rows, key).unwrap_or_else(|| {
+                // It's the one viewed now.
+                self.viewed = true;
+                let old = self.index.unwrap_or(0);
+                nearest(before, rows, old).unwrap_or(old.min(rows.len() - 1))
+            }),
         };
-        self.index = index;
-        self.key = index.map(|i| rows[i].key.clone());
+        self.index = Some(index);
+        self.key = Some(rows[index].key.clone());
+    }
+
+    /// As `rebuilt`, when the rows before don't matter.
+    #[cfg(test)]
+    pub(crate) fn find(&mut self, rows: &[Row]) {
+        self.rebuilt(&[], rows);
     }
 
     /// Starts over in another folder, at `last`, the photo last viewed in it.
@@ -236,10 +222,15 @@ impl Current {
     }
 }
 
-/// The row with this key, or else the one of the photo it was the key of.
-fn same_row(rows: &[Row], key: &Path) -> Option<usize> {
-    let same = rows.iter().position(|row| row.key == key);
-    same.or_else(|| row_of(rows, key))
+/// Where the first photo of `before` after `index` that's still in `rows` sits there, or else the last
+/// one before `index`.
+fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
+    let there: HashMap<&Path, usize> = (rows.iter().zip(0..))
+        .map(|(row, i)| (row.key.as_path(), i))
+        .collect();
+    let (earlier, later) = before.split_at_checked(index)?;
+    let mut near = later.iter().chain(earlier.iter().rev());
+    near.find_map(|row| there.get(row.key.as_path()).copied())
 }
 
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
@@ -414,15 +405,14 @@ mod tests {
             current.pick(&a, 2);
             current.take_viewed();
             let b = rows(names);
-            current.leave(&a, &b);
-            current.find(&b);
+            current.rebuilt(&a, &b);
             let viewed = current.take_viewed().is_some();
             (name(&current, &b).unwrap().to_owned(), viewed)
         };
         assert_eq!(after(&["x", "y", "z", "b", "e"]), ("e".to_owned(), true));
         assert_eq!(after(&["a", "b", "z"]), ("b".to_owned(), true));
         assert_eq!(after(&["a", "c"]), ("c".to_owned(), false), "it's there");
-        assert_eq!(after(&["x"]), ("x".to_owned(), false));
+        assert_eq!(after(&["x"]), ("x".to_owned(), true));
     }
 
     #[test]
@@ -436,9 +426,8 @@ mod tests {
         pair[2].photo = cerno_core::pair(["/s/b.raf".into(), "/s/b.jpg".into()]).remove(0);
         let mut current = Current::default();
         current.pick(&raw, 1);
-        for rows in [&pair, &raw] {
-            current.leave(if rows.len() == 3 { &raw } else { &pair }, rows);
-            current.find(rows);
+        for (before, rows) in [(&raw, &pair), (&pair, &raw)] {
+            current.rebuilt(before, rows);
             assert_eq!(name(&current, rows), Some("b"));
         }
     }

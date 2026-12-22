@@ -8,20 +8,24 @@ use std::sync::Arc;
 use cerno_core::{Cache, Photo, ShotDetails, shot_details};
 use eframe::egui;
 
+use crate::generations::Generations;
 use crate::task::Task;
 
 /// The shot details of the photos looked at since the top folder was opened.
 pub struct Details {
     ctx: egui::Context,
     cache: Option<Arc<Cache>>,
-    /// By the photo's key.
-    loaded: HashMap<PathBuf, ShotDetails>,
+    /// By the photo's key, with the generation they were asked for in. Those from before their photo
+    /// changed show until the new ones come.
+    loaded: HashMap<PathBuf, (u64, ShotDetails)>,
     /// The keys of the photos whose file couldn't be read. Each is tried again when its photo becomes
     /// the current one, or is asked for again after a while.
     failed: HashSet<PathBuf>,
     /// The key of the photo needed soonest, as last asked for.
     current: Option<PathBuf>,
     loading: Option<Loading>,
+    /// Leaves out the details asked for before the window started over or their photo changed.
+    generations: Generations,
 }
 
 /// The one photo being read. The next one starts once it's done, so the photo that's current by then
@@ -30,8 +34,7 @@ struct Loading {
     key: PathBuf,
     /// Gives None for a photo whose file can't be read.
     task: Task<Option<ShotDetails>>,
-    /// Asked for before the window started over or the photo changed, so what it gives is left out.
-    old: bool,
+    generation: u64,
 }
 
 impl Details {
@@ -44,6 +47,7 @@ impl Details {
             failed: HashSet::new(),
             current: None,
             loading: None,
+            generations: Generations::default(),
         }
     }
 
@@ -52,13 +56,18 @@ impl Details {
         let Some(result) = self.loading.as_mut().and_then(|l| l.task.poll()) else {
             return;
         };
-        if let Some(Loading { key, old, .. }) = self.loading.take()
-            && !old
+        if let Some(Loading {
+            key, generation, ..
+        }) = self.loading.take()
+            && generation == self.generations.of(&key)
         {
             // A panic fails this photo alone.
             match result.ok().flatten() {
-                Some(details) => _ = self.loaded.insert(key, details),
-                None => _ = self.failed.insert(key),
+                Some(details) => _ = self.loaded.insert(key, (generation, details)),
+                None => {
+                    self.loaded.remove(&key);
+                    self.failed.insert(key);
+                }
             }
         }
     }
@@ -77,7 +86,11 @@ impl Details {
         if self.loading.is_some() {
             return;
         }
-        let done = |key: &Path| self.loaded.contains_key(key) || self.failed.contains(key);
+        let done = |key: &Path| {
+            let loaded = self.loaded.get(key);
+            loaded.is_some_and(|loaded| loaded.0 == self.generations.of(key))
+                || self.failed.contains(key)
+        };
         let Some((key, photo)) = photos.into_iter().find(|(key, _)| !done(key)) else {
             return;
         };
@@ -92,22 +105,20 @@ impl Details {
         self.loading = Some(Loading {
             key: key.to_path_buf(),
             task,
-            old: false,
+            generation: self.generations.of(key),
         });
     }
 
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
-        self.loaded.get(key)
+        self.loaded.get(key).map(|(_, details)| details)
     }
 
-    /// Has the photo's details read again, since its file changed. Until then it has none.
+    /// Has the details of a photo that changed read again when they're next asked for. Those from
+    /// before show until the new ones come.
     pub fn renew(&mut self, key: &Path) {
-        self.loaded.remove(key);
+        self.generations.change(key);
         self.failed.remove(key);
-        if let Some(loading) = self.loading.as_mut().filter(|l| l.key == key) {
-            loading.old = true;
-        }
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed
@@ -115,9 +126,7 @@ impl Details {
     pub fn clear(&mut self) {
         self.loaded.clear();
         self.failed.clear();
-        if let Some(loading) = &mut self.loading {
-            loading.old = true;
-        }
+        self.generations.start_over();
     }
 }
 
@@ -187,17 +196,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
         let mut details = Details::new(&egui::Context::default(), None);
-        details.want([(key(&a), &a)]);
-        // While it's read, and then once it has been.
-        for _ in 0..2 {
-            details.renew(key(&a));
-            finish(&mut details);
-            assert_eq!(details.get(key(&a)), None);
+        let want_a = |details: &mut Details| {
             details.want([(key(&a), &a)]);
-            details.renew(key(&b));
-            finish(&mut details);
-            assert!(details.get(key(&a)).is_some());
-        }
+            details.loading.is_some()
+        };
+        assert!(want_a(&mut details));
+        // What was being read is left out.
+        details.renew(key(&a));
+        finish(&mut details);
+        assert_eq!(details.get(key(&a)), None);
+        assert!(want_a(&mut details));
+        details.renew(key(&b));
+        finish(&mut details);
+        assert!(details.get(key(&a)).is_some());
+        // The old ones show until the new ones come.
+        details.renew(key(&a));
+        assert!(want_a(&mut details));
+        assert!(details.get(key(&a)).is_some());
+        finish(&mut details);
+        assert!(!want_a(&mut details), "it would be read without end");
+        // They go when the file can't be read any more.
+        std::fs::remove_file(key(&a)).unwrap();
+        details.renew(key(&a));
+        assert!(want_a(&mut details));
+        finish(&mut details);
+        assert_eq!(details.get(key(&a)), None);
     }
 
     #[test]

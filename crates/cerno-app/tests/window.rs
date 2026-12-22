@@ -121,20 +121,6 @@ fn put(root: &Path, name: &str, bytes: &[u8]) {
     fs::rename(hidden, root.join(name)).unwrap();
 }
 
-/// Draws frames until `there` holds.
-fn until(harness: &mut Harness<'static, App>, there: impl Fn(&Harness<'static, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !there(harness) {
-        assert!(Instant::now() < deadline, "it never came");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-fn says(text: &'static str) -> impl Fn(&Harness<'static, App>) -> bool {
-    move |harness| harness.query_by_label_contains(text).is_some()
-}
-
 #[test]
 fn photos_that_come_and_go_while_the_folder_is_open_show() {
     let tmp = shoot(&[("b.jpg", 1), ("d.jpg", 2), ("e.jpg", 3)]);
@@ -146,8 +132,8 @@ fn photos_that_come_and_go_while_the_folder_is_open_show() {
     put(root, "a.jpg", b"");
     put(root, "c.jpg", b"");
     put(root, "d.raf", b"");
-    until(&mut harness, says("5 photos"));
-    until(&mut harness, says("d · RAF+JPG"));
+    wait_for_text(&mut harness, "5 photos");
+    wait_for_text(&mut harness, "d · RAF+JPG");
     let rows: Vec<String> = harness
         .get_all_by_label_contains("  ·  ")
         .map(|n| n.accesskit_node().label().unwrap_or_default()[..1].to_owned())
@@ -156,7 +142,7 @@ fn photos_that_come_and_go_while_the_folder_is_open_show() {
     // It gives way to the next one when it goes.
     fs::remove_file(root.join("d.jpg")).unwrap();
     fs::remove_file(root.join("d.raf")).unwrap();
-    until(&mut harness, says("4 photos"));
+    wait_for_text(&mut harness, "4 photos");
     harness.run();
     harness.get_by_label("e · JPG only");
 }
@@ -167,9 +153,9 @@ fn a_photo_that_changes_shows_as_it_is_now() {
     let root = tmp.path();
     put(root, "a.jpg", b"broken");
     let mut harness = open(root);
-    until(&mut harness, says("Can't show a"));
+    wait_for_text(&mut harness, "Can't show a");
     put(root, "a.jpg", &jpeg(30, 20, [200, 0, 0]));
-    until(&mut harness, says("Picture of a"));
+    wait_for_text(&mut harness, "Picture of a");
 }
 
 #[test]
@@ -179,7 +165,7 @@ fn a_folder_that_goes_while_it_shows_says_so() {
     harness.get_by_label("x").click();
     harness.run();
     fs::remove_dir_all(tmp.path().join("x")).unwrap();
-    until(&mut harness, says("This folder isn't there any more."));
+    wait_for_text(&mut harness, "This folder isn't there any more.");
     assert!(harness.query_by_label_contains("No photos").is_none());
 }
 
@@ -568,11 +554,29 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
 
 /// Draws frames until a node with `label` shows.
 fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.query_by_label(label).is_none() {
-        assert!(Instant::now() < deadline, "{label:?} never showed");
+    until(harness, label, |harness| {
+        harness.query_by_label(label).is_some()
+    });
+}
+
+/// Draws frames until a node with `text` in its label shows.
+fn wait_for_text(harness: &mut Harness<'_, App>, text: &str) {
+    until(harness, text, |harness| {
+        harness.query_by_label_contains(text).is_some()
+    });
+}
+
+/// Draws frames until `there` holds, which shows `what`.
+fn until<'a>(
+    harness: &mut Harness<'a, App>,
+    what: &str,
+    there: impl Fn(&Harness<'a, App>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !there(harness) {
+        assert!(Instant::now() < deadline, "{what:?} never showed");
         harness.step();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

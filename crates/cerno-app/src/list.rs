@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// One photo in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Tells photos apart when the list is rebuilt. See `key`.
+    /// Tells photos apart when the list is rebuilt (`Photo::key`).
     pub key: PathBuf,
     pub name: String,
     pub kind: Kind,
@@ -20,11 +20,6 @@ pub struct Row {
     /// Another file has the same base name, so this one pairs with nothing (D-72).
     pub duplicate: bool,
     pub photo: Photo,
-}
-
-/// What tells a photo apart from the others: its JPEG, or its RAF when it has none.
-pub fn key(photo: &Photo) -> Option<&Path> {
-    photo.jpg().or(photo.raf())
 }
 
 /// What to say when not every change that other apps make can be seen.
@@ -52,7 +47,7 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
         .filter_map(|e| {
             let photo: &Photo = e.photo();
             Some(Row {
-                key: key(photo)?.to_path_buf(),
+                key: photo.key()?.to_path_buf(),
                 name: photo.base().to_string_lossy().into_owned(),
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
