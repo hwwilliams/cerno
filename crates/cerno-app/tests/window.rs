@@ -2175,7 +2175,8 @@ fn emptying_the_cache_starts_each_folder_at_its_first_photo() {
     let ready = |harness: &mut Harness<'_, App>| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            harness.run();
+            // Not `run`, since the spinner asks for frames until the cache is empty.
+            harness.step();
             let button = harness.get_by_label("Empty the cache");
             if !button.accesskit_node().is_disabled() {
                 return;
