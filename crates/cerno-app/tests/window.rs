@@ -1777,7 +1777,7 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
             enter_full_view(&mut harness);
         }
         press(&mut harness, egui::Key::Comma);
-        harness.get_by_label("Size limit (MB)");
+        harness.get_by_label("Go to the next photo");
         for key in [
             egui::Key::ArrowRight,
             egui::Key::D,
@@ -1787,13 +1787,13 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
             egui::Key::Comma,
         ] {
             press(&mut harness, key);
-            harness.get_by_label("Size limit (MB)");
+            harness.get_by_label("Go to the next photo");
             let picture = harness.get_by_role(egui::accesskit::Role::Image);
             let label = picture.accesskit_node().label().unwrap();
             assert!(label.ends_with("p0000"), "after {key:?}: {label}");
         }
         press(&mut harness, egui::Key::Escape);
-        assert!(harness.query_by_label("Size limit (MB)").is_none());
+        assert!(harness.query_by_label("Go to the next photo").is_none());
         // Esc closed the dialog alone, so the view behind it is still the same one.
         assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
         press(&mut harness, egui::Key::ArrowRight);
@@ -1830,7 +1830,7 @@ fn a_key_pressed_right_after_the_comma_leaves_the_photo_alone() {
     let keys = [key(egui::Key::Comma), key(egui::Key::End)];
     harness.input_mut().events.extend(keys);
     harness.run();
-    harness.get_by_label("Size limit (MB)");
+    harness.get_by_label("Go to the next photo");
     harness.get_by_label("p0000 · JPG only");
 }
 
@@ -1848,7 +1848,7 @@ fn a_click_outside_settings_closes_it_and_doesnt_step_the_photo() {
         harness.event(pointer_button(edge, egui::PointerButton::Primary, pressed));
         harness.run();
     }
-    assert!(harness.query_by_label("Size limit (MB)").is_none());
+    assert!(harness.query_by_label("Go to the next photo").is_none());
     let picture = harness.get_by_role(egui::accesskit::Role::Image);
     assert!(picture.accesskit_node().label().unwrap().ends_with("p0000"));
 }
