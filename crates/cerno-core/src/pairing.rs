@@ -54,6 +54,11 @@ impl Photo {
             .flatten()
     }
 
+    /// Whether `other` is this photo with the same RAF and JPEG. Their sidecars may differ.
+    pub(crate) fn has_same_files(&self, other: &Photo) -> bool {
+        (&self.raf, &self.jpg, self.duplicate) == (&other.raf, &other.jpg, other.duplicate)
+    }
+
     /// True for a file that shares its base name with another file of the same kind in its
     /// folder, such as `x.JPG` next to `x.jpg`. The first in byte order pairs. The others are
     /// photos of their own, without the sidecar, and the UI warns about them (D-72).
