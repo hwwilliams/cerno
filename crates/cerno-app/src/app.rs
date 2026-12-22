@@ -218,8 +218,6 @@ impl App {
         storage: Option<&dyn eframe::Storage>,
     ) -> App {
         self.settings.file = file;
-        // Before any picture is asked for, since the ones on their way would be left out.
-        self.picture.sharpen_raws(settings.sharpen_raws);
         self.settings.in_use = settings;
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
