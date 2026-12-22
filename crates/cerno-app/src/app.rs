@@ -12,6 +12,7 @@ use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
+use crate::other_apps::OtherApps;
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
@@ -150,6 +151,7 @@ pub struct App {
     key_list: KeyList,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
+    other_apps: OtherApps,
 }
 
 impl App {
@@ -188,6 +190,7 @@ impl App {
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
             menu: PhotoMenu::default(),
+            other_apps: OtherApps::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -468,9 +471,7 @@ impl App {
         };
         // Not `Sense::click()`, which takes keyboard focus too.
         let response = ui.allocate_rect(rect, egui::Sense::CLICK);
-        if let Some(at) = menu_asked(&response) {
-            self.menu.open(ui.ctx(), &row.photo, at);
-        }
+        self.menu.open_on(&response, &row.photo);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         match shown {
             Shown::Ready(texture) => {
@@ -514,9 +515,7 @@ impl App {
             ui.make_persistent_id("full view"),
             egui::Sense::click_and_drag(),
         );
-        if let Some(at) = menu_asked(&response) {
-            self.menu.open(ui.ctx(), &photo, at);
-        }
+        self.menu.open_on(&response, &photo);
         // The photo's size at 100%, or until that's known, the size of what's loaded.
         let shown = match self.picture.get(&key) {
             Shown::Ready(texture) => Some(texture.resolution_vec2()),
@@ -563,7 +562,7 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        // A click that closes the menu does nothing else.
+        // A click that closes the menu doesn't step too.
         if response.clicked() && self.zoom.is_fit() && !self.menu.is_open() {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
@@ -716,7 +715,6 @@ impl App {
         );
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
-        let mut asked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
@@ -754,16 +752,11 @@ impl App {
                     if response.clicked() {
                         picked = Some(i);
                     }
-                    if let Some(at) = menu_asked(&response) {
-                        asked = Some((i, at));
-                    }
+                    self.menu.open_on(&response, &row.photo);
                 }
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
-        }
-        if let Some((i, at)) = asked {
-            self.menu.open(ui.ctx(), &self.rows[i].photo, at);
         }
     }
 
@@ -783,7 +776,6 @@ impl App {
         let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
-        let mut asked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
@@ -822,20 +814,16 @@ impl App {
                     if response.clicked() {
                         picked = Some(i);
                     }
-                    if let Some(at) = menu_asked(&response) {
-                        asked = Some((i, at));
-                    }
+                    self.menu.open_on(&response, &row.photo);
                 }
             });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
-        if let Some((i, at)) = asked {
-            self.menu.open(ui.ctx(), &self.rows[i].photo, at);
-        }
     }
 
-    /// Whether something over the window has the keys and the pointer: a dialog, or a photo's menu.
+    /// Whether something over the window has the keys: a dialog, or a photo's menu. A dialog keeps
+    /// the pointer from the window too, and a menu doesn't.
     fn dialog_open(&self) -> bool {
         self.settings.is_open() || self.key_list.is_open() || self.menu.is_open()
     }
@@ -978,7 +966,9 @@ impl App {
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
-        self.menu.show(ctx);
+        if let Some((action, file)) = self.menu.show(ctx) {
+            self.other_apps.start(action, file);
+        }
     }
 
     /// The OS window title: the selected folder's name.
@@ -1019,11 +1009,7 @@ impl eframe::App for App {
             })
         });
         if enter && self.has_keys(&ctx) {
-            ctx.memory_mut(|memory| {
-                if let Some(id) = memory.focused() {
-                    memory.surrender_focus(id);
-                }
-            });
+            drop_focus(&ctx);
         }
         if self.full_view {
             egui::CentralPanel::default()
@@ -1260,12 +1246,6 @@ fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// Where a photo's menu opens, when `response`, the photo, was right-clicked.
-fn menu_asked(response: &egui::Response) -> Option<egui::Pos2> {
-    let clicked = response.secondary_clicked();
-    clicked.then(|| response.interact_pointer_pos()).flatten()
-}
-
 /// A photo's name, kind, subfolder and mark, as a screen reader says them.
 fn label(row: &Row, mark: Option<&Mark>) -> String {
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
@@ -1393,8 +1373,17 @@ fn folder_row(
     }
 }
 
-/// A folder's own name, or the whole path for a folder that has none, such as `/`.
-fn display_name(path: &Path) -> String {
+/// Takes the keyboard focus from the control that has it, so Enter doesn't click it.
+pub(crate) fn drop_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+}
+
+/// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
+pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -1411,7 +1400,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use crate::photo_menu::Action;
+    use crate::other_apps::Action;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -1847,7 +1836,7 @@ mod tests {
         settle(&mut app);
         app.full_view = full_view;
         let (send, asked) = mpsc::channel();
-        app.menu = PhotoMenu::with_run(move |action, file| {
+        app.other_apps = OtherApps::with_run(move |action, file| {
             send.send((action, file.to_path_buf())).unwrap();
             Ok(())
         });
