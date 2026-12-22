@@ -156,7 +156,7 @@ dialog.wide{width:min(860px,calc(100vw - 32px))}
 .recadd{display:flex;gap:8px}
 .recadd input{flex:1}
 .spane .sh+.note{margin-bottom:10px}
-#cGb{max-width:140px}
+#cMb{max-width:140px}
 @media (max-width:700px){.sbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.snav{flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}}
 .fld{display:grid;gap:4px;margin-bottom:12px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
@@ -443,8 +443,8 @@ body.full #thumbs,body.full #tree{display:none}
     <h3 class="sh">Thumbnail cache</h3>
     <p class="dim note">Holds a thumbnail and the shot details of each photo, so folders open fast. Deleting the cache loses nothing. It is rebuilt as you browse.</p>
     <div class="fld"><label for="cDir">Location</label><input id="cDir"></div>
-    <div class="fld"><label for="cGb">Size limit (GB)</label><input id="cGb" type="number" min="0.5" max="100" step="0.5"><span class="dim note">A 3,000-photo shoot takes about 100–150 MB. The photos viewed longest ago go first when the cache is full.</span></div>
-    <p class="dim">In use: 420 MB, for about 9,800 photos. <button type="button" id="cClear">Clear the cache</button></p>
+    <div class="fld"><label for="cMb">Size limit (MB)</label><input id="cMb" type="number" min="100" step="1"><span class="dim note">A 3,000-photo shoot takes about 100–150 MB. The photos viewed longest ago go first when the cache is full.</span></div>
+    <p class="dim">In use: 420 MB, for about 9,800 photos. <button type="button" id="cClear">Empty the cache</button></p>
    </section>
   </div>
  </div>
@@ -581,7 +581,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 // The key list, in groups. Keys separated by two spaces show as separate key caps.
 const KEYG=[
  ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
@@ -1005,7 +1005,7 @@ function openSettings(){
  $('#defOut').value=S.exOut;$('#defName').value=S.exName;$('#defNum').checked=S.exNum;$('#defArtist').value=S.artist;$('#defCopy').value=S.copy;
  $('#setMeta').innerHTML=META.map(([k,l])=>`<label class="opt" for="m_${k}"><input type="checkbox" id="m_${k}" ${S.meta[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
- $('#cDir').value=S.cache.dir;$('#cGb').value=S.cache.gb;
+ $('#cDir').value=S.cache.dir;$('#cMb').value=S.cache.mb;
  recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
  $('#auto').checked=S.auto;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
@@ -1021,7 +1021,7 @@ function drawRec(){
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.gb=Math.max(0.5,+$('#cGb').value||S.cache.gb);S.auto=$('#auto').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};
