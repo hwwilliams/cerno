@@ -751,13 +751,16 @@ fn the_same_key_again_or_0_clears_the_mark_and_stays_on_the_photo() {
     let tmp = numbered(3);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks", "~/family"]));
     let first = tmp.path().join("p0000.jpg");
-    for (marks, clears) in [
-        (egui::Key::X, egui::Key::X),
-        (egui::Key::Num2, egui::Key::Num2),
-        (egui::Key::Num1, egui::Key::Num0),
+    let delete = Some(cerno_core::Mark::Delete);
+    for (marks, clears, mark) in [
+        (egui::Key::X, egui::Key::X, delete),
+        (egui::Key::Num2, egui::Key::Num2, move_to("~/family")),
+        (egui::Key::Num1, egui::Key::Num0, move_to("./picks")),
     ] {
         press(&mut harness, marks);
         harness.get_by_label("p0001 · JPG only");
+        // Written first, or the wait for no mark would end before the mark is there.
+        wait_for_mark(&first, mark);
         press(&mut harness, egui::Key::Home);
         press(&mut harness, clears);
         harness.get_by_label("p0000 · JPG only");
