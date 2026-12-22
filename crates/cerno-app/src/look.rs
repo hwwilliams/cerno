@@ -42,6 +42,8 @@ const PRESSED: Color32 = Color32::from_gray(0x4a);
 const LINE: Color32 = Color32::from_gray(0x38);
 /// An outline that has to be seen, such as a menu's.
 pub const EDGE: Color32 = Color32::from_gray(0x70);
+/// A key's cap in the key list.
+pub const KEY_CAP: Color32 = Color32::from_gray(0x44);
 /// Over the window, behind a dialog.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// The button that finishes a dialog, such as Save.
@@ -343,6 +345,7 @@ mod tests {
             ]);
         }
         pairs.push((visuals.selection.stroke.color, SELECTED_TEXT));
+        pairs.push((visuals.text_color(), KEY_CAP));
         let widgets = &visuals.widgets;
         for widget in [
             &widgets.inactive,

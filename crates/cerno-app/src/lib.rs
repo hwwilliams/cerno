@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod browse;
+pub mod key_list;
 pub mod list;
 pub mod look;
 pub mod marks;
