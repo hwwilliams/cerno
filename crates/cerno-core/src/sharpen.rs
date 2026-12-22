@@ -41,20 +41,13 @@ pub(crate) fn sharpen(width: usize, pixels: &mut [u8]) {
                 let below: [&[f32]; REACH + 1] = array::from_fn(|i| row_at((y + i).min(last)));
                 // Blurred down the columns first, and then along the row.
                 for (x, down) in down.iter_mut().enumerate() {
-                    *down = WEIGHTS[0] * above[0][x]
-                        + (1..=REACH)
-                            .map(|i| WEIGHTS[i] * (above[i][x] + below[i][x]))
-                            .sum::<f32>();
+                    *down = blur(above[0][x], |i| above[i][x] + below[i][x]);
                 }
                 let near = [above[1], above[0], below[1]];
                 for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    let blurred = WEIGHTS[0] * down[x]
-                        + (1..=REACH)
-                            .map(|i| {
-                                let (left, right) = (x.saturating_sub(i), (x + i).min(width - 1));
-                                WEIGHTS[i] * (down[left] + down[right])
-                            })
-                            .sum::<f32>();
+                    let blurred = blur(down[x], |i| {
+                        down[x.saturating_sub(i)] + down[(x + i).min(width - 1)]
+                    });
                     let around = x.saturating_sub(1)..=(x + 1).min(width - 1);
                     let (mut darkest, mut lightest) = (f32::MAX, f32::MIN);
                     for v in near.iter().flat_map(|row| &row[around.clone()]) {
@@ -71,6 +64,12 @@ pub(crate) fn sharpen(width: usize, pixels: &mut [u8]) {
         );
 }
 
+/// One step of the blur: a pixel's `middle` value with those around it in a line. `pair` gives the
+/// sum of the two values that far away.
+fn blur(middle: f32, pair: impl Fn(usize) -> f32) -> f32 {
+    WEIGHTS[0] * middle + (1..=REACH).map(|i| WEIGHTS[i] * pair(i)).sum::<f32>()
+}
+
 /// How bright a pixel looks, from 0 to 255.
 fn brightness(px: &[u8]) -> f32 {
     0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2])
@@ -85,26 +84,17 @@ mod tests {
         values.into_iter().flat_map(|v| [v; 3]).collect()
     }
 
-    /// The red values of row `y` of a picture `width` px wide.
-    fn reds(pixels: &[u8], width: usize, y: usize) -> Vec<u8> {
-        let row = &pixels[y * width * 3..][..width * 3];
-        row.iter().step_by(3).copied().collect()
-    }
-
     const EDGE: [u8; 12] = [50, 50, 50, 50, 70, 110, 150, 190, 210, 210, 210, 210];
 
     #[test]
     fn a_soft_edge_gets_steeper_with_no_lines_along_it() {
         let across = grey(EDGE.repeat(9));
         let down = grey(EDGE.into_iter().flat_map(|v| [v; 9]));
-        for (width, picture) in [(12, across), (9, down)] {
-            let mut sharp = picture.clone();
+        // Each picture's width, and a line across its edge: where it starts, and the step.
+        for (picture, width, start, step) in [(across, 12, 4 * 12, 1), (down, 9, 4, 9)] {
+            let mut sharp = picture;
             sharpen(width, &mut sharp);
-            let line: Vec<u8> = if width == 12 {
-                reds(&sharp, 12, 4)
-            } else {
-                (0..12).map(|y| reds(&sharp, 9, y)[4]).collect()
-            };
+            let line: Vec<u8> = (0..12).map(|i| sharp[(start + i * step) * 3]).collect();
             assert!(line[4] < 70 && line[7] > 190, "steeper: {line:?}");
             assert!(line.windows(2).all(|w| w[0] <= w[1]), "{line:?}");
             assert_eq!((line[0], line[11]), (50, 210), "no lines: {line:?}");
