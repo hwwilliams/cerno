@@ -940,6 +940,42 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
     let line = line_under(&harness, label);
     assert!(line.width() < 90.0, "{line:?} has room for the text");
     assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
+    // Narrower still, the name is cut off before it reaches the tag.
+    harness.set_size(egui::vec2(260.0, 300.0));
+    harness.run();
+    let line = line_under(&harness, label);
+    assert!(line.width() < 40.0, "{line:?} has room for the name");
+    let tag = line.with_min_x(line.right() - 10.0);
+    let gap = line
+        .with_min_x(tag.left() - 5.0)
+        .with_max_x(tag.left() - 1.0);
+    assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
+    let film = count_pixels(&mut harness, gap, rgb(look::FILM));
+    assert_eq!(film, 4 * 14, "the name runs into the tag");
+}
+
+#[test]
+fn a_tag_shows_the_end_of_a_long_folder_name() {
+    // The same photo in the same place, so only the folder's end can make the tags differ.
+    let tags = ["one", "two"].map(|end| {
+        let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+        let folder = format!("/mnt/the same long folder name {end}");
+        mark(
+            &tmp.path().join("0000.jpg"),
+            cerno_core::Mark::Move(folder.clone()),
+        );
+        let mut harness = open(tmp.path());
+        let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
+        wait_for_label(&mut harness, &label);
+        let line = line_under(&harness, &label);
+        let image = harness.render().unwrap();
+        // The tag starts after the name's end and the badge.
+        (line.top() as u32..line.bottom() as u32)
+            .flat_map(|y| (line.left() as u32 + 70..line.right() as u32).map(move |x| (x, y)))
+            .map(|(x, y)| image.get_pixel(x, y).0)
+            .collect::<Vec<_>>()
+    });
+    assert!(tags[0] != tags[1], "both tags read the same");
 }
 
 /// How many of the pixels in `rect` have `colour`, about.

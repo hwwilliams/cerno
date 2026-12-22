@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Kind, Mark, Photo, Scanned};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +58,9 @@ const NAME_END: usize = 4;
 
 /// The end of a photo's name, for the line under its thumbnail.
 pub fn name_end(name: &str) -> &str {
-    // An accent may be a character of its own, after the letter it goes on.
-    let accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
-    let letters = name.char_indices().filter(|&(_, c)| !accent(c));
-    match letters.rev().nth(NAME_END - 1) {
+    // Whole characters as a reader sees them. An accent or a part of a Hangul syllable may be stored
+    // apart from what it belongs to, as in some names from a Mac.
+    match name.grapheme_indices(true).rev().nth(NAME_END - 1) {
         Some((start, _)) => &name[start..],
         None => name,
     }
@@ -83,11 +83,16 @@ pub fn move_tag(mark: &Mark) -> Option<&str> {
     }
 }
 
-/// The end of a folder's path, such as "…/picks", for a tag with no room for all of it. None for a
-/// folder with nothing before its name.
-pub fn folder_end(folder: &str) -> Option<String> {
-    let (before, name) = folder.trim_end_matches('/').rsplit_once('/')?;
-    (!before.is_empty()).then(|| format!("…/{name}"))
+/// The texts a tag can show for a folder, longest first, for a tag to take the first that fits: all
+/// of it, then its own name, such as "…/picks", then less and less of that name's end.
+pub fn tag_texts(folder: &str) -> impl Iterator<Item = String> {
+    let trimmed = folder.trim_end_matches('/');
+    let (before, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+    let own_name = (!before.is_empty()).then(|| format!("…/{name}"));
+    let ends = name.grapheme_indices(true).skip(1);
+    std::iter::once(folder.to_owned())
+        .chain(own_name)
+        .chain(ends.map(|(start, _)| format!("…{}", &name[start..])))
 }
 
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
@@ -278,6 +283,15 @@ mod tests {
             name_end("fe\u{302}te-e\u{301}te\u{301}"),
             "-e\u{301}te\u{301}"
         );
+        // 한글사진, with each syllable in its parts.
+        let [han, geul, sa, jin] = [
+            "\u{1112}\u{1161}\u{11ab}",
+            "\u{1100}\u{1173}\u{11af}",
+            "\u{1109}\u{1161}",
+            "\u{110c}\u{1175}\u{11ab}",
+        ];
+        let end = [han, geul, sa, jin].concat();
+        assert_eq!(name_end(&format!("DSCF{end}")), end);
     }
 
     #[test]
@@ -293,14 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn a_folders_end_is_its_own_name() {
-        let end = |folder| folder_end(folder);
-        assert_eq!(end("/mnt/photos/2026/picks").as_deref(), Some("…/picks"));
-        assert_eq!(end("/mnt/photos/picks/").as_deref(), Some("…/picks"));
-        assert_eq!(end("./picks").as_deref(), Some("…/picks"));
-        for whole in ["picks", "/picks", "/", ""] {
-            assert_eq!(end(whole), None, "{whole:?}");
-        }
+    fn a_tags_texts_get_shorter_from_the_start() {
+        let texts = |folder| tag_texts(folder).collect::<Vec<_>>();
+        assert_eq!(
+            texts("/mnt/2026/pics"),
+            ["/mnt/2026/pics", "…/pics", "…ics", "…cs", "…s"]
+        );
+        assert_eq!(texts("./abc/"), ["./abc/", "…/abc", "…bc", "…c"]);
+        assert_eq!(texts("abc"), ["abc", "…bc", "…c"]);
+        assert_eq!(texts("/abc"), ["/abc", "…bc", "…c"]);
+        assert_eq!(texts("/"), ["/"]);
+        assert_eq!(texts("e\u{301}te\u{301}")[1..], ["…te\u{301}", "…e\u{301}"]);
     }
 
     #[test]
