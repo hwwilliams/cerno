@@ -3099,3 +3099,132 @@ fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
     let column = pixels(&mut harness, edge);
     assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
 }
+
+const LEFT: Pressed = (egui::Key::OpenBracket, egui::Modifiers::NONE);
+const RIGHT: Pressed = (egui::Key::CloseBracket, egui::Modifiers::NONE);
+
+/// Waits until the photo in `folder` holds this orientation in its sidecar.
+fn wait_for_orientation(folder: &Path, orientation: Option<u16>) {
+    let photo = cerno_core::pair([folder.join("photo.jpg")]).remove(0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cerno_core::read_orientation(&photo).unwrap() != orientation {
+        assert!(Instant::now() < deadline, "{orientation:?} never came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Waits until full view shows `split_jpeg(RED, BLUE)` upright, with these colours at its top and
+/// bottom.
+fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3]) {
+    let film = rgb(look::VIEW);
+    let checks = [
+        ((500.0, 100.0), top),
+        ((500.0, 600.0), bottom),
+        ((300.0, 350.0), film),
+    ];
+    wait_for_pixels(harness, &checks, |_| true);
+}
+
+#[test]
+fn the_bracket_keys_turn_the_photo_in_full_view_and_four_turns_bring_it_back() {
+    let bytes = split_jpeg(RED, BLUE);
+    let (tmp, mut harness) = open_full_photo(bytes.clone());
+    wait_for_split_photo_at_fit(&mut harness);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_upright(&mut harness, RED, BLUE);
+    wait_for_orientation(tmp.path(), Some(6));
+    press_in_one_frame(&mut harness, &[LEFT]);
+    wait_for_split_photo_at_fit(&mut harness);
+    assert!(sidecars(tmp.path()).is_empty());
+    press_in_one_frame(&mut harness, &[LEFT]);
+    wait_for_upright(&mut harness, BLUE, RED);
+    press_in_one_frame(&mut harness, &[LEFT, LEFT, LEFT]);
+    wait_for_split_photo_at_fit(&mut harness);
+    assert!(sidecars(tmp.path()).is_empty());
+    assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
+}
+
+#[test]
+fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
+    let bytes = split_jpeg(RED, BLUE);
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("photo.jpg"), &bytes).unwrap();
+    let upright = |harness: &mut Harness<'_, App>| {
+        let mut checks = Vec::new();
+        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        let boxes = [(picture, 0.3), (thumbnail(harness, "photo  ·"), 0.3)];
+        for (space, part) in boxes {
+            let (at, by) = (space.center(), space.height() * part);
+            checks.push(((at.x, at.y - by), RED));
+            checks.push(((at.x, at.y + by), BLUE));
+        }
+        wait_for_pixels(harness, &checks, |_| true);
+    };
+    let mut harness = open_cached(tmp.path(), cache.path());
+    let thumb = thumbnail(&harness, "photo  ·").center();
+    // The thumbnail is in the cache as the camera shot it.
+    let before = [
+        ((thumb.x - 40.0, thumb.y), RED),
+        ((thumb.x + 40.0, thumb.y), BLUE),
+    ];
+    wait_for_pixels(&mut harness, &before, |_| true);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    upright(&mut harness);
+    // Turned and marked in one moment, and the window closed right after, it keeps both.
+    press_in_one_frame(&mut harness, &[LEFT, X, RIGHT]);
+    harness.step();
+    drop(harness);
+    wait_for_orientation(tmp.path(), Some(6));
+    wait_for_mark(
+        &tmp.path().join("photo.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
+    let mut harness = open_cached(tmp.path(), cache.path());
+    // The mark dims the thumbnail.
+    press_in_one_frame(&mut harness, &[(egui::Key::Num0, egui::Modifiers::NONE)]);
+    upright(&mut harness);
+    assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
+}
+
+#[test]
+fn a_turn_key_held_down_turns_once_and_not_at_all_with_a_modifier_or_in_a_dialog() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::CloseBracket);
+    press_in_one_frame(&mut harness, &[(egui::Key::Comma, egui::Modifiers::NONE)]);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    harness.run();
+    press(&mut harness, egui::Key::Escape);
+    for repeat in [false, true, true] {
+        harness.event(key_down(egui::Key::CloseBracket, repeat));
+        harness.step();
+    }
+    wait_for_upright(&mut harness, RED, BLUE);
+    drop(harness);
+    wait_for_orientation(tmp.path(), Some(6));
+}
+
+#[test]
+fn a_photo_that_cant_be_turned_says_why_and_shows_as_it_was() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    // Not a sidecar that Cerno can edit.
+    fs::write(tmp.path().join("photo.xmp"), b"\xff\xfe").unwrap();
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_label(
+        &mut harness,
+        "Can't turn photo: the sidecar isn't UTF-8 text",
+    );
+    wait_for_split_photo_at_fit(&mut harness);
+    let sidecar = fs::read(tmp.path().join("photo.xmp")).unwrap();
+    assert_eq!(sidecar, b"\xff\xfe");
+}
+
+#[test]
+fn a_duplicate_says_why_it_cant_be_turned() {
+    let tmp = shoot(&[("a.jpeg", 1), ("a.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::CloseBracket);
+    harness.get_by_label_contains("a.jpg can't be turned.");
+    assert!(sidecars(tmp.path()).is_empty());
+}
