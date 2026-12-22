@@ -247,27 +247,32 @@ impl State {
         &mut self,
         mut f: impl FnMut(&mut Inner, u64) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
+        let limit = self.limit;
         let db = match &mut self.inner {
             Some(db) => db,
             None => {
                 if self.failed.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
                     return Err(io::Error::other("the cache couldn't be opened just now"));
                 }
-                let opened = open_or_rebuild(&self.path);
-                self.failed = opened.is_err().then(Instant::now);
-                self.inner.insert(opened?)
+                self.keep(open_or_rebuild(&self.path))?
             }
         };
-        let result = f(db, self.limit);
+        let result = f(db, limit);
         if let Err(e) = &result
             && damaged(e)
             && let Some(old) = self.inner.take()
         {
             // If it can't be made again now, a later call tries.
-            let db = self.inner.insert(rebuild(&self.path, old)?);
-            return f(db, self.limit).map_err(io_error);
+            let db = self.keep(rebuild(&self.path, old))?;
+            return f(db, limit).map_err(io_error);
         }
         result.map_err(io_error)
+    }
+
+    /// Keeps the database that was opened, or when it couldn't be.
+    fn keep(&mut self, opened: io::Result<Inner>) -> io::Result<&mut Inner> {
+        self.failed = opened.is_err().then(Instant::now);
+        Ok(self.inner.insert(opened?))
     }
 }
 
@@ -1530,7 +1535,13 @@ mod tests {
                 let cache = Cache::new(&unopened, DEFAULT_LIMIT);
                 assert!(cache.open().is_err());
             });
-            s.spawn(|| assert!(damaged_cache.get(&photos[0]).is_err()));
+            s.spawn(|| {
+                assert!(damaged_cache.get(&photos[0]).is_err());
+                // The next thumbnail doesn't wait again.
+                let start = Instant::now();
+                assert!(damaged_cache.get(&photos[0]).is_err());
+                assert!(start.elapsed() < BUSY_WAIT / 2);
+            });
             s.spawn(|| {
                 let left = moved_cache.move_to(&tmp.path().join("new")).unwrap();
                 assert_eq!(left.as_ref(), Some(&files[2]));
