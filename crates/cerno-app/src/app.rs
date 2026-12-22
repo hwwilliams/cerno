@@ -11,7 +11,8 @@ use crate::browse::{self, Current, Layout, Move};
 use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{Failed, MarkKey, Marks};
+use crate::notice::Notice;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
@@ -71,6 +72,8 @@ const HIDE_AFTER: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Move(Move),
+    /// X, 1–9 and 0.
+    Mark(MarkKey),
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -143,6 +146,7 @@ pub struct App {
     marks: Marks,
     settings: SettingsDialog,
     key_list: KeyList,
+    notice: Notice,
 }
 
 impl App {
@@ -179,6 +183,7 @@ impl App {
             marks: Marks::new(ctx),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            notice: Notice::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -818,12 +823,12 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
-    /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
-    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
-    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// The exception is ?, which counts with Shift too. None acts while a dialog is open. Gives
-    /// whether any key acted.
+    /// current photo (D-24), the marks (D-28), and G, which switches the layout (D-13). A step key
+    /// held down acts once for each repeat, and the others act once. In the strip and in full view,
+    /// a repeat steps only once the current photo's picture has been on screen, so a held key goes
+    /// as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
+    /// count, so those stay free for other commands. The exception is ?, which counts with Shift
+    /// too. None acts while a dialog is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         if !self.has_keys(ctx) {
             return false;
@@ -860,6 +865,7 @@ impl App {
                 // Full view's keys, held down, are still full view's, though they act once.
                 let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
                 let act = match key {
+                    _ if let Some(mark) = MarkKey::for_key(*key) => once(Act::Mark(mark)),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
@@ -891,6 +897,8 @@ impl App {
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
                     Some(Act::Open(_)) => dialog = true,
+                    // It may go on to a photo that hasn't been on screen.
+                    Some(Act::Mark(_)) => drawn = false,
                     _ => {}
                 }
                 let consumed =
@@ -918,6 +926,7 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
+                Act::Mark(key) => self.mark(key),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
@@ -938,14 +947,63 @@ impl App {
         true
     }
 
-    /// Draws Settings or the key list over the window when it's open. A cache that starts empty
-    /// fills again with the thumbnails on screen.
+    /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
+    /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
+    fn mark(&mut self, key: MarkKey) {
+        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let mark = match key {
+            MarkKey::Clear => None,
+            MarkKey::Delete => Some(Mark::Delete),
+            MarkKey::Target(i) if settings.targets[i].is_empty() => {
+                let text = format!("Move target {} isn't set. Press , to open Settings.", i + 1);
+                return self.notice.say(text);
+            }
+            // One typed into the settings file by hand.
+            MarkKey::Target(i) if settings.target_problem(i).is_some() => {
+                let n = i + 1;
+                let text = format!("Move target {n} can't be used. Press , to correct it.");
+                return self.notice.warn(text);
+            }
+            MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
+        };
+        if row.duplicate && mark.is_some() {
+            let name = display_name(&row.key);
+            let text = "Another file here has the same name, and they would share a sidecar.";
+            return self.notice.warn(format!("{name} can't be marked. {text}"));
+        }
+        let now = self.marks.read_now(row);
+        let mark = mark.filter(|mark| now.as_ref() != Some(mark));
+        if mark == now {
+            return;
+        }
+        let marked = mark.is_some();
+        self.marks.set(row, mark);
+        if marked && settings.go_to_next {
+            self.current.go(&self.rows, Move::Next, 1);
+        }
+    }
+
+    /// Takes in the marks read, and says which ones couldn't be written.
+    fn poll_marks(&mut self) {
+        for Failed { photo, error } in self.marks.poll() {
+            let name = photo.base().to_string_lossy();
+            let text = format!("Can't save the mark of {name}: {error}");
+            self.notice.warn(text);
+        }
+    }
+
+    /// Draws Settings or the key list over the window when it's open, and any message over that. A
+    /// cache that starts empty fills again with the thumbnails on screen.
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
+        self.notice.show(ctx);
     }
 
     /// The OS window title: the selected folder's name.
@@ -966,7 +1024,7 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
-        self.marks.poll();
+        self.poll_marks();
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -1354,7 +1412,7 @@ fn folder_row(
     }
 }
 
-/// A folder's own name, or the whole path for a folder that has none, such as `/`.
+/// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
 fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
