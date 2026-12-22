@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_core::{Cache, Settings, cache, settings};
+use cerno_core::{Cache, Settings, settings};
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -62,10 +62,7 @@ fn load_settings() -> Settings {
 /// The thumbnail cache, in the folder and with the limit that `settings` give (D-115). When the
 /// folder can't be used, Cerno still runs and makes each thumbnail when it's shown.
 fn open_cache(settings: &Settings) -> Option<Cache> {
-    let folder = settings
-        .cache_folder
-        .clone()
-        .or_else(cache::default_folder)?;
+    let folder = settings.cache_folder_or_default()?;
     let cache = Cache::new(&folder, settings.cache_limit());
     if let Err(e) = cache.open() {
         eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
