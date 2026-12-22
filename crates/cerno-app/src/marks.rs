@@ -193,6 +193,8 @@ enum Edit {
         photo: Photo,
         turn: Turn,
     },
+    /// Says when every edit queued before it is done.
+    Tell(mpsc::Sender<()>),
 }
 
 /// A mark to write to a photo's sidecar.
@@ -464,6 +466,25 @@ impl Marks {
         self.version
     }
 
+    /// Gives what to wait on, off the window's thread, until every mark and turn made so far has been
+    /// written, or has failed. `recv` gives an error when the window has closed, and they're done then
+    /// too.
+    pub fn when_written(&self) -> mpsc::Receiver<()> {
+        let (tell, written) = mpsc::channel();
+        self.queue(Edit::Tell(tell));
+        written
+    }
+
+    /// Lets go of the photos with these rows' keys, which have left their folder. Undo skips them, as a
+    /// sidecar written now would be left on its own. One that comes back is read afresh.
+    pub fn forget(&mut self, keys: &HashSet<PathBuf>) {
+        self.changes
+            .retain(|change| !keys.contains(&change.row.key));
+        self.asked.retain(|key| !keys.contains(key));
+        self.marks.retain(|key, _| !keys.contains(key));
+        self.version += 1;
+    }
+
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
     /// still waiting go first, so the marks made show until they're read back. Undo doesn't go back
     /// past this.
@@ -570,6 +591,10 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
         match job {
             Job::Edit(edit) => {
                 let _ = send.send(match edit {
+                    Edit::Tell(tell) => {
+                        let _ = tell.send(());
+                        continue;
+                    }
                     Edit::Mark(write) => writer.write(write),
                     Edit::Turn { key, photo, turn } => {
                         let result = guarded(|| turn_photo(&photo, turn));
@@ -757,6 +782,58 @@ pub(crate) mod tests {
         marks.want(&rows);
         assert_eq!(lock(&marks.shared).generation, 2);
         assert_eq!(taken(&marks).len(), 2);
+    }
+
+    #[test]
+    fn the_marks_made_so_far_can_be_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        for row in &rows {
+            marks.set(row, Some(Mark::Delete));
+        }
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        for row in &rows {
+            assert_eq!(read_mark(&row.photo).unwrap(), Some(Mark::Delete));
+        }
+        // Closing the window finishes the writes, and the wait with them.
+        marks.set(&rows[0], None);
+        let written = marks.when_written();
+        drop(marks);
+        let _ = written.recv_timeout(Duration::from_secs(10));
+        assert_eq!(read_mark(&rows[0].photo).unwrap(), None);
+    }
+
+    #[test]
+    fn undo_skips_the_photos_that_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        let sidecar = rows[1].key.with_extension("xmp");
+        for file in [&rows[1].key, &sidecar] {
+            std::fs::remove_file(file).unwrap();
+        }
+        marks.forget(&HashSet::from([rows[1].key.clone()]));
+        assert_eq!(marks.known(&rows[1].key), None);
+        assert_eq!(marks.undo().unwrap().key, rows[0].key);
+        assert!(marks.undo().is_none());
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(marks.poll().is_empty());
+        assert!(!sidecar.exists());
+
+        // Put back, it's read as if for the first time.
+        std::fs::write(&rows[1].key, b"").unwrap();
+        write_mark(&rows[1].photo, move_to("./picks").as_ref()).unwrap();
+        marks.want(&rows);
+        settle(&mut marks, &rows, 1);
+        assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
     }
 
     #[test]
@@ -1263,6 +1340,7 @@ pub(crate) mod tests {
         let mut next = || match queue.next().unwrap() {
             Job::Edit(Edit::Mark(write)) => (write.key, None),
             Job::Edit(Edit::Turn { key, .. }) => (key, None),
+            Job::Edit(Edit::Tell(_)) => unreachable!("nothing waits"),
             Job::Read { key, last, .. } => (key, Some(last)),
         };
         assert_eq!(next(), (rows[1].key.clone(), None));
