@@ -2,24 +2,31 @@
 //! (D-67). rawler gives the colours in linear light. Cerno then adds back the brightness the
 //! camera's dynamic range setting held back, and applies sRGB gamma and an S-curve (D-106).
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 
 use exif::{In, Reader, Tag, Value};
 use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
+use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use rawler::rawsource::RawSource;
 
-use crate::preview::raf_exif;
+use crate::preview::{Preview, exif_block};
 use crate::thumb::{Rgb, fit, orient};
 
 /// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
 /// curve lightens. Tuned against the samples' camera JPEGs (D-106).
 const PIVOT: f32 = 0.175;
 
-/// The most pixels a raw may develop to. The X100VI's is 7728 × 5152.
+/// The most pixels a raw may hold. The X100VI's sensor gives 7872 × 5196.
 const MOST_PIXELS: usize = 8192 * 8192;
+
+/// The biggest RAF read. The biggest sample is 53 MB.
+const MOST_RAF_BYTES: u64 = 256 << 20;
 
 /// Steps in the table that turns linear light into 8-bit values. Enough that the darkest steps,
 /// where sRGB gamma is steepest, still land on separate values.
@@ -34,32 +41,48 @@ const D_RANGE_PRIORITY_FIXED: u16 = 0x1445;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// A developed raw: its picture, and its width and height at 100%, upright.
-pub(crate) struct Developed {
-    pub rgb: Rgb,
-    pub full: (u32, u32),
-}
-
-/// The RAF's raw developed, at most `long` px on its long side, and turned upright by the EXIF
-/// `orientation`.
-pub(crate) fn develop_raw(raf: &Path, long: u32, orientation: u16) -> io::Result<Developed> {
+/// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
+/// and turned upright as the preview is. `size` is the preview's width and height, as stored.
+pub(crate) fn develop_raw(
+    raf: &Path,
+    preview: &Preview,
+    size: (u32, u32),
+    long: u32,
+) -> io::Result<Rgb> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+    // Read whole rather than mapped into memory, where a card pulled out while it's read would
+    // end the app.
+    let mut bytes = Vec::new();
+    File::open(raf)?
+        .take(MOST_RAF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MOST_RAF_BYTES {
+        return Err(invalid("the RAF is too big".into()));
+    }
     // A RAF whose settings can't be read develops without the extra brightness.
-    let stops = raf_exif(raf)
-        .ok()
-        .flatten()
+    let stops = exif_block(&preview.jpeg)
         .and_then(|exif| dynamic_range_stops(&exif))
         .unwrap_or(0);
     // rawler panics on some damaged files, where it should give an error.
-    catch_unwind(AssertUnwindSafe(|| {
-        develop(raf, long, orientation, &tone_table(stops))
+    catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
+        let (w, h, light) = linear_light(bytes)?;
+        let table = tone_table(stops);
+        finish(w, h, light, size, long, preview.orientation, &table)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
     .map_err(invalid)
 }
 
-fn develop(raf: &Path, long: u32, orientation: u16, table: &[u8]) -> Result<Developed, Error> {
-    let raw = rawler::decode_file(raf)?;
+/// A RAF's raw as linear light in sRGB's colours, from 0 to 1, row by row, with its width and
+/// height.
+fn linear_light(raf: Vec<u8>) -> Result<(usize, usize, Vec<[f32; 3]>), Error> {
+    let source = RawSource::new_from_shared_vec(Arc::new(raf));
+    let raw = rawler::decode(&source, &RawDecodeParams::default())?;
+    drop(source);
+    // Checked before the develop, which needs about 30 bytes for each pixel.
+    if raw.width.saturating_mul(raw.height) > MOST_PIXELS {
+        return Err("the raw is too big to show".into());
+    }
     // Everything up to sRGB gamma, which Cerno applies with its own curve.
     let steps = [
         ProcessingStep::Rescale,
@@ -70,49 +93,69 @@ fn develop(raf: &Path, long: u32, orientation: u16, table: &[u8]) -> Result<Deve
         ProcessingStep::Calibrate,
         ProcessingStep::CropDefault,
     ];
-    let Intermediate::ThreeColor(linear) =
-        RawDevelop::new_with(&steps).develop_intermediate(&raw)?
-    else {
-        return Err("the raw isn't in colour".into());
-    };
-    drop(raw);
-    let (w, h) = (linear.width, linear.height);
-    if w == 0 || h == 0 || w.saturating_mul(h) > MOST_PIXELS {
-        return Err("the raw is empty, or too big to show".into());
+    match RawDevelop::new_with(&steps).develop_intermediate(&raw)? {
+        Intermediate::ThreeColor(light) => Ok((light.width, light.height, light.data)),
+        _ => Err("the raw isn't in colour".into()),
     }
+}
+
+/// The picture from a raw's linear light: cut to the shape of `preview`, put through the tone
+/// `table`, shrunk to `long` and turned by the EXIF `orientation`.
+fn finish(
+    w: usize,
+    h: usize,
+    light: Vec<[f32; 3]>,
+    preview: (u32, u32),
+    long: u32,
+    orientation: u16,
+    table: &[u8],
+) -> Result<Rgb, Error> {
+    if w == 0 || h == 0 || light.len() != w * h {
+        return Err("the raw is empty".into());
+    }
+    let (cut_w, cut_h) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
+    let (cw, ch) = (cut_w as usize, cut_h as usize);
+    let (left, top) = ((w - cw) / 2, (h - ch) / 2);
     let last = (LEVELS - 1) as f32;
-    let mut pixels = Vec::with_capacity(w * h * 3);
-    for px in &linear.data {
-        for &v in px {
+    let mut pixels = Vec::with_capacity(cw * ch * 3);
+    for row in light.chunks_exact(w).skip(top).take(ch) {
+        for px in &row[left..left + cw] {
             // NaN goes to 0, since `as` turns it into 0.
-            pixels.push(table[(v * last).clamp(0.0, last) as usize]);
+            pixels.extend(px.map(|v| table[(v * last).clamp(0.0, last) as usize]));
         }
     }
-    drop(linear);
-    let (w, h) = (u32::try_from(w)?, u32::try_from(h)?);
-    let (out_w, out_h) = fit(w, h, long.max(1));
-    let pixels = if (out_w, out_h) == (w, h) {
+    drop(light);
+    let (out_w, out_h) = fit(cut_w, cut_h, long.max(1));
+    let pixels = if (out_w, out_h) == (cut_w, cut_h) {
         pixels
     } else {
-        let whole = Pixels::from_vec_u8(w, h, pixels, PixelType::U8x3)?;
+        let whole = Pixels::from_vec_u8(cut_w, cut_h, pixels, PixelType::U8x3)?;
         let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
         Resizer::new().resize(&whole, &mut small, None)?;
         small.into_vec()
     };
     let (width, height, pixels) = orient(out_w, out_h, pixels, orientation);
-    let full = if (5..=8).contains(&orientation) {
-        (h, w)
-    } else {
-        (w, h)
-    };
-    Ok(Developed {
-        rgb: Rgb {
-            width,
-            height,
-            pixels,
-        },
-        full,
+    Ok(Rgb {
+        width,
+        height,
+        pixels,
     })
+}
+
+/// The biggest size within `raw` that has the shape of `preview`. The raw always holds the whole
+/// sensor, and the preview is cut when the camera is set to a shape such as 1:1. Shapes less than
+/// 1% apart count as the same, since a preview's size is rounded.
+pub(crate) fn cut_to_shape(raw: (u32, u32), preview: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (f64::from(raw.0), f64::from(raw.1));
+    let shape = f64::from(preview.0.max(1)) / f64::from(preview.1.max(1));
+    let change = shape / (w / h.max(1.0));
+    if (change - 1.0).abs() < 0.01 {
+        raw
+    } else if change < 1.0 {
+        (((h * shape).round() as u32).clamp(1, raw.0.max(1)), raw.1)
+    } else {
+        (raw.0, ((w / shape).round() as u32).clamp(1, raw.1.max(1)))
+    }
 }
 
 /// The 8-bit value for each step of linear light from 0 to 1: brightened by `stops`, then sRGB
@@ -213,6 +256,8 @@ fn fujifilm_tag(note: &[u8], tag: u16) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::raf_preview;
+    use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
 
     /// Fujifilm maker notes holding these tags, each a short.
     fn maker_notes(tags: &[(u16, u16)]) -> Vec<u8> {
@@ -305,6 +350,64 @@ mod tests {
         assert!((s_curve(1.0) - 1.0).abs() < 1e-6);
     }
 
+    #[test]
+    fn the_setting_is_read_from_a_jpegs_maker_notes() {
+        let note = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 400)]);
+        let jpeg = jpeg_with_maker_notes(&solid_jpeg(8, 8, [0; 3]), note);
+        assert_eq!(dynamic_range_stops(&exif_block(&jpeg).unwrap()), Some(2));
+        assert_eq!(exif_block(&solid_jpeg(8, 8, [0; 3])), None);
+    }
+
+    #[test]
+    fn the_raw_is_cut_to_its_previews_shape() {
+        let raw = (7728, 5152);
+        assert_eq!(cut_to_shape(raw, (4416, 2944)), raw);
+        assert_eq!(cut_to_shape(raw, (2944, 2944)), (5152, 5152));
+        assert_eq!(cut_to_shape(raw, (4416, 2208)), (7728, 3864));
+        // Less than 1% apart is rounding.
+        assert_eq!(cut_to_shape(raw, (4416, 2960)), raw);
+    }
+
+    /// Linear light `w` × `h`, red on its left half and blue on its right.
+    fn red_and_blue(w: usize, h: usize) -> Vec<[f32; 3]> {
+        (0..w * h)
+            .map(|i| {
+                if i % w < w / 2 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_developed_raw_is_shrunk_and_turned() {
+        let table = tone_table(0);
+        let done = finish(60, 40, red_and_blue(60, 40), (60, 40), 30, 6, &table).unwrap();
+        assert_eq!((done.width, done.height), (20, 30));
+        // Turned a quarter to the right, its left side is on top.
+        assert_eq!(done.pixels[..3], [255, 0, 0]);
+        assert_eq!(done.pixels[done.pixels.len() - 3..], [0, 0, 255]);
+    }
+
+    #[test]
+    fn a_developed_raw_is_cut_from_its_middle() {
+        let table = tone_table(0);
+        let done = finish(60, 40, red_and_blue(60, 40), (40, 40), 100, 1, &table).unwrap();
+        assert_eq!((done.width, done.height), (40, 40));
+        let row: Vec<_> = done.pixels[..120].chunks(3).collect();
+        assert!(row[..20].iter().all(|px| *px == [255, 0, 0]));
+        assert!(row[20..].iter().all(|px| *px == [0, 0, 255]));
+    }
+
+    #[test]
+    fn light_outside_0_to_1_and_nan_stay_in_range() {
+        let light = vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]];
+        let done = finish(2, 1, light, (2, 1), 2, 1, &tone_table(0)).unwrap();
+        assert_eq!(done.pixels, [0, 0, 0, 255, 255, 255]);
+    }
+
     fn sample(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../test-photos")
@@ -322,29 +425,19 @@ mod tests {
             // D-Range Priority Strong.
             ("DSCF2446.RAF", 2),
         ] {
-            let exif = raf_exif(&sample(name)).unwrap().unwrap();
+            let preview = raf_preview(&sample(name)).unwrap();
+            let exif = exif_block(&preview.jpeg).unwrap();
             assert_eq!(dynamic_range_stops(&exif), Some(stops), "{name}");
         }
-    }
-
-    /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
-    #[test]
-    #[ignore]
-    fn a_sample_develops_upright_at_full_size_and_smaller() {
-        let raf = sample("2026-12-20_0001.raf");
-        let whole = develop_raw(&raf, 8000, 1).unwrap();
-        assert_eq!(whole.full.0.max(whole.full.1), 7728);
-        assert_eq!((whole.rgb.width, whole.rgb.height), whole.full);
-        let small = develop_raw(&raf, 1000, 1).unwrap();
-        assert_eq!(small.rgb.width.max(small.rgb.height), 1000);
-        assert_eq!(small.full, whole.full);
     }
 
     #[test]
     fn a_file_that_isnt_a_raw_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.raf");
-        std::fs::write(&path, b"not a raw").unwrap();
-        assert!(develop_raw(&path, 100, 1).is_err());
+        let preview = solid_jpeg(60, 40, [0; 3]);
+        std::fs::write(&path, raf_with(&preview)).unwrap();
+        let preview = raf_preview(&path).unwrap();
+        assert!(develop_raw(&path, &preview, (60, 40), 100).is_err());
     }
 }
