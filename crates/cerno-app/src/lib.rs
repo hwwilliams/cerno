@@ -3,6 +3,7 @@
 pub mod app;
 pub mod browse;
 pub mod key_list;
+pub mod last_photos;
 pub mod list;
 pub mod look;
 pub mod marks;
