@@ -66,18 +66,19 @@ mod tests {
     fn each_detail_can_be_shown_and_hidden() {
         let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
         let default = Settings::default().overlay;
-        assert_eq!(ticked(&harness), default);
-        // Every detail the other way round, and then back.
-        let others = Detail::ALL.into_iter().filter(|d| !default.contains(d));
-        for expected in [others.collect(), default.clone()] {
-            for detail in Detail::ALL {
-                click(&mut harness, name(detail));
+        let mut before = default.clone();
+        assert_eq!(ticked(&harness), before);
+        let all = BTreeSet::from(Detail::ALL);
+        for expected in [&all - &default, BTreeSet::new(), all, default] {
+            for detail in before.symmetric_difference(&expected) {
+                click(&mut harness, name(*detail));
             }
             click_save(&mut harness);
             assert_eq!(Settings::load(&file).unwrap().overlay, expected);
             harness.state_mut().open();
             harness.run();
             assert_eq!(ticked(&harness), expected);
+            before = expected;
         }
     }
 
