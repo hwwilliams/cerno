@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use exif::{Exif, In, Reader, Tag};
+use exif::{In, Reader, Tag};
 
 use crate::pairing::Photo;
 
@@ -290,7 +290,11 @@ impl Headers {
     /// The EXIF orientation, or None when there's no EXIF, it won't parse, or its orientation is
     /// missing or out of range.
     fn read_orientation(&self) -> Option<u16> {
-        orientation(&Reader::new().read_raw(self.exif.clone()?).ok()?)
+        let exif = Reader::new().read_raw(self.exif.clone()?).ok()?;
+        exif.get_field(Tag::Orientation, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+            .and_then(|o| u16::try_from(o).ok())
+            .filter(|o| (1..=8).contains(o))
     }
 
     /// The JPEG in the FlashPix stream `/FUJIFILM/Preview`, or `None` when there's none.
@@ -364,13 +368,6 @@ fn preview_stream(list: &[u8]) -> Option<(usize, usize)> {
         }
     }
     None
-}
-
-/// The orientation in `exif`, from 1 to 8. None when it's missing or out of range.
-pub(crate) fn orientation(exif: &Exif) -> Option<u16> {
-    let turned = exif.get_field(Tag::Orientation, In::PRIMARY)?;
-    let turned = u16::try_from(turned.value.get_uint(0)?).ok()?;
-    (1..=8).contains(&turned).then_some(turned)
 }
 
 #[cfg(test)]
