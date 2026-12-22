@@ -31,6 +31,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Orientation:** portrait photos and their previews come out upright (#4).
 - **Marks:** each key's effect on the sidecar, and undo (#10).
+- **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
@@ -65,6 +66,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 - **Trash:** photos sent to the trash by Apply show up in the system trash and can be restored, with RAF, JPEG and sidecar together.
 - **Keys:** every key in the [key map](ui.md#key-map-draft) works. Ctrl on Linux is Cmd on macOS.
+- **Right-click menu:** both entries work for a RAF and a JPEG whose names hold a space, a `#` and a `%`. "Show in folder" selects the file.
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
