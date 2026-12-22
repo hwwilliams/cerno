@@ -720,6 +720,12 @@ impl Save {
                 "The cache has moved, but Cerno can't delete the old one. You can delete it: {old}"
             ));
         }
+        // Never moved to without the dialog showing it first, since that deletes the old cache.
+        if cache.is_some() && now.cache_folder != settings.cache_folder {
+            let why = "The settings are saved, but the file names another folder for the cache now. \
+                       Save again to move it there.";
+            problems.push(why.to_owned());
+        }
         if cache.is_none() && folder_changed {
             let why = "The settings are saved. Cerno uses the folder from its next start.";
             problems.push(why.to_owned());
@@ -1097,6 +1103,41 @@ mod tests {
             Settings::load(&file).unwrap().cache_folder.as_ref(),
             Some(&new)
         );
+    }
+
+    #[test]
+    fn a_folder_changed_by_hand_while_the_dialog_is_open_is_shown_before_it_is_used() {
+        // The first edit comes before the dialog opens, or not at all.
+        for first in [None, Some("first")] {
+            let (tmp, file, mut harness) = open("");
+            cache(&harness).open().unwrap();
+            let write = |name: &str| {
+                let folder = tmp.path().join(name);
+                let text = format!("[cache]\nfolder = {:?}\n", folder.to_str().unwrap());
+                fs::write(&file, text).unwrap();
+                folder
+            };
+            if let Some(first) = first {
+                click(&mut harness, "Cancel");
+                write(first);
+                harness.state_mut().open();
+                harness.run_ok();
+            }
+            let new = write("new");
+            type_limit(&mut harness, "250");
+            click_save(&mut harness);
+            harness.get_by_label_contains("Save again to move it there");
+            harness.get_by_label(&new.display().to_string());
+            assert!(!new.join(DATABASE).exists(), "after {first:?}");
+
+            click_save(&mut harness);
+            assert!(!harness.state().is_open());
+            assert!(new.join(DATABASE).exists(), "after {first:?}");
+            assert_eq!(cache(&harness).folder(), new);
+            let settings = Settings::load(&file).unwrap();
+            assert_eq!(settings.cache_folder, Some(new));
+            assert_eq!(settings.cache_limit_mb, 250);
+        }
     }
 
     #[test]
