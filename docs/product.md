@@ -47,7 +47,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-27 | The plan in the apply dialog can be edited before it runs. A whole group or a single photo can be left out, and Cerno neither deletes nor moves what's left out. |
 | D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
 | D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
-| D-30 | A Clear marks button removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
+| D-30 | A Clear all button (D-112) removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
 | D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
 | D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. D-76 covers photos with no capture time. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
@@ -55,7 +55,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-35 | Panning stops at the photo's edges, so the view never shows past them. A plain drag pans outside crop mode. |
 | D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. A middle-button drag pans in any mode. |
 | D-37 | A Show section under the folder tree filters the strip or grid by mark: all photos, unmarked, marked for delete, or marked for one move target. A photo whose mark changes stays in view until the filter or the folder changes. |
-| D-38 | With a filter on, Apply marks and Clear marks act only on the photos shown. |
+| D-38 | With a filter on, Apply marks and Clear all act only on the photos shown. |
 | D-39 | A dialog closes on a click outside it when nothing in it has changed. If something changed, it stays open and asks you to save or cancel. |
 | D-40 | How dark the outside of a crop shows is a setting, from 0% (the whole photo shows) to 100% (only the crop shows). The default is 60%. |
 | D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
@@ -126,6 +126,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. A raw always holds the whole sensor, so a photo shot in a shape such as 1:1 is cut to its preview's shape, from the middle. |
 | D-107 | Cerno loads photos before they're asked for: the next three in the direction last stepped, and the one behind (D-02). At the first or last photo, it loads the three on the only side there is. When full view is zoomed in, the photo on each side loads at that zoom too, so two frames compare at once. Loaded pictures stay within about 800 MB, and the current photo is always kept. A raw (D-67) is developed only for the current photo, one at a time. Holding a step key in the strip or in full view steps only once the current photo's picture shows. In the grid it steps without waiting. |
 | D-108 | Settings has a "Sharpen developed raws" switch under Viewing, on by default. It sharpens a developed raw (D-67) both on screen and at export. A developed raw is otherwise softer than the camera JPEG at 100%. |
+| D-109 | Each colour has one meaning. Blue shows where you are, red marks a photo for delete, and yellow marks it for a move. The rest of the window is a neutral grey with no tint. Text on red is white, so it stays readable. |
+| D-110 | The typeface is Atkinson Hyperlegible, in regular and bold. Border text (D-57) keeps its own typeface. |
+| D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot in the corner on a dimmed photo. Settings can show a red cross over the photo instead. |
+| D-112 | Apply marks and Clear all sit in the Show section, under the counts they act on. The status bar has a key with a name for each mark, and the current photo's is lit. |
+| D-113 | No control or caption covers the photo while you crop, add a border or compare two photos. The crop bar and the border bar take the place of the strip, or of the grid. |
 
 ## Scope
 
@@ -135,6 +140,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | Full view; next and previous with preloading; fit and 100% zoom |
 | First build | RAF and JPEG pairing (D-01) |
 | First build | Mark for delete or for a move target; filter by mark; review and edit the plan; apply in one step; trash; clear marks |
+| First build | Cerno's own look: colours, typeface, thumbnail line and mark keys (D-109 to D-112) |
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | First build | Release builds for Linux and macOS (D-78, D-79, D-80) |
 | First build | README with screenshots (D-81) |

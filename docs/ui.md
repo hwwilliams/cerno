@@ -2,6 +2,12 @@
 
 Draft. The key map and layouts get tested in a clickable mockup before any code is written. The mockup is [docs/mockup/index.html](mockup/index.html).
 
+## Look
+
+- **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so each shot detail in the status bar has a fixed slot and stays put while stepping. Border text keeps its own typeface.
+- **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
+
 ## Views
 
 ### Folder tree
@@ -19,12 +25,14 @@ The tree starts at a top folder picked with the Open folder button or given on t
 
 ### Show (filter)
 
-The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count.
+The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls.
+
+**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks".
 
 - The title bar and the status bar name the filter while it's on.
 - Navigation, side by side and full view step only through the photos shown.
 - A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
-- Apply marks and Clear marks act only on the photos shown (D-38).
+- Apply marks and Clear all act only on the photos shown (D-38).
 
 ### Dragging in the picture
 
@@ -47,9 +55,10 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │  ▾ 12-14    │            picture (fit)                │
 │    shoot-a  │                                         │
 │    shoot-b  ├─────────────────────────────────────────┤
-│             │ [ ][ ][■][ ][✕][ ][2][ ]  thumbnails    │
+│ Show        │ [ ][ ][■][ ][✕][ ][ ][ ]  thumbnails    │
+│ [Apply]     │ 31 32 33 34 35 36 2 Family              │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG · f/2.8 │ 3 to delete · 5 to move   │
+│ DSCF1234  RAF+JPG  f/2.8   [X] Delete [1] Picks  [0]  │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -58,17 +67,22 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 ```
 ┌─────────────┬─────────────────────────────────────────┐
 │ ▸ 2026      │ [ ] [ ] [ ] [■] [ ] [ ]                 │
-│  ▾ 12-14    │ [✕] [ ] [ ] [ ] [2] [ ]                 │
-│    shoot-a  │ [ ] [ ] [✕] [ ] [ ] [ ]                 │
-├─────────────┤ [ ] [ ] [ ] [ ] [ ] [ ]                 │
-│   preview   │ [ ] [1] [ ] [ ] [ ] [ ]                 │
+│  ▾ 12-14    │ 31  32  33  34  35  36                  │
+│ Show        │ [✕] [ ] [ ] [ ] [ ] [ ]                 │
+│ [Apply]     │ 37  38  39  40  2 Family                │
+├─────────────┤ [ ] [ ] [✕] [ ] [ ] [ ]                 │
+│   preview   │ 43  44  45  46  47  48                  │
 │  (selected) │                                         │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG · f/2.8 │ 3 to delete · 5 to move   │
+│ DSCF1234  RAF+JPG  f/2.8   [X] Delete [1] Picks  [0]  │
 └───────────────────────────────────────────────────────┘
 ```
 
-On each thumbnail, ✕ means marked for delete and a digit means marked for that move target. A photo marked for delete shows dimmed. The status bar counts the marks in view in words, such as "3 to delete · 5 to move".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family".
+
+A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. Settings can show a red cross over the whole photo instead (D-111).
+
+The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
 
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
@@ -112,14 +126,14 @@ S shows two photos next to each other (D-26, D-29). If exactly two photos are se
 - Marks go to the active side's photo. After a mark, the active side steps to the next photo.
 - Zoom and pan stay in step on both sides.
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
-- A label at the top of each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out.
+- A caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out.
 
 ### Crop
 
 C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the same view: the whole photo, with the outside of the crop darkened. How dark is a setting (D-40). Arrows inside the box point the ways it can still move (D-34).
 
 **Free** is the default, and the only kind you draw by hand.
-- A new free crop starts as a drag across the picture, which draws the box in one motion. Until the box is drawn, the picture is dimmed and a banner says to drag.
+- A new free crop starts as a drag across the picture, which draws the box in one motion. Until the box is drawn, the picture is dimmed and the crop bar says to drag.
 - Once the box is drawn, its edges and corners have handles that resize it.
 - Dragging inside the box moves it. Dragging outside it draws a new box.
 
@@ -131,7 +145,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 
 In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
 
-The crop bar has three buttons:
+The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
 - **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on.
@@ -140,7 +154,7 @@ The crop bar has three buttons:
 
 B opens border mode (D-56). The picture shows the photo as it will be exported: cropped if it has a crop, inside the border.
 
-The border bar holds (D-57):
+The border bar takes the same place as the crop bar. It holds (D-57):
 - **Colour:** White, Black, or any colour from the colour picker. The text turns dark on a light border and light on a dark one.
 - **Width:** from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
@@ -158,7 +172,7 @@ The border bar holds (D-57):
   - The recipe settings grid has a fixed slot for each setting. Its columns fit the longest value each slot can hold, so the grid keeps the same shape on every photo.
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
-A new border starts from the last one saved. A thumbnail with a border shows a small square badge.
+A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
 
 ### Dialogs
 
@@ -170,7 +184,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 - The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
-- The Apply button shows how many photos it will act on.
+- The Apply button counts the marks it will act on.
 
 ### Export (dialog)
 
@@ -191,7 +205,7 @@ A line at the bottom sums up the export: how many photos, the size, how many are
 
 ### Clear marks (dialog)
 
-The Clear marks button in the title bar removes every mark from the photos in view, after a confirmation (D-30). A checkbox adds the marks in other folders. Crops stay. Ctrl/Cmd+Z brings the cleared marks back.
+The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). A checkbox adds the marks in other folders. Crops stay. Ctrl/Cmd+Z brings the cleared marks back.
 
 ## Key map (draft)
 
@@ -239,7 +253,7 @@ Settings opens on the section used last. A list on the left switches between six
 
 | Section | What it holds |
 |---|---|
-| Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. |
+| Marking | Move targets 1–9, each with a name and a folder (D-41). Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, recipe name, film simulation, and capture date and time. Whether to sharpen developed raws, on by default (D-108). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
