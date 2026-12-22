@@ -228,6 +228,11 @@ pub fn mark_counts<'a>(marks: impl Iterator<Item = &'a Mark>) -> Vec<(usize, &'s
             Mark::Move(_) => moves += 1,
         }
     }
+    counts(deletes, moves)
+}
+
+/// The counts for this many photos marked for delete, and for a move.
+pub fn counts(deletes: usize, moves: usize) -> Vec<(usize, &'static str)> {
     [(deletes, "to delete"), (moves, "to move")]
         .into_iter()
         .filter(|&(n, _)| n > 0)

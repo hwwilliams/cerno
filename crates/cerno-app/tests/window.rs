@@ -699,10 +699,16 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     assert_eq!(lit_keys(&harness), [""; 0]);
 }
 
-/// The mark keys in the status bar, by their labels, from left to right.
-fn mark_keys(harness: &Harness<'_, App>) -> Vec<(String, egui::Rect)> {
-    let buttons = harness.query_all_by_role(egui::accesskit::Role::Button);
-    let label = |node: egui_kittest::Node<'_>| Some((node.accesskit_node().label()?, node.rect()));
+/// A mark key in the status bar.
+#[derive(Debug, PartialEq)]
+struct MarkKey {
+    label: String,
+    rect: egui::Rect,
+    lit: bool,
+}
+
+/// The mark keys, from left to right.
+fn mark_keys(harness: &Harness<'_, App>) -> Vec<MarkKey> {
     // A photo's cell has two spaces after its name.
     let is_key = |label: &str| {
         let mut chars = label.chars();
@@ -710,29 +716,35 @@ fn mark_keys(harness: &Harness<'_, App>) -> Vec<(String, egui::Rect)> {
             && chars.next() == Some(' ')
             && chars.next() != Some(' ')
     };
-    let mut keys: Vec<_> = buttons
-        .filter_map(label)
-        .filter(|(label, _)| is_key(label))
+    let mut keys: Vec<_> = (harness.query_all_by_role(egui::accesskit::Role::Button))
+        .filter_map(|button| {
+            let node = button.accesskit_node();
+            let label = node.label().filter(|label| is_key(label))?;
+            Some(MarkKey {
+                label,
+                rect: button.rect(),
+                lit: node.toggled() == Some(egui::accesskit::Toggled::True),
+            })
+        })
         .collect();
-    keys.sort_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+    keys.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
     keys
 }
 
 /// The labels of the mark keys that are lit.
 fn lit_keys(harness: &Harness<'_, App>) -> Vec<String> {
-    let is_lit = |label: &String| {
-        let key = harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
-        key.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-    };
-    let labels = mark_keys(harness).into_iter().map(|(label, _)| label);
-    labels.filter(is_lit).collect()
+    let lit = mark_keys(harness).into_iter().filter(|key| key.lit);
+    lit.map(|key| key.label).collect()
 }
 
 #[test]
 fn a_click_on_a_mark_key_does_what_the_key_does() {
     let tmp = numbered(3);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks", "~/family"]));
-    let labels: Vec<_> = mark_keys(&harness).into_iter().map(|(l, _)| l).collect();
+    let labels: Vec<_> = mark_keys(&harness)
+        .into_iter()
+        .map(|key| key.label)
+        .collect();
     assert_eq!(
         labels,
         ["X Delete", "1 Target 1", "2 Target 2", "0 No mark"]
@@ -791,16 +803,17 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
         let seen = keys.map(|count| {
             let keys = mark_keys(&harness);
             assert_eq!(keys.len(), count, "at {width}");
-            assert!(keys.iter().all(|(_, rect)| rect.right() <= width));
+            assert!(keys.iter().all(|key| key.rect.right() <= width));
             let counts = harness.get_by_label("1 to delete · 2 to move").rect();
-            assert!(keys.iter().all(|(_, rect)| rect.left() >= counts.right()));
+            assert!(keys.iter().all(|key| key.rect.left() >= counts.right()));
             press(&mut harness, egui::Key::D);
             (counts, keys)
         });
         for (counts, keys) in &seen {
             assert_eq!(counts, &seen[0].0, "at {width}");
             if width == 1200.0 {
-                assert_eq!(keys, &seen[0].1, "every key stays too");
+                let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
+                assert_eq!(rects(keys), rects(&seen[0].1), "every key stays too");
             }
         }
     }
