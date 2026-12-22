@@ -52,6 +52,34 @@ pub fn kind_label(kind: Kind) -> &'static str {
     }
 }
 
+/// How many characters of a photo's name the line under its thumbnail holds (D-111).
+const NAME_END: usize = 4;
+
+/// The end of a photo's name, for the line under its thumbnail.
+pub fn name_end(name: &str) -> &str {
+    match name.char_indices().nth_back(NAME_END - 1) {
+        Some((start, _)) => &name[start..],
+        None => name,
+    }
+}
+
+/// The badge for a photo with only a RAF or only a JPEG. A pair has none.
+pub fn kind_badge(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::RafJpg => None,
+        Kind::Raf => Some("RAF"),
+        Kind::Jpg => Some("JPG"),
+    }
+}
+
+/// The tag for a photo marked for a move: the target's folder, as it was saved (D-121).
+pub fn move_tag(mark: &Mark) -> Option<&str> {
+    match mark {
+        Mark::Delete => None,
+        Mark::Move(target) => Some(target),
+    }
+}
+
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
 /// includes.
 pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
@@ -224,6 +252,29 @@ mod tests {
             status_notes(&row),
             ["in card2/late", "duplicate name, not paired"]
         );
+    }
+
+    #[test]
+    fn a_names_end_is_its_last_four_characters() {
+        assert_eq!(name_end("DSCF0031"), "0031");
+        assert_eq!(name_end("0031"), "0031");
+        assert_eq!(name_end("a1"), "a1");
+        assert_eq!(name_end(""), "");
+        // Characters, whatever their size in bytes.
+        assert_eq!(name_end("fête-été"), "-été");
+        assert_eq!(name_end("写真一二三"), "真一二三");
+    }
+
+    #[test]
+    fn only_a_photo_with_one_file_has_a_kind_badge() {
+        let badges = KINDS.map(kind_badge);
+        assert_eq!(badges, [None, Some("RAF"), Some("JPG")]);
+    }
+
+    #[test]
+    fn a_move_tag_is_the_folder_as_it_was_saved() {
+        assert_eq!(move_tag(&Mark::Move("./picks".into())), Some("./picks"));
+        assert_eq!(move_tag(&Mark::Delete), None);
     }
 
     #[test]
