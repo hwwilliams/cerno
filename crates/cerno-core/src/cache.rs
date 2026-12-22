@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
+use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::pairing::Photo;
 use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
@@ -19,16 +20,19 @@ use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
 /// The cache's default size limit, 1 GB (D-55).
 pub const DEFAULT_LIMIT: u64 = 1_000_000_000;
 
-/// Where the cache lives: `thumbs.db` in the system's cache folder (D-95). That is
-/// `~/Library/Caches/cerno` on macOS, and on Linux `$XDG_CACHE_HOME/cerno`, or
+/// The database's file in the cache's folder. The name is Cerno's own, so nothing else has a file
+/// there that Cerno would take for its cache, as it could with Windows' `Thumbs.db` (D-95).
+const FILE_NAME: &str = "cerno-cache.db";
+
+/// The folder the cache is in, unless Settings picks another: the system's cache folder (D-95).
+/// That is `~/Library/Caches/cerno` on macOS, and on Linux `$XDG_CACHE_HOME/cerno`, or
 /// `~/.cache/cerno` when that isn't set. None when there is no home folder.
-pub fn default_path() -> Option<PathBuf> {
-    path_from(cfg!(target_os = "macos"), |name| std::env::var_os(name))
+pub fn default_folder() -> Option<PathBuf> {
+    folder_from(cfg!(target_os = "macos"), |name| std::env::var_os(name))
 }
 
-fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let folder = cerno_folder(macos, "Library/Caches", ".cache", "XDG_CACHE_HOME", var)?;
-    Some(folder.join("thumbs.db"))
+fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    cerno_folder(macos, "Library/Caches", ".cache", "XDG_CACHE_HOME", var)
 }
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
@@ -50,10 +54,16 @@ const PUTS_PER_COUNT: u32 = 256;
 
 /// A thumbnail cache, safe to share between threads.
 pub struct Cache {
+    state: Mutex<State>,
+}
+
+struct State {
+    /// The database's file.
     path: PathBuf,
     limit: u64,
-    /// None after the database failed and couldn't be made again. The next call tries again.
-    inner: Mutex<Option<Inner>>,
+    /// None until the database is first used, and after it failed and couldn't be made again.
+    /// The next call tries again.
+    inner: Option<Inner>,
 }
 
 struct Inner {
@@ -76,14 +86,21 @@ struct Stamp {
 }
 
 impl Cache {
-    /// Opens the cache at `path`, making it and its folder if needed. Past `limit` bytes, the
-    /// photos viewed longest ago are dropped first.
-    pub fn open(path: &Path, limit: u64) -> io::Result<Cache> {
-        Ok(Cache {
-            path: path.to_owned(),
-            limit,
-            inner: Mutex::new(Some(open_or_rebuild(path)?)),
-        })
+    /// The cache in `folder`. The first call that needs its database opens it, making it and the
+    /// folder if needed. Past `limit` bytes, the photos viewed longest ago are dropped first.
+    pub fn new(folder: &Path, limit: u64) -> Cache {
+        Cache {
+            state: Mutex::new(State {
+                path: folder.join(FILE_NAME),
+                limit,
+                inner: None,
+            }),
+        }
+    }
+
+    /// Opens the database if it isn't open. The error says why the folder can't be used.
+    pub fn open(&self) -> io::Result<()> {
+        self.with_db(|_, _| Ok(()))
     }
 
     /// The photo's thumbnail, from the cache if it's there and its file hasn't changed since.
@@ -91,7 +108,7 @@ impl Cache {
     /// thumbnail being made.
     pub fn thumbnail(&self, photo: &Photo) -> io::Result<Thumbnail> {
         let stamp = Stamp::of(photo)?;
-        if let Ok(Some(thumbnail)) = self.with_db(|inner| inner.get(&stamp)) {
+        if let Ok(Some(thumbnail)) = self.with_db(|inner, _| inner.get(&stamp)) {
             return Ok(thumbnail);
         }
         self.make(photo, &stamp)
@@ -110,7 +127,7 @@ impl Cache {
     /// changed meanwhile, the next look misses and makes it again.
     fn make(&self, photo: &Photo, stamp: &Stamp) -> io::Result<Thumbnail> {
         let thumbnail = make_thumbnail(photo)?;
-        let _ = self.with_db(|inner| inner.put(stamp, &thumbnail, self.limit));
+        let _ = self.with_db(|inner, limit| inner.put(stamp, &thumbnail, limit));
         Ok(thumbnail)
     }
 
@@ -118,43 +135,48 @@ impl Cache {
     /// view.
     pub fn get(&self, photo: &Photo) -> io::Result<Option<Thumbnail>> {
         let stamp = Stamp::of(photo)?;
-        self.with_db(|inner| inner.get(&stamp))
+        self.with_db(|inner, _| inner.get(&stamp))
     }
 
-    /// Runs `f` on the database, opening it first if an earlier failure closed it. A database
-    /// found damaged is thrown away and made again.
-    fn with_db<T>(&self, f: impl FnOnce(&mut Inner) -> rusqlite::Result<T>) -> io::Result<T> {
-        let mut slot = self.lock();
-        if slot.is_none() {
-            *slot = Some(open_or_rebuild(&self.path)?);
-        }
-        let Some(inner) = slot.as_mut() else {
-            unreachable!("the database was just opened")
+    /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
+    /// One found damaged is thrown away and made again.
+    fn with_db<T>(&self, f: impl FnOnce(&mut Inner, u64) -> rusqlite::Result<T>) -> io::Result<T> {
+        let mut state = self.lock();
+        let State { path, limit, inner } = &mut *state;
+        let db = match inner {
+            Some(db) => db,
+            None => inner.insert(open_or_rebuild(path)?),
         };
-        let result = f(inner);
+        let result = f(db, *limit);
         if let Err(e) = &result
             && damaged(e)
         {
             // Close the damaged database before removing it. If it can't be made again now,
             // the next call tries.
-            *slot = None;
-            *slot = rebuild(&self.path).ok();
+            *inner = None;
+            *inner = rebuild(path).ok();
         }
         result.map_err(io_error)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Inner>> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         // A thread that panicked holding the lock leaves nothing half done: each change to the
         // database is one transaction.
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 /// Opens the database at `path`, making its folder if needed. A damaged one is made again.
 fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
-    if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
-        fs::create_dir_all(folder)?;
+    // A folder written by hand in settings.toml may not be a full path. Where it led would
+    // change with the folder Cerno is started from.
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the cache's folder needs a full path",
+        ));
     }
+    fs::create_dir_all(folder_of(path))?;
     // Switching a new file to WAL can fail at once while another Cerno opens it too, without
     // waiting as other writes do. So the open is tried again for as long as a write would wait.
     let start = Instant::now();
@@ -471,13 +493,15 @@ mod tests {
     use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
 
-    fn open(path: &Path) -> Cache {
-        Cache::open(path, DEFAULT_LIMIT).unwrap()
+    fn open(folder: &Path) -> Cache {
+        let cache = Cache::new(folder, DEFAULT_LIMIT);
+        cache.open().unwrap();
+        cache
     }
 
     /// Runs `f` on the open database.
     fn with<T>(cache: &Cache, f: impl FnOnce(&mut Inner) -> T) -> T {
-        f(cache.lock().as_mut().expect("the cache is open"))
+        f(cache.lock().inner.as_mut().expect("the cache is open"))
     }
 
     fn rows(cache: &Cache) -> i64 {
@@ -497,46 +521,46 @@ mod tests {
     fn the_cache_lives_in_the_systems_cache_folder() {
         let home = vars(&[("HOME", "/home/u")]);
         assert_eq!(
-            path_from(false, home),
-            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+            folder_from(false, home),
+            Some(PathBuf::from("/home/u/.cache/cerno"))
         );
         assert_eq!(
-            path_from(true, home),
-            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+            folder_from(true, home),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno"))
         );
         let xdg = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/fast/cache")]);
         assert_eq!(
-            path_from(false, xdg),
-            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+            folder_from(false, xdg),
+            Some(PathBuf::from("/fast/cache/cerno"))
         );
         // A relative XDG path is ignored, and so is a relative home.
         let relative = vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "cache")]);
         assert_eq!(
-            path_from(false, relative),
-            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+            folder_from(false, relative),
+            Some(PathBuf::from("/home/u/.cache/cerno"))
         );
-        assert_eq!(path_from(false, vars(&[("HOME", "u")])), None);
+        assert_eq!(folder_from(false, vars(&[("HOME", "u")])), None);
         // macOS has no XDG folders. On Linux, XDG is enough without a home, and an empty one
         // is ignored.
         assert_eq!(
-            path_from(true, xdg),
-            Some(PathBuf::from("/home/u/Library/Caches/cerno/thumbs.db"))
+            folder_from(true, xdg),
+            Some(PathBuf::from("/home/u/Library/Caches/cerno"))
         );
         assert_eq!(
-            path_from(false, vars(&[("XDG_CACHE_HOME", "/fast/cache")])),
-            Some(PathBuf::from("/fast/cache/cerno/thumbs.db"))
+            folder_from(false, vars(&[("XDG_CACHE_HOME", "/fast/cache")])),
+            Some(PathBuf::from("/fast/cache/cerno"))
         );
         assert_eq!(
-            path_from(false, vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "")])),
-            Some(PathBuf::from("/home/u/.cache/cerno/thumbs.db"))
+            folder_from(false, vars(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "")])),
+            Some(PathBuf::from("/home/u/.cache/cerno"))
         );
-        assert_eq!(path_from(true, vars(&[])), None);
+        assert_eq!(folder_from(true, vars(&[])), None);
     }
 
     #[test]
     fn a_thumbnail_is_made_once_and_then_read_from_the_cache() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("cache").join("thumbs.db"));
+        let cache = open(&tmp.path().join("cache"));
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         assert_eq!(cache.get(&p).unwrap(), None);
         let made = cache.thumbnail(&p).unwrap();
@@ -549,7 +573,7 @@ mod tests {
     #[test]
     fn a_file_that_changed_is_given_a_new_thumbnail() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let old = cache.thumbnail(&p).unwrap();
 
@@ -579,7 +603,7 @@ mod tests {
     #[test]
     fn a_photo_with_only_a_raf_is_kept_by_its_raf() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let raf = crate::preview::tests::raf_with(&solid_jpeg(96, 64, [0, 0, 200]));
         let p = photo(tmp.path(), &[("a.raf", raf)]);
         let made = cache.thumbnail(&p).unwrap();
@@ -601,11 +625,11 @@ mod tests {
         // Room for three and a half thumbnails. The fourth goes over, and the cache drops one to get
         // under 90% of its limit.
         let one = {
-            let cache = open(&tmp.path().join("measure.db"));
+            let cache = open(&tmp.path().join("measure"));
             cache.thumbnail(&photos[0]).unwrap();
             with(&cache, |i| i.total)
         };
-        let cache = Cache::open(&tmp.path().join("thumbs.db"), one * 3 + one / 2).unwrap();
+        let cache = Cache::new(tmp.path(), one * 3 + one / 2);
         for p in &photos[..3] {
             cache.thumbnail(p).unwrap();
         }
@@ -624,10 +648,9 @@ mod tests {
     #[test]
     fn thumbnails_are_still_there_after_reopening() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let (made, total, last_view) = {
-            let cache = open(&path);
+            let cache = open(tmp.path());
             let made = cache.thumbnail(&p).unwrap();
             cache.get(&p).unwrap();
             with(&cache, |i| i.write_views().unwrap());
@@ -637,7 +660,7 @@ mod tests {
                 with(&cache, |i| i.last_view),
             )
         };
-        let cache = open(&path);
+        let cache = open(tmp.path());
         // The views go on from where they were, so the old ones still count as older.
         assert_eq!(with(&cache, |i| (i.total, i.last_view)), (total, last_view));
         assert_eq!(cache.get(&p).unwrap(), Some(made));
@@ -646,19 +669,19 @@ mod tests {
     #[test]
     fn a_file_that_isnt_a_database_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
+        let path = tmp.path().join(FILE_NAME);
         fs::write(&path, vec![0x5a; 8192]).unwrap();
-        let cache = open(&path);
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
-        assert_eq!(open(&path).get(&p).unwrap(), Some(made));
+        assert_eq!(open(tmp.path()).get(&p).unwrap(), Some(made));
     }
 
     #[test]
     fn a_database_damaged_while_open_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
-        let cache = open(&path);
+        let path = tmp.path().join(FILE_NAME);
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         cache.thumbnail(&p).unwrap();
         with(&cache, |i| {
@@ -685,7 +708,7 @@ mod tests {
     #[test]
     fn a_database_from_another_version_is_emptied() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
+        let path = tmp.path().join(FILE_NAME);
         {
             let db = Connection::open(&path).unwrap();
             db.execute_batch(
@@ -695,7 +718,7 @@ mod tests {
             )
             .unwrap();
         }
-        let cache = open(&path);
+        let cache = open(tmp.path());
         assert_eq!(rows(&cache), 0);
         // The old file didn't give space back. The new layout does.
         let vacuum: i64 = with(&cache, |i| {
@@ -711,7 +734,7 @@ mod tests {
     #[test]
     fn a_photo_that_is_gone_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         fs::remove_file(p.jpg().unwrap()).unwrap();
         assert_eq!(
@@ -728,7 +751,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
         fs::create_dir(&dir).unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
         assert_eq!(cache.get(&p).unwrap(), Some(made));
@@ -740,7 +763,7 @@ mod tests {
         shared::<Cache>();
 
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let photos: Vec<Photo> = (0..8)
             .map(|i| {
                 let dir = tmp.path().join(i.to_string());
@@ -759,7 +782,7 @@ mod tests {
     #[test]
     fn a_thumbnail_in_the_cache_is_not_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         cache.thumbnail(&p).unwrap();
         // Something no thumbnail could be, so it can only come from the cache.
@@ -773,7 +796,7 @@ mod tests {
     #[test]
     fn a_cached_thumbnail_that_wont_decode_is_made_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
         with(&cache, |i| {
@@ -788,7 +811,7 @@ mod tests {
     #[test]
     fn a_pair_is_kept_by_its_jpeg() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let raf = crate::preview::tests::raf_with(&solid_jpeg(96, 64, [0, 0, 200]));
         let jpg = solid_jpeg(64, 48, [200, 0, 0]);
         let p = photo(tmp.path(), &[("a.raf", raf.clone()), ("a.jpg", jpg)]);
@@ -803,8 +826,8 @@ mod tests {
     #[test]
     fn pruning_gives_the_space_back_to_the_disk() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
-        let cache = open(&path);
+        let path = tmp.path().join(FILE_NAME);
+        let cache = open(tmp.path());
         for i in 0..200u8 {
             let dir = tmp.path().join(i.to_string());
             fs::create_dir(&dir).unwrap();
@@ -829,8 +852,8 @@ mod tests {
     #[test]
     fn reading_thumbnails_keeps_the_wal_small() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
-        let cache = open(&path);
+        let path = tmp.path().join(FILE_NAME);
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(400, 300, [200, 0, 0]))]);
         cache.thumbnail(&p).unwrap();
         for _ in 0..5000 {
@@ -843,7 +866,7 @@ mod tests {
     #[test]
     fn a_read_only_cache_still_gives_its_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
         // Every write fails now, as on a full or read-only disk, so the views can't be written.
@@ -858,7 +881,7 @@ mod tests {
     #[test]
     fn an_older_view_written_late_doesnt_move_a_photo_back() {
         let tmp = tempfile::tempdir().unwrap();
-        let cache = open(&tmp.path().join("thumbs.db"));
+        let cache = open(tmp.path());
         let viewed = with(&cache, |i| {
             let tx = i.db.transaction().unwrap();
             save_views(&tx, &[(b"a".to_vec(), 300), (b"a".to_vec(), 100)]).unwrap();
@@ -885,21 +908,20 @@ mod tests {
     fn a_cache_that_failed_opens_again_on_the_next_call() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("cache");
-        let path = folder.join("thumbs.db");
-        let cache = open(&path);
+        let cache = open(&folder);
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         // As if it had failed and couldn't be made again, and then the folder went.
-        *cache.lock() = None;
+        cache.lock().inner = None;
         fs::remove_dir_all(&folder).unwrap();
         cache.thumbnail(&p).unwrap();
-        assert!(cache.lock().is_some());
+        assert!(cache.lock().inner.is_some());
         assert!(cache.get(&p).unwrap().is_some());
     }
 
     #[test]
     fn two_cernos_can_share_a_cache() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("thumbs.db");
+        let folder = tmp.path();
         let photos: Vec<Photo> = (0..16u8)
             .map(|i| {
                 let dir = tmp.path().join(i.to_string());
@@ -909,15 +931,38 @@ mod tests {
             .collect();
         std::thread::scope(|s| {
             for half in photos.chunks(8) {
-                let path = &path;
                 s.spawn(move || {
-                    let cache = open(path);
+                    let cache = open(folder);
                     for p in half {
                         cache.thumbnail(p).unwrap();
                     }
                 });
             }
         });
-        assert_eq!(rows(&open(&path)), 16);
+        assert_eq!(rows(&open(tmp.path())), 16);
+    }
+
+    #[test]
+    fn a_folder_that_isnt_a_full_path_is_refused() {
+        let cache = Cache::new(Path::new("cache"), DEFAULT_LIMIT);
+        let err = cache.open().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!Path::new("cache").exists());
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_used_still_gives_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A file has the folder's name.
+        let folder = tmp.path().join("cache");
+        fs::write(&folder, "").unwrap();
+        let cache = Cache::new(&folder, DEFAULT_LIMIT);
+        assert!(cache.open().is_err());
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
+        // It opens once the folder can be used.
+        fs::remove_file(&folder).unwrap();
+        cache.thumbnail(&p).unwrap();
+        assert_eq!(rows(&cache), 1);
     }
 }

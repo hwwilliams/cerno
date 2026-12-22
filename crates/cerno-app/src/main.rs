@@ -46,13 +46,15 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The thumbnail cache in the system's cache folder (D-95). Without one, Cerno still runs and
-/// makes each thumbnail when it's shown.
+/// The thumbnail cache in the system's cache folder (D-95). When it can't be used, Cerno still
+/// runs and makes each thumbnail when it's shown.
 fn open_cache() -> Option<Cache> {
-    let path = cache::default_path()?;
-    Cache::open(&path, DEFAULT_LIMIT)
-        .inspect_err(|e| eprintln!("cerno: can't open the cache at {}: {e}", path.display()))
-        .ok()
+    let folder = cache::default_folder()?;
+    let cache = Cache::new(&folder, DEFAULT_LIMIT);
+    if let Err(e) = cache.open() {
+        eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
+    }
+    Some(cache)
 }
 
 fn window_icon() -> egui::IconData {
