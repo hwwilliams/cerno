@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:dark;--bg:#1e1e1e;--panel:#1e1e1e;--raise:#333;--line:#383838;--edge:#6e6e6e;--on:#3d3d3d;--ink:#e9e9e9;--dim:#b8b8b8;--view:#262626;--film:#0c0c0c;--acc:#3b8ef5;--del:#d23328;--red:#f4644c;--mov:#f0c233;--th:86px;--reb:22px}
+:root{color-scheme:dark;--bg:#1e1e1e;--panel:#1e1e1e;--raise:#333;--line:#383838;--edge:#6e6e6e;--on:#3d3d3d;--ink:#e9e9e9;--dim:#b8b8b8;--view:#262626;--film:#0c0c0c;--acc:#3b8ef5;--del:#d23328;--red:#f4644c;--mov:#f0c233;--warn:#ff9a3d;--th:86px;--reb:22px}
 :root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
@@ -295,8 +295,9 @@ dialog h2{margin:0;line-height:1.15;font-size:18px}
 body.full main{grid-template:"view" minmax(0,1fr)/minmax(0,1fr)}
 #ov{position:absolute;left:0;right:0;bottom:0;padding:36px 20px 16px;display:none;gap:8px 16px;align-items:baseline;flex-wrap:wrap;pointer-events:none;background:linear-gradient(transparent,rgba(0,0,0,.72))}
 #ov span:not(.mc):not(.pos){color:#dcdcdc}
-.unsaved{margin-right:auto;align-self:center;font-weight:600;color:var(--red)}
-.warn{font-weight:600;color:var(--red)}
+.unsaved{margin-right:auto;align-self:center;font-weight:700;color:var(--warn)}
+.warn{font-weight:700;color:var(--warn)}
+.unsaved::before,.warn::before{content:'';display:inline-block;width:18px;height:18px;margin-right:8px;vertical-align:-3px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5 23 21.5H1Z' fill='%23ff9a3d' stroke='%23ff9a3d' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 9v6' stroke='%231d1600' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='18.6' r='1.5' fill='%231d1600'/%3E%3C/svg%3E") center/contain no-repeat}
 .fr .b{position:absolute;top:5px;right:5px;width:22px;height:22px}
 .mk.short button:not(.on) span{display:none}
 .trow kbd{justify-self:start}
