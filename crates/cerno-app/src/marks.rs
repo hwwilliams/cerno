@@ -120,6 +120,8 @@ pub struct Marks {
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
+    /// Goes up when what `known` gives may have changed.
+    version: u64,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -239,6 +241,7 @@ impl Marks {
             changes: Vec::new(),
             old_writes: 0,
             generation: 0,
+            version: 0,
             worker: None,
         };
         (marks, send)
@@ -258,6 +261,7 @@ impl Marks {
                             self.marks.insert(key, Held { mark, write: 0 });
                         }
                     }
+                    self.version += 1;
                 }
                 Done::Read { .. } => {}
                 Done::Wrote {
@@ -270,6 +274,7 @@ impl Marks {
                         && held.write == write.number
                     {
                         held.mark = holds;
+                        self.version += 1;
                     }
                     let photo = write.photo.clone();
                     if let Err(error) = settle(&mut self.changes, &write, result) {
@@ -323,6 +328,7 @@ impl Marks {
         self.writes += 1;
         let write = self.writes;
         self.marks.insert(row.key.clone(), Held { mark, write });
+        self.version += 1;
         lock(&self.shared).writes.push_back(Write {
             number: write,
             key: row.key.clone(),
@@ -336,9 +342,12 @@ impl Marks {
     /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
     /// the photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let held = self.marks.entry(row.key.clone()).or_insert_with(|| Held {
-            mark: read(&row.photo),
-            write: 0,
+        let held = self.marks.entry(row.key.clone()).or_insert_with(|| {
+            self.version += 1;
+            Held {
+                mark: read(&row.photo),
+                write: 0,
+            }
         });
         held.mark.clone()
     }
@@ -346,6 +355,19 @@ impl Marks {
     /// The photo's mark, by its row's key. None when it has none, or it hasn't been read yet.
     pub fn get(&self, key: &Path) -> Option<&Mark> {
         self.marks.get(key)?.mark.as_ref()
+    }
+
+    /// The photo's mark, or that it has none, by its row's key. None when that hasn't been read yet,
+    /// or not since the window last started over.
+    pub fn known(&self, key: &Path) -> Option<Option<&Mark>> {
+        let held = self.marks.get(key)?;
+        let read_since = held.write == 0 || held.write > self.old_writes;
+        read_since.then_some(held.mark.as_ref())
+    }
+
+    /// A number that goes up when what `known` gives may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
@@ -357,6 +379,7 @@ impl Marks {
         self.marks.retain(|_, held| held.write > 0);
         self.old_writes = self.writes;
         self.generation += 1;
+        self.version += 1;
         let mut queue = lock(&self.shared);
         queue.reads.clear();
         queue.generation = self.generation;
@@ -709,6 +732,49 @@ mod tests {
         assert_eq!(marks.get(&rows[0].key), None);
         assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+    }
+
+    #[test]
+    fn no_mark_is_known_only_once_its_read_and_each_change_shows_in_the_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        let mut version = marks.version();
+        let mut changed = |marks: &Marks| {
+            let before = std::mem::replace(&mut version, marks.version());
+            marks.version() > before
+        };
+        let read = |marks: &Marks| Done::Read {
+            generation: marks.generation,
+            marks: vec![(rows[0].key.clone(), None)],
+        };
+        marks.want(&rows);
+        assert_eq!(marks.known(&rows[0].key), None);
+        assert!(!changed(&marks));
+        marks.send.send(read(&marks)).unwrap();
+        marks.poll();
+        assert_eq!(marks.known(&rows[0].key), Some(None));
+        assert!(changed(&marks));
+        marks.read_now(&rows[1]);
+        assert_eq!(marks.known(&rows[1].key), Some(None));
+        assert!(changed(&marks));
+        marks.read_now(&rows[1]);
+        assert!(!changed(&marks), "it was read before");
+        marks.set(&rows[0], delete());
+        assert_eq!(marks.known(&rows[0].key), Some(delete().as_ref()));
+        assert!(changed(&marks));
+        write_next(&marks, &mut writer, false);
+        marks.poll();
+        assert!(changed(&marks));
+        // The mark still shows in a folder opened again, but its sidecar may have changed since.
+        marks.clear();
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert_eq!(marks.known(&rows[0].key), None);
+        assert!(changed(&marks));
+        marks.send.send(read(&marks)).unwrap();
+        marks.poll();
+        assert_eq!(marks.known(&rows[0].key), Some(None));
     }
 
     #[test]
