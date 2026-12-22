@@ -433,7 +433,13 @@ impl<'a> Follower<'a> {
         }
         let mut updates = Vec::new();
         for folder in read.new {
-            self.add(&folder, &whole, &mut updates);
+            // Not one in a folder that's gone meanwhile.
+            if folder
+                .parent()
+                .is_some_and(|p| self.folders.contains_key(p))
+            {
+                self.add(&folder, &whole, &mut updates);
+            }
         }
         for folder in read.again {
             // Not one that's gone meanwhile, with a folder over it.
@@ -542,7 +548,10 @@ impl<'a> Follower<'a> {
         let under: Vec<_> = self.under(folder).cloned().collect();
         for path in under {
             self.watching.remove(&path);
-            self.folders.remove(&path);
+            // Another folder may come by this name, with photos taken at other times.
+            for photo in self.folders.remove(&path).into_iter().flatten() {
+                key(&photo).map(|key| self.timed.remove(key));
+            }
         }
     }
 
@@ -790,6 +799,33 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         until(&mut scan, |s| s.tree().unwrap().error().is_some());
         assert_eq!(scan.scanned().tree().unwrap().total_photos(), 0);
+    }
+
+    #[test]
+    fn a_folder_opened_through_a_link_is_followed_too() {
+        let tmp = shoot(&["shoot/a.jpg"]);
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("shoot"), &link).unwrap();
+        let mut scan = watch(&link);
+        add(tmp.path(), "shoot/b.jpg");
+        until(&mut scan, |s| photos(s, &link).len() == 2);
+    }
+
+    #[test]
+    fn a_folder_that_takes_the_place_of_another_brings_its_own_times() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        let sub = root.join("sub");
+        let time = |s: &Scanned| s.time(s.view(&sub).unwrap().entries()[0].photo());
+        let old = time(scan.scanned()).unwrap();
+        fs::rename(&sub, root.join(".sub")).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 0);
+        let photo = File::open(root.join(".sub/b.jpg")).unwrap();
+        photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        fs::rename(root.join(".sub"), &sub).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 1);
+        assert_ne!(time(scan.scanned()).unwrap(), old);
     }
 
     #[test]
