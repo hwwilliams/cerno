@@ -184,6 +184,19 @@ impl SettingsDialog {
         }
     }
 
+    /// Waits for the cache to finish emptying or moving, for when the window closes and no frame
+    /// comes to hear of it. Gives whether it starts empty now, as `show` does.
+    pub fn finish(&mut self) -> bool {
+        let Some(held) = &mut self.held else {
+            return false;
+        };
+        let emptied = held.finish();
+        let saving = self.open.as_mut().and_then(|open| open.saving.as_mut());
+        // Asked only after a save, since the cache may be busy.
+        let moved = saving.and_then(Task::wait).is_some() && held.cache.folder() != held.folder;
+        emptied || moved
+    }
+
     /// Draws the dialog when it's open. Call it last in the frame, so it's over everything else.
     /// Gives whether the cache starts empty now, so that every thumbnail is to be loaded again.
     #[must_use]

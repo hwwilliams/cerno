@@ -66,7 +66,7 @@ A photo marked for target 1 with a crop:
 - **Applying a delete** sends the RAF, the JPEG and the sidecar to the system trash together (D-03).
 - **Applying a move** moves all three to the target folder and removes the move mark from the sidecar. The crop and border stay.
 - **Export** reads the crop and border from the sidecar. It applies the crop first, then adds the border around it (D-04, D-56).
-- **The cache.** Any database Cerno keeps only makes folders open faster. The sidecars hold the real data, so deleting the cache loses nothing (D-05).
+- **The cache.** Any database Cerno keeps can be thrown away. The sidecars hold the real data, so deleting the cache loses no marks (D-05).
 
 ## Other apps
 

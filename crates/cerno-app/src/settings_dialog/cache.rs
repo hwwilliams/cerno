@@ -98,6 +98,12 @@ impl Held {
         emptied
     }
 
+    /// Waits for the cache to empty, if it is. Gives whether it was emptied.
+    pub(super) fn finish(&mut self) -> bool {
+        let result = self.task.as_mut().filter(|_| self.emptying);
+        matches!(result.and_then(Task::wait), Some(Ok((_, None))))
+    }
+
     /// Draws how much the cache holds, and the button that empties it. Gives whether that was
     /// clicked.
     fn show(&self, ui: &mut egui::Ui) -> bool {
@@ -191,8 +197,8 @@ impl Open {
         let mut clicked = None;
         ui.label(look::bold_text("Thumbnail cache"));
         ui.weak(
-            "Holds a thumbnail of each photo, so folders open fast. Emptying it loses nothing. \
-             Thumbnails are made again as you browse.",
+            "Holds a thumbnail of each photo, so folders open fast, and the last photo viewed in each \
+             folder. Emptying it loses no marks. Thumbnails are made again as you browse.",
         );
         ui.add_space(8.0);
         ui.add_enabled_ui(can_save, |ui| {

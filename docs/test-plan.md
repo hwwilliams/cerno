@@ -26,6 +26,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2). The background scan sends folders before times, and stops when cancelled.
 - **Sidecars:** a mark written and read back, fields from other apps kept, and the rule for deleting an empty sidecar (#3, D-42).
 - **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4). Emptying and moving it while thumbnails load (#60).
+- **The last photo viewed:** each folder returns to it after another folder and after a restart, and to its first photo once the cache is emptied (#49).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Orientation:** portrait photos and their previews come out upright (#4).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
