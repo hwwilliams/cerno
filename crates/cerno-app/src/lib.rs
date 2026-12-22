@@ -10,6 +10,7 @@ pub mod key_list;
 pub mod last_photos;
 pub mod list;
 pub mod look;
+pub mod mark_keys;
 pub mod marks;
 #[cfg(target_os = "macos")]
 pub mod menu;
