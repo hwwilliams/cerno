@@ -243,9 +243,10 @@ pub(crate) fn orient(
     (out_w as u32, out_h as u32, out)
 }
 
-/// Turns a point of a picture as `orient` turns its pixels. The point is given as parts of the
-/// picture's width and height, from (0, 0) at the top left to (1, 1) at the bottom right.
-pub(crate) fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
+/// Turns a point of a photo upright by an EXIF orientation from 1 to 8, as the photo's pixels are
+/// turned. The point is given as parts of the photo's width and height, from (0, 0) at its top left
+/// to (1, 1) at its bottom right.
+pub fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
     match orientation {
         2 => [1.0 - x, y],
         3 => [1.0 - x, 1.0 - y],
