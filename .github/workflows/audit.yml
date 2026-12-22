@@ -1,0 +1,36 @@
+# Checks Cerno's dependencies against the RustSec list of known vulnerabilities. It fails when a
+# crate in Cargo.lock has one. A crate that's only unmaintained gives a warning. It's apart from
+# checks.yml, so a new entry in the list doesn't fail pull requests that leave the dependencies
+# alone.
+name: Audit
+
+on:
+  pull_request:
+    paths: &paths
+      - "Cargo.lock"
+      - ".github/workflows/audit.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  # The list grows while Cargo.lock stays the same. Mondays at 06:00 UTC.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it.
+concurrency:
+  group: audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    # One runner is enough: Cargo.lock lists the crates for every platform.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
