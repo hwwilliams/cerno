@@ -1071,8 +1071,11 @@ fn photo_cell(
 /// The line under a thumbnail (D-111): the end of the photo's name, its badge, and at the right the
 /// target of a move mark.
 fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, on: bool) {
-    // What a cell in a tiny window has no room for is cut off.
-    let painter = ui.painter_at(line);
+    let tag = mark.and_then(list::move_tag);
+    // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
+    // shows the mark even with no text.
+    let kept = tag.map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
+    let painter = ui.painter_at(line.with_max_x(line.right() - kept));
     let font = egui::TextStyle::Small.resolve(ui.style());
     let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
     let write = |left: f32, part: &str, colour| {
@@ -1085,7 +1088,7 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
     if let Some(badge) = list::kind_badge(row.kind) {
         left = write(left, badge, weak);
     }
-    let Some(tag) = mark.and_then(list::move_tag) else {
+    let Some(tag) = tag else {
         return;
     };
     let room = line.right() - left - 2.0 * TAG_PADDING;
@@ -1094,17 +1097,14 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
         let truncate = Some(egui::TextWrapMode::Truncate);
         egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
     };
-    // In a cell with no room for a few letters, the tag alone still shows the mark.
-    let text = (room >= 2.0 * font.size).then(|| {
-        let whole = lay_out(tag.to_owned());
-        // The end of a long path tells two folders apart better than its start.
-        match list::folder_end(tag) {
-            Some(end) if whole.elided => lay_out(end),
-            _ => whole,
-        }
-    });
+    // The end of a long path tells two folders apart better than its start. A cell with no room for a
+    // few letters gets a tag with no text.
+    let text = (room >= 2.0 * font.size)
+        .then(|| list::tag_texts(tag).map(lay_out).find(|text| !text.elided))
+        .flatten();
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
+    let painter = ui.painter_at(line);
     painter.rect_filled(fill, 2.0, look::MOVE);
     if let Some(text) = text {
         let at = fill.min + egui::vec2(TAG_PADDING, 0.0);
