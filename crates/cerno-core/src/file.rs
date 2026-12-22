@@ -2,7 +2,7 @@
 //! and settings share this.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,7 +33,7 @@ pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::P
         }
         let mut bytes = Vec::new();
         // Read through a limit, since the file may grow after its size is checked.
-        fs::File::open(path)?
+        File::open(path)?
             .take(MOST_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MOST_BYTES {
