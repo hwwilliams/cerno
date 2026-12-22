@@ -61,17 +61,18 @@ fn find(photo: &Photo) -> io::Result<Option<Sidecar>> {
     if photo.is_duplicate() {
         return Ok(None);
     }
-    let path = match photo.sidecar() {
-        Some(path) => path.to_owned(),
-        // Most photos have no sidecar, so a quick look for each letter case of the name comes
-        // before reading the folder.
-        None if !any_case_exists(photo)? => return Ok(None),
-        None => match on_disk(photo)? {
-            Some(path) => path,
-            None => return Ok(None),
-        },
-    };
-    read(&path)
+    if let Some(path) = photo.sidecar()
+        && let Some(sidecar) = read(path)?
+    {
+        return Ok(Some(sidecar));
+    }
+    // It has none, or the one the scan found is gone, and another may have come with the extension in
+    // another letter case. Most photos have no sidecar, so a quick look for each letter case of the
+    // name comes before reading the folder.
+    if !any_case_exists(photo)? {
+        return Ok(None);
+    }
+    on_disk(photo)?.map_or(Ok(None), |path| read(&path))
 }
 
 /// Writes `mark` to the photo's sidecar, or clears its mark when `mark` is `None`. Creates the
@@ -199,14 +200,16 @@ fn any_case_exists(photo: &Photo) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The sidecar a write goes to: the one the scan found, one that has appeared since with the
-/// photo's base name and any letter case of `.xmp`, or a new one with the usual name.
+/// The sidecar a write goes to: the one the scan found if it's still there, one that has appeared since
+/// with the photo's base name and any letter case of `.xmp`, or a new one with the usual name.
 ///
 /// Refuses when something Cerno can't use already has the usual name. On a disk that ignores
 /// letter case, `DSCF0001.xmp` is also `dscf0001.xmp`, so two photos whose base names differ
 /// only in case would share one sidecar. A link to nothing is refused too.
 fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
-    if let Some(path) = photo.sidecar() {
+    if let Some(path) = photo.sidecar()
+        && exists(path)?
+    {
         return Ok(path.to_owned());
     }
     // Most photos marked have no sidecar yet, so a quick look comes before reading the folder.
@@ -379,6 +382,20 @@ pub(crate) mod tests {
         assert_eq!(read_orientation(&photo(tmp.path(), "a")).unwrap(), Some(3));
         assert_eq!(fs::read(tmp.path().join("a.jpg")).unwrap(), before);
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+    }
+
+    #[test]
+    fn a_sidecar_that_took_the_place_of_the_one_found_is_read_and_written() {
+        let tmp = folder(&[("a.jpg", ""), ("a.XMP", OTHER_APP)]);
+        let a = photo(tmp.path(), "a");
+        fs::remove_file(tmp.path().join("a.XMP")).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), None);
+        let theirs = OTHER_APP.replace("RATING", "-1");
+        fs::write(tmp.path().join("a.xmp"), theirs).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), Some(Mark::Delete));
+        write_mark(&a, Some(&moved("./picks"))).unwrap();
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+        assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{Mark, Photo, Turn, read_sidecar, turn_photo, write_mark};
@@ -118,6 +118,9 @@ impl HeldKeys {
 /// a few times a second rather than once for each photo.
 const BATCH: Duration = Duration::from_millis(50);
 
+/// How far the clock of a file system may be behind.
+const CLOCK_SLACK: Duration = Duration::from_secs(2);
+
 /// The marks of the photos in view.
 pub struct Marks {
     shared: Arc<Shared>,
@@ -139,6 +142,8 @@ pub struct Marks {
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
+    /// When the window last started over.
+    began: SystemTime,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -155,6 +160,9 @@ struct Held {
     writing: Option<u64>,
     /// The orientation in its sidecar, if there is one.
     orientation: Option<u16>,
+    /// When the sidecar was last written, as far as its file says. The time it was read when it came or
+    /// went after the scan. None when there never was one.
+    written: Option<SystemTime>,
 }
 
 /// A mark made, for undo. The worker knows whether it was written, and what the sidecar held before.
@@ -177,8 +185,11 @@ struct Shared {
 #[derive(Default)]
 struct Queue {
     edits: VecDeque<Edit>,
-    /// The photos to read, by their rows' keys.
-    reads: VecDeque<(PathBuf, Photo)>,
+    /// The keys of the rows whose photos are to be read, in that order. One that isn't in `photos` any
+    /// more has been read since.
+    reads: VecDeque<PathBuf>,
+    /// The photos to read, by those keys, as last heard of.
+    photos: HashMap<PathBuf, Photo>,
     /// The generation that `reads` belongs to.
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
@@ -198,7 +209,10 @@ enum Edit {
 /// A mark to write to a photo's sidecar.
 struct Write {
     number: u64,
+    /// The key of the photo's row when it was marked. Undo goes by it.
     key: PathBuf,
+    /// The key of its row now. It's another one when the photo got or lost its JPEG since.
+    shown: PathBuf,
     photo: Photo,
     what: What,
     /// The last write that undo can't go back past any more.
@@ -292,6 +306,7 @@ impl Marks {
             turned: Vec::new(),
             old_writes: 0,
             generation: 0,
+            began: SystemTime::now(),
             worker: None,
         };
         (marks, send)
@@ -315,7 +330,7 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
-                    if let Some(held) = self.marks.get_mut(&write.key)
+                    if let Some(held) = self.marks.get_mut(&write.shown)
                         && held.writing == Some(write.number)
                     {
                         held.mark = holds;
@@ -351,6 +366,10 @@ impl Marks {
     /// Takes in what was `read` for a photo. A mark made since stays, as it's about to be written.
     fn take_in(&mut self, key: PathBuf, read: Held) {
         let Some(held) = self.marks.get_mut(&key) else {
+            // Its picture may have loaded before that, and nothing else would tell that it turned.
+            if (read.written).is_some_and(|written| written + CLOCK_SLACK >= self.began) {
+                self.turned.push(key.clone());
+            }
             self.marks.insert(key, read);
             return;
         };
@@ -369,12 +388,10 @@ impl Marks {
         if !self.asked.contains(&key) {
             return;
         }
-        // Its picture may be from before the change, and nothing would tell that it turned since.
-        if !self.marks.contains_key(&key) {
-            self.turned.push(key.clone());
-        }
         // Before the photos not read yet, which can be a whole tree.
-        lock(&self.shared).reads.push_front((key, photo));
+        let mut queue = lock(&self.shared);
+        queue.reads.push_front(key.clone());
+        queue.photos.insert(key, photo);
         self.shared.wake.notify_one();
     }
 
@@ -384,7 +401,8 @@ impl Marks {
         for row in rows {
             if !self.asked.contains(&row.key) {
                 self.asked.insert(row.key.clone());
-                queue.reads.push_back((row.key.clone(), row.photo.clone()));
+                queue.reads.push_back(row.key.clone());
+                queue.photos.insert(row.key.clone(), row.photo.clone());
             }
         }
         self.shared.wake.notify_one();
@@ -394,7 +412,7 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
-        self.write(row, mark.clone(), What::Mark(mark));
+        self.write(row, &row.key, mark.clone(), What::Mark(mark));
         self.changes.push(Change {
             row: row.clone(),
             before,
@@ -403,15 +421,22 @@ impl Marks {
         });
     }
 
-    /// Takes back the last mark made, or cleared, and gives the photo's row. None when there's
-    /// nothing left to undo.
-    pub fn undo(&mut self) -> Option<Row> {
-        let change = self.changes.iter_mut().rfind(|change| !change.undone)?;
+    /// The row of the photo whose mark `undo` takes back, as it was then. None when there's nothing
+    /// left to undo.
+    pub fn to_undo(&self) -> Option<&Row> {
+        let mut changes = self.changes.iter();
+        Some(&changes.rfind(|change| !change.undone)?.row)
+    }
+
+    /// Takes back the last mark made, or cleared. `shown` is the key of the photo's row now.
+    pub fn undo(&mut self, shown: &Path) {
+        let Some(change) = self.changes.iter_mut().rfind(|change| !change.undone) else {
+            return;
+        };
         change.undone = true;
         let (row, before) = (change.row.clone(), change.before.clone());
         let what = What::Undo(change.write);
-        self.write(&row, before, what);
-        Some(row)
+        self.write(&row, shown, before, what);
     }
 
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
@@ -429,17 +454,18 @@ impl Marks {
         std::mem::take(&mut self.turned)
     }
 
-    /// Queues a write for `row`'s photo, which shows `mark` until the worker says what its sidecar
-    /// holds.
-    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What) {
+    /// Queues a write for `row`'s photo. By the key `shown`, it has `mark` until the worker says what its
+    /// sidecar holds.
+    fn write(&mut self, row: &Row, shown: &Path, mark: Option<Mark>, what: What) {
         self.writes += 1;
         let write = self.writes;
-        let held = self.held(row);
+        let held = self.held(shown, &row.photo);
         held.mark = Ok(mark);
         held.writing = Some(write);
         self.queue(Edit::Mark(Write {
             number: write,
             key: row.key.clone(),
+            shown: shown.to_path_buf(),
             photo: row.photo.clone(),
             what,
             old_writes: self.old_writes,
@@ -454,11 +480,16 @@ impl Marks {
     /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
     /// the photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        self.held(row).mark.clone().ok().flatten()
+        let held = self.held(&row.key, &row.photo);
+        held.mark.clone().ok().flatten()
     }
 
-    fn held(&mut self, row: &Row) -> &mut Held {
-        (self.marks.entry(row.key.clone())).or_insert_with(|| read(&row.photo))
+    /// What's known of the photo, by its row's key, read now if it hasn't been yet.
+    fn held(&mut self, key: &Path, photo: &Photo) -> &mut Held {
+        if !self.marks.contains_key(key) {
+            self.take_in(key.to_path_buf(), read(photo));
+        }
+        self.marks.get_mut(key).expect("it was just taken in")
     }
 
     /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
@@ -481,8 +512,10 @@ impl Marks {
         self.marks.retain(|_, held| held.writing.is_some());
         self.old_writes = self.writes;
         self.generation += 1;
+        self.began = SystemTime::now();
         let mut queue = lock(&self.shared);
         queue.reads.clear();
+        queue.photos.clear();
         queue.generation = self.generation;
     }
 }
@@ -527,6 +560,7 @@ impl Drop for Marks {
             let mut queue = lock(&self.shared);
             queue.stop = true;
             queue.reads.clear();
+            queue.photos.clear();
         }
         self.shared.wake.notify_one();
         // The worker finishes its writes first.
@@ -546,13 +580,17 @@ impl Queue {
         if let Some(edit) = self.edits.pop_front() {
             return Some(Job::Edit(edit));
         }
-        let (key, photo) = self.reads.pop_front()?;
-        Some(Job::Read {
-            key,
-            photo,
-            generation: self.generation,
-            last: self.reads.is_empty(),
-        })
+        while let Some(key) = self.reads.pop_front() {
+            if let Some(photo) = self.photos.remove(&key) {
+                return Some(Job::Read {
+                    key,
+                    photo,
+                    generation: self.generation,
+                    last: self.photos.is_empty(),
+                });
+            }
+        }
+        None
     }
 }
 
@@ -682,6 +720,13 @@ fn read(photo: &Photo) -> Held {
         mark: read.map(|(mark, _)| mark).map_err(|_| Unreadable),
         writing: None,
         orientation,
+        written: match photo.sidecar() {
+            Some(path) => {
+                let written = std::fs::metadata(path).and_then(|meta| meta.modified());
+                Some(written.unwrap_or_else(|_| SystemTime::now()))
+            }
+            None => orientation.map(|_| SystemTime::now()),
+        },
     }
 }
 
@@ -739,12 +784,23 @@ mod tests {
             mark: Ok(mark),
             writing: None,
             orientation: None,
+            written: None,
         }
     }
 
     /// Takes the photos still to read off the queue.
-    fn take_reads(marks: &Marks) -> VecDeque<(PathBuf, Photo)> {
-        std::mem::take(&mut lock(&marks.shared).reads)
+    fn take_reads(marks: &Marks) -> Vec<(PathBuf, Photo)> {
+        let mut queue = lock(&marks.shared);
+        let keys = std::mem::take(&mut queue.reads).into_iter();
+        keys.filter_map(|key| Some((key.clone(), queue.photos.remove(&key)?)))
+            .collect()
+    }
+
+    /// Takes back the last mark of a photo whose key is still the same.
+    fn undo(marks: &mut Marks) -> Option<Row> {
+        let row = marks.to_undo()?.clone();
+        marks.undo(&row.key);
+        Some(row)
     }
 
     /// Polls until every row's mark has been read.
@@ -902,7 +958,7 @@ mod tests {
         marks.set(&rows[1], Some(Mark::Delete));
         marks.set(&rows[0], None);
         let mut held = Vec::new();
-        while let Some(row) = marks.undo() {
+        while let Some(row) = undo(&mut marks) {
             held.push((row.name, marks.get(&row.key).cloned()));
         }
         let expected = [
@@ -928,9 +984,9 @@ mod tests {
         marks.set(&rows[1], Some(Mark::Delete));
         marks.turn(&rows[0], Turn::Right);
         // Undo takes back marks, not turns.
-        assert_eq!(marks.undo().unwrap().name, "b");
-        assert_eq!(marks.undo().unwrap().name, "a");
-        assert!(marks.undo().is_none());
+        assert_eq!(undo(&mut marks).unwrap().name, "b");
+        assert_eq!(undo(&mut marks).unwrap().name, "a");
+        assert!(undo(&mut marks).is_none());
         marks.set(&rows[0], Some(Mark::Move("./picks".into())));
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut turned = Vec::new();
@@ -1007,7 +1063,7 @@ mod tests {
         for key in keys {
             match key {
                 Key::Set(mark) => marks.set(&row, mark),
-                Key::Undo => assert!(marks.undo().is_some()),
+                Key::Undo => assert!(undo(&mut marks).is_some()),
             }
         }
         for number in 1..=count {
@@ -1017,7 +1073,7 @@ mod tests {
         let mark = marks.get(&row.key).cloned();
         assert!(holds(&row, mark.as_ref()), "the window shows {mark:?}");
         let mut undone = 0;
-        while marks.undo().is_some() {
+        while undo(&mut marks).is_some() {
             // Right from the start, for a key pressed before it's written.
             let shown = marks.get(&row.key).cloned();
             write_next(&marks, &mut writer, false);
@@ -1089,7 +1145,7 @@ mod tests {
             marks.set(&rows[i], mark);
         }
         let mut names = Vec::new();
-        while let Some(row) = marks.undo() {
+        while let Some(row) = undo(&mut marks) {
             names.push(row.name);
             while !lock(&marks.shared).edits.is_empty() {
                 write_next(&marks, &mut writer, false);
@@ -1108,11 +1164,11 @@ mod tests {
         let (mut marks, _send) = Marks::without_worker();
         let mut writer = Writer::default();
         marks.set(&rows[0], delete());
-        marks.undo();
+        undo(&mut marks);
         marks.set(&rows[0], delete());
         // The undo is still written.
         marks.clear();
-        assert!(marks.undo().is_none());
+        assert!(undo(&mut marks).is_none());
         for _ in 0..3 {
             write_next(&marks, &mut writer, false);
         }
@@ -1308,13 +1364,54 @@ mod tests {
     }
 
     #[test]
-    fn a_sidecar_that_changes_before_its_first_read_loads_the_picture_again() {
+    fn a_photo_turned_before_its_first_read_loads_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let rows = rows(tmp.path(), &["a"]);
+        let rows = rows(tmp.path(), &["a", "b"]);
+        for row in &rows {
+            std::fs::write(&row.key, crate::thumbs::tests::jpeg(30, 20)).unwrap();
+            turn_photo(&row.photo, Turn::Right).unwrap();
+        }
+        // As a scan finds them. The first one was turned long ago.
+        let sidecar = |name| tmp.path().join(name);
+        let photo =
+            |i: usize, name| cerno_core::pair([rows[i].key.clone(), sidecar(name)]).remove(0);
+        let old = std::fs::File::options()
+            .write(true)
+            .open(sidecar("a.xmp"))
+            .unwrap();
+        old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let mut marks = Marks::without_worker().0;
+        marks.take_in(rows[0].key.clone(), read(&photo(0, "a.xmp")));
+        assert!(marks.take_turned().is_empty());
+        marks.take_in(rows[1].key.clone(), read(&photo(1, "b.xmp")));
+        assert_eq!(marks.take_turned(), [rows[1].key.clone()]);
+        // Its sidecar came after the scan, or went.
+        marks.clear();
+        marks.take_in(rows[0].key.clone(), read(&rows[0].photo));
+        marks.take_in(rows[1].key.clone(), read(&photo(1, "gone.xmp")));
+        assert_eq!(marks.take_turned().len(), 2);
+    }
+
+    #[test]
+    fn a_photo_waiting_to_be_read_is_read_once_as_last_heard_of() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
         let (mut marks, _send) = Marks::without_worker();
         marks.want(&rows);
-        marks.renew(rows[0].key.clone(), rows[0].photo.clone());
-        assert_eq!(marks.take_turned(), [rows[0].key.clone()]);
+        let sidecar = tmp.path().join("b.xmp");
+        let now = cerno_core::pair([rows[1].key.clone(), sidecar]).remove(0);
+        marks.renew(rows[1].key.clone(), now.clone());
+        let mut queue = lock(&marks.shared);
+        let mut next = || match queue.next()? {
+            Job::Read {
+                key, photo, last, ..
+            } => Some((key, photo, last)),
+            Job::Edit(_) => None,
+        };
+        assert_eq!(next(), Some((rows[1].key.clone(), now, false)));
+        let first = (rows[0].key.clone(), rows[0].photo.clone(), true);
+        assert_eq!(next(), Some(first));
+        assert_eq!(next(), None);
     }
 
     #[test]

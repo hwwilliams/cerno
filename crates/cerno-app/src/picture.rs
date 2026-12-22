@@ -143,6 +143,7 @@ struct Image {
     pixels: egui::ColorImage,
     /// The photo's width and height at 100%.
     full: (u32, u32),
+    orientation: u16,
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
 }
@@ -155,6 +156,8 @@ struct Loaded {
     texture: Option<egui::TextureHandle>,
     /// The photo's width and height at 100%.
     full: (u32, u32),
+    /// The EXIF orientation it was turned by.
+    orientation: u16,
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
     /// A picture of another size failed, so this one serves any size until the window starts
@@ -287,6 +290,7 @@ impl Picture {
                             long: 0,
                             texture: None,
                             full: (0, 0),
+                            orientation: 1,
                             preview: None,
                             settled: false,
                             sharpened: None,
@@ -338,6 +342,7 @@ impl Picture {
                 long,
                 texture: Some(texture),
                 full: image.full,
+                orientation: image.orientation,
                 preview: image.preview,
                 settled: false,
                 sharpened: (kind == Kind::Develop).then_some(sharpen),
@@ -472,6 +477,12 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.full)
     }
 
+    /// The photo's width and height at 100% and the orientation it shows in, by its key, once a picture
+    /// of it has loaded. A place on the photo stays the same while these do.
+    pub fn shape(&self, key: &Path) -> Option<((u32, u32), u16)> {
+        Some((self.full(key)?, self.loaded.get(key)?.orientation))
+    }
+
     /// The photo's picture, by its key. One that failed before the photo changed is tried again.
     pub fn get(&self, key: &Path) -> Shown<'_> {
         match self.loaded.get(key).map(|loaded| &loaded.texture) {
@@ -590,6 +601,7 @@ fn image(job: &Job) -> Option<Image> {
     Some(Image {
         pixels: clipped::see_through(size, &picture.rgb.pixels),
         full: picture.full,
+        orientation: picture.orientation,
         preview: picture.preview,
     })
 }
@@ -699,6 +711,7 @@ mod tests {
         let image = size.map(|s| Image {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
             full: (4000, 3000),
+            orientation: 1,
             preview,
         });
         picture.send.send(Done { asked, image }).unwrap();
@@ -1490,6 +1503,7 @@ mod tests {
             let image = made.then(|| Image {
                 pixels: egui::ColorImage::filled([long, 2], egui::Color32::RED),
                 full: (full, 2),
+                orientation: 1,
                 preview,
             });
             picture.send.send(Done { asked, image }).unwrap();
@@ -1595,6 +1609,7 @@ mod tests {
         let image = Image {
             pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
             full: (30_000, 30_000),
+            orientation: 1,
             preview: Some(4),
         };
         let image = Some(image);
@@ -1668,6 +1683,7 @@ mod tests {
         let image = Some(Image {
             pixels: egui::ColorImage::filled([80, 60], egui::Color32::RED),
             full: (80, 60),
+            orientation: 1,
             preview: None,
         });
         picture.send.send(Done { asked, image }).unwrap();
