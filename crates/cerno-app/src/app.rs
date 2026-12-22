@@ -15,6 +15,7 @@ use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
 use crate::other_apps::OtherApps;
+use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
@@ -89,6 +90,8 @@ enum Act {
     Fit,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
+    /// I: the shot details over the picture, or none.
+    Details,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -134,6 +137,8 @@ pub struct App {
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
+    /// The shot details show over the picture. It stays as photos change.
+    show_details: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -190,6 +195,7 @@ impl App {
             zoom: Zoom::default(),
             zoom_key: false,
             show_clipped: false,
+            show_details: true,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
@@ -521,6 +527,33 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, rect, &label),
         }
+        self.overlay(ui, rect);
+    }
+
+    /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
+    /// has turned them off.
+    fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
+        let Some(row) = self.current_row().filter(|_| self.show_details) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
+        let tag =
+            self.marks
+                .get(&row.key)
+                .map(|mark| match list::tag_texts(mark, &settings.targets) {
+                    Some(texts) => Tag {
+                        texts,
+                        fill: look::MOVE,
+                        ink: look::ON_MOVE,
+                    },
+                    None => Tag {
+                        texts: Box::new(std::iter::once("Delete".to_owned())),
+                        fill: look::DELETE,
+                        ink: look::ON_DELETE,
+                    },
+                });
+        overlay::show(ui, space, &texts, tag);
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
@@ -644,6 +677,7 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
+        self.overlay(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
@@ -939,6 +973,7 @@ impl App {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
+                    egui::Key::I => once(Act::Details),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -972,7 +1007,10 @@ impl App {
                 }
                 let consumed = act.is_some()
                     || held
-                    || matches!(key, egui::Key::G | egui::Key::Enter | egui::Key::H);
+                    || matches!(
+                        key,
+                        egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                    );
                 steps.extend(act);
                 !consumed
             });
@@ -983,8 +1021,9 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so does H, which changes only the picture.
-        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped));
+        // leaves the view as it is, and so do H and I, which change only the picture.
+        self.reveal |=
+            (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped | Act::Details));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -1008,6 +1047,7 @@ impl App {
                     self.zoom_key = false;
                 }
                 Act::Clipped => self.show_clipped = !self.show_clipped,
+                Act::Details => self.show_details = !self.show_details,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {
@@ -1328,15 +1368,8 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
         return;
     };
     let room = line.right() - left - 2.0 * TAG_PADDING;
-    let lay_out = |text: String| {
-        let text = egui::RichText::new(text).family(look::bold());
-        let truncate = Some(egui::TextWrapMode::Truncate);
-        egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
-    };
-    // With no room for any of them, the tag has no text. A single character is never `elided`.
-    let text = tag
-        .map(lay_out)
-        .find(|text| !text.elided && text.size().x <= room);
+    // With no room for any of them, the tag has no text.
+    let text = look::first_that_fits(ui, tag, room, &egui::TextStyle::Small);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     let painter = ui.painter_at(line);
@@ -2188,6 +2221,21 @@ mod tests {
             let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
             assert_eq!(picked(&asked), expected);
             assert_eq!(harness.state().full_view, full_view);
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_the_shot_details_opens_the_photos_menu() {
+        for full_view in [false, true] {
+            let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], full_view);
+            let details = harness.get_by_label_contains("Shot details: ").rect();
+            click_with(
+                &mut harness,
+                details.center(),
+                egui::PointerButton::Secondary,
+            );
+            harness.run();
+            assert!(harness.state().menu.is_open(), "full view: {full_view}");
         }
     }
 
