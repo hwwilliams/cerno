@@ -1,0 +1,135 @@
+//! Which disks should be connected, and which are. Linux lists both. On macOS a disk's folder goes
+//! away with the disk, so there is nothing to look up.
+
+use std::path::{Path, PathBuf};
+
+/// The place of a disk that `/etc/fstab` lists and that isn't connected, when `folder` is on it. The
+/// disk's empty folder stays there, so what's put in it would land on another disk, and be hidden once
+/// the right one is back.
+#[cfg(target_os = "linux")]
+pub(crate) fn missing_disk(folder: &Path) -> Option<PathBuf> {
+    let listed = std::fs::read("/etc/fstab").ok()?;
+    let mounted = std::fs::read("/proc/self/mountinfo").ok()?;
+    missing(&real(folder)?, &listed, &mounted)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn missing_disk(_folder: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// `folder` with its links followed, as far as it's there.
+#[cfg(target_os = "linux")]
+fn real(folder: &Path) -> Option<PathBuf> {
+    folder.ancestors().find_map(|there| {
+        let real = std::fs::canonicalize(there).ok()?;
+        Some(real.join(folder.strip_prefix(there).ok()?))
+    })
+}
+
+/// Does what `missing_disk` does, from the text of the two files.
+#[cfg(target_os = "linux")]
+fn missing(folder: &Path, listed: &[u8], mounted: &[u8]) -> Option<PathBuf> {
+    // The place is the second field in one, and the fifth in the other.
+    let mounted: Vec<PathBuf> = places(mounted, 4).collect();
+    places(listed, 1)
+        .find(|place| place.is_absolute() && folder.starts_with(place) && !mounted.contains(place))
+}
+
+/// The path in one field of each line, counted from 0. Comments have none.
+#[cfg(target_os = "linux")]
+fn places(text: &[u8], field: usize) -> impl Iterator<Item = PathBuf> {
+    text.split(|b| *b == b'\n').filter_map(move |line| {
+        let mut fields = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|field| !field.is_empty())
+            .peekable();
+        if fields.peek()?.starts_with(b"#") {
+            return None;
+        }
+        // Compared as paths, so a slash at the end makes no difference.
+        fields.nth(field).map(unescaped)
+    })
+}
+
+/// A path as those files write it: a space, a tab, a line break and a backslash are three octal digits
+/// after a backslash.
+#[cfg(target_os = "linux")]
+fn unescaped(field: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let [first, after @ ..] = rest {
+        rest = after;
+        match after {
+            [
+                a @ b'0'..=b'3',
+                b @ b'0'..=b'7',
+                c @ b'0'..=b'7',
+                after @ ..,
+            ] if *first == b'\\' => {
+                path.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                rest = after;
+            }
+            _ => path.push(*first),
+        }
+    }
+    std::ffi::OsString::from_vec(path).into()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    const FSTAB: &str = "# <file system> <mount point>\n\
+        #UUID=0 /mnt/off ext4 defaults 0 0\n\
+        UUID=1 / btrfs defaults 0 0\n\
+        UUID=2 /mnt/photos/ ext4 defaults 0 0\n\
+        UUID=3\t/mnt/two\\040words  ext4 defaults 0 0\n\
+        //nas/pictures /mnt/nas cifs x-systemd.automount 0 0\n\
+        UUID=4 none swap defaults 0 0\n\n";
+
+    const ROOT: &str = "42 1 0:35 /@ / rw shared:1 - btrfs /dev/a rw\n\
+        43 42 0:40 / /mnt/nas rw shared:2 - autofs systemd-1 rw\n";
+
+    #[test]
+    fn a_disk_that_is_listed_and_not_connected_is_missing() {
+        let missing = |folder: &str, mounted: &str| {
+            missing(Path::new(folder), FSTAB.as_bytes(), mounted.as_bytes())
+        };
+        for (folder, disk) in [
+            ("/mnt/photos", Some("/mnt/photos")),
+            ("/mnt/photos/2026/picks", Some("/mnt/photos")),
+            ("/mnt/two words/picks", Some("/mnt/two words")),
+            // On the disk that's always there, in a folder whose name only starts the same.
+            ("/mnt/photos-old/picks", None),
+            ("/home/me/none", None),
+            ("/mnt/off/picks", None),
+            // The system connects this one when something looks at it.
+            ("/mnt/nas/picks", None),
+        ] {
+            assert_eq!(missing(folder, ROOT), disk.map(PathBuf::from), "{folder}");
+        }
+        let all = format!(
+            "{ROOT}44 42 8:1 / /mnt/photos rw - ext4 /dev/b rw\n\
+             45 42 8:2 / /mnt/two\\040words rw - ext4 /dev/c rw\n"
+        );
+        assert_eq!(missing("/mnt/photos/picks", &all), None);
+        assert_eq!(missing("/mnt/two words/picks", &all), None);
+    }
+
+    #[test]
+    fn links_are_followed_as_far_as_the_folder_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(top.join("disk")).unwrap();
+        std::os::unix::fs::symlink("disk", top.join("link")).unwrap();
+        let folder = real(&top.join("link/new/deep")).unwrap();
+        assert_eq!(folder, top.join("disk/new/deep"));
+    }
+
+    #[test]
+    fn the_temp_folder_is_on_no_missing_disk() {
+        assert_eq!(missing_disk(&std::env::temp_dir()), None);
+    }
+}
