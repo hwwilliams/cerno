@@ -46,7 +46,7 @@ const PRUNE_TO_PERCENT: u64 = 90;
 const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// How long to wait before trying again to open a database that couldn't be opened. Each try can
-/// take as long as `BUSY_WAIT`, and every thumbnail waits for it.
+/// take a few times `BUSY_WAIT`, and every thumbnail waits for it.
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// Views are written in batches of this many, so reading thumbnails is not a write each.
@@ -210,10 +210,11 @@ impl Cache {
         if let Some(mut old) = old {
             old.views.clear();
         }
-        Ok(old_path.filter(|_| !same).filter(|old| {
-            let _turn = take_turn(old);
-            remove_database(old).is_err()
-        }))
+        let Some(old) = old_path.filter(|_| !same) else {
+            return Ok(None);
+        };
+        let _turn = take_turn(&old);
+        Ok(remove_database(&old).is_err().then_some(old))
     }
 
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
