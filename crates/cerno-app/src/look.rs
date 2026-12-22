@@ -47,11 +47,16 @@ const LINE: Color32 = Color32::from_gray(0x38);
 pub const EDGE: Color32 = Color32::from_gray(0x70);
 /// A key's cap in the key list.
 pub const KEY_CAP: Color32 = Color32::from_gray(0x44);
+/// Over the picture, behind the shot details.
+pub const SHADE: Color32 = Color32::from_black_alpha(184);
 /// Over the window, behind a dialog.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// The button that finishes a dialog, such as Save.
 const FINISH: Color32 = TEXT;
 const ON_FINISH: Color32 = Color32::from_gray(0x14);
+/// A message at the bottom of the window. What's drawn on it is `ON_NOTICE`.
+pub const NOTICE: Color32 = TEXT;
+pub const ON_NOTICE: Color32 = ON_FINISH;
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
@@ -82,6 +87,21 @@ pub fn apply(ctx: &egui::Context) {
 /// `strong` only changes the colour.
 pub fn bold() -> FontFamily {
     FontFamily::Name(BOLD.into())
+}
+
+/// The first of a tag's `texts` that fits in `room`, laid out in bold, or None when none does.
+pub fn first_that_fits(
+    ui: &egui::Ui,
+    texts: impl Iterator<Item = String>,
+    room: f32,
+    style: &TextStyle,
+) -> Option<Arc<egui::Galley>> {
+    let lay_out = |text: String| {
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        egui::WidgetText::from(bold_text(&text)).into_galley(ui, truncate, room, style.clone())
+    };
+    // A single character is never `elided`.
+    (texts.map(lay_out)).find(|text| !text.elided && text.size().x <= room)
 }
 
 /// `text` in the typeface's bold.
@@ -339,6 +359,7 @@ mod tests {
             (ON_MOVE, MOVE),
             (ON_WARNING, WARNING),
             (ON_FINISH, FINISH),
+            (ON_NOTICE, NOTICE),
         ];
         for behind in [PANEL, VIEW, FILM, ROW] {
             pairs.extend([
