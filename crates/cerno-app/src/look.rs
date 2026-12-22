@@ -1,8 +1,11 @@
-//! Cerno's colours. Each one has one meaning, and the rest are greys with no tint (D-109).
+//! Cerno's colours and typeface. Each colour has one meaning, and the rest are greys with no tint
+//! (D-109). The typeface is Atkinson Hyperlegible, in regular and bold (D-110).
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Stroke, Theme, Visuals};
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme, Visuals,
+};
 
 /// Where you are: the current photo, the current folder and the control with keyboard focus.
 pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
@@ -47,10 +50,55 @@ const ON_FINISH: Color32 = Color32::from_gray(0x14);
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
-/// Gives the window Cerno's colours. It's always dark, whatever the system is set to (D-118).
+/// The name of the typeface's bold in egui, both as a font and as a family.
+const BOLD: &str = "Atkinson Hyperlegible Bold";
+const REGULAR: &str = "Atkinson Hyperlegible";
+
+/// Gives the window Cerno's colours and typeface. It's always dark, whatever the system is set to
+/// (D-118).
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(Theme::Dark);
     ctx.set_visuals_of(Theme::Dark, visuals());
+    ctx.set_fonts(fonts());
+    ctx.all_styles_mut(|style| {
+        for (text, size) in [
+            (TextStyle::Small, 12.0),
+            (TextStyle::Body, 14.0),
+            (TextStyle::Button, 14.0),
+        ] {
+            style.text_styles.insert(text, FontId::proportional(size));
+        }
+        let heading = FontId::new(18.0, bold());
+        style.text_styles.insert(TextStyle::Heading, heading);
+    });
+}
+
+/// The typeface's bold, for a font or for `RichText::family`. egui has no bold of its own, and its
+/// `strong` only changes the colour.
+pub fn bold() -> FontFamily {
+    FontFamily::Name(BOLD.into())
+}
+
+/// The typeface, before egui's own fonts, which have the letters and signs it lacks. Its licence
+/// is `OFL.txt` beside the font files.
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let regular = include_bytes!(
+        "../../../assets/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+    );
+    let bold_face =
+        include_bytes!("../../../assets/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Bold.ttf");
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    for (name, data, family) in [
+        (REGULAR, &regular[..], FontFamily::Proportional),
+        (BOLD, &bold_face[..], bold()),
+    ] {
+        let data = FontData::from_static(data);
+        fonts.font_data.insert(name.to_owned(), Arc::new(data));
+        let faces = std::iter::once(name.to_owned()).chain(fallback.iter().cloned());
+        fonts.families.insert(family, faces.collect());
+    }
+    fonts
 }
 
 /// A warning's text, with a triangle before it, so it doesn't rely on its colour alone (D-109).
@@ -216,6 +264,35 @@ mod tests {
         apply(&ctx);
         assert_eq!(theme_on_a_light_system(), Theme::Dark);
         assert_eq!(ctx.style_of(Theme::Dark).visuals, visuals());
+    }
+
+    #[test]
+    fn text_is_in_the_typeface_with_eguis_fonts_for_what_it_lacks() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let width = |family: FontFamily, text: &str| {
+            let mut width = 0.0;
+            ctx.run_ui(Default::default(), |ui| {
+                let font = FontId::new(100.0, family.clone());
+                let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.into(), font, TEXT));
+                width = galley.size().x;
+            })
+            .textures_delta
+            .clear();
+            width
+        };
+        // The widths the font files give a 0, at 100 points.
+        assert!((width(FontFamily::Proportional, "0") - 64.8).abs() < 1.0);
+        assert!((width(bold(), "0") - 65.2).abs() < 1.0);
+        assert!(width(bold(), "Delete") > width(FontFamily::Proportional, "Delete"));
+        for family in [FontFamily::Proportional, bold()] {
+            let font = FontId::new(14.0, family);
+            // Cyrillic isn't in the typeface.
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "Aé…–·Ж")), "{font:?}");
+        }
+        let styles = &ctx.style_of(Theme::Dark).text_styles;
+        assert_eq!(styles[&TextStyle::Body], FontId::proportional(14.0));
+        assert_eq!(styles[&TextStyle::Heading].family, bold());
     }
 
     #[test]
