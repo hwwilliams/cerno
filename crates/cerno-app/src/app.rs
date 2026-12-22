@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, Scan};
+use cerno_core::{Cache, Folder, Mark, Scan, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -354,7 +354,7 @@ impl App {
             self.set_drawn();
             return;
         }
-        self.want_near(None, rect, ui.ctx().pixels_per_point());
+        self.want_near(rect, ui.ctx().pixels_per_point());
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
@@ -429,7 +429,7 @@ impl App {
         let size = self
             .picture
             .full(&key)
-            .map(|[w, h]| egui::vec2(w as f32, h as f32))
+            .map(|(w, h)| egui::vec2(w as f32, h as f32))
             .or(shown);
         if let Some(size) = size {
             let pointer = response.hover_pos().unwrap_or(space.center());
@@ -477,7 +477,7 @@ impl App {
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
         // Too small to show anything, as in a window squeezed short or narrow.
         if rect.size().max_elem() * ppp >= 1.0 {
-            self.want_near(size, space, ppp);
+            self.want_near(space, ppp);
             if !matches!(self.picture.get(&key), Shown::Loading) {
                 self.set_drawn();
             }
@@ -523,32 +523,28 @@ impl App {
     }
 
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
-    /// next. `size` is the current photo's, as far as it's known. In full view, the one on each
-    /// side loads at the same zoom as the current photo. The others load at fit (D-107).
-    fn want_near(&mut self, size: Option<egui::Vec2>, space: egui::Rect, ppp: f32) {
+    /// next. In full view, the one on each side loads at the same zoom as the current photo. The
+    /// others load at fit (D-107).
+    fn want_near(&mut self, space: egui::Rect, ppp: f32) {
+        // In pixels, not points, so the picture is sharp on a high-density screen.
+        let fit = Size {
+            within: [space.width(), space.height()].map(|side| (side * ppp).ceil() as u32),
+            scale: 1.0,
+        };
+        // Zoomed past 100%, no bigger than at 100%, which is all the detail there is.
+        let zoomed = self.zoom.scale().map_or(fit, |scale| Size {
+            within: [u32::MAX; 2],
+            scale: scale.min(1.0),
+        });
         let near = self.current.near(self.rows.len()).map(|(i, steps)| {
             let Row { key, photo, .. } = &self.rows[i];
-            let zoom = if steps <= 1 {
-                self.zoom
-            } else {
-                Zoom::default()
+            let size = match steps {
+                // The current photo loads at fit first, since that shows soonest.
+                0 if self.picture.full(key).is_none() => fit,
+                0 | 1 => zoomed,
+                _ => fit,
             };
-            let full = self.picture.full(key);
-            let full = full.map(|[w, h]| egui::vec2(w as f32, h as f32));
-            // A neighbour whose size isn't known yet counts as the current photo's size when
-            // zoomed. At fit it may be turned the other way, so it gets enough to fill the space.
-            let long = match full.or(size.filter(|_| steps == 0 || !zoom.is_fit())) {
-                // As big as it's shown, in pixels, not points, so it's sharp on a high-density
-                // screen. Zoomed past 100%, no bigger than at 100%, which is all the detail there
-                // is.
-                Some(size) => {
-                    let shown = zoom.rect(size, space, ppp).size().max_elem() * ppp;
-                    shown.min(size.max_elem())
-                }
-                None => space.size().max_elem() * ppp,
-            };
-            let long = long.ceil() as u32;
-            Wanted { key, photo, long }
+            Wanted { key, photo, size }
         });
         let near: Vec<_> = near.collect();
         self.picture.want(&near);
@@ -1239,23 +1235,69 @@ mod tests {
 
     /// A folder of `count` JPEGs, 400 × 300, open in the window.
     fn open_jpegs(count: usize) -> (tempfile::TempDir, App) {
-        let files: Vec<String> = (0..count).map(|i| format!("{i}.jpg")).collect();
+        open_shapes(&vec![[400, 300]; count])
+    }
+
+    /// A folder with a JPEG of each width and height, open in the window.
+    fn open_shapes(shapes: &[[usize; 2]]) -> (tempfile::TempDir, App) {
+        let files: Vec<String> = (0..shapes.len()).map(|i| format!("{i}.jpg")).collect();
         let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
-        let image = turbojpeg::Image {
-            pixels: vec![200; 400 * 300 * 3],
-            width: 400,
-            pitch: 400 * 3,
-            height: 300,
-            format: turbojpeg::PixelFormat::RGB,
-        };
-        let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Sub2x2).unwrap();
-        for file in files {
-            fs::write(tmp.path().join(file), &*jpeg).unwrap();
+        for (file, &[width, height]) in files.iter().zip(shapes) {
+            let image = turbojpeg::Image {
+                pixels: vec![200; width * height * 3],
+                width,
+                pitch: width * 3,
+                height,
+                format: turbojpeg::PixelFormat::RGB,
+            };
+            let jpeg = turbojpeg::compress(image.as_deref(), 90, turbojpeg::Subsamp::Sub2x2);
+            fs::write(tmp.path().join(file), &*jpeg.unwrap()).unwrap();
         }
         let folder = Some(tmp.path().to_path_buf());
         let mut app = App::new(&egui::Context::default(), folder, None);
         settle(&mut app);
         (tmp, app)
+    }
+
+    #[test]
+    fn neighbours_of_any_shape_load_once_at_the_size_theyre_shown() {
+        let shapes = [[400, 300], [300, 400], [900, 600], [200, 800], [640, 640]];
+        let (_tmp, mut app) = open_shapes(&shapes);
+        // More than twice as wide as it's high.
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0));
+        // Waits until each photo has its picture and none is loading, and gives the sizes they came
+        // in.
+        let load = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut came = vec![Vec::new(); shapes.len()];
+            while came.iter().any(Vec::is_empty) || !app.picture.is_idle() {
+                assert!(Instant::now() < deadline, "loaded {came:?}");
+                std::thread::sleep(Duration::from_millis(1));
+                app.picture.poll();
+                app.want_near(space, 1.0);
+                for (row, came) in app.rows.iter().zip(&mut came) {
+                    if let Shown::Ready(texture) = app.picture.get(&row.key)
+                        && came.last() != Some(&texture.resolution())
+                    {
+                        came.push(texture.resolution());
+                    }
+                }
+            }
+            came
+        };
+        app.current.pick(&app.rows, 1);
+        let fit = [[267, 200], [150, 200], [300, 200], [50, 200], [200, 200]];
+        assert_eq!(load(&mut app), fit.map(|size| vec![size]));
+        // Zoomed, from one photo to a pair of others that haven't loaded.
+        let size = egui::vec2(300.0, 400.0);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        app.picture.clear();
+        let mut whole = fit.map(|size| vec![size]);
+        whole[0] = vec![shapes[0]];
+        whole[2] = vec![shapes[2]];
+        // The current photo loads at fit first, which shows soonest.
+        whole[1] = vec![fit[1], shapes[1]];
+        assert_eq!(load(&mut app), whole);
     }
 
     #[test]
@@ -1268,7 +1310,7 @@ mod tests {
         let wait = |app: &mut App, expected: [Option<usize>; 6]| {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                app.want_near(Some(size), space, 1.0);
+                app.want_near(space, 1.0);
                 app.picture.poll();
                 let loaded: Vec<_> = app
                     .rows
@@ -1385,7 +1427,7 @@ mod tests {
         app.picture.want(&[Wanted {
             key: &key,
             photo: &photo,
-            long: 100,
+            size: Size::long_side(100),
         }]);
         let deadline = Instant::now() + Duration::from_secs(10);
         // An empty file has no picture to load.
