@@ -8,13 +8,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-use exif::{In, Reader, Tag, Value};
+use exif::Reader;
 use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::rawsource::RawSource;
 
+use crate::maker_notes::{maker_notes, number};
 use crate::preview::{Preview, exif_block};
 use crate::thumb::{Rgb, fit, orient};
 
@@ -199,15 +200,11 @@ fn smoothstep(x: f32) -> f32 {
 /// (D-106). None when the block has no Fujifilm maker notes or they give no setting.
 fn dynamic_range_stops(exif: &[u8]) -> Option<u8> {
     let exif = Reader::new().read_raw(exif.to_vec()).ok()?;
-    let field = exif.get_field(Tag::MakerNote, In::PRIMARY)?;
-    let Value::Undefined(note, _) = &field.value else {
-        return None;
-    };
-    stops_from_maker_notes(note)
+    stops_from_maker_notes(maker_notes(&exif)?)
 }
 
 fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
-    let get = |tag| fujifilm_tag(note, tag);
+    let get = |tag| number(note, tag);
     if let Some(priority) = get(D_RANGE_PRIORITY) {
         // 0 for Auto and 1 for Fixed. Each has a strength of its own, and the one in use counts.
         // The other is read only when that one is missing, in case a camera has them swapped.
@@ -232,53 +229,12 @@ fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
     }
 }
 
-/// A number from the Fujifilm maker notes, by its tag.
-///
-/// The notes start with `FUJIFILM` and the offset of their one IFD, little-endian, counted from
-/// the start of the notes. The IFD is a count, then 12 bytes for each entry: the tag, the type,
-/// how many values, and the value itself when it fits in 4 bytes. Only single numbers are read.
-fn fujifilm_tag(note: &[u8], tag: u16) -> Option<u32> {
-    let u16_at = |i: usize| Some(u16::from_le_bytes(note.get(i..i + 2)?.try_into().ok()?));
-    let u32_at = |i: usize| Some(u32::from_le_bytes(note.get(i..i + 4)?.try_into().ok()?));
-    if !note.starts_with(b"FUJIFILM") {
-        return None;
-    }
-    let ifd = usize::try_from(u32_at(8)?).ok()?;
-    let count = usize::from(u16_at(ifd)?);
-    (0..count).find_map(|n| {
-        let entry = ifd.checked_add(2 + 12 * n)?;
-        if u16_at(entry)? != tag || u32_at(entry + 4)? != 1 {
-            return None;
-        }
-        match u16_at(entry + 2)? {
-            // A short, or a long.
-            3 => u16_at(entry + 8).map(u32::from),
-            4 => u32_at(entry + 8),
-            _ => None,
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::maker_notes::tests::maker_notes;
     use crate::preview::raf_preview;
     use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
-
-    /// Fujifilm maker notes holding these tags, each a short.
-    fn maker_notes(tags: &[(u16, u16)]) -> Vec<u8> {
-        let mut note = b"FUJIFILM".to_vec();
-        note.extend(12u32.to_le_bytes());
-        note.extend((tags.len() as u16).to_le_bytes());
-        for &(tag, value) in tags {
-            note.extend(tag.to_le_bytes());
-            note.extend(3u16.to_le_bytes());
-            note.extend(1u32.to_le_bytes());
-            note.extend(value.to_le_bytes());
-            note.extend([0, 0]);
-        }
-        note
-    }
 
     #[test]
     fn each_dynamic_range_gives_its_stops() {

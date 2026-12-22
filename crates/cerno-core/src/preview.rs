@@ -414,7 +414,7 @@ pub(crate) mod tests {
     ) -> Vec<u8> {
         let mut out = jpeg[..2].to_vec();
         if let Some(o) = orientation {
-            exif_segment(&mut out, Tag::Orientation, Value::Short(vec![o]));
+            exif_segment(&mut out, &[(Tag::Orientation, Value::Short(vec![o]))]);
         }
         if let Some(preview) = preview {
             // A header before the JPEG, as the camera writes one.
@@ -442,21 +442,28 @@ pub(crate) mod tests {
 
     /// `jpeg` with these Fujifilm maker notes in its EXIF block.
     pub(crate) fn jpeg_with_maker_notes(jpeg: &[u8], notes: Vec<u8>) -> Vec<u8> {
+        jpeg_with(jpeg, &[(Tag::MakerNote, Value::Undefined(notes, 0))])
+    }
+
+    /// `jpeg` with an EXIF block holding these fields.
+    pub(crate) fn jpeg_with(jpeg: &[u8], fields: &[(Tag, Value)]) -> Vec<u8> {
         let mut out = jpeg[..2].to_vec();
-        exif_segment(&mut out, Tag::MakerNote, Value::Undefined(notes, 0));
+        exif_segment(&mut out, fields);
         out.extend(&jpeg[2..]);
         out
     }
 
-    /// An EXIF block with one field.
-    fn exif_segment(out: &mut Vec<u8>, tag: Tag, value: Value) {
-        let field = Field {
-            tag,
+    fn exif_segment(out: &mut Vec<u8>, fields: &[(Tag, Value)]) {
+        let field = |(tag, value): &(Tag, Value)| Field {
+            tag: *tag,
             ifd_num: In::PRIMARY,
-            value,
+            value: value.clone(),
         };
+        let fields: Vec<Field> = fields.iter().map(field).collect();
         let mut w = Writer::new();
-        w.push_field(&field);
+        for field in &fields {
+            w.push_field(field);
+        }
         let mut tiff = Cursor::new(Vec::new());
         w.write(&mut tiff, false).unwrap();
         segment(
