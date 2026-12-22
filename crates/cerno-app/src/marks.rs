@@ -141,9 +141,15 @@ pub struct Marks {
     worker: Option<JoinHandle<()>>,
 }
 
+/// What a photo's sidecar holds: its mark, or none. An error when it can't be read.
+type Reading = Result<Option<Mark>, Unreadable>;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Unreadable;
+
 /// A photo's mark, as far as the window knows.
 struct Held {
-    mark: Option<Mark>,
+    mark: Reading,
     /// The number of its last write, or 0 for a mark that was only read.
     write: u64,
 }
@@ -217,13 +223,13 @@ enum Job {
 enum Done {
     Read {
         generation: u64,
-        marks: Vec<(PathBuf, Option<Mark>)>,
+        marks: Vec<(PathBuf, Reading)>,
     },
     /// A write, what came of it, and the mark the sidecar holds now.
     Wrote {
         write: Write,
         result: io::Result<Written>,
-        holds: Option<Mark>,
+        holds: Reading,
     },
     /// A turn, and whether it was written.
     Turned {
@@ -393,7 +399,11 @@ impl Marks {
     fn write(&mut self, row: &Row, mark: Option<Mark>, what: What) {
         self.writes += 1;
         let write = self.writes;
-        self.marks.insert(row.key.clone(), Held { mark, write });
+        let held = Held {
+            mark: Ok(mark),
+            write,
+        };
+        self.marks.insert(row.key.clone(), held);
         self.queue(Edit::Mark(Write {
             number: write,
             key: row.key.clone(),
@@ -415,12 +425,18 @@ impl Marks {
             mark: read(&row.photo),
             write: 0,
         });
-        held.mark.clone()
+        held.mark.clone().ok().flatten()
     }
 
-    /// The photo's mark, by its row's key. None when it has none, or it hasn't been read yet.
+    /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
+    /// when it can't be. `is_known` tells those apart.
     pub fn get(&self, key: &Path) -> Option<&Mark> {
-        self.marks.get(key)?.mark.as_ref()
+        self.marks.get(key)?.mark.as_ref().ok()?.as_ref()
+    }
+
+    /// Whether the photo's sidecar has been read, so that `get` can say that it has no mark.
+    pub fn is_known(&self, key: &Path) -> bool {
+        self.marks.get(key).is_some_and(|held| held.mark.is_ok())
     }
 
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
@@ -593,18 +609,18 @@ impl Writer {
     }
 
     /// Gives what came of it, and the mark the photo has now.
-    fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Option<Mark>)> {
+    fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Reading)> {
         let before = write_now(&write.photo, mark)?;
         if before.as_ref() == mark {
-            return Ok((Written::Same, before));
+            return Ok((Written::Same, Ok(before)));
         }
         let kept = (write.key.clone(), before.clone());
         self.before.insert(write.number, kept);
-        Ok((Written::Changed(before), mark.cloned()))
+        Ok((Written::Changed(before), Ok(mark.cloned())))
     }
 
     /// Gives what came of it, and the mark the photo has now.
-    fn undo(&mut self, write: &Write, number: u64) -> io::Result<(Written, Option<Mark>)> {
+    fn undo(&mut self, write: &Write, number: u64) -> io::Result<(Written, Reading)> {
         // When that one was never written, a later one still can be, if its own undo failed.
         let mut since = self.before.range(number..).map(|(_, before)| before);
         let Some((_, before)) = since.find(|(key, _)| *key == write.key) else {
@@ -615,13 +631,12 @@ impl Writer {
         // The photo's later changes went with it.
         self.before
             .retain(|&later, (key, _)| later < number || *key != write.key);
-        Ok((Written::Undone, before))
+        Ok((Written::Undone, Ok(before)))
     }
 }
 
-/// The photo's mark. A sidecar that can't be read counts as no mark.
-fn read(photo: &Photo) -> Option<Mark> {
-    try_read(photo).ok().flatten()
+fn read(photo: &Photo) -> Reading {
+    try_read(photo).map_err(|_| Unreadable)
 }
 
 /// The photo's mark, or why its sidecar can't be read.
@@ -725,7 +740,7 @@ mod tests {
         let mut marks = Marks::new(&egui::Context::default());
         let stale = Done::Read {
             generation: marks.generation,
-            marks: vec![(rows[0].key.clone(), Some(Mark::Delete))],
+            marks: vec![(rows[0].key.clone(), Ok(Some(Mark::Delete)))],
         };
         marks.clear();
         marks.send.send(stale).unwrap();
@@ -739,6 +754,23 @@ mod tests {
         marks.want(&rows);
         settle(&mut marks, &rows, 1);
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Move("./picks".into())));
+    }
+
+    #[test]
+    fn a_photo_with_no_mark_is_known_once_its_sidecar_has_been_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "broken", "marked"]);
+        std::fs::write(tmp.path().join("broken.xmp"), b"\xff\xfe").unwrap();
+        write_mark(&rows[2].photo, Some(&Mark::Delete)).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        let known = |marks: &Marks| {
+            let known = rows.iter().map(|row| marks.is_known(&row.key));
+            known.collect::<Vec<_>>()
+        };
+        assert_eq!(known(&marks), [false; 3]);
+        marks.want(&rows);
+        settle(&mut marks, &rows, 1);
+        assert_eq!(known(&marks), [true, false, true]);
     }
 
     /// Whether the sidecar of `row`'s photo holds `mark`.
@@ -774,8 +806,8 @@ mod tests {
         let late = Done::Read {
             generation: marks.generation,
             marks: vec![
-                (rows[0].key.clone(), Some(Mark::Delete)),
-                (rows[1].key.clone(), None),
+                (rows[0].key.clone(), Ok(Some(Mark::Delete))),
+                (rows[1].key.clone(), Ok(None)),
             ],
         };
         marks.send.send(late).unwrap();
@@ -1071,7 +1103,7 @@ mod tests {
             let failed = Done::Wrote {
                 write,
                 result: Err(error),
-                holds,
+                holds: Ok(holds),
             };
             send.send(failed).unwrap();
         };
@@ -1097,7 +1129,7 @@ mod tests {
         // Read once it was written, and another app changed it since.
         let read = Done::Read {
             generation: marks.generation,
-            marks: vec![(rows[0].key.clone(), None)],
+            marks: vec![(rows[0].key.clone(), Ok(None))],
         };
         send.send(read).unwrap();
         marks.poll();

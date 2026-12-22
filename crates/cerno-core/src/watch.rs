@@ -781,6 +781,15 @@ mod tests {
         scan
     }
 
+    /// Waits until macOS has told what happened a moment before `scan` began. It counts as changes.
+    fn let_late_news_pass(scan: &mut Scan) {
+        if cfg!(target_os = "macos") {
+            thread::sleep(3 * SETTLE);
+            scan.poll();
+            scan.take_changes();
+        }
+    }
+
     /// Polls until `there` holds.
     fn until(scan: &mut Scan, there: impl Fn(&Scanned) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -908,7 +917,8 @@ mod tests {
         let photo = File::open(root.join(".sub/b.jpg")).unwrap();
         photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         fs::rename(root.join(".sub"), &sub).unwrap();
-        until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 1);
+        // The photo may come after the folder, since a file heard of just now is held back.
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
         assert_ne!(time(scan.scanned()).unwrap(), old);
     }
 
@@ -955,6 +965,7 @@ mod tests {
         let tmp = shoot(&["a.raf", "a.jpg", "a.xmp", "b.jpg"]);
         let root = tmp.path();
         let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
         fs::write(root.join("a.xmp"), b"other").unwrap();
         assert!(!change(&mut scan, "a").files);
         fs::write(root.join("a.raf"), b"other").unwrap();
@@ -1024,6 +1035,7 @@ mod tests {
         let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg"]);
         let root = tmp.path();
         let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
         // Polls until the change comes, and gives whether the photos changed by then.
         let mut write = |name: &str| {
             fs::write(root.join(name), b"other").unwrap();
@@ -1039,6 +1051,7 @@ mod tests {
             }
         };
         assert!(!write("a.xmp"));
+        assert!(!write("sub/b.xmp"), "a new one");
         assert!(write("a.jpg"));
     }
 
