@@ -8,6 +8,7 @@ use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
@@ -149,6 +150,7 @@ pub struct App {
     settings: SettingsDialog,
     key_list: KeyList,
     notice: Notice,
+    flash: Flash,
 }
 
 impl App {
@@ -186,6 +188,7 @@ impl App {
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
             notice: Notice::default(),
+            flash: Flash::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -479,6 +482,7 @@ impl App {
         if let Some(texture) = texture {
             paint_fitted(ui, texture, rect, egui::Color32::WHITE);
         }
+        self.flash.show(ui, rect);
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
@@ -602,6 +606,7 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
+        self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
@@ -931,7 +936,7 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
-                Act::Mark(key) => self.mark(key),
+                Act::Mark(key) => self.mark(key, ctx.input(|i| i.time)),
                 Act::Undo => self.undo(),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
@@ -955,7 +960,8 @@ impl App {
 
     /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
     /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
-    fn mark(&mut self, key: MarkKey) {
+    /// The picture shows the mark for a moment from `time` on.
+    fn mark(&mut self, key: MarkKey, time: f64) {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
@@ -985,6 +991,7 @@ impl App {
         if mark == now {
             return;
         }
+        self.flash.set(mark.as_ref(), &settings.targets, time);
         let marked = mark.is_some();
         self.marks.set(row, mark);
         if marked && settings.go_to_next {

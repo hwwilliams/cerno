@@ -859,6 +859,42 @@ fn a_mark_that_cant_be_written_says_why_and_goes_away() {
     assert_eq!(fs::read(tmp.path().join("p0000.xmp")).unwrap(), b"\xff\xfe");
 }
 
+#[test]
+fn a_mark_shows_over_the_picture_for_a_moment() {
+    let photos = ["0.jpg", "1.jpg"].map(|name| (name, jpeg(300, 200, BLUE)));
+    let tmp = in_order(&photos);
+    for full_view in [false, true] {
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        // Near the pill's left end, clear of the text in it.
+        let at = |harness: &Harness<'_, App>| {
+            let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+            let at = picture.center() - egui::vec2(32.0, 0.0);
+            (at.x, at.y)
+        };
+        wait_for_label(&mut harness, "Picture of 0");
+        let middle = at(&harness);
+        wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
+        for (key, colour) in [(egui::Key::X, look::DELETE), (egui::Key::Num1, look::MOVE)] {
+            harness.key_press(key);
+            harness.step();
+            let image = harness.render().unwrap();
+            let shown = image.get_pixel(middle.0 as u32, middle.1 as u32).0;
+            assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
+            wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
+        }
+        for (name, mark) in [
+            ("0", Some(cerno_core::Mark::Delete)),
+            ("1", move_to("./picks")),
+        ] {
+            wait_for_mark(&tmp.path().join(format!("{name}.jpg")), mark);
+            fs::remove_file(tmp.path().join(format!("{name}.xmp"))).unwrap();
+        }
+    }
+}
+
 fn press_undo(harness: &mut Harness<'_, App>) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run();
