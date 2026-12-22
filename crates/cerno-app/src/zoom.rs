@@ -80,7 +80,8 @@ impl Zoom {
         }
     }
 
-    /// A drag by `delta` points moves the photo with it, up to its edges.
+    /// A drag or a swipe by `delta` points moves the photo with it, up to its edges. At fit, it
+    /// does nothing.
     pub fn pan(&mut self, delta: Vec2, photo: Vec2, space: Rect, ppp: f32) {
         let Some(zoomed) = self.zoomed.as_mut().filter(|_| usable(ppp)) else {
             return;

@@ -227,6 +227,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | H | Show or hide clipped highlights (D-100) |
 | Scroll / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
+| Two-finger swipe on a Mac's trackpad | Pan when zoomed in (D-122) |
 | Middle-button drag | Pan when zoomed in, in any mode, including crop mode |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |

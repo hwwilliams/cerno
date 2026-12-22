@@ -138,7 +138,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-118 | Cerno is always dark, even when the system is set to light. It has no colour themes, because a photo viewer shouldn't distract from the photo. |
 | D-119 | The current photo has a blue outline in the strip and the grid, and the selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and the current filter have a blue bar on their left edge. |
 | D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
-| D-122 | In full view, a pinch on a trackpad zooms around the pointer. It stops at the same limits as scrolling, which still zooms too. |
+| D-122 | In full view, a pinch on a trackpad zooms around the pointer, within the same limits as the mouse wheel. On macOS, moving two fingers across the trackpad pans a zoomed photo and does nothing at fit. On Linux, Cerno can't tell a trackpad from a mouse wheel, so scrolling with either one zooms. |
 
 ## Scope
 
