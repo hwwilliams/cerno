@@ -37,6 +37,16 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
       - run: cargo fmt --all --check
+      # The Mac app's own features (#79). The other checks build with the test libraries, which
+      # turn more on, so they'd pass with these wrong. Without Metal, Cerno wouldn't start.
+      - if: runner.os == 'macOS'
+        name: Check the Mac app's graphics features
+        run: |
+          features=$(cargo tree --locked -p cerno-app --target aarch64-apple-darwin \
+            -e no-dev --prefix none --depth 0 -f '{p} {f}' -i egui-wgpu -i wgpu)
+          echo "$features"
+          grep -qE '^wgpu .*metal' <<<"$features"
+          if grep -q macos-window-resize-jitter-fix <<<"$features"; then exit 1; fi
       # Keeps the compiled dependencies between runs. A push to main saves them, and pull
       # requests start from there.
       - uses: Swatinem/rust-cache@v2

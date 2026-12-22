@@ -34,6 +34,8 @@ fn main() -> eframe::Result {
         "Cerno",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            cerno_app::menu::show();
             let last = cc
                 .storage
                 .and_then(|s| s.get_string(LAST_FOLDER))

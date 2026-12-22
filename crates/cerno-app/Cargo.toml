@@ -13,8 +13,35 @@ path = "src/main.rs"
 
 [dependencies]
 cerno-core = { path = "../cerno-core" }
-eframe = { version = "0.38", features = ["persistence"] }
 rfd = "0.18.0"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = { version = "0.38", features = ["persistence"] }
+
+# eframe's default features turn on egui-wgpu's `macos-window-resize-jitter-fix`, and there is no
+# switch for that alone. With it, a window that grows by its green button stops for a second at a
+# time (#79). So this lists the features Cerno uses, without egui-wgpu's defaults. Builds with the
+# dev-dependencies, such as the tests, still have it on, through egui_kittest. The Checks workflow
+# looks at the features of the app alone.
+[target.'cfg(target_os = "macos")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "persistence",
+    "system_fonts",
+    "wgpu_no_default_features",
+] }
+# The menu bar.
+muda = { version = "0.22.3", default-features = false }
+# Gives eframe its Metal backend, so it has to be the version of wgpu that eframe uses.
+wgpu = { version = "30.0.2", default-features = false, features = [
+    "metal",
+    "parking_lot",
+    "std",
+    "wgsl",
+] }
 
 [lints]
 workspace = true
