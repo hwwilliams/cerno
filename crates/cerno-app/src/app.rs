@@ -8,6 +8,7 @@ use cerno_core::{Cache, Folder, Mark, Scan, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::clipped;
 use crate::key_list::KeyList;
 use crate::list::{self, Row};
 use crate::look;
@@ -455,19 +456,17 @@ impl App {
         };
         let response = ui.allocate_rect(rect, egui::Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-        let texture = match shown {
-            Shown::Ready(texture) => Some(texture),
-            Shown::Loading => match self.thumbs.get(&row.key) {
-                Thumb::Ready(texture) => Some(texture),
-                _ => None,
-            },
-            Shown::Failed => {
-                look::warn_in(ui, rect, &label);
-                None
+        match shown {
+            Shown::Ready(texture) => {
+                let fitted = fit_in(texture, rect);
+                clipped::paint(ui.painter(), texture, fitted, egui::Color32::WHITE);
             }
-        };
-        if let Some(texture) = texture {
-            paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+            Shown::Loading => {
+                if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
+                    paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+                }
+            }
+            Shown::Failed => look::warn_in(ui, rect, &label),
         }
     }
 
@@ -579,8 +578,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(space);
         match self.picture.get(&key) {
             Shown::Ready(texture) => {
-                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                painter.image(texture.id(), rect, whole, egui::Color32::WHITE);
+                clipped::paint(&painter, texture, rect, egui::Color32::WHITE);
             }
             Shown::Loading => {
                 // Asked for here too, since a photo stepped to in full view may never have
@@ -1232,20 +1230,25 @@ fn label(row: &Row, mark: Option<&Mark>) -> String {
     text
 }
 
-/// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
-/// upright with space either side. Gives the rect it painted.
+/// Where `texture` goes to be as big as fits in `frame`, in the middle of it, so a portrait photo
+/// stands upright with space either side.
+fn fit_in(texture: &egui::TextureHandle, frame: egui::Rect) -> egui::Rect {
+    let size = texture.resolution_vec2();
+    if !frame.is_positive() || size.min_elem() <= 0.0 {
+        return frame;
+    }
+    let scale = (frame.width() / size.x).min(frame.height() / size.y);
+    egui::Rect::from_center_size(frame.center(), size * scale)
+}
+
+/// Paints `texture` as big as fits in `frame`. Gives the rect it painted.
 fn paint_fitted(
     ui: &egui::Ui,
     texture: &egui::TextureHandle,
     frame: egui::Rect,
     tint: egui::Color32,
 ) -> egui::Rect {
-    let size = texture.resolution_vec2();
-    if !frame.is_positive() || size.min_elem() <= 0.0 {
-        return frame;
-    }
-    let scale = (frame.width() / size.x).min(frame.height() / size.y);
-    let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
+    let fitted = fit_in(texture, frame);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
     ui.painter().image(texture.id(), fitted, whole, tint);
     fitted

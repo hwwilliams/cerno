@@ -1,0 +1,114 @@
+//! Clipped highlights: the pixels of a picture whose red, green and blue are all at full
+//! brightness (D-100).
+//!
+//! A picture's texture has these pixels see-through, and `paint` puts a colour under it. White
+//! gives the picture as it is, and red shows what's clipped. So switching between them loads
+//! nothing again, and a picture takes the same memory and time either way.
+
+use eframe::egui::{self, Color32};
+
+/// The picture as a texture's pixels, with the clipped ones see-through.
+pub fn see_through(size: [usize; 2], rgb: &[u8]) -> egui::ColorImage {
+    let pixels = rgb.as_chunks().0.iter().map(|&[r, g, b]| {
+        if r & g & b == u8::MAX {
+            Color32::TRANSPARENT
+        } else {
+            Color32::from_rgb(r, g, b)
+        }
+    });
+    egui::ColorImage::new(size, pixels.collect())
+}
+
+/// Paints a picture made by `see_through` over all of `rect`, with `under` in place of its clipped
+/// pixels.
+pub fn paint(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    rect: egui::Rect,
+    under: Color32,
+) {
+    // A mesh, like the picture's own. egui softens the edges of a filled rect, which would show
+    // around the picture.
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(rect, under);
+    painter.add(mesh);
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    painter.image(texture.id(), rect, whole, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+
+    use super::*;
+
+    #[test]
+    fn only_a_pixel_with_every_colour_at_full_brightness_is_see_through() {
+        let pixels = [
+            [255, 255, 255],
+            [255, 255, 254],
+            [254, 255, 255],
+            [255, 0, 255],
+            [0, 0, 0],
+            [255, 255, 255],
+        ];
+        let image = see_through([3, 2], pixels.as_flattened());
+        assert_eq!(image.resolution(), [3, 2]);
+        let expected = pixels.map(|[r, g, b]| match [r, g, b] {
+            [255, 255, 255] => Color32::TRANSPARENT,
+            _ => Color32::from_rgb(r, g, b),
+        });
+        assert_eq!(image.pixels(), expected);
+    }
+
+    /// Renders `image` over `rect` of a small window, painted by `paint`.
+    fn rendered(
+        image: egui::ColorImage,
+        rect: egui::Rect,
+        paint: impl Fn(&egui::Painter, &egui::TextureHandle, egui::Rect),
+    ) -> Vec<[u8; 4]> {
+        let mut texture = None;
+        let mut harness = Harness::builder()
+            .with_size([100.0, 80.0])
+            .build_ui(move |ui| {
+                let texture = texture.get_or_insert_with(|| {
+                    let options = egui::TextureOptions::LINEAR;
+                    ui.ctx().load_texture("picture", image.clone(), options)
+                });
+                paint(ui.painter(), texture, rect);
+            });
+        let image = harness.render().unwrap();
+        image.pixels().map(|pixel| pixel.0).collect()
+    }
+
+    #[test]
+    fn over_white_the_picture_looks_the_same_as_before() {
+        // Two blown patches, one of them along the picture's own edge.
+        let size = [40, 30];
+        let rgb: Vec<u8> = (0..size[0] * size[1])
+            .flat_map(|i| match (i % size[0], i / size[0]) {
+                (0..12, 0..9) | (20..23, 10..25) => [255; 3],
+                (x, y) => [(x * 7) as u8, (y * 9) as u8, ((x * y) % 256) as u8],
+            })
+            .collect();
+        // Shrunk, at its own size, and zoomed in, none of them on whole pixels.
+        for scale in [0.6, 1.0, 1.9] {
+            let at = egui::pos2(10.3, 8.6);
+            let rect = egui::Rect::from_min_size(at, egui::vec2(40.0, 30.0) * scale);
+            let plain = egui::ColorImage::from_rgb(size, &rgb);
+            let before = rendered(plain, rect, |painter, texture, rect| {
+                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(texture.id(), rect, whole, Color32::WHITE);
+            });
+            let now = rendered(see_through(size, &rgb), rect, |painter, texture, rect| {
+                paint(painter, texture, rect, Color32::WHITE)
+            });
+            let off = (before.iter().flatten().zip(now.iter().flatten()))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            // Rounding where a clipped pixel blends into the next one.
+            assert!(off <= Some(1), "off by {off:?} at {scale}");
+            assert!(before.contains(&[255; 4]), "the test has blown pixels");
+        }
+    }
+}
