@@ -1,12 +1,13 @@
-//! Reads the marks of the photos in view from their sidecars, and writes the ones that change, in
-//! the background (D-05, D-16).
+//! Reads the marks of the photos in view from their sidecars, and writes the marks and turns that
+//! change, in the background (D-05, D-16, D-105).
 //!
 //! The rows ask for their photos' marks each time they're rebuilt. Only photos not asked for
 //! before are read, so a scan that streams in reads each photo once. One worker reads them in
-//! order and sends them back in batches. It also writes, in the order the marks were made, and a
+//! order and sends them back in batches. It also writes, in the order the keys were pressed, and a
 //! write goes before the reads still waiting.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cerno_core::settings::TARGETS;
-use cerno_core::{Mark, Photo, read_mark, write_mark};
+use cerno_core::{Mark, Photo, Turn, read_mark, turn_photo, write_mark};
 use eframe::egui;
 
 use crate::list::Row;
@@ -116,6 +117,8 @@ pub struct Marks {
     writes: u64,
     /// The marks made since the window last started over, oldest first, for undo.
     changes: Vec<Change>,
+    /// The photos turned since `take_turned` last gave them, by their rows' keys.
+    turned: Vec<PathBuf>,
     /// The last write before the window last started over. A mark read since then is newer.
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
@@ -149,7 +152,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Queue {
-    writes: VecDeque<Write>,
+    writes: VecDeque<Edit>,
     /// The photos to read, by their rows' keys.
     reads: VecDeque<(PathBuf, Photo)>,
     /// The generation that `reads` belongs to.
@@ -158,7 +161,17 @@ struct Queue {
     stop: bool,
 }
 
-/// Something to write to a photo's sidecar.
+/// A change to a photo's sidecar.
+enum Edit {
+    Mark(Write),
+    Turn {
+        key: PathBuf,
+        photo: Photo,
+        turn: Turn,
+    },
+}
+
+/// A mark to write to a photo's sidecar.
 struct Write {
     number: u64,
     key: PathBuf,
@@ -176,7 +189,7 @@ enum What {
 
 /// What the worker does next.
 enum Job {
-    Write(Write),
+    Edit(Edit),
     Read {
         key: PathBuf,
         photo: Photo,
@@ -197,6 +210,12 @@ enum Done {
         result: io::Result<Written>,
         holds: Option<Mark>,
     },
+    /// A turn, and whether it was written.
+    Turned {
+        key: PathBuf,
+        photo: Photo,
+        result: io::Result<()>,
+    },
 }
 
 enum Written {
@@ -207,10 +226,19 @@ enum Written {
     Undone,
 }
 
-/// A photo whose mark couldn't be written, and why.
+/// A mark or a turn that couldn't be written.
 pub struct Failed {
-    pub photo: Photo,
-    pub error: io::Error,
+    photo: Photo,
+    /// What Cerno can't do, up to the photo's name.
+    action: &'static str,
+    error: io::Error,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let name = self.photo.base().to_string_lossy();
+        write!(f, "Can't {} {name}: {}", self.action, self.error)
+    }
 }
 
 impl Marks {
@@ -237,6 +265,7 @@ impl Marks {
             marks: HashMap::new(),
             writes: 0,
             changes: Vec::new(),
+            turned: Vec::new(),
             old_writes: 0,
             generation: 0,
             worker: None,
@@ -273,9 +302,21 @@ impl Marks {
                     }
                     let photo = write.photo.clone();
                     if let Err(error) = settle(&mut self.changes, &write, result) {
-                        failures.push(Failed { photo, error });
+                        failures.push(Failed {
+                            photo,
+                            action: "change the mark of",
+                            error,
+                        });
                     }
                 }
+                Done::Turned { key, photo, result } => match result {
+                    Ok(()) => self.turned.push(key),
+                    Err(error) => failures.push(Failed {
+                        photo,
+                        action: "turn",
+                        error,
+                    }),
+                },
             }
         }
         failures
@@ -317,19 +358,38 @@ impl Marks {
         Some(row)
     }
 
+    /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
+    /// `poll` says when it fails.
+    pub fn turn(&mut self, row: &Row, turn: Turn) {
+        self.queue(Edit::Turn {
+            key: row.key.clone(),
+            photo: row.photo.clone(),
+            turn,
+        });
+    }
+
+    /// The photos turned since the last call, by their rows' keys.
+    pub fn take_turned(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.turned)
+    }
+
     /// Queues a write for `row`'s photo, which shows `mark` until the worker says what its sidecar
     /// holds.
     fn write(&mut self, row: &Row, mark: Option<Mark>, what: What) {
         self.writes += 1;
         let write = self.writes;
         self.marks.insert(row.key.clone(), Held { mark, write });
-        lock(&self.shared).writes.push_back(Write {
+        self.queue(Edit::Mark(Write {
             number: write,
             key: row.key.clone(),
             photo: row.photo.clone(),
             what,
             old_writes: self.old_writes,
-        });
+        }));
+    }
+
+    fn queue(&self, edit: Edit) {
+        lock(&self.shared).writes.push_back(edit);
         self.shared.wake.notify_one();
     }
 
@@ -410,9 +470,8 @@ impl Drop for Marks {
             let _ = worker.join();
         }
         // The window is gone, so it can't say so.
-        for Failed { photo, error } in self.poll() {
-            let name = photo.base().to_string_lossy();
-            eprintln!("cerno: can't change the mark of {name}: {error}");
+        for failed in self.poll() {
+            eprintln!("cerno: {failed}");
         }
     }
 }
@@ -420,8 +479,8 @@ impl Drop for Marks {
 impl Queue {
     /// Takes the next job. A write goes before every read.
     fn next(&mut self) -> Option<Job> {
-        if let Some(write) = self.writes.pop_front() {
-            return Some(Job::Write(write));
+        if let Some(edit) = self.writes.pop_front() {
+            return Some(Job::Edit(edit));
         }
         let (key, photo) = self.reads.pop_front()?;
         Some(Job::Read {
@@ -452,8 +511,14 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
             }
         };
         match job {
-            Job::Write(write) => {
-                let _ = send.send(writer.write(write));
+            Job::Edit(edit) => {
+                let _ = send.send(match edit {
+                    Edit::Mark(write) => writer.write(write),
+                    Edit::Turn { key, photo, turn } => {
+                        let result = turn_now(&photo, turn);
+                        Done::Turned { key, photo, result }
+                    }
+                });
                 ctx.request_repaint();
             }
             Job::Read {
@@ -553,6 +618,11 @@ pub fn try_read(photo: &Photo) -> io::Result<Option<Mark>> {
 /// Writes the mark, and gives the one the photo had before.
 fn write_now(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     catch_unwind(AssertUnwindSafe(|| write_mark(photo, mark)))
+        .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
+}
+
+fn turn_now(photo: &Photo, turn: Turn) -> io::Result<()> {
+    catch_unwind(AssertUnwindSafe(|| turn_photo(photo, turn)))
         .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
 }
 
@@ -738,6 +808,37 @@ mod tests {
         assert!(!tmp.path().join("b.xmp").exists());
     }
 
+    #[test]
+    fn a_turn_and_marks_made_moments_apart_are_all_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        std::fs::write(&rows[0].key, crate::thumbs::tests::jpeg(30, 20)).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.turn(&rows[0], Turn::Right);
+        marks.set(&rows[1], Some(Mark::Delete));
+        marks.turn(&rows[0], Turn::Right);
+        // Undo takes back marks, not turns.
+        assert_eq!(marks.undo().unwrap().name, "b");
+        assert_eq!(marks.undo().unwrap().name, "a");
+        assert!(marks.undo().is_none());
+        marks.set(&rows[0], Some(Mark::Move("./picks".into())));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut turned = Vec::new();
+        while turned.len() < 2 {
+            assert!(Instant::now() < deadline, "the turns were never written");
+            assert!(marks.poll().is_empty());
+            turned.extend(marks.take_turned());
+        }
+        assert_eq!(turned, [rows[0].key.clone(), rows[0].key.clone()]);
+        // Closing the window finishes the writes.
+        drop(marks);
+        assert!(holds(&rows[0], Some(&Mark::Move("./picks".into()))));
+        let orientation = cerno_core::read_orientation(&rows[0].photo).unwrap();
+        assert_eq!(orientation, Some(3), "upside down");
+        assert!(!tmp.path().join("b.xmp").exists());
+    }
+
     /// A photo whose sidecar, from another app, can be made read-only so writes to it fail.
     fn photo_that_can_fail(root: &Path) -> Row {
         let row = rows(root, &["a"]).remove(0);
@@ -750,9 +851,17 @@ mod tests {
         row
     }
 
+    /// Takes the oldest write still waiting, of a mark.
+    fn next_write(marks: &Marks) -> Write {
+        match lock(&marks.shared).writes.pop_front() {
+            Some(Edit::Mark(write)) => write,
+            _ => panic!("no mark to write"),
+        }
+    }
+
     /// Does the oldest write still waiting. With `fails`, the photo's sidecar is read-only then.
     fn write_next(marks: &Marks, writer: &mut Writer, fails: bool) {
-        let write = lock(&marks.shared).writes.pop_front().unwrap();
+        let write = next_write(marks);
         let sidecar = write.key.with_extension("xmp");
         let set = |readonly| {
             let mut permissions = std::fs::metadata(&sidecar).unwrap().permissions();
@@ -941,7 +1050,7 @@ mod tests {
         let rows = rows(tmp.path(), &["a"]);
         let (mut marks, send) = Marks::without_worker();
         let fail = |marks: &Marks| {
-            let write = lock(&marks.shared).writes.pop_front().unwrap();
+            let write = next_write(marks);
             let error = io::Error::other("no");
             let holds = None;
             let failed = Done::Wrote {
@@ -1018,7 +1127,8 @@ mod tests {
         marks.set(&rows[1], Some(Mark::Delete));
         let mut queue = lock(&marks.shared);
         let mut next = || match queue.next().unwrap() {
-            Job::Write(write) => (write.key, None),
+            Job::Edit(Edit::Mark(write)) => (write.key, None),
+            Job::Edit(Edit::Turn { key, .. }) => (key, None),
             Job::Read { key, last, .. } => (key, Some(last)),
         };
         assert_eq!(next(), (rows[1].key.clone(), None));

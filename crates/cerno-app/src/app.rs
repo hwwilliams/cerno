@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -14,7 +14,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::{self, Failed, HeldDigits, MarkKey, Marks};
+use crate::marks::{self, HeldDigits, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
@@ -86,6 +86,7 @@ enum Act {
     Mark(MarkKey),
     /// Ctrl+Z, or Cmd+Z on a Mac.
     Undo,
+    Turn(Turn),
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -948,7 +949,7 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), the marks (D-28), G, which switches the layout (D-13), and those that
+    /// current photo (D-24), the marks (D-28), the turns (D-105), G, which switches the layout (D-13), and those that
     /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
     /// strip and in full view, a repeat steps only once the current photo's picture has been on
     /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
@@ -1002,6 +1003,8 @@ impl App {
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
                     egui::Key::I => once(Act::Details),
+                    egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
+                    egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -1040,7 +1043,12 @@ impl App {
                     || mark.is_some()
                     || matches!(
                         key,
-                        egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                        egui::Key::G
+                            | egui::Key::Enter
+                            | egui::Key::H
+                            | egui::Key::I
+                            | egui::Key::OpenBracket
+                            | egui::Key::CloseBracket
                     );
                 steps.extend(act);
                 !consumed
@@ -1074,6 +1082,7 @@ impl App {
                 }
                 Act::Mark(key) => self.mark(key),
                 Act::Undo => self.undo(),
+                Act::Turn(turn) => self.turn(turn),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
@@ -1123,9 +1132,7 @@ impl App {
             MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
         };
         if row.duplicate && mark.is_some() {
-            let name = display_name(&row.key);
-            let text = "Another file here has the same name, and they would share a sidecar.";
-            return self.notice.warn(format!("{name} can't be marked. {text}"));
+            return self.refuse_duplicate(index, "marked");
         }
         let now = self.marks.read_now(row);
         let same = match (&now, &mark) {
@@ -1154,6 +1161,29 @@ impl App {
         }
     }
 
+    /// Turns the current photo 90°, and stays on it (D-105). It shows once the sidecar has it.
+    fn turn(&mut self, turn: Turn) {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        if row.duplicate {
+            return self.refuse_duplicate(index, "turned");
+        }
+        self.marks.turn(row, turn);
+        // It stays current, even as a scan brings in photos before it.
+        self.current.pick(&self.rows, index);
+    }
+
+    /// Says why the photo of the row at `index`, a duplicate, can't be `done`.
+    fn refuse_duplicate(&mut self, index: usize, done: &str) {
+        let name = display_name(&self.rows[index].key);
+        let text = "Another file here has the same name, and they would share a sidecar.";
+        self.notice.warn(format!("{name} can't be {done}. {text}"));
+    }
+
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree.
     fn undo(&mut self) {
@@ -1176,12 +1206,14 @@ impl App {
         self.notice.say("Mark undone.");
     }
 
-    /// Takes in the marks read, and says which ones couldn't be written.
+    /// Takes in the marks read, loads the photos that turned again, and says what couldn't be written.
     fn poll_marks(&mut self) {
-        for Failed { photo, error } in self.marks.poll() {
-            let name = photo.base().to_string_lossy();
-            let text = format!("Can't change the mark of {name}: {error}");
-            self.notice.warn(text);
+        for failed in self.marks.poll() {
+            self.notice.warn(failed.to_string());
+        }
+        for key in self.marks.take_turned() {
+            self.picture.renew(&key);
+            self.thumbs.renew(&key);
         }
     }
 
