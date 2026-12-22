@@ -14,8 +14,13 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
     }
 }
 
-/// The bytes of the file at `path` and its permissions, or None when there's no file. Refuses
-/// anything but a file, such as a named pipe, which would wait for a writer forever. `what` names
+/// The most a sidecar or the settings file may hold. A sidecar is a few KB, and more with an
+/// editor's masks in it. A bigger file is damaged, or something else under that name.
+const MOST_BYTES: u64 = 64 << 20;
+
+/// The bytes of the file at `path` and its permissions, or None when there's no file. Refuses one
+/// past `MOST_BYTES`, and anything but a file, such as a named pipe, which would wait for a writer
+/// forever. `what` names
 /// the file in that error, such as "the sidecar".
 pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
     let read = || {
@@ -26,7 +31,18 @@ pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::P
                 format!("{what} isn't a file"),
             ));
         }
-        Ok((fs::read(path)?, meta.permissions()))
+        let mut bytes = Vec::new();
+        // Read through a limit, since the file may grow after its size is checked.
+        fs::File::open(path)?
+            .take(MOST_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MOST_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{what} is too big"),
+            ));
+        }
+        Ok((bytes, meta.permissions()))
     };
     match read() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
