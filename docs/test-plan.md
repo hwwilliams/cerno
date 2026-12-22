@@ -13,6 +13,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
     - To time a scan with an empty cache, first drop the shoot's files from memory. Python's `os.posix_fadvise` with `POSIX_FADV_DONTNEED` on each file does this without root. The folder listings stay in memory.
   - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
 - `cargo run --release -p cerno-core --example thumb_speed -- test-photos <output folder>` times the thumbnails of the sample set, from each JPEG's preview and from each RAF's preview. It saves them in the output folder, to check by eye.
+- `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
