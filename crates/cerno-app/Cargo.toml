@@ -19,6 +19,12 @@ unicode-segmentation = "1.14.0"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 eframe = { version = "0.38", features = ["persistence"] }
+# Asks the file manager to select a file. The same version and features as eframe's screen reader
+# support, with its calls that wait for an answer.
+zbus = { version = "5.19.0", default-features = false, features = [
+    "async-io",
+    "blocking-api",
+] }
 
 # eframe's default features turn on egui-wgpu's `macos-window-resize-jitter-fix`, and there is no
 # switch for that alone. With it, a window that grows by its green button stops for a second at a

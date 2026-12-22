@@ -655,6 +655,7 @@ dependencies = [
  "turbojpeg",
  "unicode-segmentation",
  "wgpu",
+ "zbus",
 ]
 
 [[package]]

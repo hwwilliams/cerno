@@ -10,10 +10,13 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 use crate::browse::{self, Current, Layout, Move};
 use crate::details::Details;
 use crate::key_list::KeyList;
+use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
+use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
+use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
@@ -119,6 +122,12 @@ pub struct App {
     columns: usize,
     /// A key moved the current photo, or switched the layout, so the view scrolls to show it.
     reveal: bool,
+    /// The rows were rebuilt with the current photo in another place, so the view goes straight
+    /// to it.
+    jump: bool,
+    /// The strip or the grid shows the current photo, or is on its way to it. False once it was
+    /// scrolled away.
+    in_view: bool,
     /// Full view shows the current photo alone, filling the window.
     full_view: bool,
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
@@ -145,8 +154,8 @@ pub struct App {
     window_title: String,
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
-    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it starts
-    /// at the top even when it was shown, and scrolled, before.
+    /// Counts the folders opened and picked. Each one gets a new scroll area id, so it doesn't
+    /// open scrolled to where it was left.
     opens: u64,
     picks: u64,
     thumbs: Thumbs,
@@ -156,8 +165,12 @@ pub struct App {
     drawn: Option<PathBuf>,
     marks: Marks,
     details: Details,
+    last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
+    /// Opens on a right-click on a photo (D-102).
+    menu: PhotoMenu,
+    other_apps: OtherApps,
 }
 
 impl App {
@@ -176,6 +189,8 @@ impl App {
             layout: Layout::default(),
             columns: 1,
             reveal: false,
+            jump: false,
+            in_view: true,
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
@@ -195,8 +210,11 @@ impl App {
             drawn: None,
             marks: Marks::new(ctx),
             details: Details::new(ctx, cache.clone()),
+            last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            menu: PhotoMenu::default(),
+            other_apps: OtherApps::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -224,16 +242,11 @@ impl App {
     pub fn open(&mut self, folder: PathBuf) {
         let wake = self.ctx.clone();
         self.scan = Some(Scan::start(folder.clone(), move || wake.request_repaint()));
-        self.selected = Some(folder.clone());
+        self.show_folder(folder.clone());
         self.root = Some(folder);
-        self.rows.clear();
-        self.current.clear();
-        self.drawn = None;
         self.stale = false;
-        self.picked_folder = true;
         self.built_at = None;
         self.opens += 1;
-        self.picks += 1;
         self.thumbs.clear();
         self.picture.clear();
         self.marks.clear();
@@ -261,7 +274,11 @@ impl App {
             self.rows = list::rows(scan.scanned(), selected);
             self.name_slot = None;
         }
+        let before = self.current.index();
         self.current.find(&self.rows);
+        // The photo may have come into the rows only now, or moved as the scan sorts them. The view
+        // stays with it, unless it was scrolled away.
+        self.jump |= self.in_view && self.current.index() != before;
         if self.rows.is_empty() {
             // Nothing shows a picture, so nothing else lets go of the last folder's.
             self.picture.want(&[]);
@@ -279,11 +296,27 @@ impl App {
 
     fn select_folder(&mut self, folder: PathBuf) {
         if self.selected.as_ref() != Some(&folder) {
-            self.selected = Some(folder);
-            self.current.clear();
-            self.drawn = None;
-            self.picked_folder = true;
-            self.picks += 1;
+            self.show_folder(folder);
+        }
+    }
+
+    /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built.
+    fn show_folder(&mut self, folder: PathBuf) {
+        // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
+        self.rows.clear();
+        let last = self.last_photos.get(&folder).map(Path::to_path_buf);
+        self.current.start_at(last);
+        self.selected = Some(folder);
+        self.in_view = true;
+        self.drawn = None;
+        self.picked_folder = true;
+        self.picks += 1;
+    }
+
+    /// Keeps the photo picked in this frame as the last one viewed in its folder (D-104).
+    fn keep_viewed(&mut self) {
+        if let (Some(photo), Some(folder)) = (self.current.take_viewed(), &self.selected) {
+            self.last_photos.set(folder, photo);
         }
     }
 
@@ -477,7 +510,9 @@ impl App {
             Shown::Loading => format!("Loading the picture of {}", row.name),
             Shown::Failed => format!("Can't show {}", row.name),
         };
-        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        // Not `Sense::click()`, which takes keyboard focus too.
+        let response = ui.allocate_rect(rect, egui::Sense::CLICK);
+        self.menu.open_on(&response, &row.photo);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         match shown {
             Shown::Ready(texture) => {
@@ -548,6 +583,7 @@ impl App {
             ui.make_persistent_id("full view"),
             egui::Sense::click_and_drag(),
         );
+        self.menu.open_on(&response, &photo);
         // The photo's size at 100%, or until that's known, the size of what's loaded.
         let shown = match self.picture.get(&key) {
             Shown::Ready(texture) => Some(texture.resolution_vec2()),
@@ -746,49 +782,62 @@ impl App {
             cell_height(ui, STRIP_BOX.y),
         );
         let reveal = std::mem::take(&mut self.reveal);
+        let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
+        let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
-            .id_salt(("strip", self.picks))
-            .auto_shrink(false)
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_width(cell.x * rows.len() as f32);
-                ui.set_height(cell.y);
-                let origin = ui.max_rect().min;
-                let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
-                if reveal && let Some(i) = current {
-                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+        let salt = ("strip", self.picks);
+        let mut area = egui::ScrollArea::horizontal()
+            .id_salt(salt)
+            .auto_shrink(false);
+        if jump && let Some(i) = current {
+            forget_scroll(ui, salt);
+            let whole = cell.x * rows.len() as f32;
+            let offset = centred(i as f32 * cell.x, cell.x, ui.available_width(), whole);
+            area = area.horizontal_scroll_offset(offset);
+        }
+        area.show_viewport(ui, |ui, viewport| {
+            ui.set_width(cell.x * rows.len() as f32);
+            ui.set_height(cell.y);
+            let origin = ui.max_rect().min;
+            let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
+            if reveal && let Some(i) = current {
+                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+            }
+            let shown =
+                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
+            *in_view = still_in_view(ui, *in_view || reveal, shown);
+            // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
+            // is loading before it scrolls into view.
+            let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
+            let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
+            let shown = &rows[first..end];
+            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            ui.skip_ahead_auto_ids(first);
+            for (row, i) in shown.iter().zip(first..) {
+                let rect = egui::Rect::from_min_size(at(i), cell);
+                let response = photo_cell(
+                    ui,
+                    rect,
+                    row,
+                    marks.get(&row.key),
+                    targets,
+                    current == Some(i),
+                    thumbs,
+                );
+                if response.clicked() {
+                    picked = Some(i);
                 }
-                // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
-                // is loading before it scrolls into view.
-                let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
-                let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
-                let shown = &rows[first..end];
-                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
-                ui.skip_ahead_auto_ids(first);
-                for (row, i) in shown.iter().zip(first..) {
-                    let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
-                        ui,
-                        rect,
-                        row,
-                        marks.get(&row.key),
-                        targets,
-                        current == Some(i),
-                        thumbs,
-                    )
-                    .clicked()
-                    {
-                        picked = Some(i);
-                    }
-                }
-            });
+                self.menu.open_on(&response, &row.photo);
+            }
+        });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+            self.in_view = true;
         }
     }
 
@@ -807,55 +856,69 @@ impl App {
         let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
         let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
+        let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
+        let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
-        egui::ScrollArea::vertical()
-            .id_salt(("grid", self.picks))
-            .auto_shrink(false)
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_height(cell.y * lines as f32);
-                let origin = ui.max_rect().min;
-                let at = |i: usize| {
-                    let (line, column) = (i / columns, i % columns);
-                    origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
-                };
-                if reveal && let Some(i) = current {
-                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+        let salt = ("grid", self.picks);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .auto_shrink(false);
+        if jump && let Some(i) = current {
+            forget_scroll(ui, salt);
+            let (top, whole) = ((i / columns) as f32 * cell.y, lines as f32 * cell.y);
+            let offset = centred(top, cell.y, ui.available_height(), whole);
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_viewport(ui, |ui, viewport| {
+            ui.set_height(cell.y * lines as f32);
+            let origin = ui.max_rect().min;
+            let at = |i: usize| {
+                let (line, column) = (i / columns, i % columns);
+                origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
+            };
+            if reveal && let Some(i) = current {
+                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+            }
+            let shown =
+                current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
+            *in_view = still_in_view(ui, *in_view || reveal, shown);
+            let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
+            let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
+            let first = (first_line * columns).min(rows.len());
+            let end = (end_line * columns).min(rows.len());
+            let shown = &rows[first..end];
+            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            ui.skip_ahead_auto_ids(first);
+            for (row, i) in shown.iter().zip(first..) {
+                let rect = egui::Rect::from_min_size(at(i), cell);
+                let response = photo_cell(
+                    ui,
+                    rect,
+                    row,
+                    marks.get(&row.key),
+                    targets,
+                    current == Some(i),
+                    thumbs,
+                );
+                if response.clicked() {
+                    picked = Some(i);
                 }
-                let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
-                let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
-                let first = (first_line * columns).min(rows.len());
-                let end = (end_line * columns).min(rows.len());
-                let shown = &rows[first..end];
-                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
-                ui.skip_ahead_auto_ids(first);
-                for (row, i) in shown.iter().zip(first..) {
-                    let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
-                        ui,
-                        rect,
-                        row,
-                        marks.get(&row.key),
-                        targets,
-                        current == Some(i),
-                        thumbs,
-                    )
-                    .clicked()
-                    {
-                        picked = Some(i);
-                    }
-                }
-            });
+                self.menu.open_on(&response, &row.photo);
+            }
+        });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
+            self.in_view = true;
         }
     }
 
+    /// Whether something over the window has the keys: a dialog, or a photo's menu.
     fn dialog_open(&self) -> bool {
-        self.settings.is_open() || self.key_list.is_open()
+        self.settings.is_open() || self.key_list.is_open() || self.menu.is_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -967,6 +1030,12 @@ impl App {
                 Act::Layout => self.layout = self.layout.toggled(),
                 Act::FullView => {
                     self.full_view = !self.full_view;
+                    // Opened on this photo, so the scan can't put another in its place.
+                    if self.full_view
+                        && let Some(i) = self.current.index()
+                    {
+                        self.current.pick(&self.rows, i);
+                    }
                     self.zoom.fit();
                     self.zoom_key = false;
                     // The way out shows at first.
@@ -994,15 +1063,21 @@ impl App {
         true
     }
 
-    /// Draws Settings or the key list over the window when it's open. A cache that starts empty
-    /// fills again with the thumbnails on screen, and the details of the photos near the current one.
+    /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
+    /// starts empty fills again with the thumbnails on screen and the details of the photos near the
+    /// current one, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             self.details.clear();
+            self.last_photos.clear();
+            self.current.forget_last();
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
+        if let Some((action, file)) = self.menu.show(ctx) {
+            self.other_apps.start(action, file);
+        }
     }
 
     /// The OS window title: the selected folder's name.
@@ -1014,6 +1089,16 @@ impl App {
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
+        // have been written to it since.
+        if self.settings.finish() {
+            self.last_photos.clear();
         }
     }
 }
@@ -1057,6 +1142,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
+            self.keep_viewed();
             self.show_dialogs(&ctx);
             return;
         }
@@ -1072,6 +1158,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
+        self.keep_viewed();
         self.show_dialogs(&ctx);
     }
 
@@ -1154,6 +1241,28 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
 fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
     let line = ui.text_style_height(&egui::TextStyle::Small);
     CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
+}
+
+/// Drops what egui keeps about the scroll area with `salt`, so that it stays at the offset it's
+/// given next. Otherwise a scroll that's still on its way carries on, and an offset past the end of
+/// the last frame's content springs back.
+fn forget_scroll(ui: &egui::Ui, salt: impl egui::AsIdSalt) {
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    egui::scroll_area::State::default().store(ui.ctx(), id);
+}
+
+/// Whether the view still shows the current photo, or is on its way to it. `was` is the answer for
+/// the last frame, and `shown` says that the photo is on screen in this one.
+fn still_in_view(ui: &egui::Ui, was: bool, shown: bool) -> bool {
+    // A scroll that a key started has none of these.
+    let scrolling = ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down());
+    shown || was && !scrolling
+}
+
+/// How far to scroll a view `room` long, for the cell that starts at `start` to be in its middle, or
+/// as near as the ends of the `whole` content let it.
+fn centred(start: f32, cell: f32, room: f32, whole: f32) -> f32 {
+    (start - (room - cell) / 2.0).min(whole - room).max(0.0)
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
@@ -1421,8 +1530,8 @@ fn folder_row(
     }
 }
 
-/// A folder's own name, or the whole path for a folder that has none, such as `/`.
-fn display_name(path: &Path) -> String {
+/// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
+pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -1434,9 +1543,12 @@ mod tests {
     use super::*;
     use eframe::Storage;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use std::fs::{self, File};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    use crate::other_apps::Action;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
@@ -1491,6 +1603,22 @@ mod tests {
         app.select_folder(tmp.path().join("x/y"));
         app.refresh();
         assert_eq!(names(&app), ["c"]);
+        assert_eq!(app.current_row().unwrap().name, "c");
+    }
+
+    #[test]
+    fn a_key_pressed_as_a_folder_is_picked_keeps_no_photo_of_the_last_folder() {
+        let tmp = shoot(&["a.jpg", "x/b.jpg", "x/c.jpg"]);
+        let top = tmp.path().to_path_buf();
+        let mut app = App::new(&egui::Context::default(), Some(top.clone()), None);
+        settle(&mut app);
+        let x = top.join("x");
+        app.last_photos.set(&x, &x.join("c.jpg"));
+        app.select_folder(x);
+        // The new folder's rows come in the next pass.
+        app.current.go(&app.rows, Move::Next, 1);
+        app.keep_viewed();
+        app.refresh();
         assert_eq!(app.current_row().unwrap().name, "c");
     }
 
@@ -1654,8 +1782,16 @@ mod tests {
     }
 
     fn right(pressed: bool) -> egui::Event {
+        key_event(egui::Key::ArrowRight, pressed)
+    }
+
+    fn key_down(key: egui::Key) -> egui::Event {
+        key_event(key, true)
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
         egui::Event::Key {
-            key: egui::Key::ArrowRight,
+            key,
             physical_key: None,
             pressed,
             repeat: false,
@@ -1777,6 +1913,133 @@ mod tests {
         }
     }
 
+    /// A folder of 200 empty photos in the window, in each layout. The rows are cut to the first
+    /// `found`, as when the scan has found only some.
+    fn found(found: usize) -> impl Iterator<Item = (tempfile::TempDir, Harness<'static, App>)> {
+        [Layout::Strip, Layout::Grid]
+            .into_iter()
+            .map(move |layout| {
+                let files: Vec<_> = (0..200).map(|i| format!("{i:03}.jpg")).collect();
+                let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+                let folder = Some(tmp.path().to_path_buf());
+                let mut app = App::new(&egui::Context::default(), folder, None);
+                settle(&mut app);
+                app.layout = layout;
+                app.rows.truncate(found);
+                let harness = Harness::builder()
+                    .with_size([600.0, 400.0])
+                    .build_eframe(|cc| styled(cc, app));
+                (tmp, harness)
+            })
+    }
+
+    /// Whether the current photo's thumbnail is on screen, once every scroll has ended.
+    fn on_screen(harness: &mut Harness<'_, App>) -> bool {
+        harness.run_steps(60);
+        let name = harness.state().current_row().unwrap().name.clone();
+        let window = harness.ctx.content_rect();
+        harness
+            .query_by_label_contains(&format!("{name}  ·"))
+            .is_some_and(|cell| window.contains_rect(cell.rect()))
+    }
+
+    #[test]
+    fn the_view_stays_with_the_current_photo_as_rows_move_unless_scrolled_away() {
+        for scrolled_away in [false, true] {
+            for (_tmp, mut harness) in found(200) {
+                // The rows in another order, as before the scan has read the times.
+                let app = harness.state_mut();
+                app.rows.reverse();
+                app.current.pick(&app.rows, 40);
+                app.reveal = true;
+                assert!(on_screen(&mut harness));
+                if scrolled_away {
+                    let at = harness.ctx.content_rect().right_bottom() - egui::vec2(100.0, 80.0);
+                    harness.hover_at(at);
+                    harness.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 1.0e7),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    assert!(!on_screen(&mut harness));
+                }
+                harness.state_mut().stale = true;
+                assert_eq!(on_screen(&mut harness), !scrolled_away);
+                assert_eq!(harness.state().current.index(), Some(159));
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_stays_with_a_photo_clicked_after_the_current_one_was_scrolled_away() {
+        for (_tmp, mut harness) in found(200) {
+            let app = harness.state_mut();
+            app.rows.reverse();
+            app.current.pick(&app.rows, 150);
+            harness.run_steps(5);
+            // Scrolled away from, since nothing brought it into view.
+            harness.state_mut().in_view = false;
+            let name = harness.state().rows[1].name.clone();
+            harness.get_by_label_contains(&format!("{name}  ·")).click();
+            // Until the click counts, and no further.
+            while harness.state().current.index() != Some(1) {
+                harness.step();
+            }
+            harness.state_mut().stale = true;
+            assert!(on_screen(&mut harness));
+            assert_eq!(harness.state().current.index(), Some(198));
+        }
+    }
+
+    #[test]
+    fn the_view_stays_at_a_last_photo_far_past_the_rows_found_before_it() {
+        for (tmp, mut harness) in found(30) {
+            let app = harness.state_mut();
+            app.current.start_at(Some(tmp.path().join("180.jpg")));
+            app.current.find(&app.rows);
+            assert!(on_screen(&mut harness));
+            harness.state_mut().stale = true;
+            assert!(on_screen(&mut harness));
+            assert_eq!(harness.state().current.index(), Some(180));
+        }
+    }
+
+    #[test]
+    fn the_view_follows_a_photo_that_moves_while_it_scrolls_there() {
+        // After one frame the scroll has hardly begun. After five the photo may be partly in view.
+        for frames in [1, 5] {
+            for (_tmp, mut harness) in found(200) {
+                let app = harness.state_mut();
+                app.rows.reverse();
+                app.current.pick(&app.rows, 0);
+                assert!(on_screen(&mut harness));
+                harness.input_mut().events.push(key_down(egui::Key::End));
+                harness.run_steps(frames);
+                harness.state_mut().stale = true;
+                assert!(on_screen(&mut harness), "after {frames}");
+                assert_eq!(harness.state().current.index(), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_photo_opened_in_full_view_stays_when_the_scan_finds_the_last_one() {
+        for (tmp, mut harness) in found(30) {
+            let app = harness.state_mut();
+            app.current.start_at(Some(tmp.path().join("180.jpg")));
+            app.current.find(&app.rows);
+            harness.input_mut().events.push(key_down(egui::Key::Enter));
+            harness.step();
+            harness.state_mut().stale = true;
+            harness.step();
+            let app = harness.state();
+            assert!(app.full_view && app.rows.len() == 200);
+            assert_eq!(app.current.index(), Some(0));
+        }
+    }
+
     #[test]
     fn a_folder_with_no_photos_lets_go_of_the_last_ones_pictures() {
         let tmp = shoot(&["a.jpg", "x/notes.txt"]);
@@ -1854,6 +2117,393 @@ mod tests {
             harness.run_ok();
         }
         wait(&mut harness, &|_| cache.size().unwrap() > 0);
+    }
+
+    /// The window on empty photo files with these names, and what its photo menus were asked to do.
+    /// No other app opens.
+    fn with_menu(
+        files: &[&str],
+        full_view: bool,
+    ) -> (
+        tempfile::TempDir,
+        Harness<'static, App>,
+        mpsc::Receiver<(Action, PathBuf)>,
+    ) {
+        let tmp = shoot(files);
+        let folder = Some(tmp.path().to_path_buf());
+        let mut app = App::new(&egui::Context::default(), folder, None);
+        settle(&mut app);
+        app.full_view = full_view;
+        let (send, asked) = mpsc::channel();
+        app.other_apps = OtherApps::with_run(move |action, file| {
+            send.send((action, file.to_path_buf())).unwrap();
+            Ok(())
+        });
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        (tmp, harness, asked)
+    }
+
+    /// Clicks in one frame, since the harness draws a frame for each event it's given.
+    fn click_with(harness: &mut Harness<'_, App>, at: egui::Pos2, button: egui::PointerButton) {
+        let click = [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let events = &mut harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(at));
+        events.extend(click);
+        harness.step();
+    }
+
+    fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
+        asked.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn a_pairs_menu_opens_and_shows_each_of_its_files() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b #1.JPG", "b #1.RAF"], false);
+        for (entry, action, file) in [
+            ("Open with the default app", Action::Open, "b #1.RAF"),
+            ("Open with the default app", Action::Open, "b #1.JPG"),
+            ("Show in folder", Action::ShowInFolder, "b #1.RAF"),
+            ("Show in folder", Action::ShowInFolder, "b #1.JPG"),
+        ] {
+            harness.get_by_label("b #1  ·  RAF+JPG").click_secondary();
+            harness.run();
+            let top = |file: &str| harness.get_by_label(file).rect().top();
+            assert!(top("b #1.RAF") < top("b #1.JPG"));
+            harness.get_by_label(&format!("{entry}: {file}")).click();
+            harness.run();
+            assert_eq!(picked(&asked), (action, tmp.path().join(file)));
+            assert!(!harness.state().menu.is_open());
+        }
+        // The current photo stays as it was.
+        assert_eq!(harness.state().current_row().unwrap().name, "a");
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_photo_with_one_file_lists_that_one() {
+        for (file, label) in [("a.jpg", "a  ·  JPG only"), ("a.raf", "a  ·  RAF only")] {
+            for layout in [Layout::Strip, Layout::Grid] {
+                let (_tmp, mut harness, _asked) = with_menu(&[file], false);
+                harness.state_mut().layout = layout;
+                harness.run();
+                harness.get_by_label(label).click_secondary();
+                harness.run();
+                harness.get_by_label(file);
+                for entry in ["Open with the default app: ", "Show in folder: "] {
+                    let found = harness.get_all_by_label_contains(entry);
+                    assert_eq!(found.count(), 1, "{file}, {layout:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_picture_has_the_current_photos_menu() {
+        for full_view in [false, true] {
+            let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b.jpg"], full_view);
+            harness.key_press(egui::Key::ArrowRight);
+            harness.run();
+            harness
+                .get_by_role(egui::accesskit::Role::Image)
+                .click_secondary();
+            harness.run();
+            harness.get_by_label("Show in folder: b.jpg").click();
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
+            assert_eq!(picked(&asked), expected);
+            assert_eq!(harness.state().full_view, full_view);
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_the_shot_details_opens_the_photos_menu() {
+        for full_view in [false, true] {
+            let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], full_view);
+            let details = harness.get_by_label_contains("Shot details: ").rect();
+            click_with(
+                &mut harness,
+                details.center(),
+                egui::PointerButton::Secondary,
+            );
+            harness.run();
+            assert!(harness.state().menu.is_open(), "full view: {full_view}");
+        }
+    }
+
+    #[test]
+    fn keys_go_to_the_menu_while_its_open() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b.jpg"], true);
+        let image = egui::accesskit::Role::Image;
+        harness.get_by_role(image).click_secondary();
+        harness.run();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert_eq!(harness.state().current_row().unwrap().name, "a");
+        // Esc closes the menu, and leaves full view as it is.
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().full_view);
+        // The arrow keys or Tab, and Enter, pick an entry. "Exit full view" is behind the menu.
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        for (key, modifiers, presses, action) in [
+            (egui::Key::ArrowDown, none, 2, Action::ShowInFolder),
+            (egui::Key::Tab, none, 1, Action::Open),
+            (egui::Key::Tab, none, 3, Action::Open),
+            (egui::Key::Tab, shift, 1, Action::ShowInFolder),
+        ] {
+            harness.get_by_role(image).click_secondary();
+            harness.run();
+            for _ in 0..presses {
+                harness.key_press_modifiers(modifiers, key);
+                harness.run();
+            }
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(picked(&asked), (action, tmp.path().join("a.jpg")));
+            assert!(!harness.state().menu.is_open());
+            assert!(harness.state().full_view);
+        }
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_does_nothing_else() {
+        for layout in [Layout::Strip, Layout::Grid] {
+            let files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "x/e.jpg"];
+            let (tmp, mut harness, _asked) = with_menu(&files, false);
+            harness.state_mut().layout = layout;
+            harness.run();
+            // Clicked twice, the first time with the menu open.
+            for (label, clicked) in [("d  ·  JPG only", "d"), ("x", "e")] {
+                let before = harness.state().current_row().unwrap().name.clone();
+                harness.get_by_label("a  ·  JPG only").click_secondary();
+                harness.run();
+                for name in [before.as_str(), clicked] {
+                    harness.get_by_label(label).click();
+                    harness.run();
+                    assert!(!harness.state().menu.is_open());
+                    let row = harness.state().current_row().unwrap();
+                    assert_eq!(row.name, name, "{layout:?}");
+                }
+            }
+            let picked = harness.state().selected.clone();
+            assert_eq!(picked, Some(tmp.path().join("x")));
+        }
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_leaves_the_folders_arrow_as_it_is() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "x/y/b.jpg"], false);
+        assert!(harness.query_by_label("y").is_none());
+        // Clicked twice, the first time with the menu open.
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        for expanded in [false, true] {
+            // The arrow is just left of the name.
+            let arrow = harness.get_by_label("x").rect().left_center() - egui::vec2(16.0, 0.0);
+            click_with(&mut harness, arrow, egui::PointerButton::Primary);
+            harness.run();
+            assert!(!harness.state().menu.is_open());
+            assert_eq!(harness.query_by_label("y").is_some(), expanded);
+        }
+    }
+
+    #[test]
+    fn a_control_behind_the_menu_loses_the_focus() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg"], false);
+        harness.get_by_label("Open folder").focus();
+        harness.run();
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(picked(&asked), (Action::Open, tmp.path().join("a.jpg")));
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_menu() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "a.raf"], true);
+        let height = 120.0;
+        harness.set_size(egui::vec2(900.0, height));
+        harness.run();
+        let at = egui::pos2(450.0, 60.0);
+        for wheel in [false, true] {
+            click_with(&mut harness, at, egui::PointerButton::Secondary);
+            harness.run();
+            let last =
+                |harness: &Harness<'_, App>| harness.get_by_label("Show in folder: a.jpg").rect();
+            assert!(last(&harness).bottom() > height);
+            if wheel {
+                harness.hover_at(at + egui::vec2(20.0, 0.0));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else {
+                harness.key_press(egui::Key::ArrowUp);
+            }
+            harness.run();
+            let entry = last(&harness);
+            assert!(entry.top() >= 0.0 && entry.bottom() <= height, "{entry:?}");
+            if wheel {
+                harness.get_by_label("Show in folder: a.jpg").click();
+            } else {
+                harness.key_press(egui::Key::Enter);
+            }
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("a.jpg"));
+            assert_eq!(picked(&asked), expected);
+        }
+    }
+
+    #[test]
+    fn the_menu_stays_inside_the_window() {
+        let long = "a very long name of a photo from a family trip to the coast, copy.jpg";
+        for (size, file) in [
+            ([900.0, 600.0], "a.jpg"),
+            ([900.0, 600.0], long),
+            ([260.0, 600.0], long),
+        ] {
+            let (_tmp, mut harness, _asked) = with_menu(&[file], true);
+            harness.set_size(size.into());
+            harness.run();
+            // Near the right edge, where it opens to the left.
+            let at = egui::pos2(size[0] - 20.0, 300.0);
+            click_with(&mut harness, at, egui::PointerButton::Secondary);
+            // It's in one place from the first frame it shows.
+            let label = format!("Show in folder: {file}");
+            let mut rects = Vec::new();
+            for _ in 0..6 {
+                harness.step();
+                rects.extend(harness.query_by_label(&label).map(|entry| entry.rect()));
+            }
+            let last = *rects.last().expect("the menu shows");
+            assert!(rects[1..].iter().all(|rect| *rect == last), "{rects:?}");
+            assert!(last.left() >= 0.0 && last.right() <= size[0], "{last:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_doesnt_step_to_another_photo() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg"], true);
+        let right_edge = egui::pos2(850.0, 100.0);
+        let image = egui::accesskit::Role::Image;
+        harness.get_by_role(image).click_secondary();
+        harness.run();
+        for name in ["a", "b"] {
+            harness.hover_at(right_edge);
+            harness.run();
+            harness.drag_at(right_edge);
+            harness.drop_at(right_edge);
+            harness.run();
+            assert!(!harness.state().menu.is_open());
+            assert_eq!(harness.state().current_row().unwrap().name, name);
+        }
+    }
+
+    #[test]
+    fn a_left_click_right_after_the_right_one_only_closes_the_menu() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], true);
+        // The second is just off the menu's corner. egui takes the two for a double-click.
+        for (at, button) in [
+            (egui::pos2(450.0, 300.0), egui::PointerButton::Secondary),
+            (egui::pos2(447.0, 297.0), egui::PointerButton::Primary),
+        ] {
+            click_with(&mut harness, at, button);
+        }
+        harness.run();
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().full_view);
+    }
+
+    #[test]
+    fn a_right_click_on_another_photo_moves_the_menu_there() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], false);
+        // The menu opened on one covers the next two.
+        for name in ["a", "d"] {
+            let label = format!("{name}  ·  JPG only");
+            harness.get_by_label(&label).click_secondary();
+            harness.run();
+            harness.get_by_label(&format!("Show in folder: {name}.jpg"));
+        }
+        assert!(harness.query_by_label("Show in folder: a.jpg").is_none());
+    }
+
+    #[test]
+    fn the_menu_keeps_its_photo_when_the_list_changes() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "b.jpg"], false);
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        // As new capture times can, while the scan runs.
+        harness.state_mut().rows.reverse();
+        harness.run();
+        harness.get_by_label("Show in folder: a.jpg");
+    }
+
+    #[test]
+    fn closing_the_window_as_the_cache_empties_or_moves_forgets_the_photo_viewed_meanwhile() {
+        for button in ["Empty the cache", "Save"] {
+            let tmp = shoot(&["shoot/a.jpg", "shoot/b.jpg"]);
+            let [shoot, old, new] = ["shoot", "old", "new"].map(|name| tmp.path().join(name));
+            let cache = Arc::new(Cache::new(&old, 1_000_000_000));
+            cache.set_last_photo(&shoot, &shoot.join("a.jpg")).unwrap();
+            let file = tmp.path().join("settings.toml");
+            let mut harness = {
+                let (cache, new) = (cache.clone(), new.clone());
+                Harness::builder().build_eframe(move |cc| {
+                    let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
+                    let mut app = app.with_settings(Some(file), Settings::default(), None);
+                    app.settings.default_folder = None;
+                    app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
+                    app.settings.section = Section::Cache;
+                    app
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let wait = || {
+                assert!(Instant::now() < deadline, "it never happened");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            while harness.state().rows.len() < 2 {
+                harness.step();
+                wait();
+            }
+            harness.key_press(egui::Key::Comma);
+            harness.run_ok();
+            harness.get_by_label("Browse…").click();
+            harness.run_ok();
+            // Emptying waits for the first count.
+            while harness.get_by_label(button).accesskit_node().is_disabled() {
+                harness.step();
+                wait();
+            }
+            harness.get_by_label(button).click();
+            harness.step();
+            // No frame from here on.
+            while !cache.last_photos().unwrap().is_empty() {
+                wait();
+            }
+            let app = harness.state_mut();
+            app.current.go(&app.rows, Move::Last, 1);
+            app.keep_viewed();
+            drop(harness);
+            assert_eq!(cache.folder(), if button == "Save" { new } else { old });
+            assert!(cache.last_photos().unwrap().is_empty(), "after {button}");
+        }
     }
 
     #[test]
