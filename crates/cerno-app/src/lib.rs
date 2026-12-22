@@ -21,6 +21,7 @@ pub mod overlay;
 pub mod photo_menu;
 pub mod picture;
 pub mod plan;
+pub mod run;
 pub mod settings_dialog;
 pub mod show;
 pub mod slots;
