@@ -580,7 +580,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:true,exp:true,focal:true,rname:true,film:true,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',gb:1},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 // The key list, in groups. Keys separated by two spaces show as separate key caps.
 const KEYG=[
  ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
@@ -653,7 +653,7 @@ function renderViewer(){
   return `<b>${esc(x.id)}</b>${x.mark?`<span class="mc ${x.mark==='x'?'x':'m'}">${esc(markLabel(x.mark))}</span>`:''}<span>${ex.map((v,i)=>v!==oe[i]?`<em>${v}</em>`:`<span class="same">${v}</span>`).join('')}</span>`};
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L,Rt);$('#labB').innerHTML=lab(Rt,L)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
- const ovs=S.ov,ex=[...(ovs.exp?[f.ss,f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm'].filter(Boolean).join('</span><span>');
+ const ovs=S.ov,ex=[...(ovs.exp?[f.ss,f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm',ovs.lens&&'23mm f/2'].filter(Boolean).join('</span><span>');
  $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderBorder();renderTools();
 }
@@ -1008,7 +1008,7 @@ function openSettings(){
  recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
  $('#auto').checked=S.auto;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
-const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
+const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['lens','Lens'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
 let recWork=[];
 function drawRec(){
  $('#recList').innerHTML=recWork.length?recWork.map((x,i)=>`<div class="recrow"><input id="rn${i}" value="${esc(x.name)}" aria-label="Recipe ${i+1} name"><button type="button" data-rdel="${i}">Remove</button><p class="dim note">${esc([x.r.film,...rcpPieces(x.r)].join(' · '))}</p></div>`).join(''):'<p class="dim note">No recipes saved yet.</p>';

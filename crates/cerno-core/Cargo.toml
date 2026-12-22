@@ -19,6 +19,8 @@ quick-xml = "0.43.0"
 rawler = "0.8.0"
 # SQLite built in, so the release files need no copy of it (D-95).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+# Edits settings.toml in place, so the comments in it stay (D-114).
+toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 

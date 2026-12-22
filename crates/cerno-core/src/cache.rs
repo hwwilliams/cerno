@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
+use crate::folders::cerno_folder;
 use crate::pairing::Photo;
 use crate::thumb::{Rgb, Thumbnail, make_thumbnail};
 
@@ -26,14 +27,8 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 fn path_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    // Only a full path counts, as the XDG spec says.
-    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let folder = if macos {
-        absolute("HOME")?.join("Library").join("Caches")
-    } else {
-        absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?
-    };
-    Some(folder.join("cerno").join("thumbs.db"))
+    let folder = cerno_folder(macos, "Library/Caches", ".cache", "XDG_CACHE_HOME", var)?;
+    Some(folder.join("thumbs.db"))
 }
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
@@ -473,6 +468,7 @@ fn io_error(e: rusqlite::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
 
     fn open(path: &Path) -> Cache {
@@ -499,13 +495,6 @@ mod tests {
 
     #[test]
     fn the_cache_lives_in_the_systems_cache_folder() {
-        let vars = |set: &'static [(&str, &str)]| {
-            move |name: &str| {
-                set.iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| OsString::from(v))
-            }
-        };
         let home = vars(&[("HOME", "/home/u")]);
         assert_eq!(
             path_from(false, home),
