@@ -9,6 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::list::{self, Row};
+use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::thumbs::{Thumb, Thumbs};
@@ -105,6 +106,7 @@ impl App {
     /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
     /// made each time they're shown.
     pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
+        look::apply(ctx);
         let mut app = App {
             ctx: ctx.clone(),
             scan: None,
@@ -227,9 +229,9 @@ impl App {
             }
             if let (Some(path), Some(folder)) = (&self.selected, self.selected_folder()) {
                 let text = list::title(path, folder.total_photos(), folder.total_subfolders());
-                ui.label(text);
+                ui.weak(text);
             } else if let Some(path) = &self.selected {
-                ui.label(path.display().to_string());
+                ui.weak(path.display().to_string());
             }
         });
     }
@@ -870,7 +872,7 @@ impl eframe::App for App {
         }
         if self.full_view {
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color))
+                .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
             return;
         }
@@ -882,7 +884,10 @@ impl eframe::App for App {
             .min_size(200.0)
             .max_size(500.0)
             .show(ui, |ui| self.side(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.browser(ui));
+        let around = egui::Frame::central_panel(ui.style()).fill(look::VIEW);
+        egui::CentralPanel::default()
+            .frame(around)
+            .show(ui, |ui| self.browser(ui));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -990,13 +995,13 @@ fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
     let scale = (frame.width().min(frame.height()) / 22.0).min(1.0);
     let (radius, inset) = (9.0 * scale, 2.0 * scale);
     let centre = frame.right_top() + egui::vec2(-radius - inset, radius + inset);
-    let fill = match mark {
-        Mark::Delete => ui.visuals().error_fg_color,
-        Mark::Move(_) => ui.visuals().selection.bg_fill,
+    let (fill, sign) = match mark {
+        Mark::Delete => (look::DELETE, look::ON_DELETE),
+        Mark::Move(_) => (look::MOVE, look::ON_MOVE),
     };
     let painter = ui.painter();
     painter.circle_filled(centre, radius, fill);
-    let stroke = egui::Stroke::new(2.0 * scale, egui::Color32::WHITE);
+    let stroke = egui::Stroke::new(2.0 * scale, sign);
     let d = radius * 0.45;
     match mark {
         Mark::Delete => {

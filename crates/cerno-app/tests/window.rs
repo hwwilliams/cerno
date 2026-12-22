@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_app::look;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -732,12 +733,8 @@ fn a_badge_shrinks_to_stay_on_a_thin_panorama() {
     let mut harness = open(tmp.path());
     wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
     let cell = harness.get_by_label_contains("pano  ·").rect();
-    let badge = harness
-        .ctx
-        .style_of(harness.ctx.theme())
-        .visuals
-        .error_fg_color;
-    let badge = [badge.r(), badge.g(), badge.b()];
+    let [r, g, b, _] = look::DELETE.to_array();
+    let badge = [r, g, b];
     // The 30:1 photo fits its 138 × 92 box at 138 × 4.6, from 43.7 to 48.3 down the box.
     let at = |x: f32, y: f32| (cell.min.x + 4.0 + x, cell.min.y + 4.0 + y);
     wait_for_pixels(&mut harness, &[(at(20.0, 46.0), [86, 0, 0])], |near| {
