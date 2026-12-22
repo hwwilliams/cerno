@@ -26,10 +26,14 @@ impl Folder {
         }
     }
 
-    pub(crate) fn unreadable(path: PathBuf, error: io::Error) -> Folder {
-        Folder {
-            error: Some(error),
-            ..Folder::new(path, Vec::new())
+    /// The folder as reading it went: with its photos, or with why it can't be read.
+    pub(crate) fn read(path: PathBuf, photos: io::Result<Vec<Photo>>) -> Folder {
+        match photos {
+            Ok(photos) => Folder::new(path, photos),
+            Err(e) => Folder {
+                error: Some(e),
+                ..Folder::new(path, Vec::new())
+            },
         }
     }
 
@@ -63,13 +67,15 @@ impl Folder {
         Ok(())
     }
 
-    /// Puts what `folder` holds directly in place of what this tree has for it. Its subfolders stay.
-    /// A folder the tree doesn't hold is left out.
-    pub(crate) fn update(&mut self, folder: Folder) {
-        if let Some(old) = self.find_mut(&folder.path) {
-            old.photos = folder.photos;
-            old.error = folder.error;
-        }
+    /// Adds `folder` as `insert` does. One the tree has already gets the photos of `folder` in place
+    /// of its own, and keeps its subfolders.
+    pub(crate) fn put(&mut self, folder: Folder) -> Result<(), Folder> {
+        let Some(old) = self.find_mut(&folder.path) else {
+            return self.insert(folder);
+        };
+        old.photos = folder.photos;
+        old.error = folder.error;
+        Ok(())
     }
 
     /// Takes the folder at `path` out of this tree, with every folder under it.
@@ -166,10 +172,7 @@ pub fn scan_tree(root: &Path) -> io::Result<Folder> {
 /// visited with its error. A subfolder removed during the walk is left out.
 pub fn walk(root: &Path, mut visit: impl FnMut(Folder) -> ControlFlow<()>) -> io::Result<()> {
     walk_files(root, list, |dir, files| {
-        visit(match files {
-            Ok(files) => Folder::new(dir, pair(files)),
-            Err(e) => Folder::unreadable(dir, e),
-        })
+        visit(Folder::read(dir, files.map(pair)))
     })
 }
 
@@ -438,16 +441,16 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_updated_without_its_subfolders_and_removed_with_them() {
+    fn a_folder_put_again_keeps_its_subfolders_and_one_removed_takes_them_along() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join("a/x")).unwrap();
         fs::create_dir(tmp.path().join("b")).unwrap();
         let mut root = scan_tree(tmp.path()).unwrap();
         let a = tmp.path().join("a");
-        root.update(Folder::new(a.clone(), pair([a.join("p.jpg")])));
+        root.put(Folder::new(a.clone(), pair([a.join("p.jpg")])))
+            .unwrap();
         assert_eq!(root.children()[0].photos().len(), 1);
         assert_eq!(names(root.children()[0].children()), ["x"]);
-        root.update(Folder::new(tmp.path().join("missing"), Vec::new()));
         root.remove(&a);
         assert_eq!(names(root.children()), ["b"]);
     }

@@ -27,7 +27,7 @@ const BATCH: usize = 64;
 #[derive(Debug)]
 pub(crate) enum Update {
     /// A folder was read, with its own photos and no subfolders. The top folder comes first, and
-    /// every folder comes before its subfolders.
+    /// every folder comes before its subfolders. One that comes again holds these photos now.
     Folder(Folder),
     /// Every folder has been sent.
     Listed,
@@ -38,8 +38,6 @@ pub(crate) enum Update {
     Failed(io::Error),
     /// Everything has been sent.
     Done,
-    /// A folder sent before was read again: its own photos now, or why it can't be read any more.
-    Reread(Folder),
     /// A folder sent before is gone, with every folder under it.
     Gone(PathBuf),
     /// These photos' files or sidecars changed.
@@ -306,7 +304,7 @@ impl Scanned {
             Update::Folder(folder) => match &mut self.tree {
                 None => self.tree = Some(folder),
                 Some(tree) => {
-                    let added = tree.insert(folder);
+                    let added = tree.put(folder);
                     debug_assert!(added.is_ok(), "the scan sends parents first");
                 }
             },
@@ -317,11 +315,6 @@ impl Scanned {
                 self.done = true;
             }
             Update::Done => self.done = true,
-            Update::Reread(folder) => {
-                if let Some(tree) = &mut self.tree {
-                    tree.update(folder);
-                }
-            }
             Update::Gone(path) => {
                 if let Some(tree) = &mut self.tree {
                     tree.remove(&path);
