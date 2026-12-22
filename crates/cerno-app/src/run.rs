@@ -25,8 +25,10 @@ struct Job {
 }
 
 /// Where the photos go, apart from what their marks say.
+#[derive(Debug, Clone, Default)]
 pub struct Places {
-    pub trash: Trash,
+    pub trash: Option<Trash>,
+    /// The user's home folder, for a target that starts with `~/`.
     pub home: Option<PathBuf>,
 }
 
@@ -40,7 +42,7 @@ pub struct Run {
 #[derive(Default)]
 struct Progress {
     done: AtomicUsize,
-    /// The window is closing. The photo being moved is finished, and the others keep their marks.
+    /// The user pressed Stop, or closed the window. The photo being moved is finished, and the others keep their marks.
     stop: AtomicBool,
 }
 
@@ -98,6 +100,15 @@ impl Run {
         (self.progress.done.load(Ordering::Relaxed), self.total)
     }
 
+    /// Finishes the photo being moved, and leaves the others with their marks.
+    pub fn stop(&self) {
+        self.progress.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.progress.stop.load(Ordering::Relaxed)
+    }
+
     /// How it went, once, when it has ended.
     pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
         self.task.poll()
@@ -107,7 +118,7 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         // The task then waits for the photo it's at.
-        self.progress.stop.store(true, Ordering::Relaxed);
+        self.stop();
     }
 }
 
@@ -139,7 +150,11 @@ type Went = (Option<PathBuf>, Option<String>);
 
 fn act(job: &Job, places: &Places) -> io::Result<Went> {
     match &job.mark {
-        Mark::Delete => trash_photo(&job.photo, &places.trash).map(|()| (None, None)),
+        Mark::Delete => {
+            let trash = (places.trash.as_ref())
+                .ok_or_else(|| io::Error::other("Cerno has no trash to use"))?;
+            trash_photo(&job.photo, trash).map(|()| (None, None))
+        }
         Mark::Move(to) => move_photo(&job.photo, to, places.home.as_deref())
             .map(|moved| (Some(moved.folder), moved.left)),
     }
@@ -186,7 +201,7 @@ fn carry_out(
 }
 
 /// "1 file", "2 files".
-fn count(n: usize, what: &str) -> String {
+pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -265,7 +280,7 @@ mod tests {
 
     fn places(tmp: &Path) -> Places {
         Places {
-            trash: Trash::in_folder(tmp.join("Trash")),
+            trash: Some(Trash::in_folder(tmp.join("Trash"))),
             home: None,
         }
     }
