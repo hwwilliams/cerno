@@ -9,3 +9,7 @@
 3. Click Open Anyway beside Cerno, and confirm.
 
 After that, Cerno opens like any other app.
+
+## Licences
+
+Cerno is free software under the GPL, version 3 or any later version. The notices file names the software it's built with and gives the licence of each part. Each download has a copy of it inside.
