@@ -83,7 +83,10 @@ impl OtherApps {
             .name("other app".into())
             .spawn(move || {
                 if let Err(e) = run(action, &file) {
-                    let _ = send.send(format!("{}: {e}", action.failure(&file)));
+                    let failure = action.failure(&file);
+                    // The window gives only the file's name, which another folder may have too.
+                    eprintln!("cerno: {failure}: {e}. The file is {}", file.display());
+                    let _ = send.send(format!("{failure}: {e}"));
                     ctx.request_repaint();
                 }
             })
@@ -221,6 +224,21 @@ mod tests {
 
     /// A name with everything a shell or an address would read as something else.
     const ODD: &str = "/shoots/été 'a' \"b\" #1 100%20 $(x);&/写真?.RAF";
+
+    #[test]
+    fn a_failure_wakes_the_window() {
+        let ctx = egui::Context::default();
+        let (send, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = send.send(());
+        });
+        let apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
+        apps.start(&ctx, Action::Open, "/shoots/a.jpg".into());
+        let deadline = std::time::Duration::from_secs(10);
+        woken.recv_timeout(deadline).expect("the window wakes");
+        let failures: Vec<_> = apps.poll().collect();
+        assert_eq!(failures, ["Can't open a.jpg: why"]);
+    }
 
     #[test]
     fn a_name_is_given_as_it_is() {
