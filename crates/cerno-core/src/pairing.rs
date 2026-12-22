@@ -42,6 +42,11 @@ impl Photo {
         self.sidecar.as_deref()
     }
 
+    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none.
+    pub fn key(&self) -> Option<&Path> {
+        self.jpg().or(self.raf())
+    }
+
     /// Every file the photo has: its JPEG, its RAF and its sidecar.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         [self.jpg(), self.raf(), self.sidecar()]
