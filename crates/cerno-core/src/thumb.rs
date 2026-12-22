@@ -102,16 +102,18 @@ pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
 /// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
 /// its file's own when that's None.
 pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
-    let preview = preview(photo)?;
-    let made = match (thumbnail(&preview, turned), photo.jpg()) {
+    let preview = preview(photo)?.turned_by(turned);
+    let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
-        (Err(_), Some(jpg)) if preview.shape.is_some() => thumbnail(&whole_jpeg(jpg)?, turned),
+        (Err(_), Some(jpg)) if preview.shape.is_some() => {
+            thumbnail(&whole_jpeg(jpg)?.turned_by(turned))
+        }
         (made, _) => made,
     };
     made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn thumbnail(preview: &Preview, turned: Option<u16>) -> Result<Thumbnail, Error> {
+fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     let (width, height) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
@@ -153,8 +155,7 @@ fn thumbnail(preview: &Preview, turned: Option<u16>) -> Result<Thumbnail, Error>
     let (out_w, out_h) = fit(w, h, THUMBNAIL_SIZE);
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
-    let orientation = turned.unwrap_or(preview.orientation);
-    let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), orientation);
+    let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
     Ok(Thumbnail {
         width,
         height,
@@ -285,31 +286,13 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg};
     use std::path::Path;
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
     const BLUE: [u8; 3] = [30, 30, 220];
     const BLACK: [u8; 3] = [0, 0, 0];
-
-    /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
-    fn jpeg(width: usize, height: usize, colour: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
-        let pixels: Vec<u8> = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .flat_map(|(x, y)| colour(x, y))
-            .collect();
-        let mut c = Compressor::new().unwrap();
-        c.set_quality(95).unwrap();
-        let image = Image {
-            pixels: pixels.as_slice(),
-            width,
-            pitch: width * 3,
-            height,
-            format: PixelFormat::RGB,
-        };
-        c.compress_to_vec(image).unwrap()
-    }
 
     /// The pixel at (x, y) of a thumbnail.
     fn at(t: &Thumbnail, x: u32, y: u32) -> [u8; 3] {

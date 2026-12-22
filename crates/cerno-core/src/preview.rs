@@ -35,6 +35,14 @@ pub(crate) struct Preview {
     pub orientation: u16,
 }
 
+impl Preview {
+    /// The preview, turned by `orientation` in place of its own when it's given.
+    pub fn turned_by(mut self, orientation: Option<u16>) -> Preview {
+        self.orientation = orientation.unwrap_or(self.orientation);
+        self
+    }
+}
+
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
 /// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
@@ -414,6 +422,19 @@ pub(crate) mod tests {
             .copied()
             .cycle()
             .take(width * height * 3)
+            .collect();
+        encode(width, height, &pixels)
+    }
+
+    /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
+    pub(crate) fn jpeg(
+        width: usize,
+        height: usize,
+        colour: impl Fn(usize, usize) -> [u8; 3],
+    ) -> Vec<u8> {
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| colour(x, y))
             .collect();
         encode(width, height, &pixels)
     }

@@ -84,16 +84,14 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         );
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
-    let ((w, h), mut preview) = match (read, photo.jpg()) {
+    let ((w, h), preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
         (Err(_), Some(jpg)) => return whole(jpg, turned, wanted),
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
     let header = photo.jpg().and_then(|jpg| jpeg_header(jpg).ok());
-    if let Some(orientation) = turned.or(header.as_ref().and_then(|h| h.orientation)) {
-        preview.orientation = orientation;
-    }
+    let preview = preview.turned_by(turned.or(header.as_ref().and_then(|h| h.orientation)));
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
@@ -130,10 +128,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 /// (`Picture::preview`).
 pub fn develop_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let raf = (photo.raf()).ok_or_else(|| invalid("the photo has no RAF".into()))?;
-    let mut preview = raf_preview(raf)?;
-    if let Some(turned) = shown_orientation(photo) {
-        preview.orientation = turned;
-    }
+    let preview = raf_preview(raf)?.turned_by(shown_orientation(photo));
     let (w, h) = size(&preview).map_err(invalid)?;
     let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
@@ -147,10 +142,7 @@ pub fn develop_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 
 /// The JPEG's picture, turned by its own orientation, or by `turned` when it's given.
 fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
-    let mut jpeg = whole_jpeg(jpg)?;
-    if let Some(turned) = turned {
-        jpeg.orientation = turned;
-    }
+    let jpeg = whole_jpeg(jpg)?.turned_by(turned);
     let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
     let rgb = picture(&jpeg, wanted.long(full)).map_err(invalid)?;
     Ok(Picture {
@@ -243,7 +235,7 @@ fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
     use crate::thumb::Turn;
 
     fn px(long: u32) -> Size {
@@ -336,20 +328,12 @@ mod tests {
     #[test]
     fn a_turn_in_the_sidecar_wins_over_the_files_orientation() {
         // Red on the left and blue on the right, as stored. Its EXIF turns it 90° to the right.
-        let halves: Vec<u8> = (0..400)
-            .flat_map(|_| (0..600).flat_map(|x| if x < 300 { [200, 0, 0] } else { [0, 0, 200] }))
-            .collect();
-        let jpeg = |rgb: &[u8]| {
-            let image = Image {
-                pixels: rgb,
-                width: 600,
-                pitch: 1800,
-                height: 400,
-                format: PixelFormat::RGB,
-            };
-            turbojpeg::compress(image, 95, turbojpeg::Subsamp::None).unwrap()
-        };
-        let turned = camera_jpeg(&jpeg(&halves), Some(6), None, 0);
+        let halves = jpeg(
+            600,
+            400,
+            |x, _| if x < 300 { [200, 0, 0] } else { [0, 0, 200] },
+        );
+        let turned = camera_jpeg(&halves, Some(6), None, 0);
         let raf = raf_with(&turned);
         let small = raf_with(&camera_jpeg(&solid_jpeg(60, 40, [0; 3]), Some(6), None, 0));
         let broken = b"FUJIFILM".to_vec();
@@ -716,19 +700,13 @@ mod tests {
 
         // The same raw next to a sidecar, in a copy.
         let tmp = tempfile::tempdir().unwrap();
-        let copy = tmp.path().join("a.raf");
-        std::fs::copy(p.raf().unwrap(), &copy).unwrap();
-        let p = crate::pairing::pair([copy]).remove(0);
+        let raf = std::fs::read(p.raf().unwrap()).unwrap();
+        let p = photo(tmp.path(), &[("a.raf", raf)]);
         crate::turn_photo(&p, Turn::Right).unwrap();
         let turned = develop_picture(&p, px(7728)).unwrap();
         assert_eq!(turned.full, (fit.full.1, fit.full.0));
         // 6 turns a picture 90° to the right.
-        let Rgb {
-            width,
-            height,
-            pixels,
-        } = whole.rgb;
-        let expected = orient(width, height, pixels, 6);
+        let expected = orient(whole.rgb.width, whole.rgb.height, whole.rgb.pixels, 6);
         assert!((turned.rgb.width, turned.rgb.height, turned.rgb.pixels) == expected);
     }
 
