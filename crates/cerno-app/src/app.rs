@@ -10,6 +10,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::details::Details;
+use crate::filter_list;
 use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
@@ -69,6 +70,15 @@ const OUTLINE_GAP: f32 = 1.0;
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
+
+/// The widest that the current filter's name shows in the title bar and the status bar.
+const FILTER_MAX: f32 = 200.0;
+
+/// The least width of a text that gives way to others in a bar, which shows that it's cut short.
+const CUT_MIN: f32 = 16.0;
+
+/// The most of the space over the preview that the Show section takes. The tree gets the rest.
+const SHOW_SECTION_MAX: f32 = 0.6;
 
 /// The widest slot that the file names in the status bar share. A longer name gets its own.
 const NAME_SLOT_MAX: f32 = 220.0;
@@ -431,13 +441,39 @@ impl App {
             {
                 self.open(folder);
             }
-            if let (Some(path), Some(folder)) = (&self.selected, self.selected_folder()) {
-                let text = list::title(path, folder.total_photos(), folder.total_subfolders());
-                ui.weak(text);
-            } else if let Some(path) = &self.selected {
-                ui.weak(path.display().to_string());
+            let Some(path) = &self.selected else {
+                return;
+            };
+            let text = match self.selected_folder() {
+                Some(folder) => list::title(path, folder.total_photos(), folder.total_subfolders()),
+                None => path.display().to_string(),
+            };
+            // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
+            // window, the name is cut short too, and the count always shows.
+            let gap = ui.spacing().item_spacing.x;
+            let count = format!("({})", list::photos(self.rows.len()));
+            let count = one_line(ui, count, f32::INFINITY);
+            let room = ui.available_width() - count.size().x - CUT_MIN - 2.0 * gap;
+            let name = self.filter_name(ui, room);
+            let filter: Vec<_> = (name.into_iter())
+                .flat_map(|name| [name, count.clone()])
+                .collect();
+            let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - kept).max(CUT_MIN));
+                ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+            });
+            for text in filter {
+                ui.label(text);
             }
         });
+    }
+
+    /// The current filter for the title bar and the status bar, such as "Show: 1 Picks", or None when
+    /// every photo shows. A long name is cut short, and so is one wider than `room`.
+    fn filter_name(&self, ui: &egui::Ui, room: f32) -> Option<Arc<egui::Galley>> {
+        let text = format!("Show: {}", self.show.picked()?.label());
+        Some(one_line(ui, text, room.clamp(0.0, FILTER_MAX)))
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -459,14 +495,24 @@ impl App {
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
         let known = row.is_some_and(|row| self.marks.is_known(&row.key));
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
+        let filter = self.filter_name(ui, FILTER_MAX);
+        let filter = filter.map_or(0.0, |name| name.size().x + slots.dot);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
-            // For every photo in the folder, so the keys stay as they are when a filter is picked.
-            let room = room_for_keys(ui, &slots, self.show.photos().len());
+            // For every photo in the folder, so a new count of those shown doesn't change the keys.
+            let room = room_for_keys(ui, &slots, self.show.photos().len(), filter);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
+            }
+            if self.show.picked().is_some() && !counts.is_empty() {
+                ui.weak("·");
+            }
+            // It gives way in a narrow window, where the title bar still has it.
+            let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x;
+            if let Some(filter) = self.filter_name(ui, room) {
+                ui.label(filter);
             }
             if let Some(text) = progress {
                 ui.spinner();
@@ -496,28 +542,44 @@ impl App {
         }
     }
 
-    /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
-    /// it.
+    /// The left panel: the folder tree, the Show section under it, and in the grid layout, the current
+    /// photo's picture under both.
     fn side(&mut self, ui: &mut egui::Ui) {
         let space = ui.available_rect_before_wrap();
-        let preview = (self.layout == Layout::Grid && self.current.index().is_some()).then(|| {
+        // It keeps its space when the filter shows no photo, so the filters stay where they are.
+        let has_photos = !self.show.photos().is_empty();
+        let preview = (self.layout == Layout::Grid && has_photos).then(|| {
             let height = (space.width() * 2.0 / 3.0)
                 .min(space.height() / 2.0)
                 .max(0.0);
             space.with_min_y(space.bottom() - height)
         });
-        let tree = match preview {
-            Some(preview) => {
-                space.with_max_y((preview.top() - ui.spacing().item_spacing.y).max(space.top()))
-            }
+        let gap = ui.spacing().item_spacing.y;
+        let above = match preview {
+            Some(preview) => space.with_max_y((preview.top() - gap).max(space.top())),
             None => space,
         };
+        // Left out of a window too short for one filter.
+        let most = above.height() * SHOW_SECTION_MAX;
+        let has_filters = self.selected.is_some() && most >= filter_list::LEAST_HEIGHT;
+        let height = if has_filters {
+            filter_list::height(self.show.choices().len()).min(most)
+        } else {
+            0.0
+        };
+        let filters = above.with_min_y(above.bottom() - height);
+        let tree = above.with_max_y((filters.top() - gap).max(above.top()));
         // In a scope either way, so the tree keeps its scroll and open folders when the preview
         // comes and goes.
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
+        if has_filters {
+            // Its rows take the panel's whole width, and don't hold the panel at that width.
+            let filters = egui::UiBuilder::new().id_salt("filters").max_rect(filters);
+            self.filters(&mut ui.new_child(filters));
+        }
         if let Some(preview) = preview {
             // To the panel's edges, past its margin.
-            let around = ui.clip_rect().with_min_y(tree.bottom());
+            let around = ui.clip_rect().with_min_y(above.bottom());
             ui.painter().rect_filled(around, 0.0, look::VIEW);
             self.picture(ui, preview);
         }
@@ -542,6 +604,16 @@ impl App {
             self.select_folder(folder);
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
+        }
+    }
+
+    /// The Show section.
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        let picked = filter_list::show(ui, self.show.choices(), self.show.filter());
+        if let Some(filter) = picked {
+            self.pick_filter(filter);
+            // Draw this frame again, so the bars drawn before this name the new filter.
+            ui.ctx().request_discard("a filter was picked");
         }
     }
 
@@ -575,13 +647,14 @@ impl App {
         }
         if self.rows.is_empty() {
             let text = if !scanned.is_listed() {
-                "Listing folders…"
-            } else if self.selected_folder().is_some() {
-                "No photos in this folder."
+                "Listing folders…".to_owned()
+            } else if self.selected_folder().is_none() {
+                "This folder isn't there any more.".to_owned()
             } else {
-                "This folder isn't there any more."
+                let why = self.show.why_empty();
+                why.unwrap_or_else(|| "No photos in this folder.".to_owned())
             };
-            ui.centered_and_justified(|ui| ui.weak(text));
+            in_the_middle(ui, text);
             return;
         }
         if self.layout == Layout::Grid {
@@ -680,8 +753,10 @@ impl App {
         let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
+            let why = self.show.why_empty();
+            let text = why.unwrap_or_else(|| "No photo to show.".to_owned());
             ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
-                ui.centered_and_justified(|ui| ui.weak("No photo to show."));
+                in_the_middle(ui, text);
             });
             if self.exit_button(ui, space) {
                 self.leave_full_view(ui);
@@ -1282,17 +1357,22 @@ impl App {
     }
 
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
-    /// picked in the tree.
+    /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
         let Some(row) = self.marks.undo() else {
             return self.notice.say("Nothing to undo.");
         };
-        if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
-            self.current.pick(&self.rows, i);
+        if self.show.photos().iter().any(|r| r.key == row.key) {
+            self.show.keep(&row.key);
+            self.update_rows();
+            if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
+                self.current.pick(&self.rows, i);
+            }
         } else if let Some(folder) = row.key.parent() {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
             self.select_folder(folder.to_path_buf());
+            self.show.keep(&row.key);
             self.current.start_at(Some(row.key));
             self.reveal_folder = true;
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
@@ -1532,13 +1612,19 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, so the keys stay as they are while stepping and
-/// marking.
-fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize) -> mark_keys::Room {
+/// leave at their widest for this many `photos`, less the width of the `filter`'s name, so the keys
+/// stay as they are while stepping and marking.
+fn room_for_keys(
+    ui: &egui::Ui,
+    slots: &StatusSlots,
+    photos: usize,
+    filter: f32,
+) -> mark_keys::Room {
     let counts = count_status(ui, &list::counts(photos, photos));
     let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
-    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
-    let room = ui.available_width() - counts - gaps;
+    let gaps = if filter > 0.0 { 4.0 } else { 2.0 };
+    let gaps = gaps * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - filter - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {
         0.0 => NAME_SLOT_MAX,
@@ -1890,13 +1976,7 @@ fn folder_row(
     };
     if on {
         // Across the whole panel, past its margin.
-        let across = ui.clip_rect().x_range();
-        let lit = egui::Rect::from_x_y_ranges(across, shown.response.rect.y_range());
-        let bar = lit.with_max_x(lit.left() + 3.0);
-        let light = vec![
-            egui::Shape::rect_filled(lit, 0.0, look::ROW),
-            egui::Shape::rect_filled(bar, 0.0, look::HERE),
-        ];
+        let light = look::current_row(ui.clip_rect().x_range(), shown.response.rect.y_range());
         ui.painter().set(under, light);
         if *show {
             // While a folder it's in opens, the row is cut off, or isn't in its place yet.
@@ -1907,6 +1987,20 @@ fn folder_row(
             }
         }
     }
+}
+
+/// Shows `text` in the middle of `ui`. One that wraps is centred too, rather than stretched to both
+/// sides.
+fn in_the_middle(ui: &mut egui::Ui, text: String) {
+    let middle =
+        egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
+    ui.with_layout(middle, |ui| ui.weak(text));
+}
+
+/// `text` in the body font on one line, cut short past `max`.
+fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
+    let truncate = Some(egui::TextWrapMode::Truncate);
+    egui::WidgetText::from(text).into_galley(ui, truncate, max, egui::TextStyle::Body)
 }
 
 /// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
@@ -1973,14 +2067,19 @@ mod tests {
     /// `./picks`. The filter is on Delete.
     fn deletes_shown() -> (tempfile::TempDir, App) {
         let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"]);
-        for name in ["b", "c", "e"] {
-            let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
-            cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
-        }
+        mark_deletes(tmp.path(), &["b", "c", "e"]);
         let mut app = with_picks(tmp.path());
         app.pick_filter(Filter::Delete);
         read_marks(&mut app);
         (tmp, app)
+    }
+
+    /// Marks these JPEGs of `folder` for delete, before the window opens it.
+    fn mark_deletes(folder: &Path, names: &[&str]) {
+        for name in names {
+            let photo = cerno_core::pair([folder.join(format!("{name}.jpg"))]).remove(0);
+            cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
+        }
     }
 
     /// The window's app on `folder`, with `./picks` as target 1.
@@ -2044,8 +2143,11 @@ mod tests {
         }
         app.pick_filter(Filter::Target("./picks".into()));
         assert_eq!(shown(&app), "B");
+        // The photo on screen stays on screen.
+        app.pick_filter(Filter::All);
+        assert_eq!(shown(&app), "aBcdef");
         app.pick_filter(Filter::Unmarked);
-        assert_eq!(shown(&app), "adEf");
+        assert_eq!(shown(&app), "Adef");
     }
 
     #[test]
@@ -2097,11 +2199,25 @@ mod tests {
         // The next one that shows takes the place of one that goes.
         fs::remove_file(tmp.path().join("c.jpg")).unwrap();
         wait_for(&mut app, "aE");
-        // The photo that was current before the filter was picked is current again.
         app.pick_filter(Filter::Delete);
         assert_eq!(shown(&app), "B");
         app.pick_filter(Filter::All);
-        assert_eq!(shown(&app), "abE");
+        assert_eq!(shown(&app), "aBe");
+    }
+
+    #[test]
+    fn a_photo_that_a_failed_write_gives_its_old_mark_back_shows_when_no_other_does() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        make_read_only(&app.rows[1]);
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "");
+        poll_marks_until(&mut app, |app| !app.rows.is_empty());
+        assert_eq!(shown(&app), "B");
     }
 
     #[test]
@@ -2124,6 +2240,43 @@ mod tests {
         let app = harness.state();
         assert_eq!(app.show.filter(), &Filter::All);
         assert_eq!(shown(app), "bC");
+    }
+
+    #[test]
+    fn undo_shows_a_photo_the_filter_hides_until_another_filter_is_picked() {
+        let (_tmp, mut app) = deletes_shown();
+        app.pick_filter(Filter::All);
+        app.current.pick(&app.rows, 3);
+        app.mark(MarkKey::Target(0));
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "bcE");
+        app.undo();
+        assert_eq!(shown(&app), "bcDe");
+        app.update_rows();
+        assert_eq!(shown(&app), "bcDe");
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "aDf");
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "Bce");
+    }
+
+    #[test]
+    fn undo_in_another_folder_shows_its_photo_with_a_filter_on() {
+        let tmp = shoot(&["x/a.jpg", "x/b.jpg", "x/c.jpg", "y/d.jpg"]);
+        mark_deletes(tmp.path(), &["x/a", "y/d"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Target(0));
+        app.pick_filter(Filter::Delete);
+        app.select_folder(tmp.path().join("y"));
+        app.refresh();
+        assert_eq!(shown(&app), "D");
+        app.undo();
+        read_marks(&mut app);
+        assert_eq!(app.selected, Some(tmp.path().join("x")));
+        assert_eq!(app.show.filter(), &Filter::Delete);
+        assert_eq!(shown(&app), "aB");
     }
 
     #[test]

@@ -220,12 +220,13 @@ impl Current {
     }
 
     /// Starts over in the same folder, for rows with other photos in them. The current photo stays
-    /// current once it's in them. Until then, and when it isn't, the first photo is. One that wasn't
-    /// in the last rows either is current again, unless another was picked since.
+    /// current once it's in them. Until then, and when it isn't, the first photo is. After rows with
+    /// no photos, the one current before them is. The photo last viewed in the folder still goes
+    /// first when the scan hasn't found it yet (D-104).
     pub fn start_over(&mut self) {
         let was_current = self.last.is_none() || self.was_current;
-        let last = self.last.take().or(self.key.take());
-        self.start_at(last);
+        let (key, last) = (self.key.take(), self.last.take());
+        self.start_at(if was_current { key.or(last) } else { last });
         self.was_current = was_current;
     }
 
@@ -545,25 +546,35 @@ mod tests {
         let some = rows(&["b", "c"]);
         current.find(&some);
         assert_eq!(name(&current, &some), Some("c"));
-        // It's back after rows without it, and after none.
-        for others in [rows(&["a", "b"]), Vec::new()] {
-            current.start_over();
-            current.find(&others);
-            assert_eq!(current.index(), (!others.is_empty()).then_some(0));
-            // Emptying the cache doesn't touch it.
-            current.forget_last();
-            current.start_over();
-            current.find(&all);
-            assert_eq!(name(&current, &all), Some("c"));
-        }
-        // Unless another was picked meanwhile.
+        // It's back after no rows. Emptying the cache doesn't touch it.
         current.start_over();
-        let others = rows(&["a", "b"]);
+        current.find(&[]);
+        assert_eq!(current.index(), None);
+        current.forget_last();
+        current.start_over();
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("c"));
+        // After rows without it, the one that was current there is.
+        current.start_over();
+        let others = rows(&["b", "d"]);
         current.find(&others);
-        current.go(&others, Move::Next, 1);
+        assert_eq!(name(&current, &others), Some("b"));
         current.start_over();
         current.find(&all);
         assert_eq!(name(&current, &all), Some("b"));
+    }
+
+    #[test]
+    fn the_last_photo_viewed_is_still_waited_for_after_starting_over() {
+        let mut current = last("c.jpg");
+        let some = rows(&["a", "b"]);
+        current.find(&some);
+        current.start_over();
+        current.find(&some);
+        assert_eq!(name(&current, &some), Some("a"));
+        let all = rows(&["a", "b", "c"]);
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("c"));
     }
 
     /// A folder's photo that was last viewed.
