@@ -29,7 +29,7 @@ impl Open {
         ui.add_space(8.0);
         for detail in Detail::ALL {
             let mut shown = self.draft.overlay.contains(&detail);
-            if ui.checkbox(&mut shown, name(detail)).changed() {
+            if look::checkbox(ui, &mut shown, name(detail)).changed() {
                 if shown {
                     self.draft.overlay.insert(detail);
                 } else {
