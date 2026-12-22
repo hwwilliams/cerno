@@ -124,8 +124,9 @@ pub struct Marks {
     /// Lets a test send what the worker would.
     #[cfg(test)]
     send: mpsc::Sender<Done>,
-    /// The photos asked for, by their row's key.
-    asked: HashSet<PathBuf>,
+    /// The photos asked for, by their row's key, and the number of the last time each one was.
+    asked: HashMap<PathBuf, u64>,
+    asks: u64,
     /// The marks read or made so far. A photo that isn't here hasn't been read yet.
     marks: HashMap<PathBuf, Held>,
     /// How many writes there have been. Each one's number tells it apart.
@@ -177,8 +178,8 @@ struct Shared {
 #[derive(Default)]
 struct Queue {
     edits: VecDeque<Edit>,
-    /// The photos to read, by their rows' keys.
-    reads: VecDeque<(PathBuf, Photo)>,
+    /// The photos to read, by their rows' keys, with the numbers they were asked for by.
+    reads: VecDeque<(PathBuf, u64, Photo)>,
     /// The generation that `reads` belongs to.
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
@@ -218,6 +219,7 @@ enum Job {
     Edit(Edit),
     Read {
         key: PathBuf,
+        ask: u64,
         photo: Photo,
         generation: u64,
         /// No other photo is waiting to be read.
@@ -228,7 +230,8 @@ enum Job {
 enum Done {
     Read {
         generation: u64,
-        marks: Vec<(PathBuf, Reading)>,
+        /// Each photo's key, the number it was asked for by, and what was read.
+        marks: Vec<(PathBuf, u64, Reading)>,
     },
     /// A write, what came of it, and the mark the sidecar holds now.
     Wrote {
@@ -287,7 +290,8 @@ impl Marks {
             done,
             #[cfg(test)]
             send: send.clone(),
-            asked: HashSet::new(),
+            asked: HashMap::new(),
+            asks: 0,
             marks: HashMap::new(),
             writes: 0,
             changes: Vec::new(),
@@ -307,7 +311,11 @@ impl Marks {
         for done in self.done.try_iter() {
             match done {
                 Done::Read { generation, marks } if generation == self.generation => {
-                    for (key, mark) in marks {
+                    for (key, ask, mark) in marks {
+                        // Forgotten since, and perhaps asked for again.
+                        if self.asked.get(&key) != Some(&ask) {
+                            continue;
+                        }
                         let held = self.marks.get(&key);
                         // One made since it was read is newer.
                         if held.is_none_or(|held| held.write <= self.old_writes) {
@@ -356,9 +364,11 @@ impl Marks {
     pub fn want(&mut self, rows: &[Row]) {
         let mut queue = lock(&self.shared);
         for row in rows {
-            if !self.asked.contains(&row.key) {
-                self.asked.insert(row.key.clone());
-                queue.reads.push_back((row.key.clone(), row.photo.clone()));
+            if !self.asked.contains_key(&row.key) {
+                self.asks += 1;
+                self.asked.insert(row.key.clone(), self.asks);
+                let read = (row.key.clone(), self.asks, row.photo.clone());
+                queue.reads.push_back(read);
             }
         }
         self.shared.wake.notify_one();
@@ -480,7 +490,7 @@ impl Marks {
     pub fn forget(&mut self, keys: &HashSet<PathBuf>) {
         self.changes
             .retain(|change| !keys.contains(&change.row.key));
-        self.asked.retain(|key| !keys.contains(key));
+        self.asked.retain(|key, _| !keys.contains(key));
         self.marks.retain(|key, _| !keys.contains(key));
         self.version += 1;
     }
@@ -560,9 +570,10 @@ impl Queue {
         if let Some(edit) = self.edits.pop_front() {
             return Some(Job::Edit(edit));
         }
-        let (key, photo) = self.reads.pop_front()?;
+        let (key, ask, photo) = self.reads.pop_front()?;
         Some(Job::Read {
             key,
+            ask,
             photo,
             generation: self.generation,
             last: self.reads.is_empty(),
@@ -605,6 +616,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
             }
             Job::Read {
                 key,
+                ask,
                 photo,
                 generation,
                 last,
@@ -616,7 +628,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                 if marks.is_empty() {
                     since = Instant::now();
                 }
-                marks.push((key, read(&photo)));
+                marks.push((key, ask, read(&photo)));
                 if !last && since.elapsed() < BATCH {
                     continue;
                 }
@@ -735,6 +747,11 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// What the worker sends when it has read `mark` for the photo, as it was asked for last.
+    fn late(marks: &Marks, row: &Row, mark: Option<Mark>) -> (PathBuf, u64, Reading) {
+        (row.key.clone(), marks.asked[&row.key], Ok(mark))
+    }
+
     /// Polls until every row's mark has been read.
     fn settle(marks: &mut Marks, rows: &[Row], expect: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -767,7 +784,7 @@ pub(crate) mod tests {
         // The photos to read, taken off the queue.
         let taken = |marks: &Marks| {
             let reads = std::mem::take(&mut lock(&marks.shared).reads);
-            reads.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+            reads.into_iter().map(|(key, ..)| key).collect::<Vec<_>>()
         };
         marks.want(&rows[..1]);
         assert_eq!(taken(&marks), [rows[0].key.clone()]);
@@ -832,13 +849,41 @@ pub(crate) mod tests {
         std::fs::write(&rows[1].key, b"").unwrap();
         write_mark(&rows[1].photo, move_to("./picks").as_ref()).unwrap();
         marks.want(&rows);
-        // What was read before it left may still come in, and the new mark follows it.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while marks.get(&rows[1].key) != move_to("./picks").as_ref() {
-            assert!(Instant::now() < deadline, "the new mark never came");
-            thread::sleep(Duration::from_millis(1));
-            marks.poll();
-        }
+        settle(&mut marks, &rows, 1);
+        assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
+    }
+
+    #[test]
+    fn what_was_read_before_a_photo_left_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, send) = Marks::without_worker();
+        let key = &rows[0].key;
+        let ask = |marks: &mut Marks| {
+            marks.want(&rows);
+            lock(&marks.shared).reads.pop_back().unwrap().1
+        };
+        let read = |ask, mark| {
+            let marks = vec![(key.clone(), ask, Ok(mark))];
+            send.send(Done::Read {
+                generation: 0,
+                marks,
+            })
+            .unwrap();
+        };
+        let before = ask(&mut marks);
+        marks.forget(&HashSet::from([key.clone()]));
+        read(before, None);
+        marks.poll();
+        assert_eq!(marks.known(key), None);
+        // Nor does it count once the photo is back and asked for again.
+        let after = ask(&mut marks);
+        read(before, None);
+        marks.poll();
+        assert_eq!(marks.known(key), None);
+        read(after, Some(Mark::Delete));
+        marks.poll();
+        assert_eq!(marks.known(key), Some(Ok(Some(&Mark::Delete))));
     }
 
     #[test]
@@ -846,9 +891,10 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
         let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
         let stale = Done::Read {
             generation: marks.generation,
-            marks: vec![(rows[0].key.clone(), Ok(Some(Mark::Delete)))],
+            marks: vec![late(&marks, &rows[0], Some(Mark::Delete))],
         };
         marks.clear();
         marks.send.send(stale).unwrap();
@@ -909,16 +955,17 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
         let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
         marks.set(&rows[0], None);
         marks.set(&rows[1], Some(Mark::Delete));
-        let late = Done::Read {
+        let read = Done::Read {
             generation: marks.generation,
             marks: vec![
-                (rows[0].key.clone(), Ok(Some(Mark::Delete))),
-                (rows[1].key.clone(), Ok(None)),
+                late(&marks, &rows[0], Some(Mark::Delete)),
+                late(&marks, &rows[1], None),
             ],
         };
-        marks.send.send(late).unwrap();
+        marks.send.send(read).unwrap();
         assert!(marks.poll().is_empty());
         assert_eq!(marks.get(&rows[0].key), None);
         assert_eq!(marks.get(&rows[1].key), Some(&Mark::Delete));
@@ -949,7 +996,7 @@ pub(crate) mod tests {
         };
         let read = |marks: &Marks| Done::Read {
             generation: marks.generation,
-            marks: vec![(rows[0].key.clone(), Ok(None))],
+            marks: vec![late(marks, &rows[0], None)],
         };
         marks.want(&rows);
         assert_eq!(marks.known(&rows[0].key), None);
@@ -974,6 +1021,7 @@ pub(crate) mod tests {
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
         assert_eq!(marks.known(&rows[0].key), None);
         assert!(changed(&marks));
+        marks.want(&rows);
         marks.send.send(read(&marks)).unwrap();
         marks.poll();
         assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
@@ -1295,10 +1343,11 @@ pub(crate) mod tests {
         marks.set(&rows[0], Some(Mark::Delete));
         marks.clear();
         assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
+        marks.want(&rows);
         // Read once it was written, and another app changed it since.
         let read = Done::Read {
             generation: marks.generation,
-            marks: vec![(rows[0].key.clone(), Ok(None))],
+            marks: vec![late(&marks, &rows[0], None)],
         };
         send.send(read).unwrap();
         marks.poll();
