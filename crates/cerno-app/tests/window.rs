@@ -1833,20 +1833,70 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     // The file got the target after Cerno started. Saving puts it to use.
     let saved = tags("./f", none(), Some(file), |harness| {
         press(harness, egui::Key::Comma);
-        harness.get_by_label("Save").click();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.query_by_label("Save").is_some() {
-            assert!(Instant::now() < deadline, "the save never ended");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        harness.run();
+        save_settings(harness);
     });
     assert_eq!(
         same(&saved, &family),
         [true; 2],
         "the save didn't reach the tag"
     );
+}
+
+/// Clicks Save in the open Settings, and waits until it has closed.
+fn save_settings(harness: &mut Harness<'_, App>) {
+    harness.get_by_label("Save").click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.query_by_label("Save").is_some() {
+        assert!(Instant::now() < deadline, "the save never ended");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    harness.run();
+}
+
+#[test]
+fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
+    let tmp = in_order(&[
+        ("land.jpg", jpeg(300, 200, [90; 3])),
+        ("tall.jpg", jpeg(200, 300, [90; 3])),
+        ("pano.jpg", jpeg(600, 60, [90; 3])),
+        ("keep.jpg", jpeg(300, 200, [90; 3])),
+    ]);
+    let marked = ["land  ·", "tall  ·", "pano  ·"];
+    for name in ["land.jpg", "tall.jpg", "pano.jpg"] {
+        mark(&tmp.path().join(name), cerno_core::Mark::Delete);
+    }
+    let file = tmp.path().join("settings.toml");
+    let mut harness = open_with(tmp.path(), move |app| {
+        let settings = cerno_core::Settings::default();
+        app.with_settings(Some(file), settings, None)
+    });
+    wait_for_label(&mut harness, "3 to delete");
+    // How many pixels of a photo's thumbnail are the dot's red, and how many the cross's.
+    let reds = |harness: &mut Harness<'_, App>, label: &str| {
+        let photo = thumbnail(harness, label);
+        [look::DELETE, look::DELETE_CROSS].map(|red| count_pixels(harness, photo, rgb(red)))
+    };
+    for grid in [false, true] {
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        for (choice, cross) in [
+            ("A red cross over the photo", true),
+            ("A red dot in its corner", false),
+        ] {
+            press(&mut harness, egui::Key::Comma);
+            harness.get_by_label(choice).click();
+            harness.run();
+            save_settings(&mut harness);
+            for label in marked {
+                let [dot_red, cross_red] = reds(&mut harness, label);
+                assert_eq!(dot_red > 10, !cross, "{label} {choice}: {dot_red}");
+                assert_eq!(cross_red > 40, cross, "{label} {choice}: {cross_red}");
+            }
+            assert_eq!(reds(&mut harness, "keep  ·"), [0; 2]);
+        }
+    }
 }
 
 #[test]
