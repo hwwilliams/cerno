@@ -475,7 +475,7 @@ impl App {
                     source
                 {
                     // Two fingers moved across a Mac's trackpad, and the glide after them, move
-                    // the photo. Only macOS tells them from a wheel.
+                    // the photo. A Magic Mouse gives the same. Only macOS tells them from a wheel.
                     self.zoom.pan(scroll, size, space, ppp);
                 } else {
                     // A notch of a wheel, about 50 points, zooms by about a fifth.
