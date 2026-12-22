@@ -19,6 +19,8 @@ const FONT_SIZE: f32 = 17.0;
 #[derive(Default)]
 pub struct Flash {
     shown: Option<Shown>,
+    /// How many there have been. A screen reader takes each one as new, even with the same text.
+    count: u64,
 }
 
 struct Shown {
@@ -39,6 +41,7 @@ impl Flash {
                 None => ("Delete".to_owned(), (look::DELETE, look::ON_DELETE)),
             },
         };
+        self.count += 1;
         self.shown = Some(Shown {
             text,
             colours,
@@ -73,6 +76,14 @@ impl Flash {
         let rect = egui::Rect::from_center_size(picture.center(), text.size() + 2.0 * PADDING);
         painter.rect_filled(rect, rect.height() / 2.0, fill);
         painter.galley(rect.min + PADDING, text, colour);
+        let id = egui::Id::unique("flash").with(self.count);
+        let info = || egui::WidgetInfo::labeled(egui::Role::Label, true, &shown.text);
+        ui.interact(rect, id, egui::Sense::empty())
+            .widget_info(info);
+        // A screen reader says it, though nothing has the focus.
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
         // Wakes for the fade, if nothing else does first.
         ui.ctx()
             .request_repaint_after_secs((left - FADE).max(0.0) as f32);

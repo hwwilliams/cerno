@@ -164,6 +164,8 @@ struct Write {
     key: PathBuf,
     photo: Photo,
     what: What,
+    /// The last write that undo can't go back past any more.
+    old_writes: u64,
 }
 
 enum What {
@@ -189,12 +191,20 @@ enum Done {
         generation: u64,
         marks: Vec<(PathBuf, Option<Mark>)>,
     },
-    /// A write, whether it changed the photo's mark, and the mark the sidecar holds now.
+    /// A write, what came of it, and the mark the sidecar holds now.
     Wrote {
         write: Write,
-        changed: io::Result<bool>,
+        result: io::Result<Written>,
         holds: Option<Mark>,
     },
+}
+
+enum Written {
+    /// The photo has another mark now. This is the one it had before.
+    Changed(Option<Mark>),
+    /// The photo already had this mark.
+    Same,
+    Undone,
 }
 
 /// A photo whose mark couldn't be written, and why.
@@ -252,7 +262,7 @@ impl Marks {
                 Done::Read { .. } => {}
                 Done::Wrote {
                     write,
-                    changed,
+                    result,
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
@@ -261,9 +271,8 @@ impl Marks {
                     {
                         held.mark = holds;
                     }
-                    settle(&mut self.changes, &write, &changed);
-                    if let Err(error) = changed {
-                        let photo = write.photo;
+                    let photo = write.photo.clone();
+                    if let Err(error) = settle(&mut self.changes, &write, result) {
                         failures.push(Failed { photo, error });
                     }
                 }
@@ -319,6 +328,7 @@ impl Marks {
             key: row.key.clone(),
             photo: row.photo.clone(),
             what,
+            old_writes: self.old_writes,
         });
         self.shared.wake.notify_one();
     }
@@ -353,25 +363,38 @@ impl Marks {
     }
 }
 
-/// Keeps the changes true to the sidecars once `write` is done.
-fn settle(changes: &mut Vec<Change>, write: &Write, changed: &io::Result<bool>) {
-    match (&write.what, changed) {
-        (What::Mark(_), Ok(true)) => {}
-        // It left the sidecar as it was, so there's nothing to take back.
-        (What::Mark(_), _) => changes.retain(|change| change.write != write.number),
-        // The sidecar went back to before this change, and so to before the photo's later ones.
-        (What::Undo(number), Ok(_)) => changes.retain(|change| {
-            let undone = (*number..write.number).contains(&change.write);
-            !undone || change.row.key != write.key
-        }),
-        // The photo still has the mark, so undo can try again.
-        (What::Undo(number), Err(_)) => {
-            let change = changes.iter_mut().find(|change| change.write == *number);
-            if let Some(change) = change {
-                change.undone = false;
+/// Keeps the changes true to the sidecars once `write` is done. Gives the error when it failed.
+fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>) -> io::Result<()> {
+    let number = match write.what {
+        What::Mark(_) => write.number,
+        What::Undo(number) => number,
+    };
+    let at = changes.iter().position(|change| change.write == number);
+    match (&write.what, result) {
+        (_, Ok(Written::Changed(before))) => {
+            if let Some(at) = at {
+                changes[at].before = before;
             }
         }
+        // The sidecar went back to before this change, and so to before the photo's later ones.
+        (_, Ok(Written::Undone)) => changes.retain(|change| {
+            let undone = (number..write.number).contains(&change.write);
+            !undone || change.row.key != write.key
+        }),
+        // It left the sidecar as it was, so there's nothing to take back.
+        (What::Mark(_), result) => {
+            at.map(|at| changes.remove(at));
+            return result.map(|_| ());
+        }
+        // The photo still has the mark, so undo can try again.
+        (What::Undo(_), result) => {
+            if let Some(at) = at {
+                changes[at].undone = false;
+            }
+            return result.map(|_| ());
+        }
     }
+    Ok(())
 }
 
 impl Drop for Marks {
@@ -469,40 +492,50 @@ struct Writer {
 
 impl Writer {
     fn write(&mut self, write: Write) -> Done {
-        let changed = match &write.what {
+        while let Some(oldest) = self.before.first_entry()
+            && *oldest.key() <= write.old_writes
+        {
+            oldest.remove();
+        }
+        let result = match &write.what {
             What::Mark(mark) => self.mark(&write, mark.as_ref()),
             What::Undo(number) => self.undo(&write, *number),
         };
-        let holds = read(&write.photo);
+        let (result, holds) = match result {
+            Ok((written, holds)) => (Ok(written), holds),
+            Err(error) => (Err(error), read(&write.photo)),
+        };
         Done::Wrote {
             write,
-            changed,
+            result,
             holds,
         }
     }
 
-    fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<bool> {
-        let before = try_read(&write.photo)?;
-        write_now(&write.photo, mark)?;
-        let changed = before.as_ref() != mark;
-        if changed {
-            self.before
-                .insert(write.number, (write.key.clone(), before));
+    /// Gives what came of it, and the mark the photo has now.
+    fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Option<Mark>)> {
+        let before = write_now(&write.photo, mark)?;
+        if before.as_ref() == mark {
+            return Ok((Written::Same, before));
         }
-        Ok(changed)
+        let kept = (write.key.clone(), before.clone());
+        self.before.insert(write.number, kept);
+        Ok((Written::Changed(before), mark.cloned()))
     }
 
-    fn undo(&mut self, write: &Write, number: u64) -> io::Result<bool> {
+    /// Gives what came of it, and the mark the photo has now.
+    fn undo(&mut self, write: &Write, number: u64) -> io::Result<(Written, Option<Mark>)> {
         // When that one was never written, a later one still can be, if its own undo failed.
         let mut since = self.before.range(number..).map(|(_, before)| before);
         let Some((_, before)) = since.find(|(key, _)| *key == write.key) else {
-            return Ok(false);
+            return Ok((Written::Undone, read(&write.photo)));
         };
+        let before = before.clone();
         write_now(&write.photo, before.as_ref())?;
         // The photo's later changes went with it.
         self.before
             .retain(|&later, (key, _)| later < number || *key != write.key);
-        Ok(true)
+        Ok((Written::Undone, before))
     }
 }
 
@@ -517,7 +550,8 @@ pub fn try_read(photo: &Photo) -> io::Result<Option<Mark>> {
         .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't read the sidecar")))
 }
 
-fn write_now(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
+/// Writes the mark, and gives the one the photo had before.
+fn write_now(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     catch_unwind(AssertUnwindSafe(|| write_mark(photo, mark)))
         .unwrap_or_else(|_| Err(io::Error::other("Cerno couldn't edit the sidecar")))
 }
@@ -766,8 +800,11 @@ mod tests {
         assert!(holds(&row, mark.as_ref()), "the window shows {mark:?}");
         let mut undone = 0;
         while marks.undo().is_some() {
+            // Right from the start, for a key pressed before it's written.
+            let shown = marks.get(&row.key).cloned();
             write_next(&marks, &mut writer, false);
             assert!(marks.poll().is_empty());
+            assert_eq!(marks.get(&row.key), shown.as_ref());
             undone += 1;
         }
         assert!(holds(&row, None), "undo goes back to the start");
@@ -851,9 +888,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a"]);
         let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
         marks.set(&rows[0], delete());
+        marks.undo();
+        marks.set(&rows[0], delete());
+        // The undo is still written.
         marks.clear();
         assert!(marks.undo().is_none());
+        for _ in 0..3 {
+            write_next(&marks, &mut writer, false);
+        }
+        assert!(holds(&rows[0], delete().as_ref()));
+        // The worker keeps nothing from before.
+        assert_eq!(writer.before.len(), 1);
+        marks.set(&rows[0], None);
+        write_next(&marks, &mut writer, false);
+        assert_eq!(writer.before.keys().collect::<Vec<_>>(), [&4]);
     }
 
     /// Polls until `count` writes have failed.
@@ -896,7 +946,7 @@ mod tests {
             let holds = None;
             let failed = Done::Wrote {
                 write,
-                changed: Err(error),
+                result: Err(error),
                 holds,
             };
             send.send(failed).unwrap();
