@@ -4,7 +4,7 @@
 //! thrown away and built again.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -210,7 +210,10 @@ impl Cache {
         if let Some(mut old) = old {
             old.views.clear();
         }
-        Ok(old_path.filter(|old| !same && remove_database(old).is_err()))
+        Ok(old_path.filter(|_| !same).filter(|old| {
+            let _turn = take_turn(old);
+            remove_database(old).is_err()
+        }))
     }
 
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
@@ -278,13 +281,36 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
         ));
     }
     fs::create_dir_all(folder_of(path))?;
+    let _turn = take_turn(path);
     open_until_ready(path, false)
 }
 
 /// Removes the database at `path` and makes an empty one.
 fn rebuild(path: &Path) -> io::Result<Inner> {
+    let _turn = take_turn(path);
     remove_database(path)?;
     open_until_ready(path, true)
+}
+
+/// Waits until no other Cerno is opening or removing the database at `path`. The others then wait
+/// until the file this gives is dropped. SQLite can't cope with its files being removed while it
+/// opens them: it fails in several ways, some only after 10 seconds.
+///
+/// The lock is on the folder itself, so it leaves no file behind. None when the folder can't be
+/// locked, as on some network disks, or when the wait is longer than a write would wait. The open
+/// goes ahead then, and tries again when it meets another Cerno.
+fn take_turn(path: &Path) -> Option<File> {
+    let folder = File::open(folder_of(path)).ok()?;
+    let start = Instant::now();
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Some(folder),
+            Err(TryLockError::WouldBlock) if start.elapsed() < BUSY_WAIT => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Opens the database at `path`, and makes a damaged one again. `removed` says that the old one
@@ -1443,6 +1469,23 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn a_damaged_cache_isnt_removed_while_another_cerno_opens_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        fs::write(&path, vec![0x5a; 8192]).unwrap();
+        let turn = take_turn(&path).expect("the folder can be locked");
+        std::thread::scope(|s| {
+            let opens = s.spawn(|| open(tmp.path()));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!opens.is_finished());
+            assert_eq!(fs::read(&path).unwrap(), vec![0x5a; 8192]);
+            drop(turn);
+            assert_eq!(rows(&opens.join().unwrap()), 0);
+        });
+        assert_eq!(names(tmp.path()), [FILE_NAME]);
     }
 
     #[test]
