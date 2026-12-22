@@ -7,7 +7,8 @@ use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
 use crate::pairing::Photo;
-use crate::preview::{Preview, preview, whole_jpeg};
+use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
+use crate::sidecar::shown_orientation;
 
 /// A thumbnail's long side, in pixels (D-55).
 pub const THUMBNAIL_SIZE: u32 = 512;
@@ -92,13 +93,22 @@ impl Thumbnail {
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
-/// are cut off, and the thumbnail is turned by the photo's EXIF orientation. A picture smaller
-/// than 512 px stays its own size.
+/// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size.
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
-    let preview = preview(photo)?;
+    make_turned(photo, shown_orientation(photo))
+}
+
+/// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
+/// the camera's when that's None.
+pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
+    let turned = turned.or_else(|| camera_orientation(photo).ok());
+    let preview = preview(photo)?.turned_by(turned);
     let made = match (thumbnail(&preview), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
-        (Err(_), Some(jpg)) if preview.shape.is_some() => thumbnail(&whole_jpeg(jpg)?),
+        (Err(_), Some(jpg)) if preview.shape.is_some() => {
+            thumbnail(&whole_jpeg(jpg)?.turned_by(turned))
+        }
         (made, _) => made,
     };
     made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -293,31 +303,13 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg};
     use std::path::Path;
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
     const BLUE: [u8; 3] = [30, 30, 220];
     const BLACK: [u8; 3] = [0, 0, 0];
-
-    /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
-    fn jpeg(width: usize, height: usize, colour: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
-        let pixels: Vec<u8> = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .flat_map(|(x, y)| colour(x, y))
-            .collect();
-        let mut c = Compressor::new().unwrap();
-        c.set_quality(95).unwrap();
-        let image = Image {
-            pixels: pixels.as_slice(),
-            width,
-            pitch: width * 3,
-            height,
-            format: PixelFormat::RGB,
-        };
-        c.compress_to_vec(image).unwrap()
-    }
 
     /// The pixel at (x, y) of a thumbnail.
     fn at(t: &Thumbnail, x: u32, y: u32) -> [u8; 3] {
@@ -376,6 +368,30 @@ mod tests {
         assert_eq!((t.width, t.height), (341, 512));
         assert!(shows(&t, 170, 10, BLUE) && shows(&t, 170, 500, RED));
         assert!(shows(&t, 0, 0, BLUE) && shows(&t, 340, 511, RED));
+    }
+
+    #[test]
+    fn a_turn_in_the_sidecar_turns_the_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = camera_photo(tmp.path(), 8);
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        // Upside down from the camera's way up, so the picture's left side goes on top.
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (341, 512));
+        assert!(shows(&t, 170, 10, RED) && shows(&t, 170, 500, BLUE));
+    }
+
+    #[test]
+    fn a_pair_whose_jpeg_has_no_orientation_is_turned_by_its_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raf = raf_with(&camera_jpeg(&solid_jpeg(60, 40, RED), Some(8), None, 0));
+        let p = photo(
+            tmp.path(),
+            &[("a.raf", raf), ("a.jpg", solid_jpeg(60, 40, RED))],
+        );
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (40, 60));
     }
 
     #[test]
