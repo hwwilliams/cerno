@@ -47,12 +47,16 @@ archive=$work/$name.tar.gz
 mkdir -p "$work"
 rm -f "$out"
 
+# macOS has shasum. Its sha256sum, on newer versions, doesn't take the options of the Linux one.
 archive_ok() {
-    local check=(sha256sum)
-    if ! command -v sha256sum >/dev/null; then
-        check=(shasum -a 256)
+    local sum
+    [[ -f $archive ]] || return 1
+    if [[ $platform == *-apple-darwin ]]; then
+        sum=$(shasum -a 256 "$archive")
+    else
+        sum=$(sha256sum "$archive")
     fi
-    [[ -f $archive ]] && echo "$sha  $archive" | "${check[@]}" --check --status
+    [[ ${sum%% *} == "$sha" ]]
 }
 if ! archive_ok; then
     curl --proto =https --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
