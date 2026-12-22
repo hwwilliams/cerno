@@ -66,14 +66,18 @@ pub struct Picture {
     /// The long side of the RAF's preview, for a photo with only a RAF whose raw is bigger than
     /// that. More than this comes from `develop_picture`.
     pub preview: Option<u32>,
+    /// The EXIF orientation the picture was turned by, from 1 to 8, for turning a point on the photo
+    /// the same way (`orient_point`).
+    pub orientation: u16,
 }
 
 /// The photo's picture at the `wanted` size, turned by the orientation in its sidecar (D-105), or
 /// else upright by its files' own. A smaller picture stays its own size. A RAF+JPG pair shows the
-/// RAF's 4416 px preview, turned by the JPEG's orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
-/// as at 100%, and when the preview won't load. A photo with only a RAF shows no more than its
-/// preview here, since the raw is slow to develop (D-22). A JPEG is decoded at the smallest scale
-/// that still fills that size, then shrunk to it with a proper filter.
+/// RAF's 4416 px preview, turned by the JPEG's orientation (D-97). It shows the camera JPEG when more
+/// is asked for than the preview holds, as at 100%, and when the preview won't load. A photo with
+/// only a RAF shows no more than its preview here, since the raw is slow to develop (D-22). A JPEG
+/// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
+/// filter.
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
@@ -120,23 +124,25 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         rgb,
         full,
         preview: raw_only.then_some(w.max(h)),
+        orientation: preview.orientation,
     })
 }
 
 /// The developed raw of a photo with only a RAF, at the `wanted` size (D-106), turned as
-/// `load_picture` turns its preview. It takes about a second, and is for more than the preview holds
-/// (`Picture::preview`).
-pub fn develop_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+/// `load_picture` turns its preview, and `sharpened` or not (D-108). It takes about a second, and is
+/// for more than the preview holds (`Picture::preview`).
+pub fn develop_picture(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> {
     let raf = (photo.raf()).ok_or_else(|| invalid("the photo has no RAF".into()))?;
     let preview = raf_preview(raf)?.turned_by(shown_orientation(photo));
     let (w, h) = size(&preview).map_err(invalid)?;
     let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
-    let rgb = develop_raw(raf, &preview, (w, h), wanted.long(full))?;
+    let rgb = develop_raw(raf, &preview, (w, h), wanted.long(full), sharpened)?;
     Ok(Picture {
         rgb,
         full,
         preview: bigger.map(|_| w.max(h)),
+        orientation: preview.orientation,
     })
 }
 
@@ -149,6 +155,7 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
         rgb,
         full,
         preview: None,
+        orientation: jpeg.orientation,
     })
 }
 
@@ -321,8 +328,9 @@ mod tests {
                 ("a.jpg", jpg),
             ],
         );
-        let picture = load_picture(&p, px(600)).unwrap().rgb;
-        assert_eq!((picture.width, picture.height), (400, 600));
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (400, 600));
+        assert_eq!(picture.orientation, 8);
     }
 
     #[test]
@@ -368,16 +376,16 @@ mod tests {
             let p = photo(tmp.path(), files);
             let corner = |picture: &Picture| {
                 let red = picture.rgb.pixels[0] > 100;
-                (picture.full, red)
+                (picture.full, red, picture.orientation)
             };
             let load = || load_picture(&p, px(600)).unwrap();
-            assert_eq!(corner(&load()), ((400, 600), true));
+            assert_eq!(corner(&load()), ((400, 600), true, 6));
             crate::turn_photo(&p, Turn::Right).unwrap();
-            assert_eq!(corner(&load()), ((600, 400), false));
+            assert_eq!(corner(&load()), ((600, 400), false, 3));
 
             // A sidecar that can't be read leaves the photo as its files have it.
             std::fs::write(tmp.path().join("a.xmp"), "not a sidecar").unwrap();
-            assert_eq!(corner(&load()), ((400, 600), true));
+            assert_eq!(corner(&load()), ((400, 600), true, 6));
         }
     }
 
@@ -392,8 +400,9 @@ mod tests {
                 ("a.jpg", solid_jpeg(60, 40, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, px(600)).unwrap().rgb;
-        assert_eq!((picture.width, picture.height), (400, 600));
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (400, 600));
+        assert_eq!(picture.orientation, 8);
         // The JPEG is smaller than the preview, so 100% is the preview's size, turned.
         assert_eq!(load_picture(&p, px(600)).unwrap().full, (400, 600));
     }
@@ -500,6 +509,7 @@ mod tests {
         );
         let picture = load_picture(&p, px(300)).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (200, 300));
+        assert_eq!(picture.orientation, 6);
         assert_eq!(picture.full, (400, 600));
         // The JPEG, shown at 100%, is turned as the preview was.
         let whole = load_picture(&p, px(600)).unwrap();
@@ -670,7 +680,7 @@ mod tests {
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
         // It has no raw data.
-        assert!(develop_picture(&p, px(900)).is_err());
+        assert!(develop_picture(&p, px(900), true).is_err());
     }
 
     #[test]
@@ -712,7 +722,7 @@ mod tests {
         assert_eq!(fit.preview, Some(4416));
         let most = load_picture(&p, px(7728)).unwrap().rgb;
         assert_eq!(most.width.max(most.height), 4416);
-        let whole = develop_picture(&p, px(7728)).unwrap();
+        let whole = develop_picture(&p, px(7728), true).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
         assert_eq!(whole.full, fit.full);
 
@@ -721,11 +731,39 @@ mod tests {
         let raf = std::fs::read(p.raf().unwrap()).unwrap();
         let p = photo(tmp.path(), &[("a.raf", raf)]);
         crate::turn_photo(&p, Turn::Right).unwrap();
-        let turned = develop_picture(&p, px(7728)).unwrap();
+        let turned = develop_picture(&p, px(7728), true).unwrap();
         assert_eq!(turned.full, (fit.full.1, fit.full.0));
         // 6 turns a picture 90° to the right.
         let expected = orient(whole.rgb.width, whole.rgb.height, whole.rgb.pixels, 6);
         assert!((turned.rgb.width, turned.rgb.height, turned.rgb.pixels) == expected);
+    }
+
+    /// The weave of a dark cloth, a few pixels wide, shows in the developed raw, and more clearly
+    /// once it's sharpened. With rawler's bilinear filter it held 11% of the JPEG's detail. Needs
+    /// `test-photos/`, which isn't in git.
+    #[test]
+    #[ignore]
+    fn a_sample_developed_raw_holds_fine_detail() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let [raf, jpg] = ["raf", "jpg"].map(|ext| {
+            let file = dir.join(format!("2026-12-20_0004.{ext}"));
+            crate::pairing::pair([file]).remove(0)
+        });
+        // How much the green of one pixel differs from the next, in a square of the cloth.
+        let detail = |rgb: &Rgb| {
+            let rows = rgb.pixels.chunks(rgb.width as usize * 3);
+            rows.skip(2900)
+                .take(200)
+                .flat_map(|row| row[5300 * 3 + 1..5500 * 3].windows(4).step_by(3))
+                .map(|w| u32::from(w[0].abs_diff(w[3])))
+                .sum::<u32>()
+        };
+        let jpeg = load_picture(&jpg, px(7728)).unwrap();
+        let [soft, sharp] = [false, true].map(|on| develop_picture(&raf, px(7728), on).unwrap());
+        let [jpeg, soft, sharp] =
+            [jpeg, soft, sharp].map(|picture| f64::from(detail(&picture.rgb)));
+        assert!(soft > 0.35 * jpeg, "{:.2}", soft / jpeg);
+        assert!((1.1 * soft..jpeg).contains(&sharp), "{:.2}", sharp / jpeg);
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
