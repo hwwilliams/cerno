@@ -3486,6 +3486,31 @@ fn option_types_a_bracket_only_on_a_mac() {
 }
 
 #[test]
+fn the_focus_square_and_shift_z_follow_a_turned_photo() {
+    // Focused a quarter of the way in from the left.
+    let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
+    let (_tmp, mut harness) = open_full_photo(photo);
+    let turns: [(&[Pressed], _, _, _); 2] = [
+        (&[RIGHT], RED, BLUE, 0.25),
+        (&[LEFT, LEFT], BLUE, RED, 0.75),
+    ];
+    for (keys, top, bottom, down) in turns {
+        press_in_one_frame(&mut harness, keys);
+        wait_for_upright(&mut harness, top, bottom);
+        press(&mut harness, egui::Key::I);
+        wait_for_label(&mut harness, FOCUS);
+        let photo = fitted(&harness, "photo", 1000.0, 4000.0);
+        assert!(focus_at(&harness, photo.lerp_inside(egui::vec2(0.5, down))));
+        press(&mut harness, egui::Key::I);
+        press_shift_z(&mut harness, egui::pos2(100.0, 100.0));
+        press(&mut harness, egui::Key::I);
+        assert!(focus_at(&harness, egui::pos2(500.0, 350.0)));
+        press(&mut harness, egui::Key::I);
+        wait_for_pixels(&mut harness, &[((300.0, 350.0), RED)], |_| true);
+    }
+}
+
+#[test]
 fn a_zoomed_photo_turns_back_to_fit() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);

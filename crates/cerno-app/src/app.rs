@@ -573,6 +573,11 @@ impl App {
         })
     }
 
+    /// Whether the current photo has turned, and its picture is still the one from before.
+    fn is_turning(&self) -> bool {
+        (self.current.key()).is_some_and(|key| self.picture.is_outdated(key))
+    }
+
     /// Whether full view is zoomed, or will be once it's laid out.
     fn zoomed(&self) -> bool {
         self.zoom_key || !self.zoom.is_fit()
@@ -1112,6 +1117,8 @@ impl App {
                 // The way out shows at first.
                 self.moved_at = ctx.input(|i| i.time);
             }
+            // Its turned picture is still to come, with the point somewhere else.
+            Act::ZoomToFocus if self.is_turning() => {}
             Act::ZoomToFocus if let Some(at) = self.focus_point() => {
                 self.zoom.centre_on(at.to_pos2());
                 self.zoom_key = false;
@@ -2074,6 +2081,18 @@ mod tests {
         let app = harness.state_mut();
         let key = app.rows[0].key.clone();
         app.details.set_focus(&key, [0.5, 0.5]);
+        // Its turned picture is still to come.
+        app.fit();
+        while harness.state().picture.orientation(&key).is_none() {
+            assert!(Instant::now() < deadline, "the picture never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        harness.state_mut().picture.renew(&key);
+        shift_z(&mut harness);
+        assert!(!harness.state().zoomed());
+        let app = harness.state_mut();
+        app.zoom.centre_on(egui::pos2(0.5, 0.5));
         // Its picture isn't there to say how it's turned.
         app.picture = Picture::with_workers(&app.ctx, Vec::new());
         shift_z(&mut harness);
