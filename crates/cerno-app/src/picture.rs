@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use cerno_core::{MOST_PIXELS, Photo, Size, develop_picture, load_picture};
 use eframe::egui;
 
-use crate::clipped;
+use crate::clipped::{self, SeeThrough};
 
 /// The most memory the pictures take, though the current photo's is always kept (D-107). A photo
 /// from the X100VI takes 159 MB at 100%.
@@ -54,8 +54,7 @@ pub struct Wanted<'a> {
 /// What the view shows for a photo's picture.
 pub enum Shown<'a> {
     Loading,
-    /// Its clipped pixels are see-through, so it's painted with `clipped::paint`.
-    Ready(&'a egui::TextureHandle),
+    Ready(SeeThrough<'a>),
     /// The photo has no picture Cerno can load.
     Failed,
 }
@@ -426,7 +425,8 @@ impl Picture {
     /// The photo's picture, by its key.
     pub fn get(&self, key: &Path) -> Shown<'_> {
         match self.loaded.get(key) {
-            Some(l) => l.texture.as_ref().map_or(Shown::Failed, Shown::Ready),
+            Some(l) => (l.texture.as_ref())
+                .map_or(Shown::Failed, |texture| Shown::Ready(SeeThrough(texture))),
             None => Shown::Loading,
         }
     }

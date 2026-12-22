@@ -8,7 +8,6 @@ use cerno_core::{Cache, Folder, Mark, Scan, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
-use crate::clipped;
 use crate::key_list::KeyList;
 use crate::list::{self, Row};
 use crate::look;
@@ -463,8 +462,9 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         match shown {
             Shown::Ready(texture) => {
-                let fitted = fit_in(texture, rect);
-                clipped::paint(ui.painter(), texture, fitted, self.show_clipped);
+                let ppp = ui.ctx().pixels_per_point();
+                let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
+                texture.paint(ui.painter(), fitted, self.show_clipped);
             }
             Shown::Loading => {
                 if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
@@ -583,7 +583,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(space);
         match self.picture.get(&key) {
             Shown::Ready(texture) => {
-                clipped::paint(&painter, texture, rect, self.show_clipped);
+                texture.paint(&painter, rect, self.show_clipped);
             }
             Shown::Loading => {
                 // Asked for here too, since a photo stepped to in full view may never have
@@ -815,12 +815,11 @@ impl App {
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), G, which switches the layout (D-13), and those that change how the
-    /// picture shows. A key held down acts once
-    /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
-    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
-    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// The exception is ?, which counts with Shift too. None acts while a dialog is open. Gives
-    /// whether any key acted.
+    /// picture shows. A move's key, held down, acts once for each repeat. In the strip and in full
+    /// view, a repeat steps only once the current photo's picture has been on screen, so a held key
+    /// goes as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
+    /// count, so those stay free for other commands. The exception is ?, which counts with Shift
+    /// too. None acts while a dialog is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         if !self.has_keys(ctx) {
             return false;
@@ -1239,25 +1238,20 @@ fn label(row: &Row, mark: Option<&Mark>) -> String {
     text
 }
 
-/// Where `texture` goes to be as big as fits in `frame`, in the middle of it, so a portrait photo
-/// stands upright with space either side.
-fn fit_in(texture: &egui::TextureHandle, frame: egui::Rect) -> egui::Rect {
-    let size = texture.resolution_vec2();
-    if !frame.is_positive() || size.min_elem() <= 0.0 {
-        return frame;
-    }
-    let scale = (frame.width() / size.x).min(frame.height() / size.y);
-    egui::Rect::from_center_size(frame.center(), size * scale)
-}
-
-/// Paints `texture` as big as fits in `frame`. Gives the rect it painted.
+/// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
+/// upright with space either side. Gives the rect it painted.
 fn paint_fitted(
     ui: &egui::Ui,
     texture: &egui::TextureHandle,
     frame: egui::Rect,
     tint: egui::Color32,
 ) -> egui::Rect {
-    let fitted = fit_in(texture, frame);
+    let size = texture.resolution_vec2();
+    if !frame.is_positive() || size.min_elem() <= 0.0 {
+        return frame;
+    }
+    let scale = (frame.width() / size.x).min(frame.height() / size.y);
+    let fitted = egui::Rect::from_center_size(frame.center(), size * scale);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
     ui.painter().image(texture.id(), fitted, whole, tint);
     fitted

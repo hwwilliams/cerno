@@ -1,6 +1,7 @@
 //! Measures picture waits at four steps a second, with clipped highlights (H) off and on, held-key
 //! speed at fit, off and on too, and peak memory. Nothing is drawn on a GPU, so the pictures' own
-//! memory is counted from egui's list of textures, apart from the program's. The samples are in memory after the first pass, so no disk reads are measured.
+//! memory is counted from egui's list of textures, apart from the program's. The samples are in
+//! memory after the first pass, so no disk reads are measured.
 //! The 3,000 photos link to RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the repo root.
 //! Run with `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture`.
 //! This test is ignored because it needs a release build, real samples and a quiet machine.
@@ -147,12 +148,15 @@ fn wait_for_frame(start: Instant, frame: u32) {
     thread::sleep(due.saturating_duration_since(Instant::now()));
 }
 
+/// Steps through `steps` photos from the first, at four a second. At least `least_instant` of them
+/// have to show at once, and the others before the next step.
 fn steady_pace(
     harness: &mut Harness<'_, App>,
     name: &str,
     steps: u32,
+    least_instant: usize,
     least: &[usize],
-) -> (usize, Duration) {
+) {
     let start = Instant::now();
     for frame in 0..FRAMES_PER_PRESS {
         wait_for_frame(start, frame);
@@ -204,7 +208,14 @@ fn steady_pace(
     if missed > 0 {
         println!("{name}: {missed} not shown before the next press, counted as 250 ms");
     }
-    (instant, worst)
+    assert!(
+        instant >= least_instant,
+        "{name}: only {instant}/{steps} showed at once"
+    );
+    assert!(
+        worst < PRESS_INTERVAL,
+        "{name}: worst picture wait was {worst:?}"
+    );
 }
 
 fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32) -> Picture {
@@ -240,20 +251,37 @@ fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32
 }
 
 /// Lets the right arrow key go, and waits for the photo it stopped at.
-fn let_go(harness: &mut Harness<'_, App>, current: &Picture) {
+fn let_go(harness: &mut Harness<'_, App>, current: Picture) -> Picture {
     harness
         .input_mut()
         .events
         .push(key(egui::Key::ArrowRight, false));
     harness.step();
-    wait_for_picture(harness, current.index, &[1]);
+    wait_for_picture(harness, current.index, &[1])
 }
 
 /// Goes back to the first photo, and waits for it.
-fn first_picture(harness: &mut Harness<'_, App>, least: &[usize]) -> Picture {
+fn first_picture(harness: &mut Harness<'_, App>, least: &[usize]) {
     tap(harness, egui::Key::Home);
     harness.step();
-    wait_for_picture(harness, 0, least)
+    wait_for_picture(harness, 0, least);
+}
+
+/// Steps through 200 photos at fit, then holds the key for 10 seconds. Gives the photo it stopped
+/// at.
+fn fit_pace(harness: &mut Harness<'_, App>, name: &str) -> Picture {
+    first_picture(harness, &[1]);
+    // A few may take a moment, on a machine that is busy with something else.
+    steady_pace(harness, name, 200, 190, &[1]);
+    let current = wait_for_picture(harness, 200, &[1]);
+    let current = hold_right(harness, current, 10);
+    let shown = current.index - 200 - usize::from(!current.shown);
+    println!(
+        "{name}, held key: {shown} photos shown in 10 s ({:.1} photos/s)",
+        shown as f64 / 10.0
+    );
+    assert!(shown > 0, "the held key did not show any new photos");
+    let_go(harness, current)
 }
 
 fn peak_rss() -> Option<u64> {
@@ -307,24 +335,9 @@ fn stepping_through_3000_photos_keeps_up() {
     tap(&mut harness, egui::Key::Enter);
     harness.step();
 
-    let mut paces = Vec::new();
-    let mut current = first_picture(&mut harness, &[1]);
-    for (name, press_h) in [("Fit, H off", false), ("Fit, H on", true)] {
-        if press_h {
-            tap(&mut harness, egui::Key::H);
-        }
-        first_picture(&mut harness, &[1]);
-        paces.push((name, 200, steady_pace(&mut harness, name, 200, &[1])));
-        current = wait_for_picture(&mut harness, 200, &[1]);
-        current = hold_right(&mut harness, current, 10);
-        let shown = current.index - 200 - usize::from(!current.shown);
-        println!(
-            "{name}, held key: {shown} photos shown in 10 s ({:.1} photos/s)",
-            shown as f64 / 10.0
-        );
-        assert!(shown > 0, "the held key did not show any new photos");
-        let_go(&mut harness, &current);
-    }
+    fit_pace(&mut harness, "Fit, H off");
+    tap(&mut harness, egui::Key::H);
+    let current = fit_pace(&mut harness, "Fit, H on");
 
     let start = peak_rss();
     let before_walk = current.index;
@@ -347,7 +360,7 @@ fn stepping_through_3000_photos_keeps_up() {
         println!("Peak resident memory: skipped outside Linux");
     }
     println!("Peak texture memory at fit: {:.1} MiB", textures());
-    let_go(&mut harness, &current);
+    let_go(&mut harness, current);
 
     first_picture(&mut harness, &[1]);
     tap(&mut harness, egui::Key::Z);
@@ -360,30 +373,17 @@ fn stepping_through_3000_photos_keeps_up() {
         }),
         "Z did not zoom the picture beyond the window"
     );
-    for (name, press_h) in [("100% zoom, H on", false), ("100% zoom, H off", true)] {
-        if press_h {
-            tap(&mut harness, egui::Key::H);
-        }
+    // H is still on.
+    for name in ["100% zoom, H on", "100% zoom, H off"] {
         first_picture(&mut harness, &full);
-        paces.push((name, 40, steady_pace(&mut harness, name, 40, &full)));
+        steady_pace(&mut harness, name, 40, 36, &full);
+        tap(&mut harness, egui::Key::H);
     }
     if let Some(peak) = peak_rss() {
         println!("Peak resident memory at 100%: {:.1} MiB", mib(peak));
     }
     println!("Peak texture memory at 100%: {:.1} MiB", textures());
 
-    for (name, steps, (instant, worst)) in paces {
-        // A few may take a moment, on a machine that is busy with something else.
-        let least = if steps == 200 { 190 } else { 36 };
-        assert!(
-            instant >= least,
-            "{name}: only {instant}/{steps} showed at once"
-        );
-        assert!(
-            worst < PRESS_INTERVAL,
-            "{name}: worst picture wait was {worst:?}"
-        );
-    }
     let most = most_textures.load(Ordering::Relaxed);
     assert!(
         most <= MOST_TEXTURE_BYTES,
