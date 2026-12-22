@@ -808,6 +808,27 @@ fn a_warning_starts_with_its_triangle_however_small_the_window() {
 }
 
 #[test]
+fn a_photo_that_cant_be_read_has_a_warning_sign_for_its_thumbnail() {
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(300, 200, RED)),
+        ("b.jpg", b"broken".to_vec()),
+    ]);
+    let mut harness = open(tmp.path());
+    for layout in ["strip", "grid"] {
+        let cell = harness.get_by_label("b  ·  JPG only").rect();
+        // The thumbnail's box, without the name under it in the grid. Its shape is 3:2.
+        let width = cell.width() - 8.0;
+        let middle = cell.center_top() + egui::vec2(0.0, 4.0 + width / 3.0);
+        // Under the middle and left of the exclamation mark, the triangle is solid.
+        let solid = (middle.x - 6.0, middle.y + 10.0);
+        wait_for_pixels(&mut harness, &[(solid, rgb(look::WARNING))], |_| true);
+        harness.key_press(egui::Key::G);
+        harness.run();
+        assert!(layout == "grid" || harness.get_by_label("b  ·  JPG only").rect() != cell);
+    }
+}
+
+#[test]
 fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
     let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2), ("x/c.jpg", 3)]);
     let mut harness = open(tmp.path());
