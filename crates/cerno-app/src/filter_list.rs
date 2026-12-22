@@ -18,9 +18,6 @@ const KEY_SIDE: f32 = 18.0;
 /// The space between the parts of a row.
 const GAP: f32 = 8.0;
 
-/// The width of the bar at the left of the current filter.
-const BAR: f32 = 3.0;
-
 /// The height that shows every one of `count` filters.
 pub fn height(count: usize) -> f32 {
     2.0 * PADDING + (count + 1) as f32 * ROW_HEIGHT
@@ -51,10 +48,13 @@ pub fn show(ui: &mut egui::Ui, choices: &[Choice], picked: &Filter) -> Option<Fi
             // Never taller than its space.
             .min_scrolled_height(0.0)
             .show(ui, |ui| {
-                let clicked = |choice: &&Choice| row(ui, choice, choice.filter == *picked);
-                // Every row is drawn, whichever is clicked.
-                let clicked: Vec<_> = choices.iter().filter(clicked).collect();
-                clicked.first().map(|choice| choice.filter.clone())
+                let mut clicked = None;
+                for choice in choices {
+                    if row(ui, choice, choice.filter == *picked) {
+                        clicked = Some(choice.filter.clone());
+                    }
+                }
+                clicked
             })
             .inner
     })
@@ -74,13 +74,12 @@ fn row(ui: &mut egui::Ui, choice: &Choice, on: bool) -> bool {
         return response.clicked();
     }
     let painter = ui.painter();
-    let lit = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), rect.y_range());
-    if on || response.hovered() {
-        painter.rect_filled(lit, 0.0, look::ROW);
-    }
+    let across = ui.clip_rect().x_range();
     if on {
-        let bar = lit.with_max_x(lit.left() + BAR);
-        painter.rect_filled(bar, 0.0, look::HERE);
+        painter.extend(look::current_row(across, rect.y_range()));
+    } else if response.hovered() {
+        let lit = egui::Rect::from_x_y_ranges(across, rect.y_range());
+        painter.rect_filled(lit, 0.0, look::ROW);
     }
     if response.has_focus() {
         let outline = egui::Stroke::new(2.0, look::HERE);
@@ -89,7 +88,7 @@ fn row(ui: &mut egui::Ui, choice: &Choice, on: bool) -> bool {
     let middle = rect.center().y;
     // The filters with no key leave its place empty, so the names line up.
     let key = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + BAR, middle - KEY_SIDE / 2.0),
+        egui::pos2(rect.left() + look::CURRENT_BAR, middle - KEY_SIDE / 2.0),
         egui::Vec2::splat(KEY_SIDE),
     );
     let mark = match (&choice.filter, choice.key) {
