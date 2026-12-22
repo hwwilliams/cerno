@@ -80,19 +80,15 @@ pub struct Source<'a> {
 }
 
 impl Source<'_> {
-    /// Whether two move folders are one, also when only one of them starts with `~/`.
-    fn same(&self, a: &str, b: &str) -> bool {
-        full(a, self.home) == full(b, self.home)
-    }
-
     /// What this mark does, and where its group goes.
     fn action(&self, mark: &Mark) -> (Place, Action) {
         let Mark::Move(folder) = mark else {
             return (Place::Trash, Action::Trash);
         };
-        let target = (1..)
-            .zip(self.targets)
-            .find(|(_, target)| !target.folder.is_empty() && self.same(&target.folder, folder));
+        let path = full(folder, self.home);
+        let target = (1..).zip(self.targets).find(|(_, target)| {
+            !target.folder.is_empty() && full(&target.folder, self.home) == path
+        });
         match target {
             Some((key, target)) => (
                 Place::Target(key),
@@ -102,7 +98,7 @@ impl Source<'_> {
                 },
             ),
             None => (
-                Place::Folder(full(folder, self.home)),
+                Place::Folder(path),
                 Action::Move {
                     folder: folder.clone(),
                     target: None,
@@ -112,7 +108,7 @@ impl Source<'_> {
     }
 }
 
-/// A move folder with `~/` written out.
+/// A move folder with `~/` written out, so that two ways to write one folder give one path.
 fn full(folder: &str, home: Option<&Path>) -> PathBuf {
     match (folder.strip_prefix("~/"), home) {
         // A second `/` would make what's joined a full path of its own.
