@@ -1,6 +1,7 @@
 //! Develops a RAF's raw data, for a photo with only a RAF shown bigger than its built-in preview
 //! (D-67). rawler gives the colours in linear light. Cerno then adds back the brightness the
-//! camera's dynamic range setting held back, and applies sRGB gamma and an S-curve (D-106).
+//! camera's dynamic range setting held back, applies sRGB gamma and an S-curve (D-106), and
+//! sharpens the result (D-108).
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -25,6 +26,7 @@ use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
 use crate::preview::{Preview, exif_block};
+use crate::sharpen::sharpen;
 use crate::thumb::{Rgb, fit, orient};
 
 /// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
@@ -61,11 +63,13 @@ struct Light {
 
 /// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
 /// and turned upright as the preview is. `size` is the preview's width and height, as stored.
+/// `sharpened` says whether to sharpen it (D-108).
 pub(crate) fn develop_raw(
     raf: &Path,
     preview: &Preview,
     size: (u32, u32),
     long: u32,
+    sharpened: bool,
 ) -> io::Result<Rgb> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // Read whole rather than mapped into memory, where a card pulled out while it's read would
@@ -84,7 +88,7 @@ pub(crate) fn develop_raw(
     // rawler panics on some damaged files, where it should give an error.
     catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
         let light = linear_light(bytes)?;
-        let (width, height, pixels) = toned(light, size, &tone_table(stops))?;
+        let (width, height, pixels) = toned(light, size, &tone_table(stops), sharpened)?;
         shrunk_and_turned(width, height, pixels, long, preview.orientation)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
@@ -184,8 +188,13 @@ fn x_trans_light(
 }
 
 /// The picture from a raw's linear light, with its width and height: cut to the shape of
-/// `preview`, and put through the tone `table`.
-fn toned(light: Light, preview: (u32, u32), table: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+/// `preview`, put through the tone `table`, and `sharpened` or not.
+fn toned(
+    light: Light,
+    preview: (u32, u32),
+    table: &[u8],
+    sharpened: bool,
+) -> Result<(u32, u32, Vec<u8>), Error> {
     let (w, h) = (light.width, light.height);
     if w == 0 || h == 0 || light.pixels.len() != w * h {
         return Err("the raw is empty".into());
@@ -202,6 +211,9 @@ fn toned(light: Light, preview: (u32, u32), table: &[u8]) -> Result<(u32, u32, V
         }
     }
     drop(light);
+    if sharpened {
+        sharpen(cw, &mut pixels);
+    }
     Ok((cut_w, cut_h, pixels))
 }
 
@@ -494,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_developed_raw_is_shrunk_and_turned() {
-        let (w, h, pixels) = toned(red_and_blue(60, 40), (60, 40), &tone_table(0)).unwrap();
+        let (w, h, pixels) = toned(red_and_blue(60, 40), (60, 40), &tone_table(0), false).unwrap();
         let done = shrunk_and_turned(w, h, pixels, 30, 6).unwrap();
         assert_eq!((done.width, done.height), (20, 30));
         // Turned a quarter to the right, its left side is on top.
@@ -504,11 +516,27 @@ mod tests {
 
     #[test]
     fn a_developed_raw_is_cut_from_its_middle() {
-        let (w, h, pixels) = toned(red_and_blue(60, 40), (40, 40), &tone_table(0)).unwrap();
+        let (w, h, pixels) = toned(red_and_blue(60, 40), (40, 40), &tone_table(0), false).unwrap();
         assert_eq!((w, h), (40, 40));
         let row: Vec<_> = pixels[..120].chunks(3).collect();
         assert!(row[..20].iter().all(|px| *px == [255, 0, 0]));
         assert!(row[20..].iter().all(|px| *px == [0, 0, 255]));
+    }
+
+    #[test]
+    fn a_developed_raw_is_sharpened_only_when_asked() {
+        // A soft edge, from dark to light over a few pixels.
+        let light = || Light {
+            width: 40,
+            height: 20,
+            pixels: (0..800)
+                .map(|i| [((i % 40) as f32 / 8.0 - 2.0).clamp(0.1, 0.5); 3])
+                .collect(),
+        };
+        let table = tone_table(0);
+        let [soft, sharp] = [false, true].map(|on| toned(light(), (40, 20), &table, on).unwrap().2);
+        let steepest = |pixels: &[u8]| pixels[..120].windows(4).map(|w| w[0].abs_diff(w[3])).max();
+        assert!(steepest(&sharp) > steepest(&soft));
     }
 
     #[test]
@@ -518,7 +546,7 @@ mod tests {
             height: 1,
             pixels: vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]],
         };
-        let (_, _, pixels) = toned(light, (2, 1), &tone_table(0)).unwrap();
+        let (_, _, pixels) = toned(light, (2, 1), &tone_table(0), false).unwrap();
         assert_eq!(pixels, [0, 0, 0, 255, 255, 255]);
     }
 
@@ -552,6 +580,6 @@ mod tests {
         let preview = solid_jpeg(60, 40, [0; 3]);
         std::fs::write(&path, raf_with(&preview)).unwrap();
         let preview = raf_preview(&path).unwrap();
-        assert!(develop_raw(&path, &preview, (60, 40), 100).is_err());
+        assert!(develop_raw(&path, &preview, (60, 40), 100, true).is_err());
     }
 }

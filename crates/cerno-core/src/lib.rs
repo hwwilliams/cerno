@@ -10,6 +10,7 @@ pub mod picture;
 mod preview;
 pub mod scan;
 pub mod settings;
+mod sharpen;
 pub mod sidecar;
 pub mod stream;
 pub mod thumb;
