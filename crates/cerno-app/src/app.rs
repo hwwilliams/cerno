@@ -12,12 +12,16 @@ use crate::list::{self, Row};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
+use crate::settings_dialog::{Section, SettingsDialog};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
+
+/// The storage key for the section Settings showed last, so it opens there again (D-54).
+pub const LAST_SECTION: &str = "last_settings_section";
 
 /// While a scan streams in, the list is rebuilt at most this often, so a big tree doesn't keep
 /// the window busy rebuilding.
@@ -74,6 +78,8 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// Comma: opens Settings.
+    Settings,
 }
 
 pub struct App {
@@ -125,11 +131,12 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    settings: SettingsDialog,
 }
 
 impl App {
     /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
-    /// made each time they're shown.
+    /// made each time they're shown. Settings can't be saved until `with_settings` says where.
     pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
         look::apply(ctx);
         let mut app = App {
@@ -155,15 +162,29 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
-            thumbs: Thumbs::new(ctx, cache, THUMB_LONG),
+            thumbs: Thumbs::new(ctx, cache.clone(), THUMB_LONG),
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            settings: SettingsDialog::new(cache),
         };
         if let Some(folder) = folder {
             app.open(folder);
         }
         app
+    }
+
+    /// Keeps the settings in `file`, and opens Settings on the section `storage` last held.
+    pub fn with_settings(
+        mut self,
+        file: Option<PathBuf>,
+        storage: Option<&dyn eframe::Storage>,
+    ) -> App {
+        self.settings.file = file;
+        if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
+            self.settings.section = Section::from_key(&key);
+        }
+        self
     }
 
     /// Makes `folder` the top of the tree and starts scanning it. A scan already running stops.
@@ -632,7 +653,10 @@ impl App {
             ui.ctx()
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            // Settings, over full view, needs the pointer.
+            if !self.settings.is_open() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
             return false;
         }
         let corner =
@@ -764,15 +788,20 @@ impl App {
         }
     }
 
+    /// Whether the keys act on the photos. Settings takes them while it's open, and so does a text
+    /// field with the focus.
+    fn has_keys(&self, ctx: &egui::Context) -> bool {
+        !self.settings.is_open() && !ctx.text_edit_focused()
+    }
+
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
     /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay
-    /// free for other commands. Gives whether any key acted.
+    /// free for other commands. None acts while Settings is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // A text field takes its own keys.
-        if ctx.text_edit_focused() {
+        if !self.has_keys(ctx) {
             return false;
         }
         let mut steps: Vec<Act> = Vec::new();
@@ -782,6 +811,7 @@ impl App {
         // Whether the current photo's picture has been on screen. That of a photo stepped to now
         // hasn't.
         let mut drawn = self.current.key() == self.drawn.as_deref();
+        let mut settings = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
@@ -794,7 +824,8 @@ impl App {
                 else {
                     return true;
                 };
-                if !modifiers.is_none() {
+                // A key pressed after the comma is for the dialog.
+                if settings || !modifiers.is_none() {
                     return true;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
@@ -804,6 +835,7 @@ impl App {
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
+                    egui::Key::Comma => once(Act::Settings),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
@@ -828,6 +860,7 @@ impl App {
                     }
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
+                    Some(Act::Settings) => settings = true,
                     _ => {}
                 }
                 let consumed =
@@ -841,6 +874,9 @@ impl App {
         }
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        // A key that leaves the photo where it is still brings it back into view. Opening Settings
+        // leaves the view as it is.
+        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Settings));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -857,6 +893,7 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
+                Act::Settings => self.settings.open(),
                 Act::Move(step) => {
                     let columns = if self.layout == Layout::Grid && !self.full_view {
                         self.columns
@@ -867,9 +904,16 @@ impl App {
                 }
             }
         }
-        // A key that leaves the photo where it is still brings it back into view.
-        self.reveal = true;
         true
+    }
+
+    /// Draws Settings over the window when it's open. A cache that starts empty fills again with the
+    /// thumbnails on screen.
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        if self.settings.show(ctx) {
+            self.thumbs.clear();
+            ctx.request_repaint();
+        }
     }
 
     /// The OS window title: the selected folder's name.
@@ -909,7 +953,7 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
-        if enter && !ctx.text_edit_focused() {
+        if enter && self.has_keys(&ctx) {
             ctx.memory_mut(|memory| {
                 if let Some(id) = memory.focused() {
                     memory.surrender_focus(id);
@@ -920,6 +964,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
+            self.show_settings(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -934,9 +979,11 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
+        self.show_settings(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
         let Some(root) = self.opened_root().map(Path::to_path_buf) else {
             return;
         };
@@ -1288,6 +1335,7 @@ mod tests {
     use super::*;
     use eframe::Storage;
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use std::fs::{self, File};
     use std::time::{Duration, Instant};
 
@@ -1657,6 +1705,58 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_or_emptied_cache_fills_with_the_thumbnails_on_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shoot, new) = (tmp.path().join("shoot"), tmp.path().join("new"));
+        fs::create_dir(&shoot).unwrap();
+        fs::write(shoot.join("a.jpg"), crate::thumbs::tests::jpeg(64, 48)).unwrap();
+        let cache = Arc::new(Cache::new(&tmp.path().join("cache"), 1_000_000_000));
+        let file = tmp.path().join("settings.toml");
+        let mut harness = {
+            let (cache, new) = (cache.clone(), new.clone());
+            Harness::builder().build_eframe(move |cc| {
+                let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
+                let mut app = app.with_settings(Some(file), None);
+                app.settings.default_folder = None;
+                app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
+                app
+            })
+        };
+        let wait = |harness: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(harness.state()) {
+                assert!(Instant::now() < deadline, "it never happened");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Browse…").click();
+        harness.run_ok();
+        harness.get_by_label("Save").click();
+        wait(&mut harness, &|app| !app.settings.is_open());
+        assert!(new.join("cerno-cache.db").exists());
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+
+        // One more thumbnail, not on screen, so it stays gone once the cache is emptied.
+        let jpeg = crate::thumbs::tests::jpeg(64, 48);
+        let other = crate::thumbs::tests::photo(tmp.path(), "other", &jpeg);
+        cache.thumbnail(&other).unwrap();
+        harness.key_press(egui::Key::Comma);
+        wait(&mut harness, &|app| app.settings.is_open());
+        // The button is off until the first count ends.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.get(&other).unwrap().is_some() {
+            assert!(Instant::now() < deadline, "the cache was never emptied");
+            harness.get_by_label("Empty the cache").click();
+            harness.run_ok();
+        }
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+    }
+
+    #[test]
     fn a_missing_folder_shows_its_error() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1699,6 +1799,17 @@ mod tests {
         eframe::App::save(&mut app, &mut storage);
         let saved = storage.get_string(LAST_FOLDER);
         assert_eq!(saved.as_deref(), tmp.path().to_str());
+    }
+
+    #[test]
+    fn saves_the_settings_section_even_with_no_folder_open() {
+        let ctx = egui::Context::default();
+        let mut storage = Memory::default();
+        let mut app = App::new(&ctx, None, None).with_settings(None, Some(&storage));
+        assert_eq!(app.settings.section, Section::default());
+        eframe::App::save(&mut app, &mut storage);
+        let saved = storage.get_string(LAST_SECTION).unwrap();
+        assert_eq!(Section::from_key(&saved), app.settings.section);
     }
 
     #[test]

@@ -109,6 +109,11 @@ impl Cache {
         }
     }
 
+    /// The folder the cache is in now.
+    pub fn folder(&self) -> PathBuf {
+        folder_of(&self.lock().path).to_path_buf()
+    }
+
     /// Opens the database if it isn't open, however lately it failed. The error says why the
     /// folder can't be used.
     pub fn open(&self) -> io::Result<()> {
@@ -180,12 +185,25 @@ impl Cache {
     ///
     /// Gives the old database's file when it couldn't be deleted. The cache has moved then too.
     pub fn move_to(&self, folder: &Path) -> io::Result<Option<PathBuf>> {
+        self.move_to_when(folder, || true)
+    }
+
+    /// Moves the cache as `move_to` does, if `ready` gives true. It's called once `folder` is known
+    /// to work, and before the old cache is touched. When it gives false the cache stays where it
+    /// was, thumbnails and all.
+    pub fn move_to_when(
+        &self,
+        folder: &Path,
+        ready: impl FnOnce() -> bool,
+    ) -> io::Result<Option<PathBuf>> {
         let _moving = self.moving.lock().unwrap_or_else(|e| e.into_inner());
         let path = folder.join(FILE_NAME);
         // Checked before anything is opened there, since opening a damaged database deletes it.
         {
             let state = self.lock();
             if state.inner.is_some() && same_file(&path, &state.path) {
+                drop(state);
+                ready();
                 return Ok(None);
             }
         }
@@ -200,6 +218,13 @@ impl Cache {
                 return Err(io_error(e));
             }
             new = rebuild(&path, new)?;
+        }
+        if !ready() {
+            drop(new);
+            if !same {
+                let _ = take_turn(&path).and_then(|_turn| remove_database(&path));
+            }
+            return Ok(None);
         }
         let old = {
             let mut state = self.lock();
@@ -286,7 +311,10 @@ fn open_or_rebuild(path: &Path) -> io::Result<Inner> {
             "the cache's folder needs a full path",
         ));
     }
-    fs::create_dir_all(folder_of(path))?;
+    fs::create_dir_all(folder_of(path)).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(e.kind(), "it's a file, not a folder"),
+        _ => e,
+    })?;
     let _turn = take_turn(path)?;
     open_until_ready(path, false)
 }
@@ -1288,7 +1316,9 @@ mod tests {
             fs::write(folder.join("Thumbs.db"), "Windows").unwrap();
         }
 
+        assert_eq!(cache.folder(), old);
         assert_eq!(cache.move_to(&new).unwrap(), None);
+        assert_eq!(cache.folder(), new);
         assert_eq!(cache.size().unwrap(), 0);
         assert_eq!(names(&old), ["Thumbs.db"]);
         assert_eq!(fs::read(new.join("Thumbs.db")).unwrap(), b"Windows");
@@ -1314,6 +1344,27 @@ mod tests {
             assert_eq!(cache.get(&photos[0]).unwrap(), Some(made.clone()));
         }
         assert!(old.join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_move_called_off_keeps_the_thumbnails_and_leaves_no_new_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        let cache = open(&old);
+        let photos = photos(tmp.path(), 1);
+        let made = cache.thumbnail(&photos[0]).unwrap();
+        // The folder it's in is asked about too.
+        for folder in [&new, &old] {
+            let mut asked = false;
+            let left = cache.move_to_when(folder, || {
+                asked = true;
+                false
+            });
+            assert_eq!(left.unwrap(), None);
+            assert!(asked);
+            assert_eq!(cache.get(&photos[0]).unwrap(), Some(made.clone()));
+        }
+        assert_eq!(names(&new), [""; 0]);
     }
 
     #[test]

@@ -308,7 +308,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A photo whose JPEG is `jpeg`, alone in its own folder under `root`.
-    fn photo(root: &Path, name: &str, jpeg: &[u8]) -> Photo {
+    pub(crate) fn photo(root: &Path, name: &str, jpeg: &[u8]) -> Photo {
         let dir = root.join(name);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("a.jpg");

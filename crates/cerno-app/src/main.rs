@@ -1,7 +1,7 @@
 //! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else the folder open
 //! when Cerno last closed (D-77).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -40,22 +40,21 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
-            Ok(Box::new(App::new(
-                &cc.egui_ctx,
-                given.or(last),
-                open_cache(&load_settings()).map(Arc::new),
-            )))
+            let file = settings::default_path();
+            let cache = open_cache(&load_settings(file.as_deref())).map(Arc::new);
+            let app = App::new(&cc.egui_ctx, given.or(last), cache);
+            Ok(Box::new(app.with_settings(file, cc.storage)))
         }),
     )
 }
 
 /// The settings from the last time (D-114), or the defaults when the file can't be used. The file
 /// stays as it is until the next save, which keeps a copy of it.
-fn load_settings() -> Settings {
-    let Some(path) = settings::default_path() else {
+fn load_settings(path: Option<&Path>) -> Settings {
+    let Some(path) = path else {
         return Settings::default();
     };
-    Settings::load(&path).unwrap_or_else(|e| {
+    Settings::load(path).unwrap_or_else(|e| {
         eprintln!("cerno: can't use the settings in {}: {e}", path.display());
         Settings::default()
     })
