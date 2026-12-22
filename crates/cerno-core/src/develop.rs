@@ -158,6 +158,10 @@ fn x_trans_light(
 
     // Cut in place, since the colours of the whole sensor take about 480 MB.
     let crop = (raw.crop_area).map_or(colours.rect(), |crop| crop.adapt(&active));
+    // `adapt` leaves this unchecked, and a row too long would run on into the next one.
+    if crop.p.x + crop.d.w > colours.width || crop.p.y + crop.d.h > colours.height {
+        return Err("the raw's crop reaches past the sensor".into());
+    }
     for y in 0..crop.d.h {
         let from = (crop.p.y + y) * colours.width + crop.p.x;
         (colours.data).copy_within(from..from + crop.d.w, y * crop.d.w);
@@ -341,6 +345,13 @@ fn fujifilm_tag(note: &[u8], tag: u16) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use rawler::CFA;
+    use rawler::cfa::PlaneColor;
+    use rawler::decoders::Camera;
+    use rawler::imgop::{Dim2, Point, Rect};
+    use rawler::pixarray::PixU16;
+    use rawler::rawimage::{BlackLevel, WhiteLevel};
+
     use super::*;
     use crate::preview::raf_preview;
     use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
@@ -466,6 +477,66 @@ mod tests {
         assert_eq!(cut_to_shape(raw, (4416, 2208)), (7728, 3864));
         // Less than 1% apart is rounding.
         assert_eq!(cut_to_shape(raw, (4416, 2960)), raw);
+    }
+
+    /// The light of a grey scene at a pixel: dark at the top left and light at the bottom right,
+    /// with a soft, slanted edge between.
+    fn grey_scene(x: usize, y: usize) -> f32 {
+        0.1 + 0.7 * (((2 * x + y) as f32 - 110.0) / 24.0).clamp(0.0, 1.0)
+    }
+
+    /// The raw of that scene from an X-Trans sensor, 72 × 60. Its red and blue pixels are weaker
+    /// than the green ones, as in daylight.
+    fn grey_x_trans(crop: Rect) -> RawImage {
+        let cfa = CFA::new("GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG");
+        let gains = [2.0, 1.0, 1.6, f32::NAN];
+        let mosaic = (0..60 * 72)
+            .map(|i| (i / 72, i % 72))
+            .map(|(y, x)| 8000.0 * grey_scene(x, y) / gains[cfa.color_at(y, x)])
+            .map(|v| v.round() as u16)
+            .collect();
+        let config = CFAConfig::new(&cfa, &PlaneColor::default());
+        let mut raw = RawImage::new(
+            Camera::default(),
+            PixU16::new_with(mosaic, 72, 60),
+            1,
+            gains,
+            RawPhotometricInterpretation::Cfa(config),
+            Some(BlackLevel::zero(1, 1, 1)),
+            Some(WhiteLevel::new(vec![8000])),
+            false,
+        );
+        let matrix = [1.2, -0.5, -0.1, -0.4, 1.2, 0.2, -0.1, 0.2, 0.6];
+        raw.color_matrix = [(Illuminant::D65, matrix.to_vec())].into();
+        raw.active_area = None;
+        raw.crop_area = Some(crop);
+        raw
+    }
+
+    #[test]
+    fn a_grey_scene_from_an_x_trans_sensor_stays_grey_and_is_cropped() {
+        // Clear of the outer 12 px, which rawler fills in the simple way.
+        let raw = grey_x_trans(Rect::new(Point::new(14, 12), Dim2::new(44, 36)));
+        let (config, matrix) = x_trans(&raw).unwrap();
+        let light = x_trans_light(raw, &config, matrix).unwrap();
+        assert_eq!((light.width, light.height), (44, 36));
+        for (i, px) in light.data.iter().enumerate() {
+            let expected = grey_scene(14 + i % 44, 12 + i / 44);
+            assert!((px[1] - expected).abs() < 0.03, "{px:?} at {i}");
+            // The colours drift three times as far apart along the edge when the white balance
+            // comes after the filter.
+            let [low, high] = [f32::min, f32::max].map(|f| px.iter().copied().reduce(f).unwrap());
+            assert!(high - low < 0.03, "{px:?} at {i}");
+        }
+    }
+
+    #[test]
+    fn a_crop_past_the_sensors_edge_is_an_error() {
+        for (x, y) in [(30, 8), (10, 30)] {
+            let raw = grey_x_trans(Rect::new(Point::new(x, y), Dim2::new(50, 40)));
+            let (config, matrix) = x_trans(&raw).unwrap();
+            assert!(x_trans_light(raw, &config, matrix).is_err(), "{x}, {y}");
+        }
     }
 
     /// Linear light `width` × `height`, red on its left half and blue on its right.

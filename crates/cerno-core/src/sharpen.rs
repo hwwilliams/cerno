@@ -5,7 +5,8 @@
 //! the light side of an edge, and a dark one along the other. So each pixel stays between the
 //! darkest and the lightest of the pixels around it, and an edge gets steeper without lines.
 //!
-//! Only the brightness is sharpened, which leaves the colour noise as it is. The strength was
+//! Only the brightness is sharpened, which leaves the colour noise as it is. A colour already at
+//! its limit, such as a full red, stays there while the other two change. The strength was
 //! tuned against the samples' camera JPEGs.
 
 use std::array;
