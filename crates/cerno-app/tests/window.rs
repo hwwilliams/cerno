@@ -872,16 +872,43 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
         wait_for_label(&mut harness, "Picture of 0");
         let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
         // Near the pill's left end, clear of the text in it.
-        let at = picture.center() - egui::vec2(32.0, 0.0);
-        let middle = (at.x, at.y);
+        let left = |by: f32| (picture.center().x - by, picture.center().y);
+        let middle = left(32.0);
         wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
-        for (key, colour) in [(egui::Key::X, look::DELETE), (egui::Key::Num1, look::MOVE)] {
+        for (key, colour, at) in [
+            (egui::Key::X, look::DELETE, middle),
+            (egui::Key::Num1, look::MOVE, middle),
+            (egui::Key::Num0, look::CLEARED, left(62.0)),
+        ] {
             harness.key_press(key);
             harness.step();
             let image = harness.render().unwrap();
-            let shown = image.get_pixel(middle.0 as u32, middle.1 as u32).0;
+            let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
-            wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
+            wait_for_pixels(&mut harness, &[(at, BLUE)], |_| true);
+        }
+        // The mark goes from the picture as it's taken back.
+        press_in_one_frame(&mut harness, &[X, UNDO]);
+        harness.step();
+        let image = harness.render().unwrap();
+        let shown = image.get_pixel(middle.0 as u32, middle.1 as u32).0;
+        assert_eq!(shown[..3], BLUE, "undone, full view: {full_view}");
+    }
+}
+
+/// A key, and what's held down with it.
+type Pressed = (egui::Key, egui::Modifiers);
+const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
+const D: Pressed = (egui::Key::D, egui::Modifiers::NONE);
+const UNDO: Pressed = (egui::Key::Z, egui::Modifiers::COMMAND);
+
+/// Presses the keys and lets them go, all in the next frame. The harness gives each event sent the
+/// other way a frame of its own.
+fn press_in_one_frame(harness: &mut Harness<'_, App>, keys: &[Pressed]) {
+    for (pressed, modifiers) in keys {
+        for down in [true, false] {
+            let event = key(*pressed, down, *modifiers);
+            harness.input_mut().events.push(event);
         }
     }
 }
@@ -934,6 +961,91 @@ fn undo_goes_to_the_photos_folder_when_its_not_in_view() {
     harness.get_by_label("a  ·  JPG only");
     assert!(harness.query_by_label("c  ·  JPG only").is_none());
     wait_for_mark(&tmp.path().join("x/b.jpg"), None);
+}
+
+#[test]
+fn undo_brings_the_photo_and_its_folder_into_view() {
+    let names: Vec<_> = (0..200).map(|i| format!("a/deep/p{i:03}.jpg")).collect();
+    let mut files: Vec<_> = (names.iter().zip(1..))
+        .map(|(n, i)| (n.as_str(), i))
+        .collect();
+    let others: Vec<_> = (0..60).map(|i| format!("z{i:02}/q.jpg")).collect();
+    files.extend(others.iter().map(|name| (name.as_str(), 0)));
+    for grid in [false, true] {
+        let tmp = shoot(&files);
+        let mut harness = open(tmp.path());
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        press(&mut harness, egui::Key::End);
+        press(&mut harness, egui::Key::X);
+        assert!(
+            harness.query_by_label("deep").is_none(),
+            "its parent is closed"
+        );
+        harness.get_by_label("z00").click();
+        harness.run();
+        harness.get_by_label("q · JPG only");
+        press_undo(&mut harness);
+        harness.run();
+        harness.get_by_label("p199 · JPG only");
+        // Only the cells in view have a label.
+        harness.get_by_label("p199  ·  JPG only");
+        assert!(harness.query_by_label("p000  ·  JPG only").is_none());
+        harness.get_by_label("deep");
+    }
+}
+
+#[test]
+fn keys_right_after_an_undo_act_on_the_folder_it_went_to() {
+    let tmp = shoot(&[
+        ("x/a.jpg", 1),
+        ("x/b.jpg", 2),
+        ("y/c.jpg", 3),
+        ("y/d.jpg", 4),
+    ]);
+    let mut harness = open(tmp.path());
+    // Marks c, then a, and shows y again.
+    press(&mut harness, egui::Key::End);
+    press(&mut harness, egui::Key::A);
+    press(&mut harness, egui::Key::X);
+    press(&mut harness, egui::Key::Home);
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    harness.get_by_label("c · JPG only · marked for delete");
+    press_in_one_frame(&mut harness, &[UNDO, D]);
+    harness.run();
+    harness.get_by_label("b · JPG only");
+    press_undo(&mut harness);
+    harness.get_by_label("c · JPG only");
+    harness.get_by_label("d  ·  JPG only");
+
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("x").click();
+    harness.run();
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    press_in_one_frame(&mut harness, &[UNDO, UNDO]);
+    harness.run();
+    harness.get_by_label("c · JPG only");
+    harness.get_by_label("d  ·  JPG only");
+}
+
+#[test]
+fn opening_another_folder_leaves_nothing_to_undo() {
+    let (first, second) = (numbered(2), numbered(2));
+    let mut harness = open(first.path());
+    press(&mut harness, egui::Key::X);
+    harness.state_mut().open(second.path().to_path_buf());
+    wait_for_label(&mut harness, "p0000 · JPG only");
+    press_undo(&mut harness);
+    harness.get_by_label("Nothing to undo.");
+    wait_for_mark(
+        &first.path().join("p0000.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
 }
 
 #[test]

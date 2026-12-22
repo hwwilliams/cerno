@@ -94,11 +94,13 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 
 - The mark shows for a moment in the middle of the picture, in its own colour. Full view has no thumbnails, so this is what shows there that the key worked.
 - A key held down marks one photo.
-- Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in view. Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
-- The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds.
+- Some keyboards need Shift to type a digit, such as a French one. The digit keys mark without Shift there too.
+- Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in view. The tree opens to show that folder. Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
+- The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds. An undo that couldn't be written can be tried again.
+- 0 on a photo whose sidecar can't be read says why.
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
 
-A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer.
+A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer. A later message doesn't replace it, and up to three warnings show at once.
 
 ### Right-click menu
 

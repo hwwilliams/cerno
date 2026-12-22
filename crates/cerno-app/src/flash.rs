@@ -46,6 +46,11 @@ impl Flash {
         });
     }
 
+    /// Takes it away, once its mark has been taken back.
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+
     /// Draws it in the middle of `picture`, over what's there. It takes no clicks.
     pub fn show(&mut self, ui: &egui::Ui, picture: egui::Rect) {
         let Some(shown) = &self.shown else {
