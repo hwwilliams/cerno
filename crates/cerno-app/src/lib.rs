@@ -6,6 +6,7 @@ pub mod clipped;
 pub mod details;
 pub mod flash;
 pub mod focus;
+mod generations;
 pub mod key_list;
 pub mod last_photos;
 pub mod list;

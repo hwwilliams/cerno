@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, orient_point,
+    Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
@@ -17,7 +17,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::{self, Failed, HeldDigits, MarkKey, Marks};
+use crate::marks::{self, HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
@@ -89,6 +89,7 @@ enum Act {
     Mark(MarkKey),
     /// Ctrl+Z, or Cmd+Z on a Mac.
     Undo,
+    Turn(Turn),
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -184,7 +185,7 @@ pub struct App {
     key_list: KeyList,
     notice: Notice,
     flash: Flash,
-    digits: HeldDigits,
+    held_keys: HeldKeys,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
@@ -233,7 +234,7 @@ impl App {
             key_list: KeyList::default(),
             notice: Notice::default(),
             flash: Flash::default(),
-            digits: HeldDigits::default(),
+            held_keys: HeldKeys::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
         };
@@ -991,16 +992,17 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), the marks (D-28), G, which switches the layout (D-13), and those that
-    /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
-    /// strip and in full view, a repeat steps only once the current photo's picture has been on
-    /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
-    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exceptions are ?,
-    /// which counts with Shift too, Shift+Z, and Ctrl+Z or Cmd+Z. None acts while a dialog is open.
-    /// Gives whether any key acted.
+    /// current photo (D-24), the marks (D-28), the turns (D-105), G, which switches the layout
+    /// (D-13), and those that change how the picture shows. A move's key, held down, acts once for
+    /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
+    /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
+    /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
+    /// The exceptions are ?, which counts with Shift too, [ and ], which count with Option on
+    /// a Mac, Shift+Z, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key
+    /// acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // Even when the keys go elsewhere, or a digit let go of then would stay down.
-        ctx.input_mut(|input| self.digits.update(input));
+        // Even when the keys go elsewhere, or one let go of then would stay down.
+        ctx.input_mut(|input| self.held_keys.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
@@ -1021,7 +1023,8 @@ impl App {
             // Shift+Z is a key of its own, and many keyboards need Shift to type a ?.
             let plain = modifiers.is_none()
                 || matches!(key, egui::Key::Questionmark | egui::Key::Z)
-                    && *modifiers == egui::Modifiers::SHIFT;
+                    && *modifiers == egui::Modifiers::SHIFT
+                || marks::typed_with_option(*key, *modifiers);
             let undo = *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
             // A key pressed after the one that opens a dialog is for the dialog.
             if self.dialog_open() || !plain && !undo {
@@ -1040,6 +1043,8 @@ impl App {
                 egui::Key::Enter => once(Act::FullView),
                 egui::Key::H => once(Act::Clipped),
                 egui::Key::I => once(Act::Details),
+                egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
+                egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                 // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                 // the next ? for a repeat.
@@ -1066,7 +1071,12 @@ impl App {
                 || mark.is_some()
                 || matches!(
                     key,
-                    egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                    egui::Key::G
+                        | egui::Key::Enter
+                        | egui::Key::H
+                        | egui::Key::I
+                        | egui::Key::OpenBracket
+                        | egui::Key::CloseBracket
                 );
             if let Some(act) = act {
                 self.act(act, ctx);
@@ -1110,6 +1120,7 @@ impl App {
             Act::ZoomToFocus if !self.has_no_focus_point() => {}
             Act::Mark(key) => self.mark(key),
             Act::Undo => self.undo(),
+            Act::Turn(turn) => self.turn(turn),
             Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
             Act::Zoom | Act::ZoomToFocus => self.zoom_key = true,
             Act::Fit => self.fit(),
@@ -1155,9 +1166,7 @@ impl App {
             MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
         };
         if row.duplicate && mark.is_some() {
-            let name = display_name(&row.key);
-            let text = "Another file here has the same name, and they would share a sidecar.";
-            return self.notice.warn(format!("{name} can't be marked. {text}"));
+            return self.refuse_duplicate(index, "marked");
         }
         let now = self.marks.read_now(row);
         let same = match (&now, &mark) {
@@ -1186,6 +1195,29 @@ impl App {
         }
     }
 
+    /// Turns the current photo 90°, and stays on it (D-105). It shows once the sidecar has it.
+    fn turn(&mut self, turn: Turn) {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        if row.duplicate {
+            return self.refuse_duplicate(index, "turned");
+        }
+        self.marks.turn(row, turn);
+        // It stays current, even as a scan brings in photos before it.
+        self.current.pick(&self.rows, index);
+    }
+
+    /// Says why the photo of the row at `index`, a duplicate, can't be `done`.
+    fn refuse_duplicate(&mut self, index: usize, done: &str) {
+        let name = display_name(&self.rows[index].key);
+        let text = "Another file here has the same name, and they would share a sidecar.";
+        self.notice.warn(format!("{name} can't be {done}. {text}"));
+    }
+
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree.
     fn undo(&mut self) {
@@ -1208,12 +1240,18 @@ impl App {
         self.notice.say("Mark undone.");
     }
 
-    /// Takes in the marks read, and says which ones couldn't be written.
+    /// Takes in the marks read, has turned photos load again, and says what couldn't be written.
     fn poll_marks(&mut self) {
-        for Failed { photo, error } in self.marks.poll() {
-            let name = photo.base().to_string_lossy();
-            let text = format!("Can't change the mark of {name}: {error}");
-            self.notice.warn(text);
+        for failed in self.marks.poll() {
+            self.notice.warn(failed.to_string());
+        }
+        for key in self.marks.take_turned() {
+            // Zoomed, it would come back somewhere else in the photo.
+            if self.current.key() == Some(key.as_path()) {
+                self.zoom.fit();
+            }
+            self.picture.renew(&key);
+            self.thumbs.renew(&key);
         }
     }
 
@@ -1263,9 +1301,10 @@ impl Drop for App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.refresh();
+        // Before the pictures come in, so one from before a turn is left out.
+        self.poll_marks();
         self.thumbs.poll();
         self.picture.poll();
-        self.poll_marks();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -2031,11 +2070,11 @@ mod tests {
         app.details.clear();
         shift_z(&mut harness);
         assert!(harness.state().zoomed());
-        // It has one, but its picture isn't there to say how it's turned.
         wait_for_details(&mut harness);
         let app = harness.state_mut();
         let key = app.rows[0].key.clone();
         app.details.set_focus(&key, [0.5, 0.5]);
+        // Its picture isn't there to say how it's turned.
         app.picture = Picture::with_workers(&app.ctx, Vec::new());
         shift_z(&mut harness);
         assert!(harness.state().zoomed());

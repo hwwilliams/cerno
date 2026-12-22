@@ -150,6 +150,11 @@ These work in the browser view and in full view.
 ### Turning a photo
 
 [ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
+- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load.
+- In full view, a zoomed photo goes back to fit as it turns.
+- On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
+- Undo takes back marks only. The other key turns the photo back.
+- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate can't be turned, and Cerno says so.
 
 ### Side by side
 
