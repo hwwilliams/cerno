@@ -736,8 +736,8 @@ fn the_status_bar_has_the_exposure_and_stepping_leaves_the_text_after_it_where_i
     let photos = [
         (
             "a",
-            Some(((1, 8000), 56, 12800)),
-            " · 1/8000 · f/5.6 · ISO 12800",
+            Some(((1, 32000), 56, 12800)),
+            " · 1/32000 · f/5.6 · ISO 12800",
         ),
         ("b", Some(((1, 11), 20, 100)), " · 1/11 · f/2 · ISO 100"),
         ("c", Some(((5, 2), 110, 1111)), " · 2.5 s · f/11 · ISO 1111"),
