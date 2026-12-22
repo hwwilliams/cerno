@@ -80,6 +80,8 @@ enum Act {
     Zoom,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// H: the clipped highlights in red, or as they are.
+    Clipped,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -117,6 +119,8 @@ pub struct App {
     zoom: Zoom,
     /// Z was pressed, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
+    /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
+    show_clipped: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -165,6 +169,7 @@ impl App {
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
+            show_clipped: false,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
@@ -459,7 +464,7 @@ impl App {
         match shown {
             Shown::Ready(texture) => {
                 let fitted = fit_in(texture, rect);
-                clipped::paint(ui.painter(), texture, fitted, egui::Color32::WHITE);
+                clipped::paint(ui.painter(), texture, fitted, self.show_clipped);
             }
             Shown::Loading => {
                 if let Thumb::Ready(texture) = self.thumbs.get(&row.key) {
@@ -578,7 +583,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(space);
         match self.picture.get(&key) {
             Shown::Ready(texture) => {
-                clipped::paint(&painter, texture, rect, egui::Color32::WHITE);
+                clipped::paint(&painter, texture, rect, self.show_clipped);
             }
             Shown::Loading => {
                 // Asked for here too, since a photo stepped to in full view may never have
@@ -809,7 +814,8 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), and G, which switches the layout (D-13). A key held down acts once
+    /// current photo (D-24), G, which switches the layout (D-13), and those that change how the
+    /// picture shows. A key held down acts once
     /// for each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
@@ -853,6 +859,7 @@ impl App {
                 let act = match key {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
+                    egui::Key::H => once(Act::Clipped),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -884,8 +891,9 @@ impl App {
                     Some(Act::Open(_)) => dialog = true,
                     _ => {}
                 }
-                let consumed =
-                    act.is_some() || held || matches!(key, egui::Key::G | egui::Key::Enter);
+                let consumed = act.is_some()
+                    || held
+                    || matches!(key, egui::Key::G | egui::Key::Enter | egui::Key::H);
                 steps.extend(act);
                 !consumed
             });
@@ -896,8 +904,8 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is.
-        self.reveal |= steps.iter().any(|step| !matches!(step, Act::Open(_)));
+        // leaves the view as it is, and so does H, which changes only the picture.
+        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -914,6 +922,7 @@ impl App {
                     self.zoom.fit();
                     self.zoom_key = false;
                 }
+                Act::Clipped => self.show_clipped = !self.show_clipped,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {

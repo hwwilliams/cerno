@@ -1896,6 +1896,15 @@ fn opening_a_dialog_leaves_a_scrolled_strip_where_it_is() {
     }
 }
 
+#[test]
+fn h_leaves_a_scrolled_strip_where_it_is() {
+    let tmp = numbered(3000);
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    press(&mut harness, egui::Key::H);
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+}
+
 /// Presses ? as most keyboards type it, with Shift held.
 fn press_question_mark(harness: &mut Harness<'_, App>) {
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Questionmark);
@@ -1962,5 +1971,101 @@ fn a_question_mark_works_again_after_shift_was_let_go_first() {
         harness.event(key(egui::Key::Slash, false, egui::Modifiers::NONE));
         press(&mut harness, egui::Key::Escape);
         assert!(harness.query_by_label("Moving around").is_none());
+    }
+}
+
+const WHITE: [u8; 3] = [255; 3];
+const GREY: [u8; 3] = [90; 3];
+const CLIPPED: [u8; 3] = [255, 0, 0];
+
+/// A photo blown out on its left half and grey on its right, then one that is all grey.
+fn blown_then_grey() -> tempfile::TempDir {
+    let mut row = WHITE.repeat(1000);
+    row.extend(GREY.repeat(1000));
+    in_order(&[
+        ("01-blown.jpg", encode_jpeg(2000, 1000, &row.repeat(1000))),
+        ("02-grey.jpg", jpeg(2000, 1000, GREY)),
+    ])
+}
+
+/// Waits until the picture named `name` shows, with these colours a quarter of the way in from its
+/// left and its right.
+fn wait_for_halves(harness: &mut Harness<'_, App>, name: &str, left: [u8; 3], right: [u8; 3]) {
+    let label = format!("Picture of {name}");
+    wait_for_label(harness, &label);
+    let rect = harness.get_by_label(&label).rect();
+    let at = |part: f32| (rect.left() + part * rect.width(), rect.center().y);
+    wait_for_pixels(harness, &[(at(0.25), left), (at(0.75), right)], |_| true);
+}
+
+#[test]
+fn h_shows_clipped_highlights_in_red_while_stepping_until_pressed_again() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+        press(&mut harness, egui::Key::H);
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+        // A photo with none shows no red.
+        press(&mut harness, egui::Key::ArrowRight);
+        wait_for_halves(&mut harness, "02-grey", GREY, GREY);
+        let picture = harness.get_by_label("Picture of 02-grey").rect();
+        assert_eq!(count_pixels(&mut harness, picture, CLIPPED), 0, "{view}");
+        press(&mut harness, egui::Key::ArrowLeft);
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+        press(&mut harness, egui::Key::H);
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+    }
+}
+
+#[test]
+fn clipped_highlights_stay_on_through_zoom_and_full_view() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::H);
+    enter_full_view(&mut harness);
+    wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+    // At 100%, about the seam between the halves.
+    harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(
+        &mut harness,
+        &[((494.0, 80.0), CLIPPED), ((506.0, 80.0), GREY)],
+        |_| true,
+    );
+    press(&mut harness, egui::Key::H);
+    wait_for_pixels(&mut harness, &[((494.0, 80.0), WHITE)], |_| true);
+    press(&mut harness, egui::Key::H);
+    press(&mut harness, egui::Key::Enter);
+    wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
+}
+
+#[test]
+fn h_held_down_acts_once_and_h_with_a_modifier_or_in_a_dialog_doesnt() {
+    let tmp = blown_then_grey();
+    let mut harness = open(tmp.path());
+    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::CTRL] {
+        harness.key_press_modifiers(modifiers, egui::Key::H);
+        harness.run();
+    }
+    press(&mut harness, egui::Key::Comma);
+    press(&mut harness, egui::Key::H);
+    press(&mut harness, egui::Key::Escape);
+    wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
+    for repeat in [false, true, true, true] {
+        harness.event(egui::Event::Key {
+            key: egui::Key::H,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        wait_for_halves(&mut harness, "01-blown", CLIPPED, GREY);
     }
 }
