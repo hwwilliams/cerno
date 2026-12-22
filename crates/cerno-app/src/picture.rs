@@ -483,6 +483,11 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.orientation)
     }
 
+    /// Whether the picture shown is from before its photo turned, so the turned one is still to come.
+    pub fn is_outdated(&self, key: &Path) -> bool {
+        self.loaded.contains_key(key) && self.up_to_date(key).is_none()
+    }
+
     /// The photo's picture, by its key.
     pub fn get(&self, key: &Path) -> Shown<'_> {
         match self.loaded.get(key) {
