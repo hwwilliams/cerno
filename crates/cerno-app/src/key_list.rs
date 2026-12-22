@@ -158,18 +158,15 @@ impl Open {
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let count = if ui.available_width() < TWO_COLUMNS {
-                    1
-                } else {
-                    2
-                };
                 let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
-                let (left, right) = groups.split_at(match count {
-                    1 => groups.len(),
-                    _ => balance(&groups),
-                });
-                ui.columns(count, |columns| {
-                    for (ui, groups) in columns.iter_mut().zip([left, right]) {
+                let columns = if ui.available_width() < TWO_COLUMNS {
+                    vec![&groups[..]]
+                } else {
+                    let (left, right) = groups.split_at(balance(&groups));
+                    vec![left, right]
+                };
+                ui.columns(columns.len(), |uis| {
+                    for (ui, groups) in uis.iter_mut().zip(columns) {
                         for group in groups {
                             show_group(ui, group);
                         }
@@ -177,18 +174,15 @@ impl Open {
                 });
             });
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let done = ui.add(look::finish_button("Done"));
-                if !self.focused {
-                    done.request_focus();
-                    self.focused = true;
-                }
-                done.clicked()
-            })
-            .inner
-        })
-        .inner
+        let done = |ui: &mut egui::Ui| {
+            let done = ui.add(look::finish_button("Done"));
+            if !self.focused {
+                done.request_focus();
+                self.focused = true;
+            }
+            done.clicked()
+        };
+        egui::Sides::new().show(ui, |_| {}, done).1
     }
 }
 
