@@ -713,7 +713,6 @@ limit_mb = 2000
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_file_that_isnt_toml_gives_its_line_and_the_reason_on_one_line() {
         let (_tmp, path) = file("[cache]\nlimit_mb = lots\n");
@@ -722,6 +721,7 @@ limit_mb = 2000
         assert!(e.len() > "line 2: ".len() && !e.contains('\n'), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_to_nothing_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
