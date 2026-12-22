@@ -99,8 +99,8 @@ struct Doc {
     insert_at: usize,
     /// The prefixes bound where new attributes go, innermost last.
     bindings: Vec<(String, String)>,
-    /// `xmlns:` attributes on top-level descriptions, by namespace URI, with the white space
-    /// before them.
+    /// `xmlns:` attributes that Cerno may have added, by namespace URI, with the white space before
+    /// them: those on the first top-level description, and any other of its own namespace.
     declared: Vec<(String, Range<usize>)>,
     /// How many element and attribute names use each namespace, Cerno's fields included.
     uses: Vec<(String, usize)>,
@@ -257,13 +257,14 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 } else if description.is_none() && ns == RDF_NS && local == "Description" {
                     // A top-level description. One inside another app's property is part of
                     // that property's value, and its parent counts it already.
-                    if !seen_description {
+                    let first = !seen_description;
+                    if first {
                         seen_description = true;
                         let close = if empty { after - 2 } else { after - 1 };
                         doc.insert_at = space_before(xml, close);
                         doc.bindings = scopes.iter().flatten().cloned().collect();
                     }
-                    read_attributes(xml, &scopes, tag, &mut doc)?;
+                    read_attributes(xml, &scopes, tag, first, &mut doc)?;
                     if !empty {
                         description = Some(depth);
                     }
@@ -362,11 +363,12 @@ fn value(attr: &quick_xml::events::attributes::Attribute) -> io::Result<String> 
 }
 
 /// Reads the attributes of an `rdf:Description`: Cerno's fields, the namespaces it declares,
-/// and how many properties belong to others.
+/// and how many properties belong to others. `first` says it's the first one, where Cerno's go.
 fn read_attributes(
     xml: &str,
     scopes: &[Vec<(String, String)>],
     tag: &BytesStart,
+    first: bool,
     doc: &mut Doc,
 ) -> io::Result<()> {
     for attr in tag.attributes() {
@@ -377,7 +379,11 @@ fn read_attributes(
         // Past the closing quote.
         let whole = start..value_at.end + 1;
         if is_declaration(key) {
-            doc.declared.push((value(&attr)?, whole));
+            let uri = value(&attr)?;
+            // Cerno never declares a default namespace.
+            if uri == CERNO_NS || (first && key != "xmlns") {
+                doc.declared.push((uri, whole));
+            }
             continue;
         }
         let (ns, local) = resolve(scopes, key, false);
@@ -583,7 +589,7 @@ fn flag(on: bool) -> Option<String> {
 
 /// The text of `xml` with the fields that `change` is about changed.
 fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
-    // `cerno:Created` stays while the photo has a mark or a turn.
+    // Cerno's own fields stay while the photo has a mark or a turn.
     let (mut values, stays) = match change {
         Change::Mark(mark) => (
             mark_values(doc, mark),
@@ -595,6 +601,14 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
         ),
     };
     values.insert(0, (Field::Created, flag(created && stays)));
+    if !stays {
+        // Another app may have removed the mark or the turn that these were for.
+        for field in [Field::AddedXmp, Field::RatingBefore, Field::AddedTiff] {
+            if values.iter().all(|(f, _)| *f != field) {
+                values.push((field, None));
+            }
+        }
+    }
     // Whether `field` is there after the edit.
     let there = |field: Field| match values.iter().find(|(f, _)| *f == field) {
         Some((_, value)) => value.is_some(),
@@ -1135,6 +1149,54 @@ mod tests {
                 assert_eq!(turned(&unmarked, None).as_deref(), original);
             }
         }
+    }
+
+    #[test]
+    fn turning_back_keeps_the_namespace_another_app_declared() {
+        let ns = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/""#;
+        for (attribute, element) in [
+            (r#" tiff:Orientation="3""#, ""),
+            ("", "<tiff:Orientation>3</tiff:Orientation>"),
+        ] {
+            let theirs = wrap(&format!("{ns}{attribute}"), element);
+            let back = turned(&turned(&theirs, Some(8)).unwrap(), None).unwrap();
+            assert!(back.contains(ns) && !back.contains("tiff:"), "{back}");
+        }
+    }
+
+    #[test]
+    fn a_declaration_another_app_made_elsewhere_stays() {
+        for ns in [TIFF_NS, XMP_NS] {
+            // One as the default namespace, and one on a second description.
+            let theirs = NO_XMP
+                .replace(r#"rdf:about="""#, &format!(r#"rdf:about="" xmlns="{ns}""#))
+                .replace(
+                    " </rdf:RDF>",
+                    &format!("  <rdf:Description xmlns:t=\"{ns}\"/>\n </rdf:RDF>"),
+                );
+            let sideways = turned(&theirs, Some(6)).unwrap();
+            assert_eq!(turned(&sideways, None).as_ref(), Some(&theirs));
+            let deleted = set(&theirs, Some(Mark::Delete)).unwrap();
+            assert_eq!(set(&deleted, None).as_ref(), Some(&theirs));
+        }
+    }
+
+    #[test]
+    fn a_field_another_app_removed_leaves_nothing_of_cernos_behind() {
+        let both = |mark| {
+            let marked = with_mark(None, Some(&mark)).unwrap().unwrap();
+            turned(&marked, Some(6)).unwrap()
+        };
+        let unturned = both(Mark::Delete).replace(r#"tiff:Orientation="6""#, "");
+        assert_eq!(set(&unturned, None), None);
+        let unrated = both(Mark::Delete).replace(r#"xmp:Rating="-1""#, "");
+        assert_eq!(turned(&unrated, None), None);
+
+        // A rating in its place is the other app's, so the sidecar stays.
+        let rated = both(Mark::Delete).replace(r#"xmp:Rating="-1""#, r#"xmp:Rating="4""#);
+        let left = turned(&rated, None).unwrap();
+        assert!(left.contains(r#"xmp:Rating="4""#), "{left}");
+        assert!(!left.contains("cerno"), "{left}");
     }
 
     #[test]
