@@ -88,8 +88,9 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 
 - A click on a key does what the key does.
 - The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
-- In a window too narrow for all the keys, only the lit one shows.
-- When no target has the mark's folder, no key is lit, and the bar says where the photo moves to (D-121).
+- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
+- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 

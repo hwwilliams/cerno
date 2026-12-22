@@ -49,6 +49,7 @@ pub const EDGE: Color32 = Color32::from_gray(0x70);
 pub const KEY_CAP: Color32 = Color32::from_gray(0x44);
 /// The 0 key in the status bar, while the photo has no mark.
 pub const NO_MARK_LIT: Color32 = RAISED;
+pub const NO_MARK_EDGE: Color32 = DIM_TEXT;
 /// Over a lit mark key's own colour, for the cap in it.
 pub const LIT_CAP: Color32 = Color32::from_black_alpha(64);
 /// Over the picture, behind the shot details.

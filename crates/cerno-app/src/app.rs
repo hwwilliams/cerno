@@ -388,7 +388,9 @@ impl App {
         let targets = &self.settings.in_use.targets;
         let row = self.current_row();
         let mark = row.and_then(|row| self.marks.get(&row.key));
-        let lit = row.and_then(|_| mark_keys::lit(mark, targets));
+        // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
+        let known = row.is_some_and(|row| self.marks.is_known(&row.key));
+        let lit = mark_keys::lit(mark, targets).filter(|_| known);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
             let room = room_for_keys(ui, &slots, self.rows.len());
@@ -1391,10 +1393,10 @@ impl StatusSlots {
         }
     }
 
-    /// The width of all of them.
-    fn width(&self) -> f32 {
-        let after_name = std::iter::once(&self.kind).chain(&self.exposure);
-        self.name + after_name.map(|slot| self.dot + slot).sum::<f32>()
+    /// The width of those after the name's.
+    fn after_name(&self) -> f32 {
+        let slots = std::iter::once(&self.kind).chain(&self.exposure);
+        slots.map(|slot| self.dot + slot).sum()
     }
 }
 
@@ -1427,13 +1429,13 @@ fn photo_status(
             None => line.gap(slots.dot + slot),
         }
     }
-    for note in list::status_notes(row) {
-        line.text(DOT, &font, weak);
-        line.text(&note, &font, weak);
-    }
     if let Some(mark) = mark {
         line.text(DOT, &font, weak);
         line.text(&list::mark_label(mark), &font, text);
+    }
+    for note in list::status_notes(row) {
+        line.text(DOT, &font, weak);
+        line.text(&note, &font, weak);
     }
     line.finish()
 }
@@ -1446,9 +1448,15 @@ fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize) -> mark_keys
     let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
     let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
     let room = ui.available_width() - counts - gaps;
+    // No name has a slot when they're all too long for one.
+    let name = match slots.name {
+        0.0 => NAME_SLOT_MAX,
+        name => name,
+    };
     mark_keys::Room {
-        named: room - slots.width(),
-        short: room - slots.name,
+        named: room - name - slots.after_name(),
+        short: room - name,
+        lit_only: room,
     }
 }
 
