@@ -223,14 +223,19 @@ impl Current {
 }
 
 /// Where the first photo of `before` after `index` that's still in `rows` sits there, or else the last
-/// one before `index`.
+/// one before `index`. One that got or lost a JPEG is still the same photo.
 fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
     let there: HashMap<&Path, usize> = (rows.iter().zip(0..))
-        .map(|(row, i)| (row.key.as_path(), i))
+        .flat_map(|(row, i)| files(row).map(move |file| (file, i)))
         .collect();
     let (earlier, later) = before.split_at_checked(index)?;
     let mut near = later.iter().chain(earlier.iter().rev());
-    near.find_map(|row| there.get(row.key.as_path()).copied())
+    near.find_map(|row| files(row).find_map(|file| there.get(file).copied()))
+}
+
+/// The photo's JPEG and RAF, as far as it has them.
+fn files(row: &Row) -> impl Iterator<Item = &Path> {
+    [row.photo.jpg(), row.photo.raf()].into_iter().flatten()
 }
 
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
@@ -239,7 +244,7 @@ fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
 fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
-    let has = |row: &Row| [row.photo.jpg(), row.photo.raf()].contains(&Some(path));
+    let has = |row: &Row| files(row).any(|file| file == path);
     let other = |row: &Row| {
         !row.duplicate
             && row.kind != Kind::RafJpg
@@ -429,6 +434,14 @@ mod tests {
         for (before, rows) in [(&raw, &pair), (&pair, &raw)] {
             current.rebuilt(before, rows);
             assert_eq!(name(&current, rows), Some("b"));
+        }
+        // One takes the place of a photo that goes in the same rebuild too.
+        for (before, mut rows) in [(raw.clone(), pair.clone()), (pair, raw)] {
+            let at = before.len() - 2;
+            current.pick(&before, at);
+            rows.remove(rows.len() - 2);
+            current.rebuilt(&before, &rows);
+            assert_eq!(name(&current, &rows), Some("b"));
         }
     }
 

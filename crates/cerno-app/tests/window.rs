@@ -159,6 +159,58 @@ fn a_photo_that_changes_shows_as_it_is_now() {
 }
 
 #[test]
+fn a_photo_that_changes_gets_a_new_thumbnail_and_new_details() {
+    let tmp = tempfile::tempdir().unwrap();
+    put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 100));
+    let mut harness = open(tmp.path());
+    let details = |iso| format!("Shot details: a, 1/11, f/2, ISO {iso}");
+    wait_for_label(&mut harness, &details(100));
+    let grey = thumbnail(&harness, "a  ·").center();
+    wait_for_pixels(&mut harness, &[((grey.x, grey.y), [90; 3])], |_| true);
+    put(tmp.path(), "a.jpg", &jpeg(60, 40, RED));
+    wait_for_pixels(&mut harness, &[((grey.x, grey.y), RED)], |_| true);
+    until(&mut harness, "a photo with no ISO", |harness| {
+        harness.query_by_label(&details(100)).is_none()
+    });
+    put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 800));
+    wait_for_label(&mut harness, &details(800));
+}
+
+#[test]
+fn a_photo_isnt_said_to_have_failed_while_it_may_still_be_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let written = Instant::now();
+    fs::write(tmp.path().join("a.jpg"), b"half of it").unwrap();
+    let mut harness = open(tmp.path());
+    // It counts as whole a second after it was written.
+    while written.elapsed() < Duration::from_millis(900) {
+        harness.step();
+        let failed = harness.query_by_label_contains("Can't show a").is_some();
+        assert!(!failed || written.elapsed() >= Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    wait_for_text(&mut harness, "Can't show a");
+}
+
+#[test]
+fn a_zoomed_photo_saved_in_another_shape_goes_back_to_fit() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // One of the same shape stays zoomed on the same part.
+    put(tmp.path(), "photo.jpg", &split_jpeg(BLUE, RED));
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), RED)], |_| true);
+    let tall = [RED.repeat(1000 * 2000), BLUE.repeat(1000 * 2000)].concat();
+    put(tmp.path(), "photo.jpg", &encode_jpeg(1000, 4000, &tall));
+    let whole = [((500.0, 10.0), RED), ((500.0, 690.0), BLUE)];
+    wait_for_pixels(&mut harness, &whole, |near| {
+        near((100.0, 350.0), rgb(look::VIEW))
+    });
+}
+
+#[test]
 fn a_folder_that_goes_while_it_shows_says_so() {
     let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
     let mut harness = open(tmp.path());

@@ -472,12 +472,12 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.full)
     }
 
-    /// The photo's picture, by its key.
+    /// The photo's picture, by its key. One that failed before the photo changed is tried again.
     pub fn get(&self, key: &Path) -> Shown<'_> {
-        match self.loaded.get(key) {
-            Some(l) => (l.texture.as_ref())
-                .map_or(Shown::Failed, |texture| Shown::Ready(SeeThrough(texture))),
-            None => Shown::Loading,
+        match self.loaded.get(key).map(|loaded| &loaded.texture) {
+            Some(Some(texture)) => Shown::Ready(SeeThrough(texture)),
+            Some(None) if self.up_to_date(key).is_some() => Shown::Failed,
+            _ => Shown::Loading,
         }
     }
 
