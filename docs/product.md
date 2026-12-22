@@ -140,6 +140,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
 | D-121 | A move target that is changed or removed in Settings leaves its marks as they were. A marked photo whose folder no target has then shows that folder in the line under its thumbnail, as it was saved, such as `./picks`. No key comes with it. |
 | D-122 | In full view, a pinch on a trackpad zooms around the pointer, within the same limits as the mouse wheel. Scrolling with Ctrl or Cmd held zooms too. On macOS, moving two fingers across the trackpad pans a zoomed photo and does nothing at fit. A Magic Mouse does the same, because Cerno can't tell the two apart. On Linux, Cerno can't tell a trackpad from a mouse wheel, so scrolling with either one zooms. |
+| D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Toggle Full Screen (Ctrl+Cmd+F). Closing the window quits Cerno, which has only one window. |
 
 ## Scope
 
