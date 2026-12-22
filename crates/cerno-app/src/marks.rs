@@ -59,6 +59,8 @@ pub struct Marks {
     marks: HashMap<PathBuf, Held>,
     /// How many writes there have been. Each one's number tells it apart.
     writes: u64,
+    /// The marks made in this folder, oldest first, for undo.
+    changes: Vec<Change>,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
     worker: Option<JoinHandle<()>>,
@@ -69,6 +71,15 @@ struct Held {
     mark: Option<Mark>,
     /// The number of its last write. None for a mark that was only read.
     write: Option<u64>,
+}
+
+/// A mark made, and what undo needs to take it back.
+struct Change {
+    row: Row,
+    /// The mark the photo had before.
+    before: Option<Mark>,
+    /// The number of the write.
+    write: u64,
 }
 
 #[derive(Default)]
@@ -150,6 +161,7 @@ impl Marks {
             asked: HashSet::new(),
             marks: HashMap::new(),
             writes: 0,
+            changes: Vec::new(),
             generation: 0,
             worker: None,
         };
@@ -180,6 +192,7 @@ impl Marks {
                     {
                         held.mark = holds;
                     }
+                    forget(&mut self.changes, write.number);
                     let photo = write.photo;
                     failures.push(Failed { photo, error });
                 }
@@ -203,6 +216,24 @@ impl Marks {
     /// Gives `row`'s photo this mark, or none, in place of the one it has. It shows at once, and is
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
+        let before = self.read_now(row);
+        self.write(row, mark);
+        self.changes.push(Change {
+            row: row.clone(),
+            before,
+            write: self.writes,
+        });
+    }
+
+    /// Takes back the last mark made, or cleared, and gives the photo's row. None when there's
+    /// nothing left to undo.
+    pub fn undo(&mut self) -> Option<Row> {
+        let Change { row, before, .. } = self.changes.pop()?;
+        self.write(&row, before);
+        Some(row)
+    }
+
+    fn write(&mut self, row: &Row, mark: Option<Mark>) {
         self.writes += 1;
         let held = Held {
             mark: mark.clone(),
@@ -234,14 +265,28 @@ impl Marks {
     }
 
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
-    /// still waiting go first.
+    /// still waiting go first. Undo doesn't go back past this.
     pub fn clear(&mut self) {
+        self.changes.clear();
         self.asked.clear();
         self.marks.clear();
         self.generation += 1;
         let mut queue = lock(&self.shared);
         queue.reads.clear();
         queue.generation = self.generation;
+    }
+}
+
+/// Drops the change that write `number` made, since it failed. The photo's next change then came
+/// after what the photo had before the dropped one.
+fn forget(changes: &mut Vec<Change>, number: u64) {
+    let Some(at) = changes.iter().position(|change| change.write == number) else {
+        return;
+    };
+    let failed = changes.remove(at);
+    let mut later = changes[at..].iter_mut();
+    if let Some(next) = later.find(|change| change.row.key == failed.row.key) {
+        next.before = failed.before;
     }
 }
 
@@ -503,6 +548,59 @@ mod tests {
         assert_eq!(marks.get(&rows[0].key), None);
         assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+    }
+
+    #[test]
+    fn undo_takes_back_each_mark_in_turn_and_no_mark_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let picks = Mark::Move("./picks".into());
+        // Made before, and not read yet.
+        write_mark(&rows[0].photo, Some(&picks)).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        marks.set(&rows[0], None);
+        let mut held = Vec::new();
+        while let Some(row) = marks.undo() {
+            held.push((row.name, marks.get(&row.key).cloned()));
+        }
+        let expected = [
+            ("a", Some(Mark::Delete)),
+            ("b", None),
+            ("a", Some(picks.clone())),
+        ];
+        assert_eq!(held, expected.map(|(name, mark)| (name.to_owned(), mark)));
+        drop(marks);
+        assert!(holds(&rows[0], Some(&picks)));
+        assert!(holds(&rows[1], None));
+        assert!(!tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
+    fn undo_skips_a_mark_that_was_never_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, send) = Marks::without_worker();
+        for mark in [Mark::Delete, Mark::Move("./picks".into())] {
+            marks.set(&rows[0], Some(mark));
+        }
+        // The first one failed, so there was no delete mark to go back to.
+        let write = lock(&marks.shared).writes.pop_front().unwrap();
+        let failed = Done::Failed {
+            write,
+            error: io::Error::other("no"),
+            holds: None,
+        };
+        send.send(failed).unwrap();
+        marks.poll();
+        assert!(marks.undo().is_some());
+        assert_eq!(marks.get(&rows[0].key), None);
+        assert!(marks.undo().is_none());
+        // Another folder starts with nothing to undo.
+        marks.set(&rows[1], Some(Mark::Delete));
+        marks.clear();
+        assert!(marks.undo().is_none());
     }
 
     /// Polls until `count` writes have failed.

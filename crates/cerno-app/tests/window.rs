@@ -859,6 +859,56 @@ fn a_mark_that_cant_be_written_says_why_and_goes_away() {
     assert_eq!(fs::read(tmp.path().join("p0000.xmp")).unwrap(), b"\xff\xfe");
 }
 
+fn press_undo(harness: &mut Harness<'_, App>) {
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+}
+
+#[test]
+fn undo_takes_back_the_last_marks_and_goes_back_to_their_photos() {
+    for full_view in [false, true] {
+        let tmp = numbered(4);
+        mark(&tmp.path().join("p0001.jpg"), cerno_core::Mark::Delete);
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        for key in [egui::Key::X, egui::Key::Num1, egui::Key::X, egui::Key::Home] {
+            press(&mut harness, key);
+        }
+        for (i, before) in [(2, None), (1, Some(cerno_core::Mark::Delete)), (0, None)] {
+            press_undo(&mut harness);
+            harness.get_by_label("Mark undone.");
+            if !full_view {
+                harness.get_by_label_contains(&format!("p000{i} · JPG only"));
+            }
+            let picture = harness.get_by_role(egui::accesskit::Role::Image);
+            let picture = picture.accesskit_node().label().unwrap();
+            assert!(picture.ends_with(&format!("p000{i}")), "{picture}");
+            wait_for_mark(&tmp.path().join(format!("p000{i}.jpg")), before);
+        }
+        press_undo(&mut harness);
+        harness.get_by_label("Nothing to undo.");
+        assert_eq!(sidecars(tmp.path()), ["p0001.xmp"]);
+    }
+}
+
+#[test]
+fn undo_goes_to_the_photos_folder_when_its_not_in_view() {
+    let tmp = shoot(&[("x/a.jpg", 1), ("x/b.jpg", 2), ("y/c.jpg", 3)]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    harness.get_by_label("c · JPG only");
+    press_undo(&mut harness);
+    harness.get_by_label("b · JPG only");
+    harness.get_by_label("a  ·  JPG only");
+    assert!(harness.query_by_label("c  ·  JPG only").is_none());
+    wait_for_mark(&tmp.path().join("x/b.jpg"), None);
+}
+
 #[test]
 fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
     let tmp = numbered(2);
@@ -869,6 +919,8 @@ fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
         for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
             press(&mut harness, key);
         }
+        press_undo(&mut harness);
+        assert!(harness.query_by_label("Nothing to undo.").is_none());
         press(&mut harness, egui::Key::Escape);
         assert!(harness.query_by_label(label).is_none());
         harness.get_by_label("p0000 · JPG only");
