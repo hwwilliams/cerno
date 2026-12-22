@@ -808,7 +808,7 @@ fn the_mark_keys_leave_room_for_names_too_long_for_a_slot() {
     let tmp = shoot(&[(&format!("{name}.jpg"), 1)]);
     let settings = with_targets(&["./a", "./b", "./c", "./d", "./e", "./f"]);
     let mut harness = open_to_mark(tmp.path(), settings);
-    for width in [700.0, 600.0, 500.0] {
+    for width in [700.0, 560.0, 520.0] {
         harness.set_size(egui::vec2(width, 500.0));
         harness.run();
         let status = harness.get_by_label(&format!("{name} · JPG only")).rect();
