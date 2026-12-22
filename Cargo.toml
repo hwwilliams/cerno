@@ -16,3 +16,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# rawler 0.8.0 counts on a number wrapping round in the filter Cerno uses (`build_hex_lut` in
+# markesteijn.rs). Checked for overflow, as in a debug build, no raw would develop.
+[profile.dev.package.rawler]
+overflow-checks = false
