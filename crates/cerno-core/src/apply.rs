@@ -9,7 +9,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::file::{self, Stamp, TempFile, folder_of, remove_unchanged, rename_new};
+use crate::file::{
+    self, Copied, Stamp, TempFile, copy_beside, folder_of, remove_unchanged, rename_new,
+};
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
@@ -97,7 +99,10 @@ fn move_into(
         sidecar,
         text: text.as_deref(),
     };
-    going.rename()
+    match going.rename() {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => going.copy(),
+        other => other,
+    }
 }
 
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
@@ -199,6 +204,50 @@ impl Going<'_> {
         gone.map_err(|e| steps.undo(e))?;
         file::sync_folder(&self.at(self.sidecar.0));
         Ok(self.remove_sidecar())
+    }
+
+    /// Moves the photo to another disk. The copies are whole before the first one gets its name, and
+    /// every one has its name before the first original is deleted.
+    fn copy(&self) -> io::Result<Option<String>> {
+        let sidecar = self.new_sidecar()?;
+        let mut copies = Vec::new();
+        for file in self.photo.files() {
+            let Copied { temp, stamp } =
+                copy_beside(file, self.folder).map_err(|e| about(file, e))?;
+            copies.push((file, temp, stamp));
+        }
+        let mut originals: Vec<(&Path, Stamp)> = Vec::new();
+        let mut steps = Steps::default();
+        let copied = self.add_sidecar(&mut steps, sidecar).and_then(|()| {
+            for (file, temp, stamp) in copies {
+                steps.add(temp, &self.at(file))?;
+                originals.push((file, stamp));
+            }
+            Ok(())
+        });
+        copied.map_err(|e| steps.undo(e))?;
+        file::sync_folder(&self.at(self.sidecar.0));
+        self.remove_originals(originals, steps)
+    }
+
+    /// Deletes the files whose copies are in place (`steps`), and then the old sidecar. Gives what
+    /// couldn't be deleted.
+    fn remove_originals(
+        &self,
+        originals: Vec<(&Path, Stamp)>,
+        mut steps: Steps,
+    ) -> io::Result<Option<String>> {
+        let mut left = Vec::new();
+        for (i, (file, stamp)) in originals.into_iter().enumerate() {
+            match remove_unchanged(file, stamp).map_err(|e| about(file, e)) {
+                Ok(()) => {}
+                // Every original is still there, so the copies can go.
+                Err(e) if i == 0 => return Err(steps.undo(e)),
+                Err(e) => left.push(e.to_string()),
+            }
+        }
+        left.extend(self.remove_sidecar());
+        Ok((!left.is_empty()).then(|| left.join("; ")))
     }
 
     /// Where `file` goes: it keeps its name.
@@ -598,8 +647,8 @@ mod tests {
 
     type Way = fn(&Going) -> io::Result<Option<String>>;
 
-    /// The ways a photo goes.
-    const WAYS: &[Way] = &[|going| going.rename()];
+    /// Both ways a photo goes: within a disk, and to another one.
+    const WAYS: &[Way] = &[|going| going.rename(), |going| going.copy()];
 
     #[test]
     fn each_way_moves_the_whole_photo() {
@@ -712,6 +761,36 @@ mod tests {
     }
 
     #[test]
+    fn an_original_that_changed_after_its_copy_is_never_deleted() {
+        for (changed, moves) in [("a.raf", false), ("a.jpg", true)] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let result = going(&a, to.path(), |going| {
+                let mut steps = Steps::default();
+                let mut originals = Vec::new();
+                for file in a.files() {
+                    let copy = copy_beside(file, to.path()).unwrap();
+                    steps.add(copy.temp, &going.at(file)).unwrap();
+                    originals.push((file, copy.stamp));
+                }
+                fs::write(tmp.path().join(changed), "changed since").unwrap();
+                going.remove_originals(originals, steps)
+            });
+            let now = fs::read_to_string(tmp.path().join(changed)).unwrap();
+            assert_eq!(now, "changed since");
+            if moves {
+                // The RAF's original was gone by then, so the photo stays in the new folder.
+                assert!(result.unwrap().unwrap().contains(changed));
+                assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+            } else {
+                result.unwrap_err();
+                assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+                assert!(names(to.path()).is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_sidecar_that_changed_during_the_move_is_left_and_named() {
         let (tmp, a) = marked("./picks");
         let to = tempfile::tempdir().unwrap();
@@ -792,6 +871,74 @@ mod tests {
             held.sort();
             assert_eq!(held, [0, 0, 0, 2], "round {round}, {won:?}");
             assert!(won.iter().filter(|won| **won).count() <= 1, "round {round}");
+        }
+    }
+
+    /// `/dev/shm` is in memory, so a temp folder is on another disk than it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_photo_moves_to_another_disk() {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(disk) = tempfile::tempdir_in("/dev/shm") else {
+            println!("skipped: there is no /dev/shm here");
+            return;
+        };
+        let to = disk.path().join("picks").to_str().unwrap().to_owned();
+        let (tmp, a) = marked(&to);
+        let dev = |path: &Path| fs::metadata(path).unwrap().dev();
+        assert_ne!(dev(tmp.path()), dev(disk.path()));
+        assert_eq!(move_photo(&a, &to, None).unwrap().left, None);
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(paths(disk.path()), ["picks/a.jpg", "picks/a.raf"]);
+
+        let (tmp, a) = marked(&to);
+        let error = fails(tmp.path(), &a, &to);
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(names(&disk.path().join("picks")), ["a.jpg", "a.raf"]);
+    }
+
+    /// Runs `on_a_full_disk` again with a small disk of its own, which takes a user namespace. Some
+    /// systems don't allow one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_fills_up_partway_keeps_the_photo_where_it_was() {
+        use std::process::Command;
+        let disk = tempfile::tempdir().unwrap();
+        let mount = r#"mount -t tmpfs -o size=1m tmpfs "$CERNO_SMALL_DISK""#;
+        let run = |script: &str| {
+            Command::new("unshare")
+                .args(["-Urm", "sh", "-c", script])
+                .env("CERNO_SMALL_DISK", disk.path())
+                .env("CERNO_TESTS", std::env::current_exe().unwrap())
+                .output()
+        };
+        if !run(mount).is_ok_and(|output| output.status.success()) {
+            println!("skipped: this system can't give the test a small disk");
+            return;
+        }
+        let test = r#""$CERNO_TESTS" --exact apply::tests::on_a_full_disk --ignored"#;
+        let output = run(&format!("{mount} && {test}")).unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by a_disk_that_fills_up_partway_keeps_the_photo_where_it_was"]
+    fn on_a_full_disk() {
+        let disk = PathBuf::from(std::env::var_os("CERNO_SMALL_DISK").expect("a small disk"));
+        let to = disk.join("picks").to_str().unwrap().to_owned();
+        // The first fills it with the RAF, the second with the JPEG after the RAF fit.
+        for (raf, jpg) in [(1_500_000, 10), (700_000, 700_000)] {
+            let tmp = folder(&[("a.raf", &"r".repeat(raf)), ("a.jpg", &"j".repeat(jpg))]);
+            mark(tmp.path(), &to);
+            let error = fails(tmp.path(), &photo(tmp.path(), "a"), &to);
+            assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+            // The folder made for it is gone too.
+            assert!(names(&disk).is_empty());
         }
     }
 }
