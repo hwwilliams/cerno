@@ -235,6 +235,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
 - **Extensions:** the files use lowercase `.raf` and `.jpg`, so pairing must ignore the case of the extension.
 - **GPS:** none of the samples carry GPS. Testing the GPS strip needs a sample that has it.
 - **Colour space:** the camera JPEGs are sRGB.
+- **Lens:** read with exiftool on 2026-12-22. The X100VI, whose lens is fixed, writes no lens name, so the overlay shows no lens for its photos.
 - **Film recipe:** read with exiftool on 2026-12-20. The Fujifilm maker notes hold every setting of a film recipe:
   - film simulation, dynamic range, highlight and shadow tone, colour (saturation), sharpness, noise reduction and clarity
   - grain effect, colour chrome effect and colour chrome FX blue
