@@ -1242,21 +1242,22 @@ fn a_middle_drag_pans_too() {
     wait_for_pixels(&mut harness, &[((2.0, 350.0), BLUE)], |_| true);
 }
 
-#[test]
-fn scrolling_zooms_in_and_out_no_further_than_fit() {
-    let (_tmp, mut harness) = open_full_photo(split_jpeg());
-    wait_for_split_photo_at_fit(&mut harness);
-    let wheel = |delta| egui::Event::MouseWheel {
+/// A scroll by `delta` points, without any key held.
+fn scroll(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
+    egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, delta),
+        delta,
         phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
+        source,
         modifiers: egui::Modifiers::NONE,
-    };
-    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
-    harness.event(wheel(400.0));
+    }
+}
+
+/// Waits for the split photo to show at 4 times fit, zoomed about (400, 350). The seam 100 points
+/// from there at fit is then 400 points away.
+fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
     wait_for_pixels(
-        &mut harness,
+        harness,
         &[
             ((400.0, 80.0), RED),
             ((794.0, 350.0), RED),
@@ -1264,9 +1265,102 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         ],
         |_| true,
     );
-    harness.event(wheel(-1600.0));
-    harness.run_steps(12);
+}
+
+#[test]
+fn scrolling_zooms_in_and_out_no_further_than_fit() {
+    // A Mac says that a wheel is a wheel, and Linux says nothing.
+    for source in [
+        egui::MouseWheelSource::Unknown,
+        egui::MouseWheelSource::Wheel,
+    ] {
+        let (_tmp, mut harness) = open_full_photo(split_jpeg());
+        wait_for_split_photo_at_fit(&mut harness);
+        harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+        harness.event(scroll(source, egui::vec2(0.0, 400.0)));
+        wait_for_split_photo_at_4_times_fit(&mut harness);
+        harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
+        harness.run_steps(12);
+        wait_for_split_photo_at_fit(&mut harness);
+    }
+}
+
+#[test]
+fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
+    for source in [
+        egui::MouseWheelSource::Unknown,
+        egui::MouseWheelSource::Wheel,
+        egui::MouseWheelSource::Trackpad,
+    ] {
+        let (_tmp, mut harness) = open_full_photo(split_jpeg());
+        wait_for_split_photo_at_fit(&mut harness);
+        harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+        // egui zooms by e for each 200 points.
+        let delta = egui::vec2(0.0, 200.0 * 4f32.ln());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        wait_for_split_photo_at_4_times_fit(&mut harness);
+    }
+}
+
+#[test]
+fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
     wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    // A trackpad sends a pinch as many small steps, here 4 times in all.
+    for _ in 0..4 {
+        harness.event(egui::Event::Zoom(2f32.sqrt()));
+    }
+    wait_for_split_photo_at_4_times_fit(&mut harness);
+    harness.event(egui::Event::Zoom(0.01));
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
+fn a_two_finger_swipe_does_nothing_at_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    for source in [
+        egui::MouseWheelSource::Trackpad,
+        egui::MouseWheelSource::Momentum,
+    ] {
+        harness.event(scroll(source, egui::vec2(0.0, 400.0)));
+        harness.run_steps(12);
+        wait_for_split_photo_at_fit(&mut harness);
+    }
+}
+
+#[test]
+fn a_two_finger_swipe_pans_when_zoomed_up_to_the_edges() {
+    for source in [
+        egui::MouseWheelSource::Trackpad,
+        egui::MouseWheelSource::Momentum,
+    ] {
+        let (_tmp, mut harness) = bordered_photo_at_100_percent();
+        harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+        // The photo moves with the fingers, right and down, so its top left corner shows. The
+        // border is 64 points wide, and the view doesn't go past it.
+        harness.event(scroll(source, egui::vec2(840.0, 840.0)));
+        wait_for_pixels(
+            &mut harness,
+            &[
+                ((2.0, 350.0), BLUE),
+                ((58.0, 350.0), BLUE),
+                ((70.0, 350.0), RED),
+                ((500.0, 2.0), BLUE),
+                ((500.0, 58.0), BLUE),
+                ((500.0, 70.0), RED),
+            ],
+            |_| true,
+        );
+    }
 }
 
 #[test]
@@ -1325,6 +1419,13 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
         harness.output().platform_output.cursor_icon,
         egui::CursorIcon::None
     );
+
+    // A pinch brings it back, and so does the mouse.
+    harness.event(egui::Event::Zoom(1.2));
+    harness.run_steps(2);
+    harness.get_by_label("Exit full view");
+    harness.run_steps(12);
+    assert!(harness.query_by_label("Exit full view").is_none());
 
     harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
     harness.run();

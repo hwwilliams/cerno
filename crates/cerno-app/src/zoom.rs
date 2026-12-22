@@ -6,7 +6,7 @@
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
 
-/// The most a scroll zooms in: 8 screen pixels to each photo pixel.
+/// The most a scroll or a pinch zooms in: 8 screen pixels to each photo pixel.
 const MOST: f32 = 8.0;
 
 /// How the picture sits in its space.
@@ -61,9 +61,9 @@ impl Zoom {
         }
     }
 
-    /// Scrolling: zooms by `factor`, keeping the point of the photo under `at` there. Zooming
-    /// out past fit stops at fit, and zooming in stops at 8 screen pixels to a photo pixel. A
-    /// photo zoomed smaller than fit, as 100% of a small photo is, zooms out no further.
+    /// Scrolling or a pinch: zooms by `factor`, keeping the point of the photo under `at` there.
+    /// Zooming out past fit stops at fit, and zooming in stops at 8 screen pixels to a photo
+    /// pixel. A photo zoomed smaller than fit, as 100% of a small photo is, zooms out no further.
     pub fn scroll(&mut self, factor: f32, photo: Vec2, space: Rect, ppp: f32, at: Pos2) {
         if !usable(factor) || !usable(ppp) {
             return;
@@ -80,7 +80,8 @@ impl Zoom {
         }
     }
 
-    /// A drag by `delta` points moves the photo with it, up to its edges.
+    /// A drag or a swipe by `delta` points moves the photo with it, up to its edges. At fit, it
+    /// does nothing.
     pub fn pan(&mut self, delta: Vec2, photo: Vec2, space: Rect, ppp: f32) {
         let Some(zoomed) = self.zoomed.as_mut().filter(|_| usable(ppp)) else {
             return;
