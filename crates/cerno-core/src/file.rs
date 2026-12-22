@@ -15,14 +15,15 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
 }
 
 /// The bytes of the file at `path` and its permissions, or None when there's no file. Refuses
-/// anything but a file, such as a named pipe, which would wait for a writer forever.
-pub(crate) fn read(path: &Path) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
+/// anything but a file, such as a named pipe, which would wait for a writer forever. `what` names
+/// the file in that error, such as "the sidecar".
+pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::Permissions)>> {
     let read = || {
         let meta = fs::metadata(path)?;
         if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "it isn't a file",
+                format!("{what} isn't a file"),
             ));
         }
         Ok((fs::read(path)?, meta.permissions()))
@@ -33,6 +34,15 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<(Vec<u8>, fs::Permissions)>
     }
 }
 
+/// Whether anything is at `path`, a link to nothing included.
+pub(crate) fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Where a write goes: the file, or the one it links to, so the link stays a link.
 pub(crate) struct Target {
     pub(crate) path: PathBuf,
@@ -40,7 +50,8 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    pub(crate) fn of(path: &Path) -> io::Result<Target> {
+    /// `what` names the file in an error, such as "the sidecar".
+    pub(crate) fn of(path: &Path, what: &str) -> io::Result<Target> {
         let linked = match fs::symlink_metadata(path) {
             Ok(meta) => meta.file_type().is_symlink(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -56,7 +67,7 @@ impl Target {
             Ok(path) => Ok(Target { path, linked }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "it's a link to a file that isn't there",
+                format!("{what} is a link to a file that isn't there"),
             )),
             Err(e) => Err(e),
         }

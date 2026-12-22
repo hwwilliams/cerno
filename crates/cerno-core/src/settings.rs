@@ -1,7 +1,8 @@
 //! The choices made in Settings, and the file they're kept in (D-114).
 //!
 //! The file can be edited by hand. A save changes the values in it and leaves the rest as it is:
-//! comments, spacing, and keys that Cerno doesn't know. A target or a cache folder that is cleared
+//! comments, spacing, and keys that Cerno doesn't know. Only Windows line endings change, to plain
+//! ones. A target or a cache folder that is cleared
 //! becomes empty text, so the comments around it stay too. The whole file looks like this:
 //!
 //! ```toml
@@ -34,7 +35,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::cache::DEFAULT_LIMIT;
-use crate::file::{self, folder_of};
+use crate::file::{self, exists, folder_of};
 use crate::folders::cerno_folder;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
@@ -42,6 +43,12 @@ pub const TARGETS: usize = 9;
 
 /// A megabyte, as the cache's limit counts it.
 const MB: u64 = 1_000_000;
+
+/// How many times a save starts again when the file changes while Cerno saves it.
+const TRIES: usize = 3;
+
+/// What errors call the file.
+const FILE: &str = "the settings file";
 
 /// Where the settings are kept: `settings.toml` in the system's folder for settings (D-114). That
 /// is `~/Library/Application Support/cerno` on macOS, and on Linux `$XDG_CONFIG_HOME/cerno`, or
@@ -91,9 +98,10 @@ impl Settings {
 
     /// The settings in the file at `path`. A value that isn't there has its default, and so has
     /// every value when there's no file. A file that isn't TOML, or that holds a value of the
-    /// wrong kind, is an error.
+    /// wrong kind, is an error, and so is a link to a file that isn't there.
     pub fn load(path: &Path) -> io::Result<Settings> {
-        match file::read(path)? {
+        let target = file::Target::of(path, FILE)?.path;
+        match file::read(&target, FILE)? {
             Some((bytes, _)) => Ok(parse(&bytes)?.1),
             None => Ok(Settings::default()),
         }
@@ -105,33 +113,47 @@ impl Settings {
     /// A file that `load` can't use is first copied beside it, with `.bak` after its name. When
     /// that fails, nothing is saved.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        fs::create_dir_all(folder_of(path))?;
-        let target = file::Target::of(path)?.path;
-        let old = file::read(&target)?;
-        let mut doc = match &old {
-            None => DocumentMut::new(),
-            Some((_, permissions)) if permissions.readonly() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "the settings file is read-only",
-                ));
+        let target = file::Target::of(path, FILE)?.path;
+        for _ in 0..TRIES {
+            if self.save_over(path, &target, file::read(&target, FILE)?)? {
+                return Ok(());
             }
-            Some((bytes, permissions)) => match parse(bytes) {
-                Ok((doc, _)) => doc,
-                Err(_) => {
-                    let mut copy = path.as_os_str().to_owned();
-                    copy.push(".bak");
-                    file::replace(copy.as_ref(), Some(permissions), bytes, || Ok(true))?;
-                    DocumentMut::new()
-                }
+        }
+        Err(io::Error::other(
+            "the settings file kept changing while Cerno saved it",
+        ))
+    }
+
+    /// One try at a save over `old`, the file as Cerno read it. `false` means the file changed
+    /// after that, so nothing was saved. `target` is the file itself, where `path` may be a link.
+    fn save_over(
+        &self,
+        path: &Path,
+        target: &Path,
+        old: Option<(Vec<u8>, fs::Permissions)>,
+    ) -> io::Result<bool> {
+        let permissions = old.as_ref().map(|(_, permissions)| permissions);
+        if permissions.is_some_and(|p| p.readonly()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the settings file is read-only",
+            ));
+        }
+        let (mut doc, damaged) = match &old {
+            None => (DocumentMut::new(), None),
+            Some((bytes, _)) => match parse(bytes) {
+                Ok((doc, _)) => (doc, None),
+                Err(_) => (DocumentMut::new(), Some(bytes)),
             },
         };
         self.write(&mut doc)?;
-        let permissions = old.as_ref().map(|(_, permissions)| permissions);
-        file::replace(&target, permissions, doc.to_string().as_bytes(), || {
-            Ok(true)
-        })?;
-        Ok(())
+        if let Some(bytes) = damaged {
+            keep_copy(path, bytes, permissions)?;
+        }
+        fs::create_dir_all(folder_of(target))?;
+        file::replace(target, permissions, doc.to_string().as_bytes(), || {
+            Ok(file::read(target, FILE)? == old)
+        })
     }
 
     /// Sets the values in `doc`.
@@ -176,6 +198,30 @@ impl Settings {
     }
 }
 
+/// Copies `bytes`, a damaged settings file, beside the file at `path`. The copy has `.bak` after
+/// its name, or `.bak2` and so on when that name is taken, so an older copy is never lost.
+fn keep_copy(path: &Path, bytes: &[u8], permissions: Option<&fs::Permissions>) -> io::Result<()> {
+    let mut n = 1;
+    loop {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".bak");
+        if n > 1 {
+            copy.push(n.to_string());
+        }
+        let copy = Path::new(&copy);
+        // An earlier try may have made the copy already.
+        if let Ok(Some((kept, _))) = file::read(copy, "the copy")
+            && kept == bytes
+        {
+            return Ok(());
+        }
+        if !exists(copy)? && file::replace(copy, permissions, bytes, || Ok(!exists(copy)?))? {
+            return Ok(());
+        }
+        n += 1;
+    }
+}
+
 /// The document in `bytes`, and the settings it holds.
 fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
     let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
@@ -192,17 +238,23 @@ fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
 fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     let mut settings = Settings::default();
     if let Some(marking) = get(doc.as_table(), "marking", "a table", Item::as_table_like)? {
-        if let Some(on) = get(marking, "go_to_next", "true or false", Item::as_bool)? {
+        if let Some(on) = get(
+            marking,
+            "marking.go_to_next",
+            "true or false",
+            Item::as_bool,
+        )? {
             settings.go_to_next = on;
         }
-        if let Some(targets) = get(marking, "targets", "a table", Item::as_table_like)? {
+        if let Some(targets) = get(marking, "marking.targets", "a table", Item::as_table_like)? {
             for (key, _) in targets.iter() {
                 let slot = (1..=TARGETS)
                     .position(|n| n.to_string() == key)
                     .map(|i| &mut settings.targets[i])
                     .ok_or_else(|| format!("a move target's key is 1 to 9, not {key}"))?;
-                if let Some(target) = get(targets, key, "a table", Item::as_table_like)? {
-                    let text = |key| get(target, key, "text", Item::as_str);
+                let path = format!("marking.targets.{key}");
+                if let Some(target) = get(targets, &path, "a table", Item::as_table_like)? {
+                    let text = |key| get(target, &format!("{path}.{key}"), "text", Item::as_str);
                     slot.name = text("name")?.unwrap_or_default().to_owned();
                     slot.folder = text("folder")?.unwrap_or_default().to_owned();
                 }
@@ -210,10 +262,11 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)?
-        && let Some(overlay) = get(viewing, "overlay", "a table", Item::as_table_like)?
+        && let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)?
     {
         for detail in Detail::ALL {
-            match get(overlay, detail.key(), "true or false", Item::as_bool)? {
+            let path = format!("viewing.overlay.{}", detail.key());
+            match get(overlay, &path, "true or false", Item::as_bool)? {
                 Some(true) => settings.overlay.insert(detail),
                 Some(false) => settings.overlay.remove(&detail),
                 None => continue,
@@ -222,29 +275,31 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
         let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
-        if let Some(limit) = get(cache, "limit_mb", "a whole number", megabytes)? {
+        if let Some(limit) = get(cache, "cache.limit_mb", "a whole number", megabytes)? {
             settings.cache_limit_mb = limit;
         }
-        settings.cache_folder = get(cache, "folder", "text", Item::as_str)?
+        settings.cache_folder = get(cache, "cache.folder", "text", Item::as_str)?
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from);
     }
     Ok(settings)
 }
 
-/// The value of `key`, read by `read`, or None when it isn't there. One that `read` can't take is
-/// an error, which says that it should be `want`.
+/// The value at `path`, such as `cache.folder`, read by `read`, or None when it isn't there.
+/// `table` is the one that holds its last key. A value that `read` can't take is an error, which
+/// says that it should be `want`.
 fn get<'a, T>(
     table: &'a dyn TableLike,
-    key: &str,
+    path: &str,
     want: &str,
     read: impl FnOnce(&'a Item) -> Option<T>,
 ) -> Result<Option<T>, String> {
+    let key = path.rsplit('.').next().unwrap_or(path);
     match table.get(key) {
         None => Ok(None),
         Some(item) => read(item)
             .map(Some)
-            .ok_or_else(|| format!("{key} should be {want}")),
+            .ok_or_else(|| format!("{path} should be {want}")),
     }
 }
 
@@ -338,7 +393,7 @@ impl Detail {
 mod tests {
     use super::*;
     use crate::folders::tests::vars;
-    use crate::sidecar::tests::names;
+    use crate::sidecar::tests::{is_root, names};
 
     #[test]
     fn the_settings_live_in_the_systems_settings_folder() {
@@ -542,13 +597,95 @@ limit_mb = 2000
     }
 
     #[test]
+    fn an_older_copy_is_never_lost() {
+        let (tmp, path) = file("");
+        let copy = tmp.path().join("settings.toml.bak");
+        fs::write(&copy, "# my own").unwrap();
+        // The third is the second again, so it needs no copy of its own.
+        for damaged in ["[first", "[second", "[second"] {
+            fs::write(&path, damaged).unwrap();
+            Settings::default().save(&path).unwrap();
+        }
+        let read = |name| fs::read_to_string(tmp.path().join(name)).unwrap();
+        assert_eq!(read("settings.toml.bak"), "# my own");
+        assert_eq!(read("settings.toml.bak2"), "[first");
+        assert_eq!(read("settings.toml.bak3"), "[second");
+        assert_eq!(names(tmp.path()).len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_damaged_file_that_cant_be_copied_isnt_saved_over() {
-        let (tmp, path) = file("[marking");
-        // A folder has the copy's name.
-        fs::create_dir(tmp.path().join("settings.toml.bak")).unwrap();
-        assert!(Settings::default().save(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "[marking");
-        assert_eq!(names(tmp.path()), ["settings.toml", "settings.toml.bak"]);
+        use std::os::unix::fs::PermissionsExt;
+        // The link's folder can't take the copy, and the file's own folder could take a save.
+        let (_tmp, real) = file("[marking");
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("settings.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        fs::set_permissions(links.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = Settings::default().save(&link);
+        fs::set_permissions(links.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        // Root can write anywhere.
+        if is_root() {
+            return;
+        }
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "[marking");
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_read_isnt_saved_over() {
+        let (tmp, path) = file("# old\n");
+        let old = file::read(&path, FILE).unwrap();
+        fs::write(&path, "# edited meanwhile\n").unwrap();
+        let settings = all_changed();
+        assert!(!settings.save_over(&path, &path, old).unwrap());
+        assert!(!settings.save_over(&path, &path, None).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# edited meanwhile\n");
+        assert_eq!(names(tmp.path()), ["settings.toml"]);
+        // A whole save reads it again, and keeps the edit.
+        settings.save(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("# edited meanwhile")
+        );
+    }
+
+    #[test]
+    fn the_error_says_which_value_is_wrong() {
+        for (text, wrong) in [
+            (
+                "[marking.targets]\n7 = { folder = 5 }",
+                "marking.targets.7.folder should be text",
+            ),
+            (
+                "[viewing.overlay]\nlens = 1",
+                "viewing.overlay.lens should be true or false",
+            ),
+            ("[cache]\nfolder = 1", "cache.folder should be text"),
+        ] {
+            let (_tmp, path) = file(text);
+            assert_eq!(Settings::load(&path).unwrap_err().to_string(), wrong);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        std::os::unix::fs::symlink(tmp.path().join("gone"), &path).unwrap();
+        for err in [
+            Settings::load(&path).unwrap_err(),
+            Settings::default().save(&path).unwrap_err(),
+        ] {
+            assert_eq!(
+                err.to_string(),
+                "the settings file is a link to a file that isn't there"
+            );
+        }
+        assert_eq!(names(tmp.path()), ["settings.toml"]);
     }
 
     #[cfg(unix)]
@@ -584,14 +721,18 @@ limit_mb = 2000
     #[test]
     fn a_cache_folder_that_isnt_utf8_leaves_the_file_as_it_was() {
         use std::os::unix::ffi::OsStrExt;
-        let (tmp, path) = file("# mine\n");
+        let (tmp, path) = file("");
         let folder = std::ffi::OsStr::from_bytes(b"/mnt/caf\xe9");
         let settings = Settings {
             cache_folder: Some(folder.into()),
             ..Settings::default()
         };
-        assert!(settings.save(&path).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "# mine\n");
-        assert_eq!(names(tmp.path()), ["settings.toml"]);
+        // A damaged file isn't copied either, since nothing is saved over it.
+        for text in ["# mine\n", "[marking"] {
+            fs::write(&path, text).unwrap();
+            assert!(settings.save(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(names(tmp.path()), ["settings.toml"]);
+        }
     }
 }
