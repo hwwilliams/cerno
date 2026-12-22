@@ -81,7 +81,13 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
     // A target with no folder can't be moved to.
     (1..)
         .zip(targets)
-        .find(|(_, target)| !folder.is_empty() && target.folder == folder)
+        .find(|(_, target)| !folder.is_empty() && same_folder(&target.folder, folder))
+}
+
+/// Whether two move folders are the same path, though typed another way, as "./picks/" and
+/// "./picks" are.
+pub fn same_folder(a: &str, b: &str) -> bool {
+    Path::new(a) == Path::new(b)
 }
 
 /// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
