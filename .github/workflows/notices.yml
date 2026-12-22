@@ -1,0 +1,40 @@
+# Checks the licence notices when something they are made from changes (#24). It fails when
+# a dependency brings a licence that packaging/notices/about.toml doesn't accept, or when a notice
+# is missing. The Release workflow doesn't run when only Cargo.lock changes, so it can't catch that
+# before a tag.
+name: Notices
+
+on:
+  pull_request:
+    paths: &paths
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "packaging/notices/**"
+      # Names the AppImage runtime's release, which the notices script checks.
+      - "packaging/linux/build-appimage.sh"
+      - ".github/workflows/notices.yml"
+  # Two pull requests can each pass and still not fit together.
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it.
+concurrency:
+  group: notices-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  notices:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release workflow's runners, since each build writes the notices itself.
+        os: [ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: packaging/notices/build-notices.sh
