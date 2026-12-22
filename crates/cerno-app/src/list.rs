@@ -170,25 +170,19 @@ pub fn overlay(
     details: Option<&ShotDetails>,
     picked: &BTreeSet<Detail>,
 ) -> Vec<(Detail, String)> {
-    let details = details.cloned().unwrap_or_default();
+    let unknown = ShotDetails::default();
+    let details = details.unwrap_or(&unknown);
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
-        Detail::Exposure => exposure(&details).to_vec(),
+        Detail::Exposure => exposure(details).to_vec(),
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
         Detail::CaptureTime => vec![details.taken_text()],
     };
-    picked
-        .iter()
-        .flat_map(|&detail| {
-            texts(detail)
-                .into_iter()
-                .flatten()
-                .map(move |t| (detail, t))
-        })
-        .collect()
+    let known = |&detail| (texts(detail).into_iter().flatten()).map(move |text| (detail, text));
+    picked.iter().flat_map(known).collect()
 }
 
 /// What the status bar says about the current photo after its name, kind and exposure, which have
