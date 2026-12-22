@@ -8,6 +8,7 @@ use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Sub
 
 use crate::pairing::Photo;
 use crate::preview::{Preview, preview, whole_jpeg};
+use crate::sidecar::shown_orientation;
 
 /// A thumbnail's long side, in pixels (D-55).
 pub const THUMBNAIL_SIZE: u32 = 512;
@@ -92,19 +93,25 @@ impl Thumbnail {
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
-/// are cut off, and the thumbnail is turned by the photo's EXIF orientation. A picture smaller
-/// than 512 px stays its own size.
+/// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
+/// else by its file's own. A picture smaller than 512 px stays its own size.
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
+    make_turned(photo, shown_orientation(photo))
+}
+
+/// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
+/// its file's own when that's None.
+pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
     let preview = preview(photo)?;
-    let made = match (thumbnail(&preview), photo.jpg()) {
+    let made = match (thumbnail(&preview, turned), photo.jpg()) {
         // A FlashPix preview that won't decode. The whole JPEG may still.
-        (Err(_), Some(jpg)) if preview.shape.is_some() => thumbnail(&whole_jpeg(jpg)?),
+        (Err(_), Some(jpg)) if preview.shape.is_some() => thumbnail(&whole_jpeg(jpg)?, turned),
         (made, _) => made,
     };
     made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
+fn thumbnail(preview: &Preview, turned: Option<u16>) -> Result<Thumbnail, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     let (width, height) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
@@ -146,7 +153,8 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let (out_w, out_h) = fit(w, h, THUMBNAIL_SIZE);
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
-    let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
+    let orientation = turned.unwrap_or(preview.orientation);
+    let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), orientation);
     Ok(Thumbnail {
         width,
         height,
@@ -360,6 +368,18 @@ mod tests {
         assert_eq!((t.width, t.height), (341, 512));
         assert!(shows(&t, 170, 10, BLUE) && shows(&t, 170, 500, RED));
         assert!(shows(&t, 0, 0, BLUE) && shows(&t, 340, 511, RED));
+    }
+
+    #[test]
+    fn a_turn_in_the_sidecar_turns_the_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = camera_photo(tmp.path(), 8);
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        // Upside down from the camera's way up, so the picture's left side goes on top.
+        let t = make_thumbnail(&p).unwrap();
+        assert_eq!((t.width, t.height), (341, 512));
+        assert!(shows(&t, 170, 10, RED) && shows(&t, 170, 500, BLUE));
     }
 
     #[test]

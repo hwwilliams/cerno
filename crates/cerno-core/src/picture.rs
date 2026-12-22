@@ -11,6 +11,7 @@ use turbojpeg::{Image, PixelFormat, ScalingFactor};
 use crate::develop::{cut_to_shape, develop_raw};
 use crate::pairing::Photo;
 use crate::preview::{Preview, jpeg_header, raf_preview, raf_raw_size, whole_jpeg};
+use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
@@ -67,29 +68,31 @@ pub struct Picture {
     pub preview: Option<u32>,
 }
 
-/// The photo's picture, upright, at the `wanted` size. A smaller picture stays its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
-/// orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
+/// The photo's picture at the `wanted` size, turned by the orientation in its sidecar (D-105), or
+/// else upright by its files' own. A smaller picture stays its own size. A RAF+JPG pair shows the
+/// RAF's 4416 px preview, turned by the JPEG's orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
 /// as at 100%, and when the preview won't load. A photo with only a RAF shows no more than its
 /// preview here, since the raw is slow to develop (D-22). A JPEG is decoded at the smallest scale
 /// that still fills that size, then shrunk to it with a proper filter.
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+    let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
         return whole(
             photo.jpg().expect("a photo has a RAF or a JPEG"),
-            None,
+            turned,
             wanted,
         );
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), mut preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => return whole(jpg, None, wanted),
+        (Err(_), Some(jpg)) => return whole(jpg, turned, wanted),
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
     let header = photo.jpg().and_then(|jpg| jpeg_header(jpg).ok());
-    if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
-        preview.orientation = turned;
+    if let Some(orientation) = turned.or(header.as_ref().and_then(|h| h.orientation)) {
+        preview.orientation = orientation;
     }
     // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
     // Only when it's bigger than the preview and of a size a picture can have.
@@ -111,7 +114,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg, None, wanted),
+        (Err(_), Some(jpg)) => return whole(jpg, turned, wanted),
         (Err(e), None) => return Err(invalid(e)),
     };
     let raw_only = photo.jpg().is_none() && bigger.is_some();
@@ -122,9 +125,15 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     })
 }
 
-/// The developed raw of a photo with only a RAF, at the `wanted` size (D-106). It takes about a second, and is for more than the preview holds (`Picture::preview`).
-pub fn develop_picture(raf: &Path, wanted: Size) -> io::Result<Picture> {
-    let preview = raf_preview(raf)?;
+/// The developed raw of a photo with only a RAF, at the `wanted` size (D-106), turned as
+/// `load_picture` turns its preview. It takes about a second, and is for more than the preview holds
+/// (`Picture::preview`).
+pub fn develop_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+    let raf = (photo.raf()).ok_or_else(|| invalid("the photo has no RAF".into()))?;
+    let mut preview = raf_preview(raf)?;
+    if let Some(turned) = shown_orientation(photo) {
+        preview.orientation = turned;
+    }
     let (w, h) = size(&preview).map_err(invalid)?;
     let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
@@ -235,6 +244,7 @@ fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+    use crate::thumb::Turn;
 
     fn px(long: u32) -> Size {
         Size::long_side(long)
@@ -321,6 +331,52 @@ mod tests {
         );
         let picture = load_picture(&p, px(600)).unwrap().rgb;
         assert_eq!((picture.width, picture.height), (400, 600));
+    }
+
+    #[test]
+    fn a_turn_in_the_sidecar_wins_over_the_files_orientation() {
+        // Red on the left and blue on the right, as stored. Its EXIF turns it 90° to the right.
+        let halves: Vec<u8> = (0..400)
+            .flat_map(|_| (0..600).flat_map(|x| if x < 300 { [200, 0, 0] } else { [0, 0, 200] }))
+            .collect();
+        let jpeg = |rgb: &[u8]| {
+            let image = Image {
+                pixels: rgb,
+                width: 600,
+                pitch: 1800,
+                height: 400,
+                format: PixelFormat::RGB,
+            };
+            turbojpeg::compress(image, 95, turbojpeg::Subsamp::None).unwrap()
+        };
+        let turned = camera_jpeg(&jpeg(&halves), Some(6), None, 0);
+        let raf = raf_with(&turned);
+        let small = raf_with(&camera_jpeg(&solid_jpeg(60, 40, [0; 3]), Some(6), None, 0));
+        let broken = b"FUJIFILM".to_vec();
+        let kinds: [&[(&str, Vec<u8>)]; 5] = [
+            &[("a.jpg", turned.clone())],
+            &[("a.raf", raf.clone())],
+            &[("a.raf", raf), ("a.jpg", turned.clone())],
+            // The camera JPEG shows, since the RAF's preview is smaller, or won't load.
+            &[("a.raf", small), ("a.jpg", turned.clone())],
+            &[("a.raf", broken), ("a.jpg", turned)],
+        ];
+        for files in kinds {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = photo(tmp.path(), files);
+            let corner = |picture: &Picture| {
+                let red = picture.rgb.pixels[0] > 100;
+                (picture.full, red)
+            };
+            let load = || load_picture(&p, px(600)).unwrap();
+            assert_eq!(corner(&load()), ((400, 600), true));
+            crate::turn_photo(&p, Turn::Right).unwrap();
+            assert_eq!(corner(&load()), ((600, 400), false));
+
+            // A sidecar that can't be read leaves the photo as its files have it.
+            std::fs::write(tmp.path().join("a.xmp"), "not a sidecar").unwrap();
+            assert_eq!(corner(&load()), ((400, 600), true));
+        }
     }
 
     #[test]
@@ -612,7 +668,7 @@ mod tests {
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
         // It has no raw data.
-        assert!(develop_picture(p.raf().unwrap(), px(900)).is_err());
+        assert!(develop_picture(&p, px(900)).is_err());
     }
 
     #[test]
@@ -654,9 +710,26 @@ mod tests {
         assert_eq!(fit.preview, Some(4416));
         let most = load_picture(&p, px(7728)).unwrap().rgb;
         assert_eq!(most.width.max(most.height), 4416);
-        let whole = develop_picture(p.raf().unwrap(), px(7728)).unwrap();
+        let whole = develop_picture(&p, px(7728)).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
         assert_eq!(whole.full, fit.full);
+
+        // The same raw next to a sidecar, in a copy.
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("a.raf");
+        std::fs::copy(p.raf().unwrap(), &copy).unwrap();
+        let p = crate::pairing::pair([copy]).remove(0);
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let turned = develop_picture(&p, px(7728)).unwrap();
+        assert_eq!(turned.full, (fit.full.1, fit.full.0));
+        // 6 turns a picture 90° to the right.
+        let Rgb {
+            width,
+            height,
+            pixels,
+        } = whole.rgb;
+        let expected = orient(width, height, pixels, 6);
+        assert!((turned.rgb.width, turned.rgb.height, turned.rgb.pixels) == expected);
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
