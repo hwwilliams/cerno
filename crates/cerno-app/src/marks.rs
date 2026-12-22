@@ -382,12 +382,9 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     continue;
                 }
                 let marks = std::mem::take(&mut marks);
-                // Photos with no mark change nothing shown, so they needn't wake the window.
-                let shows = marks.iter().any(|(_, mark)| mark.is_some());
                 let _ = send.send(Done::Read { generation, marks });
-                if shows {
-                    ctx.request_repaint();
-                }
+                // Even for photos with no mark, since one of them may still show an old one.
+                ctx.request_repaint();
             }
         }
     }
@@ -636,6 +633,31 @@ mod tests {
             marks: vec![(rows[0].key.clone(), None)],
         };
         send.send(read).unwrap();
+        marks.poll();
+        assert_eq!(marks.get(&rows[0].key), None);
+    }
+
+    #[test]
+    fn a_mark_gone_from_its_sidecar_wakes_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let ctx = egui::Context::default();
+        let (woke, wakes) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = woke.send(());
+        });
+        let mut marks = Marks::new(&ctx);
+        marks.set(&rows[0], Some(Mark::Delete));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while read_mark(&rows[0].photo).unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the mark was never written");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Another app takes it away, and the folder is opened again.
+        write_mark(&rows[0].photo, None).unwrap();
+        marks.clear();
+        marks.want(&rows);
+        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
         marks.poll();
         assert_eq!(marks.get(&rows[0].key), None);
     }
