@@ -71,7 +71,19 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
 2. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-3. The Release workflow runs the tests and builds both files. It attaches them to a draft release, with the install steps from `packaging/release-notes.md` (D-78).
+3. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
 4. Install each file and run the checks by hand above, then publish the draft.
+
+The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy. Before a release, compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the one the workflow used. When it differs, read the new version's `COPYRIGHT-library.html` and correct the file.
+
+## Licence notices
+
+`packaging/notices/build-notices.sh` writes the notices to `target/notices/notices.txt`. It runs on every pull request, and stops when something needs a person to look at it:
+
+- **A licence that isn't accepted:** check that it can be combined with GPL-3.0, then add it to `packaging/notices/about.toml`. If it can't, use another dependency.
+- **A crate without a licence text of its own:** find the text in the crate's repository. Then add a file to `packaging/notices/extra/`.
+- **A new version of a crate that a file in `extra/` names:** read the crate's licences again, then correct the file.
+
+The script can't tell when a new dependency holds a font, a C library or code under another licence. Look through the source of a new dependency for these, and add a file to `extra/` for each. A font or other file that Cerno itself ships needs one too. The top of the script shows the shape of such a file.
 
 To build a file on your own machine, run `packaging/linux/build-appimage.sh` on Linux or `packaging/macos/build-dmg.sh` on a Mac. Both write to `target/dist`.
