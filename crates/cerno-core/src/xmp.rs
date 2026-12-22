@@ -474,6 +474,10 @@ pub fn with_mark(xml: Option<&str>, mark: Option<&Mark>) -> io::Result<Option<St
 /// A sidecar's text with `orientation` in place of its old one, or without one, as `with_mark` does
 /// for a mark. The orientation is an EXIF one, from 1 to 8 (D-105).
 pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Result<Option<String>> {
+    if orientation.is_some_and(|o| !(1..=8).contains(&o)) {
+        let why = "an orientation goes from 1 to 8";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
     with_change(xml, Change::Orientation(orientation))
 }
 
@@ -615,12 +619,14 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
         None => doc.get(field).is_some(),
     };
     // A declaration goes when nothing is left that uses it. Another namespace's goes only when Cerno
-    // added it (D-90).
+    // added it (D-90). When another app has declared it here too, they all stay, since nothing says
+    // which one is Cerno's.
+    let alone = |ns: &str| doc.declared.iter().filter(|(uri, _)| uri == ns).count() == 1;
     let goes = |ns: &str| {
         let ours = match ns {
             CERNO_NS => true,
-            XMP_NS => doc.flag(Field::AddedXmp),
-            TIFF_NS => doc.flag(Field::AddedTiff),
+            XMP_NS => doc.flag(Field::AddedXmp) && alone(ns),
+            TIFF_NS => doc.flag(Field::AddedTiff) && alone(ns),
             _ => false,
         };
         ours && doc.other_uses(ns) == 0 && !Field::ALL.into_iter().any(|f| f.ns() == ns && there(f))
@@ -1178,6 +1184,34 @@ mod tests {
             assert_eq!(turned(&sideways, None).as_ref(), Some(&theirs));
             let deleted = set(&theirs, Some(Mark::Delete)).unwrap();
             assert_eq!(set(&deleted, None).as_ref(), Some(&theirs));
+        }
+    }
+
+    #[test]
+    fn a_declaration_another_app_made_next_to_cernos_stays() {
+        let alias = |ns| format!("xmlns:t=\"{ns}\"");
+        let with_alias = |ours: String, ns| {
+            let theirs = format!("rdf:about=\"\" {}", alias(ns));
+            ours.replacen(r#"rdf:about="""#, &theirs, 1)
+        };
+        let sideways = with_alias(turned(NO_XMP, Some(6)).unwrap(), TIFF_NS);
+        let back = turned(&sideways, None).unwrap();
+        assert!(back.contains(&alias(TIFF_NS)), "{back}");
+        assert!(!back.contains("cerno") && orientation(&back).unwrap().is_none());
+
+        let deleted = with_alias(set(NO_XMP, Some(Mark::Delete)).unwrap(), XMP_NS);
+        let back = set(&deleted, None).unwrap();
+        assert!(back.contains(&alias(XMP_NS)), "{back}");
+        assert!(!back.contains("cerno") && mark(&back).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_orientation_that_wouldnt_read_back_is_refused() {
+        for bad in [0, 9, u16::MAX] {
+            for xml in [None, Some(NO_XMP)] {
+                let err = with_orientation(xml, Some(bad)).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad}");
+            }
         }
     }
 
