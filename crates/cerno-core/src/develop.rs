@@ -1,6 +1,7 @@
 //! Develops a RAF's raw data, for a photo with only a RAF shown bigger than its built-in preview
 //! (D-67). rawler gives the colours in linear light. Cerno then adds back the brightness the
-//! camera's dynamic range setting held back, and applies sRGB gamma and an S-curve (D-106).
+//! camera's dynamic range setting held back, applies sRGB gamma and an S-curve (D-106), and
+//! sharpens the result (D-108).
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -13,10 +14,20 @@ use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use rawler::imgop::matrix::{multiply, multiply_row1, normalize, pseudo_inverse, transform_1d};
+use rawler::imgop::raw::clip_euclidean_norm_avg;
+use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
+use rawler::imgop::sensor::{Demosaic, SensorType};
+use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
+use rawler::pixarray::{PixF32, RgbF32};
+use rawler::rawimage::{CFAConfig, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
+use rawler::{RawImage, RawImageData};
+use rayon::prelude::*;
 
 use crate::maker_notes::{maker_notes, number};
 use crate::preview::{Preview, exif_block};
+use crate::sharpen::sharpen;
 use crate::thumb::{Rgb, fit, orient};
 
 /// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
@@ -46,11 +57,13 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
 /// and turned upright as the preview is. `size` is the preview's width and height, as stored.
+/// `sharpened` says whether to sharpen it (D-108).
 pub(crate) fn develop_raw(
     raf: &Path,
     preview: &Preview,
     size: (u32, u32),
     long: u32,
+    sharpened: bool,
 ) -> io::Result<Rgb> {
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // Read whole rather than mapped into memory, where a card pulled out while it's read would
@@ -68,23 +81,25 @@ pub(crate) fn develop_raw(
         .unwrap_or(0);
     // rawler panics on some damaged files, where it should give an error.
     catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
-        let (w, h, light) = linear_light(bytes)?;
-        let table = tone_table(stops);
-        finish(w, h, light, size, long, preview.orientation, &table)
+        let light = linear_light(bytes)?;
+        let picture = toned(light, size, &tone_table(stops), sharpened)?;
+        shrunk_and_turned(picture, long, preview.orientation)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
     .map_err(invalid)
 }
 
-/// A RAF's raw as linear light in sRGB's colours, from 0 to 1, row by row, with its width and
-/// height.
-fn linear_light(raf: Vec<u8>) -> Result<(usize, usize, Vec<[f32; 3]>), Error> {
+/// A RAF's raw as linear light in sRGB's colours, from 0 to 1.
+fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
     let source = RawSource::new_from_shared_vec(Arc::new(raf));
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
     drop(source);
     // Checked before the develop, which needs about 30 bytes for each pixel.
     if raw.width.saturating_mul(raw.height) > MOST_PIXELS {
         return Err("the raw is too big to show".into());
+    }
+    if let Some((config, matrix)) = x_trans(&raw) {
+        return x_trans_light(raw, &config, matrix);
     }
     // Everything up to sRGB gamma, which Cerno applies with its own curve.
     let steps = [
@@ -97,42 +112,111 @@ fn linear_light(raf: Vec<u8>) -> Result<(usize, usize, Vec<[f32; 3]>), Error> {
         ProcessingStep::CropDefault,
     ];
     match RawDevelop::new_with(&steps).develop_intermediate(&raw)? {
-        Intermediate::ThreeColor(light) => Ok((light.width, light.height, light.data)),
+        Intermediate::ThreeColor(light) => Ok(light),
         _ => Err("the raw isn't in colour".into()),
     }
 }
 
+/// The colour filters of an X-Trans sensor, and the matrix from XYZ to its colours in daylight.
+/// None for a raw from another kind of sensor, or without that matrix.
+fn x_trans(raw: &RawImage) -> Option<(CFAConfig, [[f32; 3]; 3])> {
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return None;
+    };
+    let matrix = transform_1d(raw.color_matrix.get(&Illuminant::D65)?)?;
+    let x_trans = config.sensor == SensorType::Xtrans && config.cfa.is_rgb() && raw.cpp == 1;
+    x_trans.then(|| (config.clone(), matrix))
+}
+
+/// The linear light of a raw from an X-Trans sensor. rawler's own steps fill in the missing
+/// colours with the average of the pixels around, which loses fine detail that no sharpening
+/// brings back. rawler also has Markesteijn's filter, which follows the edges, so Cerno runs the
+/// steps itself with that one.
+fn x_trans_light(
+    mut raw: RawImage,
+    config: &CFAConfig,
+    xyz_to_camera: [[f32; 3]; 3],
+) -> Result<RgbF32, Error> {
+    raw.apply_scaling()?;
+    let RawImageData::Float(data) = raw.data else {
+        return Err("the raw didn't scale".into());
+    };
+    let mut mosaic = PixF32::new_with(data, raw.width, raw.height);
+    // Before the filter, which takes the three colours to be equal in a grey. Otherwise it leaves
+    // coloured specks along bright edges.
+    if raw.wb_coeffs[..3].iter().all(|gain| gain.is_finite()) {
+        let rows = mosaic.par_pixel_rows_mut().enumerate();
+        rows.for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                *v *= raw.wb_coeffs[config.cfa.color_at(y, x)];
+            }
+        });
+    }
+    let active = raw.active_area.unwrap_or(mosaic.rect());
+    let filter = XTransMarkesteijnDemosaic::new_pass_1();
+    let mut colours = filter.demosaic(&mosaic, &config.cfa, &config.colors, active);
+    drop(mosaic);
+
+    // Cut in place, since the colours of the whole sensor take about 480 MB.
+    let crop = (raw.crop_area).map_or(colours.rect(), |crop| crop.adapt(&active));
+    // `adapt` leaves this unchecked, and a row too long would run on into the next one.
+    if crop.p.x + crop.d.w > colours.width || crop.p.y + crop.d.h > colours.height {
+        return Err("the raw's crop reaches past the sensor".into());
+    }
+    for y in 0..crop.d.h {
+        let from = (crop.p.y + y) * colours.width + crop.p.x;
+        (colours.data).copy_within(from..from + crop.d.w, y * crop.d.w);
+    }
+    colours.data.truncate(crop.d.w * crop.d.h);
+    let to_srgb = pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65)));
+    let mut light = RgbF32::new_with(colours.data, crop.d.w, crop.d.h);
+    light.for_each(|px| clip_euclidean_norm_avg(&multiply_row1(&to_srgb, &px)));
+    Ok(light)
+}
+
 /// The picture from a raw's linear light: cut to the shape of `preview`, put through the tone
-/// `table`, shrunk to `long` and turned by the EXIF `orientation`.
-fn finish(
-    w: usize,
-    h: usize,
-    light: Vec<[f32; 3]>,
-    preview: (u32, u32),
-    long: u32,
-    orientation: u16,
-    table: &[u8],
-) -> Result<Rgb, Error> {
-    if w == 0 || h == 0 || light.len() != w * h {
+/// `table`, and `sharpened` or not.
+fn toned(light: RgbF32, preview: (u32, u32), table: &[u8], sharpened: bool) -> Result<Rgb, Error> {
+    let (w, h) = (light.width, light.height);
+    if w == 0 || h == 0 || light.data.len() != w * h {
         return Err("the raw is empty".into());
     }
-    let (cut_w, cut_h) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
-    let (cw, ch) = (cut_w as usize, cut_h as usize);
+    let (width, height) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
+    let (cw, ch) = (width as usize, height as usize);
     let (left, top) = ((w - cw) / 2, (h - ch) / 2);
     let last = (LEVELS - 1) as f32;
-    let mut pixels = Vec::with_capacity(cw * ch * 3);
-    for row in light.chunks_exact(w).skip(top).take(ch) {
-        for px in &row[left..left + cw] {
-            // NaN goes to 0, since `as` turns it into 0.
-            pixels.extend(px.map(|v| table[(v * last).clamp(0.0, last) as usize]));
-        }
-    }
+    let mut pixels = vec![0; cw * ch * 3];
+    (pixels.par_chunks_exact_mut(cw * 3))
+        .zip(light.data.par_chunks_exact(w).skip(top))
+        .for_each(|(out, row)| {
+            for (out, px) in out.as_chunks_mut().0.iter_mut().zip(&row[left..left + cw]) {
+                // NaN goes to 0, since `as` turns it into 0.
+                *out = px.map(|v| table[(v * last).clamp(0.0, last) as usize]);
+            }
+        });
     drop(light);
-    let (out_w, out_h) = fit(cut_w, cut_h, long.max(1));
-    let pixels = if (out_w, out_h) == (cut_w, cut_h) {
+    if sharpened {
+        sharpen(cw, &mut pixels);
+    }
+    Ok(Rgb {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// The `picture` shrunk to `long` and turned by the EXIF `orientation`.
+fn shrunk_and_turned(picture: Rgb, long: u32, orientation: u16) -> Result<Rgb, Error> {
+    let Rgb {
+        width,
+        height,
+        pixels,
+    } = picture;
+    let (out_w, out_h) = fit(width, height, long.max(1));
+    let pixels = if (out_w, out_h) == (width, height) {
         pixels
     } else {
-        let whole = Pixels::from_vec_u8(cut_w, cut_h, pixels, PixelType::U8x3)?;
+        let whole = Pixels::from_vec_u8(width, height, pixels, PixelType::U8x3)?;
         let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
         Resizer::new().resize(&whole, &mut small, None)?;
         small.into_vec()
@@ -231,6 +315,13 @@ fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use rawler::CFA;
+    use rawler::cfa::PlaneColor;
+    use rawler::decoders::Camera;
+    use rawler::imgop::{Dim2, Point, Rect};
+    use rawler::pixarray::PixU16;
+    use rawler::rawimage::{BlackLevel, WhiteLevel};
+
     use super::*;
     use crate::maker_notes::tests::maker_notes;
     use crate::preview::raf_preview;
@@ -344,23 +435,84 @@ mod tests {
         assert_eq!(cut_to_shape(raw, (4416, 2960)), raw);
     }
 
-    /// Linear light `w` × `h`, red on its left half and blue on its right.
-    fn red_and_blue(w: usize, h: usize) -> Vec<[f32; 3]> {
-        (0..w * h)
+    /// The light of a grey scene at a pixel: dark at the top left and light at the bottom right,
+    /// with a soft, slanted edge between.
+    fn grey_scene(x: usize, y: usize) -> f32 {
+        0.1 + 0.7 * (((2 * x + y) as f32 - 110.0) / 24.0).clamp(0.0, 1.0)
+    }
+
+    /// The raw of that scene from an X-Trans sensor, 72 × 60. Its red and blue pixels are weaker
+    /// than the green ones, as in daylight.
+    fn grey_x_trans(crop: Rect) -> RawImage {
+        let cfa = CFA::new("GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG");
+        let gains = [2.0, 1.0, 1.6, f32::NAN];
+        let mosaic = (0..60 * 72)
+            .map(|i| (i / 72, i % 72))
+            .map(|(y, x)| 8000.0 * grey_scene(x, y) / gains[cfa.color_at(y, x)])
+            .map(|v| v.round() as u16)
+            .collect();
+        let config = CFAConfig::new(&cfa, &PlaneColor::default());
+        let mut raw = RawImage::new(
+            Camera::default(),
+            PixU16::new_with(mosaic, 72, 60),
+            1,
+            gains,
+            RawPhotometricInterpretation::Cfa(config),
+            Some(BlackLevel::zero(1, 1, 1)),
+            Some(WhiteLevel::new(vec![8000])),
+            false,
+        );
+        let matrix = [1.2, -0.5, -0.1, -0.4, 1.2, 0.2, -0.1, 0.2, 0.6];
+        raw.color_matrix = [(Illuminant::D65, matrix.to_vec())].into();
+        raw.active_area = None;
+        raw.crop_area = Some(crop);
+        raw
+    }
+
+    #[test]
+    fn a_grey_scene_from_an_x_trans_sensor_stays_grey_and_is_cropped() {
+        // Clear of the outer 12 px, which rawler fills in the simple way.
+        let raw = grey_x_trans(Rect::new(Point::new(14, 12), Dim2::new(44, 36)));
+        let (config, matrix) = x_trans(&raw).unwrap();
+        let light = x_trans_light(raw, &config, matrix).unwrap();
+        assert_eq!((light.width, light.height), (44, 36));
+        for (i, px) in light.data.iter().enumerate() {
+            let expected = grey_scene(14 + i % 44, 12 + i / 44);
+            assert!((px[1] - expected).abs() < 0.03, "{px:?} at {i}");
+            // The colours drift three times as far apart along the edge when the white balance
+            // comes after the filter.
+            let [low, high] = [f32::min, f32::max].map(|f| px.iter().copied().reduce(f).unwrap());
+            assert!(high - low < 0.03, "{px:?} at {i}");
+        }
+    }
+
+    #[test]
+    fn a_crop_past_the_sensors_edge_is_an_error() {
+        for (x, y) in [(30, 8), (10, 30)] {
+            let raw = grey_x_trans(Rect::new(Point::new(x, y), Dim2::new(50, 40)));
+            let (config, matrix) = x_trans(&raw).unwrap();
+            assert!(x_trans_light(raw, &config, matrix).is_err(), "{x}, {y}");
+        }
+    }
+
+    /// Linear light `width` × `height`, red on its left half and blue on its right.
+    fn red_and_blue(width: usize, height: usize) -> RgbF32 {
+        let pixels = (0..width * height)
             .map(|i| {
-                if i % w < w / 2 {
+                if i % width < width / 2 {
                     [1.0, 0.0, 0.0]
                 } else {
                     [0.0, 0.0, 1.0]
                 }
             })
-            .collect()
+            .collect();
+        RgbF32::new_with(pixels, width, height)
     }
 
     #[test]
     fn a_developed_raw_is_shrunk_and_turned() {
-        let table = tone_table(0);
-        let done = finish(60, 40, red_and_blue(60, 40), (60, 40), 30, 6, &table).unwrap();
+        let whole = toned(red_and_blue(60, 40), (60, 40), &tone_table(0), false).unwrap();
+        let done = shrunk_and_turned(whole, 30, 6).unwrap();
         assert_eq!((done.width, done.height), (20, 30));
         // Turned a quarter to the right, its left side is on top.
         assert_eq!(done.pixels[..3], [255, 0, 0]);
@@ -369,8 +521,7 @@ mod tests {
 
     #[test]
     fn a_developed_raw_is_cut_from_its_middle() {
-        let table = tone_table(0);
-        let done = finish(60, 40, red_and_blue(60, 40), (40, 40), 100, 1, &table).unwrap();
+        let done = toned(red_and_blue(60, 40), (40, 40), &tone_table(0), false).unwrap();
         assert_eq!((done.width, done.height), (40, 40));
         let row: Vec<_> = done.pixels[..120].chunks(3).collect();
         assert!(row[..20].iter().all(|px| *px == [255, 0, 0]));
@@ -378,9 +529,22 @@ mod tests {
     }
 
     #[test]
+    fn a_developed_raw_is_sharpened_only_when_asked() {
+        // A soft edge, from dark to light over a few pixels.
+        let light = (0..800).map(|i| [((i % 40) as f32 / 8.0 - 2.0).clamp(0.1, 0.5); 3]);
+        let light = RgbF32::new_with(light.collect(), 40, 20);
+        let table = tone_table(0);
+        let [soft, sharp] =
+            [false, true].map(|on| toned(light.clone(), (40, 20), &table, on).unwrap().pixels);
+        let steepest = |pixels: &[u8]| pixels[..120].windows(4).map(|w| w[0].abs_diff(w[3])).max();
+        assert!(steepest(&sharp) > steepest(&soft));
+    }
+
+    #[test]
     fn light_outside_0_to_1_and_nan_stay_in_range() {
         let light = vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]];
-        let done = finish(2, 1, light, (2, 1), 2, 1, &tone_table(0)).unwrap();
+        let light = RgbF32::new_with(light, 2, 1);
+        let done = toned(light, (2, 1), &tone_table(0), false).unwrap();
         assert_eq!(done.pixels, [0, 0, 0, 255, 255, 255]);
     }
 
@@ -414,6 +578,6 @@ mod tests {
         let preview = solid_jpeg(60, 40, [0; 3]);
         std::fs::write(&path, raf_with(&preview)).unwrap();
         let preview = raf_preview(&path).unwrap();
-        assert!(develop_raw(&path, &preview, (60, 40), 100).is_err());
+        assert!(develop_raw(&path, &preview, (60, 40), 100, true).is_err());
     }
 }
