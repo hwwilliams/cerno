@@ -853,10 +853,85 @@ fn a_mark_that_cant_be_written_says_why_and_goes_away() {
     press(&mut harness, egui::Key::X);
     wait_for_label(
         &mut harness,
-        "Can't save the mark of p0000: the sidecar isn't UTF-8 text",
+        "Can't change the mark of p0000: the sidecar isn't UTF-8 text",
     );
     harness.get_by_label("p0000  ·  JPG only");
     assert_eq!(fs::read(tmp.path().join("p0000.xmp")).unwrap(), b"\xff\xfe");
+}
+
+#[test]
+fn clearing_a_mark_that_cant_be_read_says_why() {
+    let tmp = numbered(2);
+    fs::write(tmp.path().join("p0000.xmp"), b"\xff\xfe").unwrap();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::Num0);
+    harness.get_by_label("Can't read the mark of p0000: the sidecar isn't UTF-8 text");
+    // Nothing to say about a photo with no mark.
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::Num0);
+    assert!(
+        harness
+            .query_by_label_contains("the mark of p0001")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_target_typed_another_way_still_clears_its_marks() {
+    let tmp = numbered(2);
+    let first = tmp.path().join("p0000.jpg");
+    mark(&first, cerno_core::Mark::Move("./picks".into()));
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks/"]));
+    press(&mut harness, egui::Key::Num1);
+    harness.get_by_label("p0000 · JPG only");
+    wait_for_mark(&first, None);
+}
+
+/// A key as a keyboard sends it: what it types, and where it sits on a US keyboard.
+fn typed(types: egui::Key, sits: egui::Key, pressed: bool, shift: bool) -> egui::Event {
+    egui::Event::Key {
+        key: types,
+        physical_key: Some(sits),
+        pressed,
+        repeat: false,
+        modifiers: if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        },
+    }
+}
+
+#[test]
+fn a_digit_let_go_with_shift_down_works_the_next_time() {
+    use egui::Key::{Exclamationmark, Num1, Num4, Quote};
+    // On a US keyboard, and on a French one, where 4 types a ' without Shift.
+    for (sits, plain, shifted) in [(Num1, Num1, Exclamationmark), (Num4, Quote, Num4)] {
+        let tmp = numbered(4);
+        let targets = with_targets(&["./1", "./2", "./3", "./4"]);
+        let mut harness = open_to_mark(tmp.path(), targets);
+        for next in ["p0001 · JPG only", "p0002 · JPG only"] {
+            harness.event(typed(plain, sits, true, false));
+            harness.run();
+            harness.get_by_label(next);
+            // Held down, it marks no more.
+            harness.event(typed(plain, sits, true, false));
+            harness.run();
+            harness.get_by_label(next);
+            harness.event(typed(shifted, sits, false, true));
+            harness.run();
+        }
+    }
+}
+
+#[test]
+fn the_number_pad_without_num_lock_marks_nothing() {
+    let tmp = numbered(3);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    harness.event(typed(egui::Key::End, egui::Key::Num1, true, false));
+    harness.run();
+    harness.get_by_label("p0002 · JPG only");
+    assert!(harness.query_by_label_contains("to move").is_none());
 }
 
 #[test]
