@@ -9,7 +9,7 @@ use cerno_core::MoveTarget;
 use eframe::egui;
 
 use crate::app::{display_name, paint_fitted};
-use crate::dialog::{self, Dialog};
+use crate::dialog;
 use crate::list::Row;
 use crate::look;
 use crate::marks::Marks;
@@ -38,7 +38,6 @@ pub struct ApplyDialog {
 /// What the dialog holds while it's open.
 #[derive(Default)]
 struct Open {
-    dialog: Dialog,
     plan: Plan,
     with_others: bool,
     /// Every photo in the open folder and the folders in it, and when the list was built from them.
@@ -134,12 +133,9 @@ impl ApplyDialog {
             is_filtered: window.is_filtered,
         };
         let room = dialog::room(ctx);
-        // Apart from the rest of what's open, which draws in it.
-        let mut dialog = std::mem::take(&mut open.dialog);
-        let modal = dialog.show(ctx, "apply marks", |ui| {
+        let modal = dialog::show(ctx, "apply marks", |ui| {
             open.contents(ui, room, &look, thumbs)
         });
-        open.dialog = dialog;
         if !open.plan.is_changed() {
             open.ask = false;
         }
