@@ -1153,6 +1153,8 @@ impl App {
             self.current.forget_last();
             ctx.request_repaint();
         }
+        // After Settings, so a save shows at once.
+        self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
@@ -2681,6 +2683,37 @@ mod tests {
         eframe::App::save(&mut app, &mut storage);
         let saved = storage.get_string(LAST_FOLDER);
         assert_eq!(saved.as_deref(), tmp.path().to_str());
+    }
+
+    #[test]
+    fn raws_are_sharpened_as_settings_say_from_the_start_and_after_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.toml");
+        let settings = Settings {
+            sharpen_raws: false,
+            ..Settings::default()
+        };
+        settings.save(&file).unwrap();
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, None, None);
+            let mut app = app.with_settings(Some(file), settings, None);
+            app.settings.section = Section::Viewing;
+            app
+        });
+        harness.run_ok();
+        assert!(!harness.state().picture.sharpens_raws());
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Sharpen developed raws").click();
+        harness.run_ok();
+        assert!(!harness.state().picture.sharpens_raws(), "not saved yet");
+        harness.get_by_label("Save").click();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !harness.state().picture.sharpens_raws() {
+            assert!(Instant::now() < deadline, "the save never took effect");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
