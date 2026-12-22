@@ -37,8 +37,10 @@ pub const VIEW: Color32 = Color32::from_gray(0x26);
 pub const FILM: Color32 = Color32::from_gray(0x0c);
 /// A button.
 const RAISED: Color32 = Color32::from_gray(0x33);
-/// The current folder's row, and a control under the mouse.
+/// The row of the current folder and filter, and a control under the mouse.
 pub const ROW: Color32 = Color32::from_gray(0x3d);
+/// The width of the blue bar at the left of the current folder and filter (D-119).
+pub const CURRENT_BAR: f32 = 3.0;
 /// A control held down, or with keyboard focus.
 const PRESSED: Color32 = Color32::from_gray(0x4a);
 /// The lines between areas of the window.
@@ -47,6 +49,11 @@ const LINE: Color32 = Color32::from_gray(0x38);
 pub const EDGE: Color32 = Color32::from_gray(0x70);
 /// A key's cap in the key list.
 pub const KEY_CAP: Color32 = Color32::from_gray(0x44);
+/// The 0 key in the status bar, while the photo has no mark.
+pub const NO_MARK_LIT: Color32 = RAISED;
+pub const NO_MARK_EDGE: Color32 = DIM_TEXT;
+/// Over a lit mark key's own colour, for the cap in it.
+pub const LIT_CAP: Color32 = Color32::from_black_alpha(64);
 /// Over the picture, behind the shot details.
 pub const SHADE: Color32 = Color32::from_black_alpha(184);
 /// Over the window, behind a dialog.
@@ -212,6 +219,17 @@ pub fn warning_page(ui: &mut egui::Ui, text: &str) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| warning.show(ui));
 }
 
+/// The row for where you are in a list: lit all the way across, with a blue bar at its left edge
+/// (D-119).
+pub fn current_row(across: egui::Rangef, row: egui::Rangef) -> Vec<egui::Shape> {
+    let lit = egui::Rect::from_x_y_ranges(across, row);
+    let bar = lit.with_max_x(lit.left() + CURRENT_BAR);
+    vec![
+        egui::Shape::rect_filled(lit, 0.0, ROW),
+        egui::Shape::rect_filled(bar, 0.0, HERE),
+    ]
+}
+
 /// Adds a text box to `ui`, with an outline that shows where it is (D-120), and in blue whether it
 /// has the keyboard focus. egui gives a text box no such outline of its own.
 pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
@@ -374,6 +392,11 @@ mod tests {
         }
         pairs.push((visuals.selection.stroke.color, SELECTED_TEXT));
         pairs.push((visuals.text_color(), KEY_CAP));
+        pairs.extend([
+            (ON_DELETE, DELETE.blend(LIT_CAP)),
+            (ON_MOVE, MOVE.blend(LIT_CAP)),
+            (visuals.text_color(), NO_MARK_LIT.blend(LIT_CAP)),
+        ]);
         let widgets = &visuals.widgets;
         for widget in [
             &widgets.inactive,

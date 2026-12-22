@@ -686,10 +686,175 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     harness.get_by_label("p0000  ·  JPG only  ·  marked for delete");
     harness.get_by_label("p0001  ·  JPG only");
     harness.get_by_label("p0002  ·  JPG only  ·  marked to move to ./picks");
-    harness.get_by_label("p0000 · JPG only · marked for delete");
+    harness.get_by_label("p0000 · JPG only");
+    assert_eq!(lit_keys(&harness), ["X Delete"]);
     harness.key_press(egui::Key::D);
     harness.run();
     harness.get_by_label("p0001 · JPG only");
+    assert_eq!(lit_keys(&harness), ["0 No mark"]);
+    // No target has its folder, so no key can say where it goes.
+    harness.key_press(egui::Key::D);
+    harness.run();
+    harness.get_by_label("p0002 · JPG only · marked to move to ./picks");
+    assert_eq!(lit_keys(&harness), [""; 0]);
+}
+
+/// A mark key in the status bar.
+#[derive(Debug, PartialEq)]
+struct MarkKey {
+    label: String,
+    rect: egui::Rect,
+    lit: bool,
+}
+
+/// The mark keys, from left to right.
+fn mark_keys(harness: &Harness<'_, App>) -> Vec<MarkKey> {
+    // A photo's cell has two spaces after its name.
+    let is_key = |label: &str| {
+        let mut chars = label.chars();
+        chars.next().is_some_and(|c| c == 'X' || c.is_ascii_digit())
+            && chars.next() == Some(' ')
+            && chars.next() != Some(' ')
+    };
+    let mut keys: Vec<_> = (harness.query_all_by_role(egui::accesskit::Role::Button))
+        .filter_map(|button| {
+            let node = button.accesskit_node();
+            let label = node.label().filter(|label| is_key(label))?;
+            Some(MarkKey {
+                label,
+                rect: button.rect(),
+                lit: node.toggled() == Some(egui::accesskit::Toggled::True),
+            })
+        })
+        .collect();
+    keys.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+    keys
+}
+
+/// The labels of the mark keys that are lit.
+fn lit_keys(harness: &Harness<'_, App>) -> Vec<String> {
+    let lit = mark_keys(harness).into_iter().filter(|key| key.lit);
+    lit.map(|key| key.label).collect()
+}
+
+#[test]
+fn a_click_on_a_mark_key_does_what_the_key_does() {
+    let tmp = numbered(3);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks", "~/family"]));
+    let labels: Vec<_> = mark_keys(&harness)
+        .into_iter()
+        .map(|key| key.label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["X Delete", "1 Target 1", "2 Target 2", "0 No mark"]
+    );
+    let file = |i: usize| tmp.path().join(format!("p000{i}.jpg"));
+    let click = |harness: &mut Harness<'_, App>, label: &str| {
+        let button = egui::accesskit::Role::Button;
+        harness.get_by_role_and_label(button, label).click();
+        harness.run();
+    };
+    // Each goes on to the next photo.
+    click(&mut harness, "X Delete");
+    assert_current(&harness, "p0001");
+    click(&mut harness, "2 Target 2");
+    assert_current(&harness, "p0002");
+    wait_for_mark(&file(0), Some(cerno_core::Mark::Delete));
+    wait_for_mark(&file(1), move_to("~/family"));
+    press(&mut harness, egui::Key::A);
+    assert_eq!(lit_keys(&harness), ["2 Target 2"]);
+    // The lit one clears the mark and stays, and so does 0.
+    click(&mut harness, "2 Target 2");
+    assert_current(&harness, "p0001");
+    assert_eq!(lit_keys(&harness), ["0 No mark"]);
+    press(&mut harness, egui::Key::A);
+    click(&mut harness, "0 No mark");
+    assert_current(&harness, "p0000");
+    wait_for_mark(&file(0), None);
+    wait_for_mark(&file(1), None);
+}
+
+#[test]
+fn with_no_photo_the_mark_keys_are_off_and_none_is_lit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = open(tmp.path());
+    assert_eq!(mark_keys(&harness).len(), 2);
+    assert_eq!(lit_keys(&harness), [""; 0]);
+    let delete = harness.get_by_label("X Delete");
+    assert!(delete.accesskit_node().is_disabled());
+}
+
+#[test]
+fn no_mark_key_is_lit_for_a_mark_that_cant_be_read() {
+    let tmp = numbered(2);
+    fs::write(tmp.path().join("p0000.xmp"), b"\xff\xfe").unwrap();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    // The marks are read in the background.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lit_keys(&harness) != ["0 No mark"] {
+        assert!(Instant::now() < deadline, "the marks never came");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    press(&mut harness, egui::Key::A);
+    assert_eq!(lit_keys(&harness), [""; 0]);
+}
+
+#[test]
+fn the_mark_keys_leave_room_for_names_too_long_for_a_slot() {
+    let name = "2026-12-20_BotanicalGarden_0001";
+    let tmp = shoot(&[(&format!("{name}.jpg"), 1)]);
+    let settings = with_targets(&["./a", "./b", "./c", "./d", "./e", "./f"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    for width in [700.0, 560.0, 520.0] {
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let status = harness.get_by_label(&format!("{name} · JPG only")).rect();
+        assert!(status.width() > 200.0, "at {width}: {status}");
+    }
+}
+
+#[test]
+fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
+    let tmp = numbered(4);
+    let files = ["p0000.jpg", "p0001.jpg", "p0002.jpg"].map(|name| tmp.path().join(name));
+    mark(&files[0], cerno_core::Mark::Delete);
+    mark(&files[1], cerno_core::Mark::Move("./picks".into()));
+    mark(&files[2], cerno_core::Mark::Move("./gone".into()));
+    let mut settings = with_targets(&["./picks", "./family", "./prints"]);
+    settings.targets[0].name = "A name wider than the others".into();
+    // Every key has its name, then only the lit one, then that one is alone.
+    for (width, keys) in [
+        (1200.0, [5; 4]),
+        (560.0, [5; 4]),
+        (360.0, [1, 1, 0, 1]),
+        // Its name doesn't fit beside the counts.
+        (280.0, [1, 1, 0, 1]),
+    ] {
+        let mut harness = open_to_mark(tmp.path(), settings.clone());
+        wait_for_label(&mut harness, "1 to delete · 2 to move");
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let seen = keys.map(|count| {
+            let keys = mark_keys(&harness);
+            assert_eq!(keys.len(), count, "at {width}");
+            assert!(keys.iter().all(|key| key.rect.right() <= width));
+            let counts = harness.get_by_label("1 to delete · 2 to move").rect();
+            assert!(keys.iter().all(|key| key.rect.left() >= counts.right()));
+            press(&mut harness, egui::Key::D);
+            assert!(counts.left() >= 0.0, "at {width}: {counts}");
+            (counts, keys)
+        });
+        for (counts, keys) in &seen {
+            assert_eq!(counts, &seen[0].0, "at {width}");
+            if width == 1200.0 {
+                let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
+                assert_eq!(rects(keys), rects(&seen[0].1), "every key stays too");
+            }
+        }
+    }
 }
 
 /// Settings with these folders as move targets, for the keys from 1 on.
@@ -706,14 +871,28 @@ fn open_to_mark(folder: &Path, settings: cerno_core::Settings) -> Harness<'stati
     open_with(folder, move |app| app.with_settings(None, settings, None))
 }
 
-/// Waits until the sidecar of the photo whose file is `path` holds `mark`.
-fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
+/// Waits until `read` gives `expected` for the photo whose file is `path`.
+fn wait_for_sidecar<T: PartialEq + std::fmt::Debug>(
+    path: &Path,
+    read: impl Fn(&cerno_core::Photo) -> std::io::Result<T>,
+    expected: T,
+) {
     let photo = cerno_core::pair([path.to_path_buf()]).remove(0);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while cerno_core::read_mark(&photo).unwrap() != mark {
-        assert!(Instant::now() < deadline, "{mark:?} was never written");
+    while read(&photo).unwrap() != expected {
+        assert!(Instant::now() < deadline, "{expected:?} was never written");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Waits until the sidecar of the photo whose file is `path` holds `mark`.
+fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
+    wait_for_sidecar(path, cerno_core::read_mark, mark);
+}
+
+/// Waits until the sidecar of the photo whose file is `path` holds this orientation.
+fn wait_for_orientation(path: &Path, orientation: Option<u16>) {
+    wait_for_sidecar(path, cerno_core::read_orientation, orientation);
 }
 
 fn move_to(folder: &str) -> Option<cerno_core::Mark> {
@@ -760,7 +939,8 @@ fn a_mark_key_marks_the_photo_and_goes_on_to_the_next() {
         }
         harness.get_by_label("p0000  ·  RAF+JPG  ·  marked for delete");
         harness.get_by_label("p0001  ·  JPG only  ·  marked to move to ~/family");
-        harness.get_by_label("p0003 · JPG only · marked for delete");
+        harness.get_by_label("p0003 · JPG only");
+        assert_eq!(lit_keys(&harness), ["X Delete"]);
         harness.get_by_label("2 to delete · 2 to move");
     }
 }
@@ -803,7 +983,8 @@ fn a_mark_stays_on_the_photo_when_settings_say_so() {
     };
     let mut harness = open_to_mark(tmp.path(), settings);
     press(&mut harness, egui::Key::X);
-    harness.get_by_label("p0000 · JPG only · marked for delete");
+    harness.get_by_label("p0000 · JPG only");
+    assert_eq!(lit_keys(&harness), ["X Delete"]);
 }
 
 #[test]
@@ -905,8 +1086,11 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
             harness.key_press(key);
             harness.step();
             // For a screen reader, which says it at once.
-            let live = harness.get_by_label(text).accesskit_node().live();
-            assert_eq!(live, egui::accesskit::Live::Polite, "{key:?}");
+            let is_live = |node: egui_kittest::Node<'_>| {
+                node.accesskit_node().live() == egui::accesskit::Live::Polite
+            };
+            // The browser view's mark key may have the same label.
+            assert!(harness.get_all_by_label(text).any(is_live), "{key:?}");
             let image = harness.render().unwrap();
             let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
@@ -919,6 +1103,200 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
         let shown = image.get_pixel(middle.0 as u32, middle.1 as u32).0;
         assert_eq!(shown[..3], BLUE, "undone, full view: {full_view}");
     }
+}
+
+/// Five photos, of which the second and fourth are marked for delete and the third for `./picks`.
+fn five_with_marks() -> tempfile::TempDir {
+    let tmp = numbered(5);
+    for (i, to) in [
+        (1, cerno_core::Mark::Delete),
+        (2, cerno_core::Mark::Move("./picks".into())),
+        (3, cerno_core::Mark::Delete),
+    ] {
+        mark(&tmp.path().join(format!("p000{i}.jpg")), to);
+    }
+    tmp
+}
+
+/// Picks a filter in the Show section by its label, once it has the count that the label ends with.
+fn pick_filter(harness: &mut Harness<'_, App>, label: &str) {
+    wait_for_label(harness, label);
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+/// The names of the thumbnails on screen, in order.
+fn cells(harness: &Harness<'_, App>) -> Vec<String> {
+    let cells = harness.get_all_by_label_contains("  ·  ");
+    let labels = cells.map(|cell| cell.accesskit_node().label().unwrap_or_default());
+    let name = |label: String| label.split("  ·  ").next().unwrap().to_owned();
+    labels.map(name).collect()
+}
+
+#[test]
+fn a_filter_shows_its_photos_and_the_bars_name_it() {
+    for grid in [false, true] {
+        let tmp = five_with_marks();
+        let mut settings = with_targets(&["./picks", "~/family"]);
+        settings.targets[1].name = "Family".into();
+        let mut harness = open_to_mark(tmp.path(), settings);
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        assert!(harness.query_by_label_contains("Show: ").is_none());
+        pick_filter(&mut harness, "Show Delete, 2 photos");
+        assert_eq!(cells(&harness), ["p0001", "p0003"]);
+        // In the title bar and the status bar.
+        assert_eq!(harness.get_all_by_label("Show: Delete").count(), 2);
+        harness.get_by_label("(2 photos)");
+        // Keys and full view go only through these.
+        harness.get_by_label("p0001 · JPG only");
+        press(&mut harness, egui::Key::D);
+        harness.get_by_label("p0003 · JPG only");
+        press(&mut harness, egui::Key::Enter);
+        press(&mut harness, egui::Key::A);
+        harness.get_by_label("Can't show p0001");
+        press(&mut harness, egui::Key::Enter);
+        // Another mark changes the counts, and leaves the photo where it is.
+        press(&mut harness, egui::Key::Num1);
+        assert_eq!(cells(&harness), ["p0001", "p0003"]);
+        harness.get_by_label("Show Delete, 1 photo");
+        pick_filter(&mut harness, "Show 1 Target 1, 2 photos");
+        assert_eq!(cells(&harness), ["p0001", "p0002"]);
+        assert_eq!(harness.get_all_by_label("Show: 1 Target 1").count(), 2);
+        pick_filter(&mut harness, "Show Unmarked, 2 photos");
+        assert_eq!(cells(&harness), ["p0000", "p0004"]);
+        // None of them has this mark. The filters stay where they were.
+        let all = harness.get_by_label("Show All, 5 photos").rect();
+        pick_filter(&mut harness, "Show 2 Family, 0 photos");
+        harness.get_by_label(
+            "No photos here are marked for 2 Family. Pick All under Show to see every photo.",
+        );
+        assert_eq!(harness.get_by_label("Show All, 5 photos").rect(), all);
+        press(&mut harness, egui::Key::Enter);
+        harness.get_by_label_contains("No photos here are marked for 2 Family.");
+        press(&mut harness, egui::Key::Enter);
+        pick_filter(&mut harness, "Show All, 5 photos");
+        assert_eq!(cells(&harness).len(), 5);
+        assert!(harness.query_by_label_contains("Show: ").is_none());
+    }
+}
+
+#[test]
+fn the_current_filter_has_a_blue_bar_and_its_marks_colour() {
+    let tmp = five_with_marks();
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    pick_filter(&mut harness, "Show Delete, 2 photos");
+    // The mouse lights the row it's on.
+    harness.hover_at(egui::pos2(600.0, 300.0));
+    harness.run();
+    for (label, on, mark) in [
+        ("Show Delete, 2 photos", true, Some(look::DELETE)),
+        ("Show 1 Target 1, 1 photo", false, Some(look::MOVE)),
+        ("Show Unmarked, 2 photos", false, None),
+    ] {
+        let row = harness.get_by_label(label).rect();
+        let bar = row.with_min_x(0.0).with_max_x(3.0);
+        let blue = count_pixels(&mut harness, bar, rgb(look::HERE));
+        assert_eq!(blue > 60, on, "{label}: {blue} blue pixels");
+        for colour in [look::DELETE, look::MOVE] {
+            let found = count_pixels(&mut harness, row, rgb(colour)) > 100;
+            assert_eq!(found, mark == Some(colour), "{label}: {colour:?}");
+        }
+    }
+}
+
+#[test]
+fn the_filters_stay_in_view_and_scroll_only_in_a_short_window() {
+    let names: Vec<_> = (0..60).map(|i| format!("z{i:02}/q.jpg")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let tmp = shoot(&files);
+    let folders = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|name| format!("./{name}"));
+    let mut harness = open_to_mark(tmp.path(), with_targets(&folders.each_ref().map(|f| &**f)));
+    // More folders than fit, and nine targets.
+    for (height, all_fit) in [(700.0, true), (300.0, false)] {
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        let status = harness.get_by_label("q · JPG only · in z00").rect().top();
+        let last = harness.query_by_label("Show 9 Target 9, 0 photos");
+        let fits = last.is_some_and(|row| row.rect().bottom() <= status);
+        assert_eq!(fits, all_fit, "{height}");
+        let first = harness.get_by_label("Show All, 60 photos").rect();
+        assert!(first.bottom() <= status, "{first:?}");
+    }
+    // Tab goes on to the last filter, which scrolls into view.
+    let mut tabs = 0;
+    loop {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        if let Some(last) = harness.query_by_label("Show 9 Target 9, 0 photos")
+            && last.is_focused()
+        {
+            let status = harness.get_by_label("q · JPG only · in z00").rect().top();
+            assert!(last.rect().bottom() <= status, "{:?}", last.rect());
+            break;
+        }
+        tabs += 1;
+        assert!(tabs < 100, "Tab never came to the last filter");
+    }
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    harness.get_by_label_contains("No photos here are marked for 9 Target 9.");
+    // Too short for a single filter, and then for anything.
+    for height in [120.0, 60.0, 10.0] {
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        assert!(harness.query_by_label("Show All, 60 photos").is_none());
+    }
+}
+
+#[test]
+fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
+    let tmp = five_with_marks();
+    let mut settings = with_targets(&["./picks"]);
+    settings.targets[0].name = "The best ones of the whole trip, to print for the family".into();
+    let mut harness = open_to_mark(tmp.path(), settings.clone());
+    let name = format!("1 {}", settings.targets[0].name);
+    pick_filter(&mut harness, &format!("Show {name}, 1 photo"));
+    harness.set_size(egui::vec2(700.0, 500.0));
+    harness.run();
+    let named: Vec<_> = harness
+        .get_all_by_label_contains("Show: 1 The best")
+        .map(|text| text.rect())
+        .collect();
+    assert_eq!(named.len(), 2);
+    for rect in named {
+        assert!(rect.right() < 700.0 && rect.width() <= 200.0, "{rect:?}");
+    }
+    let height = 500.0;
+    for (width, keys) in [(1200.0, 3), (700.0, 3), (400.0, 1), (330.0, 1)] {
+        harness.set_size(egui::vec2(width, height));
+        harness.run();
+        let count = harness.get_by_label("(1 photo)").rect();
+        assert!(count.right() < width, "{count:?}");
+        // In the status bar, the name gives way to the counts and the mark keys.
+        let shown = harness.get_all_by_label_contains("Show: 1 The best");
+        let name = (shown.map(|text| text.rect())).find(|rect| rect.top() > height / 2.0);
+        let counts = harness.get_by_label("1 to move").rect();
+        let shown = mark_keys(&harness);
+        assert_eq!(shown.len(), keys, "at {width}");
+        let name = name.unwrap();
+        assert!(name.left() >= 0.0, "at {width}: {name:?}");
+        assert!(name.right() <= counts.left(), "at {width}: {name:?}");
+        assert!(counts.right() <= shown[0].rect.left(), "at {width}");
+        assert!(shown[keys - 1].rect.right() <= width, "at {width}");
+    }
+    harness.set_size(egui::vec2(700.0, height));
+    harness.run();
+    // The whole name shows under the mouse.
+    assert!(harness.query_by_label(&settings.targets[0].name).is_none());
+    harness
+        .get_by_label(&format!("Show {name}, 1 photo"))
+        .hover();
+    harness.run();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    harness.run();
+    harness.get_by_label(&settings.targets[0].name);
 }
 
 /// A key, and what's held down with it.
@@ -1045,7 +1423,8 @@ fn keys_right_after_an_undo_act_on_the_folder_it_went_to() {
     press(&mut harness, egui::Key::X);
     harness.get_by_label("y").click();
     harness.run();
-    harness.get_by_label("c · JPG only · marked for delete");
+    harness.get_by_label("c · JPG only");
+    assert_eq!(lit_keys(&harness), ["X Delete"]);
     press_in_one_frame(&mut harness, &[UNDO, D]);
     harness.run();
     harness.get_by_label("b · JPG only");
@@ -1324,9 +1703,10 @@ fn a_long_status_is_cut_short_before_the_counts() {
         cerno_core::Mark::Delete,
     );
     let mut harness = open(tmp.path());
-    let status = format!("a · JPG only · in {subfolder} · marked for delete");
+    let status = format!("a · JPG only · in {subfolder}");
     wait_for_label(&mut harness, &status);
     let whole = harness.get_by_label(&status).rect().width();
+    wait_for_label(&mut harness, "1 to delete");
     harness.set_size(egui::vec2(320.0, 300.0));
     harness.run();
     let (photo, counts) = (
@@ -3098,4 +3478,164 @@ fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
     );
     let column = pixels(&mut harness, edge);
     assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
+}
+
+const LEFT: Pressed = (egui::Key::OpenBracket, egui::Modifiers::NONE);
+const RIGHT: Pressed = (egui::Key::CloseBracket, egui::Modifiers::NONE);
+
+/// Waits until full view shows `split_jpeg(RED, BLUE)` upright, with these colours at its top and
+/// bottom.
+fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3]) {
+    let film = rgb(look::VIEW);
+    let checks = [
+        ((500.0, 100.0), top),
+        ((500.0, 600.0), bottom),
+        ((300.0, 350.0), film),
+    ];
+    wait_for_pixels(harness, &checks, |_| true);
+}
+
+#[test]
+fn the_bracket_keys_turn_the_photo_in_full_view_and_four_turns_bring_it_back() {
+    let bytes = split_jpeg(RED, BLUE);
+    let (tmp, mut harness) = open_full_photo(bytes.clone());
+    wait_for_split_photo_at_fit(&mut harness);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_upright(&mut harness, RED, BLUE);
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
+    press_in_one_frame(&mut harness, &[LEFT]);
+    wait_for_split_photo_at_fit(&mut harness);
+    assert!(sidecars(tmp.path()).is_empty());
+    press_in_one_frame(&mut harness, &[LEFT]);
+    wait_for_upright(&mut harness, BLUE, RED);
+    press_in_one_frame(&mut harness, &[LEFT, LEFT, LEFT]);
+    wait_for_split_photo_at_fit(&mut harness);
+    assert!(sidecars(tmp.path()).is_empty());
+    assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
+}
+
+#[test]
+fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
+    let bytes = split_jpeg(RED, BLUE);
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("photo.jpg"), &bytes).unwrap();
+    let upright = |harness: &mut Harness<'_, App>| {
+        let mut checks = Vec::new();
+        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        for space in [picture, thumbnail(harness, "photo  ·")] {
+            let (at, by) = (space.center(), space.height() * 0.3);
+            checks.push(((at.x, at.y - by), RED));
+            checks.push(((at.x, at.y + by), BLUE));
+        }
+        wait_for_pixels(harness, &checks, |_| true);
+    };
+    let mut harness = open_cached(tmp.path(), cache.path());
+    let thumb = thumbnail(&harness, "photo  ·").center();
+    // The thumbnail is in the cache as the camera shot it.
+    let before = [
+        ((thumb.x - 40.0, thumb.y), RED),
+        ((thumb.x + 40.0, thumb.y), BLUE),
+    ];
+    wait_for_pixels(&mut harness, &before, |_| true);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    upright(&mut harness);
+    // Turned and marked in one moment, and the window closed right after, it keeps both.
+    press_in_one_frame(&mut harness, &[LEFT, X, RIGHT]);
+    harness.step();
+    drop(harness);
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
+    wait_for_mark(
+        &tmp.path().join("photo.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
+    let mut harness = open_cached(tmp.path(), cache.path());
+    // The mark dims the thumbnail.
+    press_in_one_frame(&mut harness, &[(egui::Key::Num0, egui::Modifiers::NONE)]);
+    upright(&mut harness);
+    assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
+}
+
+#[test]
+fn a_turn_key_held_down_turns_once_and_not_at_all_with_a_modifier_or_in_a_dialog() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::SHIFT] {
+        harness.key_press_modifiers(modifiers, egui::Key::CloseBracket);
+        harness.run();
+    }
+    press(&mut harness, egui::Key::Comma);
+    press(&mut harness, egui::Key::CloseBracket);
+    press(&mut harness, egui::Key::Escape);
+    for repeat in [false, true, true] {
+        harness.event(key_down(egui::Key::CloseBracket, repeat));
+        harness.step();
+    }
+    wait_for_upright(&mut harness, RED, BLUE);
+    drop(harness);
+    wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
+}
+
+#[test]
+fn a_bracket_let_go_after_alt_gr_turns_the_photo_the_next_time() {
+    use egui::Key::{CloseBracket, Minus, Plus};
+    // On a Spanish keyboard and on a French one: where ] sits, and what's on that key without AltGr.
+    for (sits, plain) in [(CloseBracket, Plus), (Minus, Minus)] {
+        let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+        for orientation in [6, 3] {
+            harness.event(typed(CloseBracket, sits, true, false));
+            harness.run();
+            harness.event(typed(plain, sits, false, false));
+            harness.run();
+            wait_for_orientation(&tmp.path().join("photo.jpg"), Some(orientation));
+        }
+    }
+}
+
+#[test]
+fn option_types_a_bracket_only_on_a_mac() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    let shift_option = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    for modifiers in [egui::Modifiers::ALT, shift_option] {
+        harness.key_press_modifiers(modifiers, egui::Key::CloseBracket);
+        harness.run();
+    }
+    drop(harness);
+    let turned = cfg!(target_os = "macos").then_some(3);
+    wait_for_orientation(&tmp.path().join("photo.jpg"), turned);
+}
+
+#[test]
+fn a_zoomed_photo_turns_back_to_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_upright(&mut harness, RED, BLUE);
+}
+
+#[test]
+fn a_photo_that_cant_be_turned_says_why_and_shows_as_it_was() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    // Not a sidecar that Cerno can edit.
+    fs::write(tmp.path().join("photo.xmp"), b"\xff\xfe").unwrap();
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_label(
+        &mut harness,
+        "Can't turn photo: the sidecar isn't UTF-8 text",
+    );
+    wait_for_split_photo_at_fit(&mut harness);
+    let sidecar = fs::read(tmp.path().join("photo.xmp")).unwrap();
+    assert_eq!(sidecar, b"\xff\xfe");
+}
+
+#[test]
+fn a_duplicate_says_why_it_cant_be_turned() {
+    let tmp = shoot(&[("a.jpeg", 1), ("a.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::CloseBracket);
+    harness.get_by_label_contains("a.jpg can't be turned.");
+    assert!(sidecars(tmp.path()).is_empty());
 }
