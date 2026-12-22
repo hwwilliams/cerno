@@ -48,10 +48,8 @@ pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
 /// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
 /// JPEG has none, as for the picture (D-97). A photo with neither is upright.
 pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
-    let jpg = photo.jpg().map(jpeg_header);
-    if let Some(Ok(header)) = &jpg
-        && let Some(orientation) = header.orientation
-    {
+    let jpg = (photo.jpg()).map(|jpg| jpeg_header(jpg).map(|h| h.orientation));
+    if let Some(Ok(Some(orientation))) = jpg {
         return Ok(orientation);
     }
     let raf = photo.raf().map(raf_preview);

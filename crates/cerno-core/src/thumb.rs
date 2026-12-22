@@ -253,18 +253,12 @@ pub enum Turn {
 /// The EXIF orientation, from 1 to 8, that shows a photo turned by `turn` from how `orientation`
 /// shows it.
 pub(crate) fn turned(orientation: u16, turn: Turn) -> u16 {
-    // Each orientation's next one to the right. A mirrored photo stays mirrored.
-    const RIGHT: [[u16; 4]; 2] = [[1, 6, 3, 8], [2, 7, 4, 5]];
-    let steps = match turn {
-        Turn::Right => 1,
-        Turn::Left => 3,
+    // What each orientation becomes, from 1 to 8. A mirrored photo stays mirrored.
+    let next: [u16; 8] = match turn {
+        Turn::Left => [8, 5, 6, 7, 4, 1, 2, 3],
+        Turn::Right => [6, 7, 8, 5, 2, 3, 4, 1],
     };
-    let at =
-        |ring: [u16; 4]| Some(ring[(ring.iter().position(|&o| o == orientation)? + steps) % 4]);
-    RIGHT
-        .into_iter()
-        .find_map(at)
-        .expect("an orientation from 1 to 8")
+    next[usize::from(orientation) - 1]
 }
 
 fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::Error> {
