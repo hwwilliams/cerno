@@ -80,7 +80,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 └───────────────────────────────────────────────────────┘
 ```
 
-A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A folder too long for the line shows only its end, such as "…/picks".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
 
