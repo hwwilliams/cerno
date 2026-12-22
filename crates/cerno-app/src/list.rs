@@ -101,7 +101,7 @@ pub fn tag_texts<'a>(mark: &'a Mark, targets: &'a [MoveTarget]) -> Option<TagTex
         return None;
     };
     Some(match target_for(targets, folder) {
-        Some((key, target)) => target_texts(key, target.name.trim()),
+        Some((key, target)) => target_texts(key, target),
         None => folder_texts(folder),
     })
 }
@@ -114,13 +114,19 @@ fn says_enough(part: &str) -> bool {
     part.graphemes(true).nth(2).is_some()
 }
 
-/// A target's key and name, then less and less of the name's start, then the key. A target with no
-/// name is called "Target 2".
-fn target_texts(key: usize, name: &str) -> TagTexts<'_> {
-    let whole = move || match name {
-        "" => format!("{key} Target {key}"),
-        name => format!("{key} {name}"),
-    };
+/// What the target with this key is called. One with no name is called by its key, such as
+/// "Target 2".
+pub fn target_name(key: usize, target: &MoveTarget) -> String {
+    match target.name.trim() {
+        "" => format!("Target {key}"),
+        name => name.to_owned(),
+    }
+}
+
+/// A target's key and name, then less and less of the name's start, then the key.
+fn target_texts(key: usize, target: &MoveTarget) -> TagTexts<'_> {
+    let whole = move || format!("{key} {}", target_name(key, target));
+    let name = target.name.trim();
     let starts = name.grapheme_indices(true).rev().map(|(at, _)| &name[..at]);
     let starts = starts.take_while(|start| says_enough(start));
     Box::new(
