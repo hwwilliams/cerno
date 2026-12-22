@@ -1530,8 +1530,10 @@ fn photo_cell(
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
     photo_line(ui, line, row, tag, on);
-    // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
-    let mut corner = frame;
+    // The photo itself, which the outline and the delete mark go on. A portrait photo is narrower
+    // than the box.
+    let mut photo = frame;
+    let mut failed_sign = None;
     match thumbs.get(&row.key) {
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
@@ -1539,7 +1541,7 @@ fn photo_cell(
                 Some(Mark::Delete) => egui::Color32::from_gray(100),
                 _ => egui::Color32::WHITE,
             };
-            corner = paint_fitted(ui, texture, frame, tint);
+            photo = paint_fitted(ui, texture, frame, tint);
         }
         // A box squeezed to nothing.
         _ if !frame.is_positive() => {}
@@ -1555,8 +1557,8 @@ fn photo_cell(
                 egui::StrokeKind::Inside,
             );
             let side = frame.size().min_elem().min(FAILED_SIGN);
-            let sign = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(side));
-            look::warning_sign(ui.painter(), sign);
+            let side = egui::Vec2::splat(side);
+            failed_sign = Some(egui::Rect::from_center_size(frame.center(), side));
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
@@ -1569,20 +1571,24 @@ fn photo_cell(
         None
     };
     if let Some(stroke) = outline
-        && corner.is_positive()
+        && photo.is_positive()
     {
         ui.painter().rect_stroke(
-            corner.expand(OUTLINE_GAP),
+            photo.expand(OUTLINE_GAP),
             0.0,
             stroke,
             egui::StrokeKind::Outside,
         );
     }
-    if mark == Some(&Mark::Delete) && corner.is_positive() {
+    if mark == Some(&Mark::Delete) && photo.is_positive() {
         match settings.delete_mark {
-            DeleteMark::Dot => delete_dot(ui, corner),
-            DeleteMark::Cross => delete_cross(ui, corner),
+            DeleteMark::Dot => delete_dot(ui, photo),
+            DeleteMark::Cross => delete_cross(ui, photo),
         }
+    }
+    // Over the cross, which meets in the same place.
+    if let Some(sign) = failed_sign {
+        look::warning_sign(ui.painter(), sign);
     }
     response.on_hover_text(&row.name)
 }
@@ -1650,8 +1656,8 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
         [(0.07, 0.09), (0.55, 0.47), (0.93, 0.93)],
         [(0.93, 0.07), (0.44, 0.55), (0.06, 0.91)],
     ];
-    // Thinner on a photo too thin for it, such as a panorama.
-    let width = (photo.size().min_elem() * 0.08).min(4.0);
+    // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
+    let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
     let painter = ui.painter();
     for stroke in STROKES {
         let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());

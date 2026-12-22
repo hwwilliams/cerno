@@ -1626,7 +1626,10 @@ fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
 /// The box in the strip that holds the thumbnail of the photo with `label`.
 fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
-    egui::Rect::from_min_size(cell.min + egui::vec2(4.0, 4.0), egui::vec2(138.0, 92.0))
+    // Without the line under it. Its shape is 3:2.
+    let width = cell.width() - 8.0;
+    let size = egui::vec2(width, width / 1.5);
+    egui::Rect::from_min_size(cell.min + egui::vec2(4.0, 4.0), size)
 }
 
 /// The line under the thumbnail of the photo with `label`.
@@ -1851,16 +1854,15 @@ fn save_settings(harness: &mut Harness<'_, App>) {
         harness.step();
         std::thread::sleep(Duration::from_millis(1));
     }
-    harness.run();
 }
 
 #[test]
 fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
     let tmp = in_order(&[
-        ("land.jpg", jpeg(300, 200, [90; 3])),
-        ("tall.jpg", jpeg(200, 300, [90; 3])),
-        ("pano.jpg", jpeg(600, 60, [90; 3])),
-        ("keep.jpg", jpeg(300, 200, [90; 3])),
+        ("land.jpg", jpeg(300, 200, [200; 3])),
+        ("tall.jpg", jpeg(200, 300, [200; 3])),
+        ("pano.jpg", jpeg(600, 60, [200; 3])),
+        ("keep.jpg", jpeg(300, 200, [200; 3])),
     ]);
     let marked = ["land", "tall", "pano"];
     for name in marked {
@@ -1873,6 +1875,12 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         app.with_settings(Some(file), settings, None)
     });
     wait_for_label(&mut harness, "3 to delete");
+    // Dimmed, once they are loaded.
+    let dimmed = marked.map(|name| {
+        let middle = thumbnail(&harness, &format!("{name}  ·")).center();
+        ((middle.x, middle.y), [78; 3])
+    });
+    wait_for_pixels(&mut harness, &dimmed, |_| true);
     // How many pixels of a photo's thumbnail are the dot's red, and how many the cross's.
     let reds = |harness: &mut Harness<'_, App>, name: &str| {
         let photo = thumbnail(harness, &format!("{name}  ·"));
@@ -1955,9 +1963,7 @@ fn a_photo_that_cant_be_read_has_a_warning_sign_for_its_thumbnail() {
     let mut harness = open(tmp.path());
     for layout in ["strip", "grid"] {
         let cell = harness.get_by_label("b  ·  JPG only").rect();
-        // The thumbnail's box, without the line under it. Its shape is 3:2.
-        let width = cell.width() - 8.0;
-        let middle = cell.center_top() + egui::vec2(0.0, 4.0 + width / 3.0);
+        let middle = thumbnail(&harness, "b  ·  JPG only").center();
         // Under the middle and left of the exclamation mark, the triangle is solid.
         let solid = (middle.x - 6.0, middle.y + 10.0);
         wait_for_pixels(&mut harness, &[(solid, rgb(look::WARNING))], |_| true);
@@ -2028,6 +2034,46 @@ fn the_delete_mark_shrinks_to_stay_on_a_thin_panorama() {
         // Just under the photo's top right corner, where a dot too big for it would reach.
         !near(at(132.0, 51.5), dot)
     });
+}
+
+/// Opens `folder` in a window whose settings show a cross on a photo marked for delete.
+fn open_with_crosses(folder: &Path) -> Harness<'static, App> {
+    open_with(folder, |app| {
+        let settings = cerno_core::Settings {
+            delete_mark: cerno_core::DeleteMark::Cross,
+            ..Default::default()
+        };
+        app.with_settings(None, settings, None)
+    })
+}
+
+#[test]
+fn the_cross_can_be_seen_on_a_thin_panorama() {
+    let tmp = in_order(&[("pano.jpg", jpeg(600, 20, [200; 3]))]);
+    mark(&tmp.path().join("pano.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
+    let photo = thumbnail(&harness, "pano  ·");
+    // Above where the strokes meet, once the photo is loaded.
+    let grey = (photo.center().x, photo.center().y - 2.0);
+    wait_for_pixels(&mut harness, &[(grey, [78; 3])], |_| true);
+    let pixels = pixels(&mut harness, photo);
+    let red = pixels.iter().filter(|px| px[0] > px[1].saturating_add(60));
+    let red = red.count();
+    assert!(red > 100, "{red} red pixels");
+}
+
+#[test]
+fn the_cross_goes_behind_the_warning_sign_of_a_photo_that_cant_be_read() {
+    let tmp = in_order(&[("b.jpg", b"broken".to_vec())]);
+    mark(&tmp.path().join("b.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "b  ·  JPG only  ·  marked for delete");
+    let middle = thumbnail(&harness, "b  ·").center();
+    // The strokes meet at the exclamation mark, and the triangle is solid left of it.
+    let mark = ((middle.x, middle.y), rgb(look::ON_MOVE));
+    let triangle = ((middle.x - 5.0, middle.y + 3.0), rgb(look::WARNING));
+    wait_for_pixels(&mut harness, &[mark, triangle], |_| true);
 }
 
 #[test]
