@@ -510,12 +510,11 @@ mod tests {
     fn the_cache_keeps_what_the_workers_make() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), "a", &jpeg(30, 20));
-        let path = tmp.path().join("thumbs.db");
-        let cache = Cache::open(&path, cerno_core::DEFAULT_LIMIT).unwrap();
+        let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
         let mut thumbs = Thumbs::with_workers(&egui::Context::default(), Some(cache), 72.0, 1);
         load(&mut thumbs, &[&p]);
         drop(thumbs);
-        let cache = Cache::open(&path, cerno_core::DEFAULT_LIMIT).unwrap();
+        let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
         assert!(cache.get(&p).unwrap().is_some());
     }
 
