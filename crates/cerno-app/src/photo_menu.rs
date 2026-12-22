@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use cerno_core::Photo;
 use eframe::egui::{self, containers::menu::menu_style};
 
-use crate::app::{display_name, drop_focus};
+use crate::app::display_name;
 use crate::look;
 use crate::other_apps::Action;
 
@@ -43,10 +43,7 @@ impl PhotoMenu {
 
     /// Opens it for `photo` when `response`, where the photo shows, was right-clicked.
     pub fn open_on(&mut self, response: &egui::Response, photo: &Photo) {
-        if !response.secondary_clicked() {
-            return;
-        }
-        let Some(at) = response.interact_pointer_pos() else {
+        let Some(at) = self.right_click(response) else {
             return;
         };
         let files = photo.raf().into_iter().chain(photo.jpg());
@@ -55,23 +52,18 @@ impl PhotoMenu {
             at,
         });
         self.second = !self.second;
-        // A control in the window would still take Enter.
-        drop_focus(&response.ctx);
     }
 
-    /// Has Tab and Shift+Tab move through the entries while it's open, as ↓ and ↑ do. egui would
-    /// take them to a control behind the menu. Call it before the window's controls are drawn.
-    pub fn take_tab(&self, ctx: &egui::Context) {
+    /// Where `response` was right-clicked. An open menu takes the clicks on what's behind it, so
+    /// the click is looked up there.
+    fn right_click(&self, response: &egui::Response) -> Option<egui::Pos2> {
         if !self.is_open() {
-            return;
+            let at = response.interact_pointer_pos();
+            return at.filter(|_| response.secondary_clicked());
         }
-        let tab = ctx.input(|i| i.key_pressed(egui::Key::Tab).then_some(i.modifiers.shift));
-        let direction = match tab {
-            Some(false) => egui::FocusDirection::Down,
-            Some(true) => egui::FocusDirection::Up,
-            None => return,
-        };
-        ctx.memory_mut(|memory| memory.move_focus(direction));
+        let backdrop = response.ctx.read_response(backdrop_id())?;
+        let at = backdrop.interact_pointer_pos()?;
+        (backdrop.secondary_clicked() && response.interact_rect.contains(at)).then_some(at)
     }
 
     /// Draws it when it's open. Gives the entry that was picked, with its file.
@@ -79,6 +71,7 @@ impl PhotoMenu {
         let Open { files, at } = self.open.as_ref()?;
         let mut open = true;
         let mut picked = None;
+        cover_window(ctx);
         let id = egui::Id::unique("photo menu").with(self.second);
         egui::Popup::new(id, ctx.clone(), *at, egui::LayerId::background())
             .kind(egui::PopupKind::Menu)
@@ -86,23 +79,52 @@ impl PhotoMenu {
             .style(style)
             .width(WIDTH)
             .accessible_name("Photo menu")
+            // So a click on the scroll bar leaves it open.
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .open_bool(&mut open)
             .show(|ui| {
-                for (i, file) in files.iter().enumerate() {
-                    if i > 0 {
-                        ui.separator();
+                // For a window too short for all of it.
+                let scroll = egui::ScrollArea::vertical().min_scrolled_height(0.0);
+                scroll.show(ui, |ui| {
+                    for (i, file) in files.iter().enumerate() {
+                        if i > 0 {
+                            ui.separator();
+                        }
+                        if let Some(action) = entries(ui, file) {
+                            picked = Some((action, file.clone()));
+                        }
                     }
-                    if let Some(action) = entries(ui, file) {
-                        picked = Some((action, file.clone()));
-                    }
-                }
+                });
             });
-        // egui closes it on a click, and not on Enter.
         if !open || picked.is_some() {
             self.open = None;
         }
         picked
     }
+}
+
+fn backdrop_id() -> egui::Id {
+    egui::Id::unique("behind the photo menu")
+}
+
+/// Covers the window with a layer under the menu that can't be seen. It takes the clicks and the
+/// keyboard focus from everything behind it, as egui's `Modal` does for a dialog. It isn't an
+/// `egui::Area`, which would let a click through in the first frame it's drawn.
+fn cover_window(ctx: &egui::Context) {
+    let window = ctx.content_rect();
+    let layer = egui::LayerId::new(egui::Order::Middle, backdrop_id());
+    let state = egui::AreaState {
+        pivot_pos: Some(window.min),
+        size: Some(window.size()),
+        ..Default::default()
+    };
+    ctx.memory_mut(|memory| {
+        memory.areas_mut().set_state(layer, state);
+        memory.set_modal_layer(layer);
+    });
+    let ui = egui::UiBuilder::new().layer_id(layer).max_rect(window);
+    let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+    egui::Ui::new(ctx.clone(), backdrop_id().with("ui"), ui).interact(window, backdrop_id(), sense);
 }
 
 /// The name of `file` and its entries. Gives the one that was picked.
@@ -117,6 +139,10 @@ fn entries(ui: &mut egui::Ui, file: &Path) -> Option<Action> {
     for (action, label) in ENTRIES {
         let entry = ui.button(label);
         look::name_for_readers(&entry, format!("{label}: {name}"));
+        if entry.gained_focus() {
+            // It can be out of view in a short window.
+            entry.scroll_to_me(None);
+        }
         if entry.clicked() {
             picked = Some(action);
         }

@@ -149,8 +149,7 @@ pub struct App {
     marks: Marks,
     settings: SettingsDialog,
     key_list: KeyList,
-    /// Opens on a right-click on a photo (D-102). A left click that closes it does nothing else, so
-    /// what's clicked in the window checks that it isn't open.
+    /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
 }
@@ -299,7 +298,6 @@ impl App {
     fn title_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("Open folder").clicked()
-                && !self.menu.is_open()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
                 self.open(folder);
@@ -390,9 +388,7 @@ impl App {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 folder_row(ui, tree, true, self.selected.as_deref(), &mut picked);
             });
-        if let Some(folder) = picked
-            && !self.menu.is_open()
-        {
+        if let Some(folder) = picked {
             self.select_folder(folder);
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
@@ -566,8 +562,7 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        let acts = self.zoom.is_fit() && !self.menu.is_open();
-        if response.clicked() && acts {
+        if response.clicked() && self.zoom.is_fit() {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
                 Some(x) if x > 0.75 => Some(Move::Next),
@@ -579,7 +574,10 @@ impl App {
                 return;
             }
         }
-        if response.double_clicked() && acts && across.is_some_and(|x| (0.25..=0.75).contains(&x)) {
+        if response.double_clicked()
+            && self.zoom.is_fit()
+            && across.is_some_and(|x| (0.25..=0.75).contains(&x))
+        {
             self.leave_full_view(ui);
             return;
         }
@@ -704,7 +702,7 @@ impl App {
             ui.ctx()
                 .request_repaint_after_secs((HIDE_AFTER - (now - self.moved_at)) as f32);
         }
-        button.clicked() && !self.menu.is_open()
+        button.clicked()
     }
 
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
@@ -756,9 +754,7 @@ impl App {
                     self.menu.open_on(&response, &row.photo);
                 }
             });
-        if let Some(i) = picked
-            && !self.menu.is_open()
-        {
+        if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
     }
@@ -820,9 +816,7 @@ impl App {
                     self.menu.open_on(&response, &row.photo);
                 }
             });
-        if let Some(i) = picked
-            && !self.menu.is_open()
-        {
+        if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
     }
@@ -1012,9 +1006,12 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
-        self.menu.take_tab(&ctx);
         if enter && self.has_keys(&ctx) {
-            drop_focus(&ctx);
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
         }
         if self.full_view {
             egui::CentralPanel::default()
@@ -1376,15 +1373,6 @@ fn folder_row(
         ];
         ui.painter().set(under, light);
     }
-}
-
-/// Takes the keyboard focus from the control that has it, so Enter doesn't click it.
-pub(crate) fn drop_focus(ctx: &egui::Context) {
-    ctx.memory_mut(|memory| {
-        if let Some(id) = memory.focused() {
-            memory.surrender_focus(id);
-        }
-    });
 }
 
 /// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
@@ -1988,6 +1976,76 @@ mod tests {
             }
             let picked = harness.state().selected.clone();
             assert_eq!(picked, Some(tmp.path().join("x")));
+        }
+    }
+
+    #[test]
+    fn a_click_that_closes_the_menu_leaves_the_folders_arrow_as_it_is() {
+        let (_tmp, mut harness, _asked) = with_menu(&["a.jpg", "x/y/b.jpg"], false);
+        assert!(harness.query_by_label("y").is_none());
+        // Clicked twice, the first time with the menu open.
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        for expanded in [false, true] {
+            // The arrow is just left of the name.
+            let arrow = harness.get_by_label("x").rect().left_center() - egui::vec2(16.0, 0.0);
+            click_with(&mut harness, arrow, egui::PointerButton::Primary);
+            harness.run();
+            assert!(!harness.state().menu.is_open());
+            assert_eq!(harness.query_by_label("y").is_some(), expanded);
+        }
+    }
+
+    #[test]
+    fn a_control_behind_the_menu_loses_the_focus() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg"], false);
+        harness.get_by_label("Open folder").focus();
+        harness.run();
+        harness.get_by_label("a  ·  JPG only").click_secondary();
+        harness.run();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(picked(&asked), (Action::Open, tmp.path().join("a.jpg")));
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_menu() {
+        let (tmp, mut harness, asked) = with_menu(&["a.jpg", "a.raf"], true);
+        let height = 120.0;
+        harness.set_size(egui::vec2(900.0, height));
+        harness.run();
+        let at = egui::pos2(450.0, 60.0);
+        for wheel in [false, true] {
+            click_with(&mut harness, at, egui::PointerButton::Secondary);
+            harness.run();
+            let last =
+                |harness: &Harness<'_, App>| harness.get_by_label("Show in folder: a.jpg").rect();
+            assert!(last(&harness).bottom() > height);
+            if wheel {
+                harness.hover_at(at + egui::vec2(20.0, 0.0));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else {
+                harness.key_press(egui::Key::ArrowUp);
+            }
+            harness.run();
+            let entry = last(&harness);
+            assert!(entry.top() >= 0.0 && entry.bottom() <= height, "{entry:?}");
+            if wheel {
+                harness.get_by_label("Show in folder: a.jpg").click();
+            } else {
+                harness.key_press(egui::Key::Enter);
+            }
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("a.jpg"));
+            assert_eq!(picked(&asked), expected);
         }
     }
 
