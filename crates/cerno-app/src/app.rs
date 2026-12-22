@@ -1165,8 +1165,11 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<Vec<String
         let truncate = Some(egui::TextWrapMode::Truncate);
         egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
     };
-    // With no room for any of them, the tag has no text.
-    let text = tag.into_iter().map(lay_out).find(|text| !text.elided);
+    // With no room for any of them, the tag has no text. A single character is never `elided`.
+    let text = tag
+        .into_iter()
+        .map(lay_out)
+        .find(|text| !text.elided && text.size().x <= room);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     let painter = ui.painter_at(line);

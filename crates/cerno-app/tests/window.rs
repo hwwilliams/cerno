@@ -936,27 +936,42 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
         &tmp.path().join("0000.jpg"),
         cerno_core::Mark::Move("./picks".into()),
     );
-    let mut harness = open(tmp.path());
-    let label = "0000  ·  JPG only  ·  marked to move to ./picks";
-    wait_for_label(&mut harness, label);
-    harness.key_press(egui::Key::G);
-    harness.set_size(egui::vec2(300.0, 300.0));
-    harness.run();
-    let line = line_under(&harness, label);
-    assert!(line.width() < 90.0, "{line:?} has room for the text");
-    assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
-    // Narrower still, the name is cut off before it reaches the tag.
-    harness.set_size(egui::vec2(260.0, 300.0));
-    harness.run();
-    let line = line_under(&harness, label);
-    assert!(line.width() < 40.0, "{line:?} has room for the name");
-    let tag = line.with_min_x(line.right() - 10.0);
-    let gap = line
-        .with_min_x(tag.left() - 5.0)
-        .with_max_x(tag.left() - 1.0);
-    assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
-    let film = count_pixels(&mut harness, gap, rgb(look::FILM));
-    assert_eq!(film, 4 * 14, "the name runs into the tag");
+    let mut with_target = cerno_core::Settings::default();
+    with_target.targets[1].name = "Family".to_owned();
+    with_target.targets[1].folder = "./picks".to_owned();
+    for settings in [cerno_core::Settings::default(), with_target] {
+        let has_key = !settings.targets[1].is_empty();
+        let mut harness = open_with(tmp.path(), move |app| {
+            app.with_settings(None, settings, None)
+        });
+        let label = "0000  ·  JPG only  ·  marked to move to ./picks";
+        wait_for_label(&mut harness, label);
+        harness.key_press(egui::Key::G);
+        harness.set_size(egui::vec2(310.0, 300.0));
+        harness.run();
+        let line = line_under(&harness, label);
+        assert!(line.width() < 90.0, "{line:?} has room for the text");
+        assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
+        // A target's key still fits. This part is all yellow on a tag with no text, but for
+        // its round corners.
+        let inside = line
+            .with_min_x(line.right() - 9.0)
+            .with_max_x(line.right() - 6.0);
+        let yellow = count_pixels(&mut harness, inside, rgb(look::MOVE));
+        assert_eq!(yellow < 35, has_key, "{yellow} yellow pixels");
+        // Narrower still, the name is cut off before it reaches the tag.
+        harness.set_size(egui::vec2(260.0, 300.0));
+        harness.run();
+        let line = line_under(&harness, label);
+        assert!(line.width() < 40.0, "{line:?} has room for the name");
+        let tag = line.with_min_x(line.right() - 10.0);
+        let gap = line
+            .with_min_x(tag.left() - 5.0)
+            .with_max_x(tag.left() - 1.0);
+        assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
+        let film = count_pixels(&mut harness, gap, rgb(look::FILM));
+        assert_eq!(film, 4 * 14, "the name runs into the tag");
+    }
 }
 
 /// The pixels of the line under a photo marked to move to `folder`, in the strip and then in the
@@ -987,11 +1002,13 @@ fn tags(
     })
 }
 
-/// Whether two tags look the same. Letters drawn from another place in the font's texture may round
-/// differently.
-fn same(a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]) -> bool {
-    let (a, b) = (a.iter().flatten().flatten(), b.iter().flatten().flatten());
-    a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
+/// Whether two tags look the same, in the strip and in the grid. Letters drawn from another place in
+/// the font's texture may round differently.
+fn same(a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]) -> [bool; 2] {
+    [0, 1].map(|view| {
+        let (a, b) = (a[view].iter().flatten(), b[view].iter().flatten());
+        a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
+    })
 }
 
 #[test]
@@ -1000,7 +1017,7 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     // With no targets, a tag shows the folder, whatever it says.
     let family = tags("2 Family", none(), None, |_| {});
     let folder = tags("./f", none(), None, |_| {});
-    assert!(!same(&family, &folder));
+    assert_eq!(same(&family, &folder), [false; 2]);
 
     let mut settings = none();
     settings.targets[1].name = "Family".to_owned();
@@ -1009,7 +1026,11 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     let file = tmp.path().join("settings.toml");
     settings.save(&file).unwrap();
     let from_start = tags("./f", settings, None, |_| {});
-    assert!(same(&from_start, &family), "the tag isn't the target's");
+    assert_eq!(
+        same(&from_start, &family),
+        [true; 2],
+        "the tag isn't the target's"
+    );
 
     // The file got the target after Cerno started. Saving puts it to use.
     let saved = tags("./f", none(), Some(file), |harness| {
@@ -1023,7 +1044,11 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
         }
         harness.run();
     });
-    assert!(same(&saved, &family), "the save didn't reach the tag");
+    assert_eq!(
+        same(&saved, &family),
+        [true; 2],
+        "the save didn't reach the tag"
+    );
 }
 
 #[test]
@@ -1033,7 +1058,7 @@ fn a_tag_shows_the_end_of_a_long_folder_name() {
         let folder = format!("/mnt/the same long folder name {end}");
         tags(&folder, cerno_core::Settings::default(), None, |_| {})
     });
-    assert!(!same(&one, &two), "both tags read the same");
+    assert_eq!(same(&one, &two), [false; 2], "both tags read the same");
 }
 
 /// How many of the pixels in `rect` have `colour`, about.

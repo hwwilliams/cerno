@@ -85,7 +85,7 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
 
 /// What the target for `key` is called: its name, or "Target 2" for one with no name.
 fn target_name(key: usize, target: &MoveTarget) -> String {
-    match target.name.as_str() {
+    match target.name.trim() {
         "" => format!("Target {key}"),
         name => name.to_owned(),
     }
@@ -109,7 +109,7 @@ pub fn tag_texts(mark: &Mark, targets: &[MoveTarget]) -> Option<Vec<String>> {
 /// Whether a part of a name is long enough for a tag to show. A shorter one doesn't tell two names
 /// apart.
 fn says_enough(part: &str) -> bool {
-    part.graphemes(true).count() >= 3
+    part.graphemes(true).nth(2).is_some()
 }
 
 /// A target's key and name, then less and less of the name's start, then the key.
@@ -119,7 +119,7 @@ fn target_texts(key: usize, name: &str) -> Vec<String> {
         .chain(
             starts
                 .take_while(|start| says_enough(start))
-                .map(|start| format!("{key} {start}…")),
+                .map(|start| format!("{key} {}…", start.trim_end())),
         )
         .chain([key.to_string()])
         .collect()
@@ -363,11 +363,13 @@ mod tests {
             ("Family", "/mnt/family"),
             ("Again", "/mnt/family"),
             ("", "./raw"),
+            (" ", "./blank"),
         ]);
         let first = |folder: &str| tag_texts(&Mark::Move(folder.into()), &all).unwrap()[0].clone();
         assert_eq!(first("./picks"), "1 Picks");
         assert_eq!(first("/mnt/family"), "3 Family");
         assert_eq!(first("./raw"), "5 Target 5");
+        assert_eq!(first("./blank"), "6 Target 6");
         // No target has these, so there is no key.
         assert_eq!(first("./gone"), "./gone");
         assert_eq!(first(""), "");
@@ -385,6 +387,8 @@ mod tests {
             ["2 Family", "2 Famil…", "2 Fami…", "2 Fam…", "2"]
         );
         assert_eq!(texts("Raw"), ["2 Raw", "2"]);
+        // No space before the "…".
+        assert_eq!(texts("For us")[2..], ["2 For…", "2 For…", "2"]);
         assert_eq!(texts("Fe\u{301}te")[1..], ["2 Fe\u{301}t…", "2"]);
     }
 
