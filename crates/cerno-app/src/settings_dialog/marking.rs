@@ -205,11 +205,11 @@ mod tests {
     use std::path::Path;
 
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     use super::super::Section;
     use super::super::tests::{
-        click, click_outside, click_save, dialog, is_off, open_at, shown, type_in,
+        click, click_outside, click_save, dialog, is_off, is_ticked, open_at, shown, type_in,
     };
     use super::*;
 
@@ -386,19 +386,18 @@ mod tests {
     #[test]
     fn how_a_photo_marked_for_delete_shows_can_be_picked() {
         let (_tmp, file, mut harness) = open("");
-        let mut before = DeleteMark::Dot;
-        for picked in [DeleteMark::Cross, DeleteMark::Dot] {
-            let is_on = |mark| {
-                let node = harness.get_by_label(name(mark)).accesskit_node();
-                node.toggled() == Some(egui::accesskit::Toggled::True)
-            };
-            assert!(is_on(before) && !is_on(picked));
+        let on = |harness: &_| DeleteMark::ALL.map(|mark| is_ticked(harness, name(mark)));
+        assert_eq!(on(&harness), [true, false], "it's a dot by default");
+        for (picked, expected) in [
+            (DeleteMark::Cross, [false, true]),
+            (DeleteMark::Dot, [true, false]),
+        ] {
             click(&mut harness, name(picked));
             click_save(&mut harness);
             assert_eq!(saved(&file).delete_mark, picked);
             harness.state_mut().open();
             harness.run();
-            before = picked;
+            assert_eq!(on(&harness), expected);
         }
     }
 
