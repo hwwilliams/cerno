@@ -1,5 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,6 +158,9 @@ pub struct App {
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
+    /// The keys of the photos whose files changed since the rows were built. They load again once the
+    /// rows have them as they are now.
+    changed: HashSet<PathBuf>,
     /// Another folder was picked, so the rows must be rebuilt at once.
     picked_folder: bool,
     /// When the rows were last rebuilt.
@@ -218,6 +222,7 @@ impl App {
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
+            changed: HashSet::new(),
             picked_folder: false,
             built_at: None,
             rebuild_after: REBUILD_EVERY,
@@ -270,6 +275,7 @@ impl App {
         self.show_folder(folder.clone());
         self.root = Some(folder);
         self.stale = false;
+        self.changed.clear();
         self.built_at = None;
         self.opens += 1;
         self.thumbs.clear();
@@ -288,13 +294,10 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
-        for change in scan.take_changes().iter().filter(|change| change.files) {
-            if let Some(key) = change.photo.key() {
-                self.thumbs.renew(key);
-                self.picture.renew(key);
-                self.details.renew(key);
-            }
-        }
+        let changes = scan.take_changes();
+        let files = changes.iter().filter(|change| change.files);
+        self.changed
+            .extend(files.filter_map(|change| Some(change.photo.key()?.to_path_buf())));
         if let Some(why) = scan.take_unwatched() {
             self.notice.warn(list::unwatched(&why));
         }
@@ -317,6 +320,11 @@ impl App {
             self.rows = rows;
             self.name_slot = None;
         }
+        for key in self.changed.drain() {
+            self.thumbs.renew(&key);
+            self.picture.renew(&key);
+            self.details.renew(&key);
+        }
         if done {
             self.current.stay();
         }
@@ -332,6 +340,13 @@ impl App {
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
         self.rebuild_after = REBUILD_EVERY.max(4 * began.elapsed());
+    }
+
+    fn changing(&self) -> Changing<'_> {
+        Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
+        }
     }
 
     /// Whether a scan is still running.
@@ -569,7 +584,7 @@ impl App {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        let shown = picture_of(&self.picture, self.scan.as_ref(), &row.key, &row.photo);
+        let shown = picture_of(&self.picture, self.changing(), &row.key, &row.photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -722,7 +737,7 @@ impl App {
         if room {
             self.want_near(space, ppp);
         }
-        let shown = picture_of(&self.picture, self.scan.as_ref(), &key, &photo);
+        let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!room || !matches!(shown, Shown::Loading)).then(|| key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {name}"),
@@ -848,6 +863,10 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let changing = Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
+        };
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
         let in_view = &mut self.in_view;
@@ -890,7 +909,7 @@ impl App {
                     marks.get(&row.key),
                     targets,
                     current == Some(i),
-                    thumb_of(thumbs, self.scan.as_ref(), row),
+                    thumb_of(thumbs, changing, row),
                 );
                 if response.clicked() {
                     picked = Some(i);
@@ -922,6 +941,10 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let changing = Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
+        };
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
         let in_view = &mut self.in_view;
@@ -965,7 +988,7 @@ impl App {
                     marks.get(&row.key),
                     targets,
                     current == Some(i),
-                    thumb_of(thumbs, self.scan.as_ref(), row),
+                    thumb_of(thumbs, changing, row),
                 );
                 if response.clicked() {
                     picked = Some(i);
@@ -1265,6 +1288,17 @@ impl App {
         }
     }
 
+    /// Takes in the pictures loaded. When the current photo comes back in another size, zoomed, it would
+    /// show another part of it, so it fits again.
+    fn poll_picture(&mut self) {
+        let full = |app: &App| app.picture.full(app.current.key()?);
+        let before = full(self);
+        self.picture.poll();
+        if before.is_some() && full(self) != before {
+            self.zoom.fit();
+        }
+    }
+
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the details of the photos near the current one, and has no last photos (D-104).
@@ -1314,7 +1348,7 @@ impl eframe::App for App {
         // Before the pictures come in, so one from before a turn is left out.
         self.poll_marks();
         self.thumbs.poll();
-        self.picture.poll();
+        self.poll_picture();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -1700,29 +1734,39 @@ fn rebuild_now(picked_folder: bool, just_done: bool, wait: Duration) -> bool {
     picked_folder || just_done || wait.is_zero()
 }
 
-/// Whether another app may still be writing the photo, so it's no wonder when it can't be shown.
-fn is_unsettled(scan: Option<&Scan>, photo: &Photo) -> bool {
-    scan.is_some_and(|scan| scan.scanned().is_unsettled(photo))
+/// What tells whether a photo's files are still changing.
+#[derive(Clone, Copy)]
+struct Changing<'a> {
+    scan: Option<&'a Scan>,
+    changed: &'a HashSet<PathBuf>,
 }
 
-/// What to show for a photo's picture. One that another app may still be writing isn't said to have
-/// failed.
+impl Changing<'_> {
+    /// Whether another app may still be writing the photo, or it's about to load again. Then it's no
+    /// wonder when it can't be shown.
+    fn has(self, key: &Path, photo: &Photo) -> bool {
+        self.changed.contains(key)
+            || (self.scan).is_some_and(|scan| scan.scanned().is_unsettled(photo))
+    }
+}
+
+/// What to show for a photo's picture. One whose files are changing isn't said to have failed.
 fn picture_of<'a>(
     picture: &'a Picture,
-    scan: Option<&Scan>,
+    changing: Changing<'_>,
     key: &Path,
     photo: &Photo,
 ) -> Shown<'a> {
     match picture.get(key) {
-        Shown::Failed if is_unsettled(scan, photo) => Shown::Loading,
+        Shown::Failed if changing.has(key, photo) => Shown::Loading,
         shown => shown,
     }
 }
 
 /// What to show for a photo's thumbnail, as `picture_of` does for its picture.
-fn thumb_of<'a>(thumbs: &'a mut Thumbs, scan: Option<&Scan>, row: &Row) -> Thumb<'a> {
+fn thumb_of<'a>(thumbs: &'a mut Thumbs, changing: Changing<'_>, row: &Row) -> Thumb<'a> {
     match thumbs.get(&row.key) {
-        Thumb::Failed if is_unsettled(scan, &row.photo) => Thumb::Loading,
+        Thumb::Failed if changing.has(&row.key, &row.photo) => Thumb::Loading,
         thumb => thumb,
     }
 }
@@ -2994,7 +3038,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuilds_wait_their_turn_only_while_scanning() {
+    fn rebuilds_wait_their_turn_unless_a_folder_was_picked_or_the_scan_is_done() {
         let soon = REBUILD_EVERY / 2;
         assert!(!rebuild_now(false, false, soon));
         assert!(rebuild_now(false, false, Duration::ZERO));

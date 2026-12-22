@@ -223,14 +223,17 @@ impl Thumbs {
         }
     }
 
-    /// The photo's thumbnail, by its key. Counts as shown in this frame.
+    /// The photo's thumbnail, by its key. Counts as shown in this frame. One that failed before the
+    /// photo changed is tried again.
     pub fn get(&mut self, key: &Path) -> Thumb<'_> {
-        match self.slots.get_mut(key) {
+        let Some(slot) = self.slots.get_mut(key) else {
+            return Thumb::Loading;
+        };
+        slot.shown = self.frame;
+        match &slot.texture {
+            Some(texture) => Thumb::Ready(texture),
+            None if slot.generation == lock(&self.shared).generations.of(key) => Thumb::Failed,
             None => Thumb::Loading,
-            Some(slot) => {
-                slot.shown = self.frame;
-                slot.texture.as_ref().map_or(Thumb::Failed, Thumb::Ready)
-            }
         }
     }
 
