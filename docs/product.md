@@ -143,6 +143,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Toggle Full Screen (Ctrl+Cmd+F). Closing the window quits Cerno, which has only one window. |
 | D-124 | Each release ships a notices file with the licence of every part built into Cerno. The list of licences Cerno accepts holds only those that can be combined with GPL-3.0 (D-89). A pull request that brings in a dependency with another licence fails its checks. Font licences are accepted for fonts only. |
 | D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
+| D-127 | The filter (D-37) stays on when another folder is picked. Picking a filter keeps the current photo when the filter shows it, and otherwise starts at the first photo shown. Undo goes back to its photo even when the filter hides it. That photo then stays in view until the filter or the folder changes. |
 
 ## Scope
 
