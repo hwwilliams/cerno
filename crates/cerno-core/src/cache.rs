@@ -161,6 +161,27 @@ impl Cache {
             .or_else(|_| self.with_db(|inner, _| inner.empty()))
     }
 
+    /// Moves the cache to `folder`. It starts empty there, and the old one's files are deleted
+    /// (D-115). Nothing else in either folder is touched. When `folder` can't be used, the cache
+    /// stays where it was, and the error says why. Moving to the folder it's in does nothing.
+    ///
+    /// Gives the old database's file when it couldn't be deleted. The cache has moved then too.
+    pub fn move_to(&self, folder: &Path) -> io::Result<Option<PathBuf>> {
+        let path = folder.join(FILE_NAME);
+        // Opened before the lock, so thumbnails go on loading from the old cache meanwhile.
+        let mut new = open_or_rebuild(&path)?;
+        let mut state = self.lock();
+        if same_file(&path, &state.path) {
+            return Ok(None);
+        }
+        // One from an earlier time may be there.
+        new.empty().map_err(io_error)?;
+        // The old database closes before its files go.
+        state.inner = Some(new);
+        let old = std::mem::replace(&mut state.path, path);
+        Ok(remove_database(&old).err().map(|_| old))
+    }
+
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
     /// One found damaged is thrown away and made again.
     fn with_db<T>(&self, f: impl FnOnce(&mut Inner, u64) -> rusqlite::Result<T>) -> io::Result<T> {
@@ -522,6 +543,22 @@ fn damaged(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// Whether both paths lead to one file, such as through a link or in another letter case on a
+/// disk that ignores case.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path| fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
+        a == b || id(a).is_some_and(|a| id(b) == Some(a))
+    }
+    #[cfg(not(unix))]
+    {
+        let full = |path| fs::canonicalize(path).ok();
+        a == b || full(a).is_some_and(|a| full(b) == Some(a))
+    }
+}
+
 /// Removes the database and the files SQLite keeps beside it.
 fn remove_database(path: &Path) -> io::Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -544,6 +581,7 @@ mod tests {
     use super::*;
     use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
+    use crate::sidecar::tests::{is_root, names};
 
     fn open(folder: &Path) -> Cache {
         let cache = Cache::new(folder, DEFAULT_LIMIT);
@@ -1123,5 +1161,114 @@ mod tests {
         cache.thumbnail(&photos[0]).unwrap();
         cache.thumbnail(&photos[1]).unwrap();
         assert!(cache.size().unwrap() <= all / 2);
+    }
+
+    #[test]
+    fn a_moved_cache_starts_afresh_and_deletes_only_its_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("a").join("new"));
+        let photos = photos(tmp.path(), 2);
+        // A cache left in the new folder from an earlier time.
+        open(&new).thumbnail(&photos[1]).unwrap();
+        let cache = open(&old);
+        cache.thumbnail(&photos[0]).unwrap();
+        for folder in [&old, &new] {
+            fs::write(folder.join("Thumbs.db"), "Windows").unwrap();
+        }
+
+        assert_eq!(cache.move_to(&new).unwrap(), None);
+        assert_eq!(cache.size().unwrap(), 0);
+        assert_eq!(names(&old), ["Thumbs.db"]);
+        assert_eq!(fs::read(new.join("Thumbs.db")).unwrap(), b"Windows");
+
+        // Thumbnails are kept in the new folder.
+        let made = cache.thumbnail(&photos[0]).unwrap();
+        drop(cache);
+        assert_eq!(open(&new).get(&photos[0]).unwrap(), Some(made));
+        assert_eq!(names(&old), ["Thumbs.db"]);
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_used_leaves_the_cache_where_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old");
+        let cache = open(&old);
+        let photos = photos(tmp.path(), 1);
+        let made = cache.thumbnail(&photos[0]).unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "").unwrap();
+        for folder in [file.as_path(), Path::new("relative")] {
+            assert!(cache.move_to(folder).is_err());
+            assert_eq!(cache.get(&photos[0]).unwrap(), Some(made.clone()));
+        }
+        assert!(old.join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_move_to_the_same_folder_keeps_the_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("cache");
+        let cache = open(&folder);
+        let photos = photos(tmp.path(), 1);
+        let made = cache.thumbnail(&photos[0]).unwrap();
+        let mut ways = vec![folder.clone(), folder.join("..").join("cache")];
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            ways.push(link);
+        }
+        for way in ways {
+            assert_eq!(cache.move_to(&way).unwrap(), None);
+            assert_eq!(cache.get(&photos[0]).unwrap(), Some(made.clone()));
+        }
+        assert!(folder.join(FILE_NAME).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_cache_that_cant_be_deleted_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old");
+        let cache = open(&old);
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).unwrap();
+        let left = cache.move_to(&tmp.path().join("new"));
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        // Root can delete anywhere.
+        if is_root() {
+            return;
+        }
+        assert_eq!(left.unwrap(), Some(old.join(FILE_NAME)));
+        assert_eq!(cache.size().unwrap(), 0);
+    }
+
+    #[test]
+    fn moving_while_thumbnails_load_causes_no_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = [tmp.path().join("one"), tmp.path().join("two")];
+        let cache = open(&folders[0]);
+        while_loading(&cache, &photos(tmp.path(), 8), || {
+            for _ in 0..10 {
+                for folder in folders.iter().rev() {
+                    assert_eq!(cache.move_to(folder).unwrap(), None);
+                }
+            }
+        });
+        assert_eq!(names(&folders[1]), [""; 0]);
+    }
+
+    #[test]
+    fn emptying_and_moving_the_cache_keep_every_mark() {
+        use crate::{Mark, read_mark, write_mark};
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = photos(tmp.path(), 1);
+        // The cache is in the photo's own folder, beside its sidecar.
+        let cache = open(photos[0].jpg().unwrap().parent().unwrap());
+        cache.thumbnail(&photos[0]).unwrap();
+        write_mark(&photos[0], Some(&Mark::Delete)).unwrap();
+        cache.empty().unwrap();
+        cache.move_to(&tmp.path().join("new")).unwrap();
+        assert_eq!(read_mark(&photos[0]).unwrap(), Some(Mark::Delete));
     }
 }
