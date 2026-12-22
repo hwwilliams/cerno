@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod capture;
+pub mod details;
 mod develop;
 mod file;
 mod folders;
@@ -19,6 +20,7 @@ pub mod xmp;
 
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
+pub use details::{ShotDetails, shot_details};
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
