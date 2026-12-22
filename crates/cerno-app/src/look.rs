@@ -39,6 +39,11 @@ const PRESSED: Color32 = Color32::from_gray(0x4a);
 const LINE: Color32 = Color32::from_gray(0x38);
 /// An outline that has to be seen, such as a menu's.
 pub const EDGE: Color32 = Color32::from_gray(0x70);
+/// Over the window, behind a dialog.
+pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
+/// The button that finishes a dialog, such as Save.
+const FINISH: Color32 = TEXT;
+const ON_FINISH: Color32 = Color32::from_gray(0x14);
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
@@ -126,6 +131,26 @@ pub fn warning_page(ui: &mut egui::Ui, text: &str) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| warning.show(ui));
 }
 
+/// Adds a text box to `ui`, with an outline that shows where it is (D-120), and in blue whether it
+/// has the keyboard focus. egui gives a text box no such outline of its own.
+pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
+    let response = ui.add(text);
+    let outline = if response.has_focus() {
+        Stroke::new(2.0, HERE)
+    } else {
+        Stroke::new(1.0, EDGE)
+    };
+    let corners = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter()
+        .rect_stroke(response.rect, corners, outline, egui::StrokeKind::Inside);
+    response
+}
+
+/// The button that finishes a dialog, which stands out from the others.
+pub fn finish_button(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(ON_FINISH)).fill(FINISH)
+}
+
 fn visuals() -> Visuals {
     let mut visuals = Visuals::dark();
     visuals.panel_fill = PANEL;
@@ -203,7 +228,12 @@ mod tests {
     #[test]
     fn text_stands_out_from_what_is_behind_it() {
         let visuals = visuals();
-        let mut pairs = vec![(ON_DELETE, DELETE), (ON_MOVE, MOVE), (ON_WARNING, WARNING)];
+        let mut pairs = vec![
+            (ON_DELETE, DELETE),
+            (ON_MOVE, MOVE),
+            (ON_WARNING, WARNING),
+            (ON_FINISH, FINISH),
+        ];
         for behind in [PANEL, VIEW, FILM, ROW] {
             pairs.extend([
                 (visuals.text_color(), behind),

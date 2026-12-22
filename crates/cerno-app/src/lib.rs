@@ -6,5 +6,7 @@ pub mod list;
 pub mod look;
 pub mod marks;
 pub mod picture;
+pub mod settings_dialog;
+pub mod task;
 pub mod thumbs;
 pub mod zoom;
