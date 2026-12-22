@@ -27,6 +27,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Sidecars:** a mark written and read back, fields from other apps kept, and the rule for deleting an empty sidecar (#3, D-42).
 - **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4). Emptying and moving it while thumbnails load (#60).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
+- **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
 - **Orientation:** portrait photos and their previews come out upright (#4).
 - **Marks:** each key's effect on the sidecar, and undo (#10).
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
