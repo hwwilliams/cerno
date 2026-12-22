@@ -94,7 +94,14 @@ Right-clicking the picture or a thumbnail opens a menu (D-102):
 - **Open with the default app** opens the file in the app the system uses for its type.
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
 
-Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG.
+Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG. The file's name stands over its entries.
+
+- The menu opens in full view too.
+- It belongs to the photo that was clicked. The current photo stays the same.
+- A left click outside the menu closes it, and does nothing else.
+- While it's open, the keys don't act on the photos. ↑ and ↓, or Tab, move through the entries, Enter picks one, and Esc closes the menu.
+- In a window too short for the whole menu, it scrolls.
+- Cerno doesn't wait for the other app, so culling can go on.
 
 ### Full view
 
@@ -275,6 +282,6 @@ Settings opens on the section used last. A list on the left switches between six
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
-| Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails and shot details. |
+| Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
 
 A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
