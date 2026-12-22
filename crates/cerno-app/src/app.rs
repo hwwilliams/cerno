@@ -87,8 +87,10 @@ enum Act {
     Layout,
     /// Enter: into or out of full view.
     FullView,
-    /// Z or Shift+Z: fit or 100%.
-    Zoom(ZoomKey),
+    /// Z: fit or 100%.
+    Zoom,
+    /// Shift+Z: 100% centred on the focus point. Without one, it does what Z does (D-98).
+    ZoomToFocus,
     /// Esc, when zoomed: back to fit.
     Fit,
     /// H: the clipped highlights in red, or as they are.
@@ -97,15 +99,6 @@ enum Act {
     Details,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
-}
-
-/// Where a key zooms to 100%.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ZoomKey {
-    /// Z: about the mouse, or from any zoom back to fit.
-    Mouse,
-    /// Shift+Z: centred on the focus point. Without one, it does what Z does (D-98).
-    Focus,
 }
 
 /// A dialog that a key opens over the window.
@@ -145,8 +138,8 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
-    /// The zoom keys pressed, for full view to act on in order once it's laid out.
-    zoom_keys: Vec<ZoomKey>,
+    /// Z was pressed, for full view to zoom about the mouse once it's laid out.
+    zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
     /// The shot details show over the picture. It stays as photos change.
@@ -205,7 +198,7 @@ impl App {
             in_view: true,
             full_view: false,
             zoom: Zoom::default(),
-            zoom_keys: Vec::new(),
+            zoom_key: false,
             show_clipped: false,
             show_details: true,
             moved_at: 0.0,
@@ -594,8 +587,8 @@ impl App {
         if !self.full_view {
             return;
         }
-        // A zoom key acts on the photo shown now, or not at all, so it can't wait and zoom the next.
-        let zoom_keys = std::mem::take(&mut self.zoom_keys);
+        // Z acts on the photo shown now, or not at all, so it can't wait and zoom the next.
+        let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
             ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
@@ -626,11 +619,8 @@ impl App {
             .or(shown);
         if let Some(size) = size {
             let pointer = response.hover_pos().unwrap_or(space.center());
-            for key in zoom_keys {
-                match self.focus_point().filter(|_| key == ZoomKey::Focus) {
-                    Some(at) => self.zoom.centre_on(at.to_pos2(), size, space, ppp),
-                    None => self.zoom.toggle(size, space, ppp, pointer),
-                }
+            if zoom_key {
+                self.zoom.toggle(size, space, ppp, pointer);
             }
             if response.hovered() {
                 // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
@@ -1014,8 +1004,8 @@ impl App {
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
                     egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
-                    egui::Key::Z if full_view && modifiers.shift => once(Act::Zoom(ZoomKey::Focus)),
-                    egui::Key::Z if full_view => once(Act::Zoom(ZoomKey::Mouse)),
+                    egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
+                    egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
                     egui::Key::Escape if zoomed => once(Act::Fit),
                     egui::Key::Escape if full_view => once(Act::FullView),
@@ -1037,7 +1027,8 @@ impl App {
                         full_view = !full_view;
                         zoomed = false;
                     }
-                    Some(Act::Zoom(key)) => zoomed = !zoomed || focus && key == ZoomKey::Focus,
+                    Some(Act::ZoomToFocus) if focus => zoomed = true,
+                    Some(Act::Zoom | Act::ZoomToFocus) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
                     Some(Act::Open(_)) => dialog = true,
                     _ => {}
@@ -1074,14 +1065,18 @@ impl App {
                         self.current.pick(&self.rows, i);
                     }
                     self.zoom.fit();
-                    self.zoom_keys.clear();
+                    self.zoom_key = false;
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
-                Act::Zoom(key) => self.zoom_keys.push(key),
+                Act::ZoomToFocus if let Some(at) = self.focus_point() => {
+                    self.zoom.centre_on(at.to_pos2());
+                    self.zoom_key = false;
+                }
+                Act::Zoom | Act::ZoomToFocus => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
-                    self.zoom_keys.clear();
+                    self.zoom_key = false;
                 }
                 Act::Clipped => self.show_clipped = !self.show_clipped,
                 Act::Details => self.show_details = !self.show_details,
