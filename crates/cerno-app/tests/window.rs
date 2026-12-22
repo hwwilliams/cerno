@@ -2,7 +2,7 @@
 //! No real window or display is needed.
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
@@ -25,13 +25,18 @@ fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
 
 /// Opens the window on `folder` and draws frames until the scan has ended.
 fn open(folder: &Path) -> Harness<'static, App> {
+    open_with(folder, |app| app)
+}
+
+/// The window on `folder`, once its scan has ended. `set_up` changes the app before it's drawn.
+fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
     // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
     // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(30)
-        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));
+        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
         assert!(Instant::now() < deadline, "the scan never ended");
@@ -952,6 +957,77 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
     assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
     let film = count_pixels(&mut harness, gap, rgb(look::FILM));
     assert_eq!(film, 4 * 14, "the name runs into the tag");
+}
+
+/// The pixels of the line under a photo marked to move to `folder`, in the strip and then in the
+/// grid, with `settings` in use. `change` acts on the window first.
+fn tags(
+    folder: &str,
+    settings: cerno_core::Settings,
+    file: Option<PathBuf>,
+    change: impl FnOnce(&mut Harness<'_, App>),
+) -> [Vec<[u8; 4]>; 2] {
+    let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    mark(
+        &tmp.path().join("0000.jpg"),
+        cerno_core::Mark::Move(folder.into()),
+    );
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(file, settings, None)
+    });
+    let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
+    wait_for_label(&mut harness, &label);
+    change(&mut harness);
+    [false, true].map(|grid| {
+        if grid {
+            harness.key_press(egui::Key::G);
+            harness.run();
+        }
+        let line = line_under(&harness, &label);
+        let image = harness.render().unwrap();
+        (line.top() as u32..line.bottom() as u32)
+            .flat_map(|y| (line.left() as u32..line.right() as u32).map(move |x| (x, y)))
+            .map(|(x, y)| image.get_pixel(x, y).0)
+            .collect()
+    })
+}
+
+#[test]
+fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
+    let none = cerno_core::Settings::default;
+    // Letters drawn from another place in the font's texture may round differently.
+    let same = |a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]| {
+        let (a, b) = (a.iter().flatten().flatten(), b.iter().flatten().flatten());
+        a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
+    };
+    // With no targets, a tag shows the folder, whatever it says.
+    let family = tags("2 Family", none(), None, |_| {});
+    let folder = tags("./f", none(), None, |_| {});
+    assert!(!same(&family, &folder));
+
+    let mut settings = none();
+    settings.targets[1].name = "Family".to_owned();
+    settings.targets[1].folder = "./f".to_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings.toml");
+    settings.save(&file).unwrap();
+    let from_start = tags("./f", settings, None, |_| {});
+    assert!(same(&from_start, &family), "the tag isn't the target's");
+
+    // The file got the target after Cerno started. Saving puts it to use.
+    let saved = tags("./f", none(), Some(file.clone()), |harness| {
+        harness.key_press(egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Save").click();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while harness.query_by_label("Save").is_some() {
+            assert!(Instant::now() < deadline, "the save never ended");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        harness.run();
+    });
+    assert!(same(&saved, &family), "the save didn't reach the tag");
 }
 
 #[test]

@@ -62,6 +62,8 @@ impl Section {
 
 /// The dialog, open or closed.
 pub struct SettingsDialog {
+    /// The settings Cerno uses: those from its start, or from the last save since then.
+    pub in_use: Settings,
     /// The settings file. None when there's no home folder to hold it.
     pub file: Option<PathBuf>,
     /// The folder the cache is in when none is picked. None when there's no home folder.
@@ -214,8 +216,9 @@ struct Open {
 /// How a save went.
 #[derive(Debug)]
 enum Saved {
-    Done,
-    /// The file has these settings now, but something else went wrong.
+    /// The file has these settings now.
+    Done(Box<Settings>),
+    /// It has these, but something else went wrong.
     But(Box<Settings>, String),
     /// The settings stay as they were.
     Failed(String),
@@ -224,6 +227,7 @@ enum Saved {
 impl SettingsDialog {
     pub fn new(cache: Option<Arc<Cache>>) -> SettingsDialog {
         SettingsDialog {
+            in_use: Settings::default(),
             file: None,
             default_folder: cache::default_folder(),
             pick_folder: Box::new(|from| {
@@ -291,6 +295,7 @@ impl SettingsDialog {
         let moved_to = folder.map(Path::to_path_buf);
         let saved = open.take_in_save();
         if saved {
+            self.in_use.clone_from(&open.saved);
             if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
                 && held.folder != folder
             {
@@ -396,7 +401,10 @@ impl Open {
         };
         self.saving = None;
         let failed = match result {
-            Ok(Saved::Done) => return true,
+            Ok(Saved::Done(settings)) => {
+                self.saved = *settings;
+                return true;
+            }
             Ok(Saved::But(settings, why)) => {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
@@ -731,7 +739,7 @@ impl Save {
             problems.push(why.to_owned());
         }
         if problems.is_empty() {
-            Saved::Done
+            Saved::Done(Box::new(now))
         } else {
             Saved::But(Box::new(now), problems.join(" "))
         }
@@ -883,7 +891,7 @@ mod tests {
                 ..Settings::default()
             },
         };
-        assert!(matches!(save.run(), Saved::Done));
+        assert!(matches!(save.run(), Saved::Done(_)));
         assert_eq!(cache.size().unwrap(), 0);
     }
 
@@ -1241,7 +1249,7 @@ mod tests {
         let (end, wait) = std::sync::mpsc::channel::<()>();
         let task = Task::start(&harness.ctx.clone(), "test", move || {
             let _ = wait.recv_timeout(Duration::from_secs(10));
-            Saved::Done
+            Saved::Done(Box::default())
         });
         harness.state_mut().open.as_mut().unwrap().saving = Some(task);
         harness.run_ok();

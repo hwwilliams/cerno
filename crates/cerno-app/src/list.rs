@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Kind, Mark, Photo, Scanned};
+use cerno_core::{Kind, Mark, MoveTarget, Photo, Scanned};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
@@ -75,24 +75,64 @@ pub fn kind_badge(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// The tag for a photo marked for a move: the target's folder, as it was saved (D-121).
-pub fn move_tag(mark: &Mark) -> Option<&str> {
-    match mark {
-        Mark::Delete => None,
-        Mark::Move(target) => Some(target),
+/// The least of a name that a tag shows, in characters. Fewer don't tell two names apart.
+const TAG_LEAST: usize = 3;
+
+/// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
+/// first that fits. None for a mark that isn't a move.
+///
+/// They hold the key and name of the first of `targets` with the mark's folder (D-111), such as
+/// "2 Family", and end with the key alone. When no target has it, they hold the folder as it was
+/// saved (D-121).
+pub fn tag_texts(mark: &Mark, targets: &[MoveTarget]) -> Option<Vec<String>> {
+    let Mark::Move(folder) = mark else {
+        return None;
+    };
+    // An empty folder is a target that isn't in use.
+    let target = targets
+        .iter()
+        .position(|target| !folder.is_empty() && target.folder == *folder);
+    Some(match target {
+        Some(i) => target_texts(i + 1, &targets[i]),
+        None => folder_texts(folder),
+    })
+}
+
+/// What the target for `key` is called: its name, or "Target 2" for one with no name.
+pub fn target_name(key: usize, target: &MoveTarget) -> String {
+    match target.name.as_str() {
+        "" => format!("Target {key}"),
+        name => name.to_owned(),
     }
 }
 
-/// The texts a tag can show for a folder, longest first, for a tag to take the first that fits: all
-/// of it, then its own name, such as "…/picks", then less and less of that name's end.
-pub fn tag_texts(folder: &str) -> impl Iterator<Item = String> {
+/// A target's key and name, then less and less of the name's start, then the key.
+fn target_texts(key: usize, target: &MoveTarget) -> Vec<String> {
+    let name = target_name(key, target);
+    let starts = name.grapheme_indices(true).skip(TAG_LEAST);
+    let mut texts: Vec<_> = starts
+        .map(|(end, _)| format!("{key} {}…", &name[..end]))
+        .collect();
+    texts.push(format!("{key} {name}"));
+    texts.reverse();
+    texts.push(key.to_string());
+    texts
+}
+
+/// All of a folder's path, then its own name, such as "…/picks", then less and less of that name's
+/// end.
+fn folder_texts(folder: &str) -> Vec<String> {
     let trimmed = folder.trim_end_matches('/');
     let (before, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
     let own_name = (!before.is_empty()).then(|| format!("…/{name}"));
-    let ends = name.grapheme_indices(true).skip(1);
+    let starts: Vec<_> = name.grapheme_indices(true).map(|(at, _)| at).collect();
+    let ends = starts
+        .iter()
+        .take((starts.len() + 1).saturating_sub(TAG_LEAST));
     std::iter::once(folder.to_owned())
         .chain(own_name)
-        .chain(ends.map(|(start, _)| format!("…{}", &name[start..])))
+        .chain(ends.skip(1).map(|&at| format!("…{}", &name[at..])))
+        .collect()
 }
 
 /// The title bar: the folder's path, the number of photos, and how many subfolders the view
@@ -300,24 +340,60 @@ mod tests {
         assert_eq!(badges, [None, Some("RAF"), Some("JPG")]);
     }
 
-    #[test]
-    fn a_move_tag_is_the_folder_as_it_was_saved() {
-        assert_eq!(move_tag(&Mark::Move("./picks".into())), Some("./picks"));
-        assert_eq!(move_tag(&Mark::Delete), None);
+    /// Targets with these names and folders, for the keys from 1 on.
+    fn targets<const N: usize>(targets: [(&str, &str); N]) -> [MoveTarget; N] {
+        targets.map(|(name, folder)| MoveTarget {
+            name: name.to_owned(),
+            folder: folder.to_owned(),
+        })
     }
 
     #[test]
-    fn a_tags_texts_get_shorter_from_the_start() {
-        let texts = |folder| tag_texts(folder).collect::<Vec<_>>();
+    fn a_tag_has_the_key_and_name_of_the_target_with_the_marks_folder() {
+        let all = targets([
+            ("Picks", "./picks"),
+            ("", ""),
+            ("Family", "/mnt/family"),
+            ("Again", "/mnt/family"),
+            ("", "./raw"),
+        ]);
+        let first = |folder: &str| tag_texts(&Mark::Move(folder.into()), &all).unwrap()[0].clone();
+        assert_eq!(first("./picks"), "1 Picks");
+        assert_eq!(first("/mnt/family"), "3 Family");
+        assert_eq!(first("./raw"), "5 Target 5");
+        // No target has these, so there is no key.
+        assert_eq!(first("./gone"), "./gone");
+        assert_eq!(first(""), "");
+        assert_eq!(tag_texts(&Mark::Delete, &all), None);
+    }
+
+    #[test]
+    fn a_targets_tag_gets_shorter_down_to_its_key() {
+        let texts = |name| {
+            let all = targets([("", ""), (name, "./a")]);
+            tag_texts(&Mark::Move("./a".into()), &all).unwrap()
+        };
         assert_eq!(
-            texts("/mnt/2026/pics"),
-            ["/mnt/2026/pics", "…/pics", "…ics", "…cs", "…s"]
+            texts("Family"),
+            ["2 Family", "2 Famil…", "2 Fami…", "2 Fam…", "2"]
         );
-        assert_eq!(texts("./abc/"), ["./abc/", "…/abc", "…bc", "…c"]);
-        assert_eq!(texts("abc"), ["abc", "…bc", "…c"]);
-        assert_eq!(texts("/abc"), ["/abc", "…bc", "…c"]);
+        assert_eq!(texts("Raw"), ["2 Raw", "2"]);
+        assert_eq!(texts("Fe\u{301}te")[1..], ["2 Fe\u{301}t…", "2"]);
+    }
+
+    #[test]
+    fn a_folders_tag_gets_shorter_from_the_start() {
+        let texts = |folder: &str| tag_texts(&Mark::Move(folder.into()), &[]).unwrap();
+        assert_eq!(
+            texts("/mnt/2026/picks"),
+            ["/mnt/2026/picks", "…/picks", "…icks", "…cks"]
+        );
+        assert_eq!(texts("./abc/"), ["./abc/", "…/abc"]);
+        assert_eq!(texts("abcd"), ["abcd", "…bcd"]);
+        assert_eq!(texts("/abcd"), ["/abcd", "…bcd"]);
+        assert_eq!(texts("ab"), ["ab"]);
         assert_eq!(texts("/"), ["/"]);
-        assert_eq!(texts("e\u{301}te\u{301}")[1..], ["…te\u{301}", "…e\u{301}"]);
+        assert_eq!(texts("e\u{301}te\u{301}s")[1..], ["…te\u{301}s"]);
     }
 
     #[test]
