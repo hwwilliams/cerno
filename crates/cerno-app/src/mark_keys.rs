@@ -69,18 +69,22 @@ struct Key {
     label: String,
     cap: Arc<egui::Galley>,
     name: Arc<egui::Galley>,
-    /// Its colour, and that of the text on it.
-    colours: (egui::Color32, egui::Color32),
+    look: Look,
+}
+
+/// A key's colours.
+struct Look {
+    /// Its cap, while it isn't lit.
+    cap: egui::Color32,
+    /// The text on the cap, and on the whole key while it's lit.
+    ink: egui::Color32,
+    /// The whole key, while it's lit, and its outline then.
+    lit: egui::Color32,
+    edge: egui::Stroke,
 }
 
 impl Key {
-    fn new(
-        ui: &egui::Ui,
-        key: MarkKey,
-        cap: &str,
-        name: &str,
-        colours: (egui::Color32, egui::Color32),
-    ) -> Key {
+    fn new(ui: &egui::Ui, key: MarkKey, cap: &str, name: &str, look: Look) -> Key {
         let lay_out = |text: egui::RichText, room, style| {
             let wrap = Some(egui::TextWrapMode::Truncate);
             // The colour is given when it's drawn, since it changes when the key is lit.
@@ -91,7 +95,7 @@ impl Key {
             label: format!("{cap} {name}"),
             cap: lay_out(look::bold_text(cap), f32::INFINITY, egui::TextStyle::Small),
             name: lay_out(name.into(), NAME_MAX, egui::TextStyle::Body),
-            colours,
+            look,
         }
     }
 
@@ -118,25 +122,17 @@ impl Key {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, &self.label)
         });
 
-        let (colour, ink) = self.colours;
+        let look = &self.look;
         let painter = ui.painter();
-        let (cap_fill, cap_ink, name_ink) = if lit {
-            let fill = if self.key == MarkKey::Clear {
-                look::NO_MARK_LIT
-            } else {
-                colour
-            };
-            painter.rect_filled(rect, 4.0, fill);
-            if self.key == MarkKey::Clear {
-                let edge = egui::Stroke::new(1.0, look::EDGE);
-                painter.rect_stroke(rect, 4.0, edge, egui::StrokeKind::Inside);
-            }
-            (look::LIT_CAP, ink, ink)
+        let (cap_fill, name_ink) = if lit {
+            let inside = egui::StrokeKind::Inside;
+            painter.rect(rect, 4.0, look.lit, look.edge, inside);
+            (look::LIT_CAP, look.ink)
         } else {
             if response.hovered() {
                 painter.rect_filled(rect, 4.0, look::ROW);
             }
-            (colour, ink, ui.visuals().text_color())
+            (look.cap, ui.visuals().text_color())
         };
         let cap = egui::Rect::from_min_size(
             egui::pos2(rect.left() + PADDING, rect.center().y - CAP_HEIGHT / 2.0),
@@ -146,7 +142,7 @@ impl Key {
         painter.galley(
             cap.center() - self.cap.size() / 2.0,
             self.cap.clone(),
-            cap_ink,
+            look.ink,
         );
         if named {
             let top = rect.center().y - self.name.size().y / 2.0;
@@ -164,13 +160,25 @@ impl Key {
 /// The keys, from left to right: one for each target in use, between X and 0. One whose target can't
 /// be used is there too, and says why when it's clicked.
 fn keys(ui: &egui::Ui, targets: &[MoveTarget]) -> Vec<Key> {
-    let delete = (look::DELETE, look::ON_DELETE);
-    let clear = (look::KEY_CAP, ui.visuals().text_color());
+    // In the mark's own colour, lit or not.
+    let marked = |colour, ink| Look {
+        cap: colour,
+        ink,
+        lit: colour,
+        edge: egui::Stroke::NONE,
+    };
+    let delete = marked(look::DELETE, look::ON_DELETE);
+    let clear = Look {
+        cap: look::KEY_CAP,
+        ink: ui.visuals().text_color(),
+        lit: look::NO_MARK_LIT,
+        edge: egui::Stroke::new(1.0, look::EDGE),
+    };
     let in_use = (targets.iter().enumerate()).filter(|(_, target)| !target.is_empty());
     let moves = in_use.map(|(i, target)| {
         let (cap, name) = ((i + 1).to_string(), list::target_name(i + 1, target));
-        let colours = (look::MOVE, look::ON_MOVE);
-        Key::new(ui, MarkKey::Target(i), &cap, &name, colours)
+        let look = marked(look::MOVE, look::ON_MOVE);
+        Key::new(ui, MarkKey::Target(i), &cap, &name, look)
     });
     std::iter::once(Key::new(ui, MarkKey::Delete, "X", "Delete", delete))
         .chain(moves)
@@ -234,6 +242,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slots::tests::in_a_window;
 
     fn target(name: &str, folder: &str) -> MoveTarget {
         MoveTarget {
@@ -244,12 +253,8 @@ mod tests {
 
     /// The keys for `targets`, laid out in Cerno's look.
     fn laid_out(targets: &[MoveTarget]) -> Vec<Key> {
-        let ctx = egui::Context::default();
-        look::apply(&ctx);
         let mut laid_out = Vec::new();
-        let output = ctx.run_ui(Default::default(), |ui| laid_out = keys(ui, targets));
-        // Nothing draws this frame, and egui wants to hear that its textures aren't needed.
-        { output }.textures_delta.clear();
+        in_a_window(|ui| laid_out = keys(ui, targets));
         laid_out
     }
 
