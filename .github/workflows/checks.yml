@@ -1,6 +1,7 @@
 # Runs Cerno's checks on every pull request and every push to main: formatting, clippy and the
 # tests (#26). Tests marked #[ignore] need the sample photos, which CI doesn't have, so they stay
-# skipped.
+# skipped. It runs on Linux alone, and also checks the Mac app's code from there. mac.yml runs the
+# tests on a Mac.
 name: Checks
 
 on:
@@ -20,35 +21,46 @@ concurrency:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The release workflow's runners: the oldest Ubuntu it builds on, and Apple Silicon.
-        os: [ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    # A merge to main needs the check of this name.
+    name: check (ubuntu-22.04)
+    # The release workflow's Linux runner.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
-      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runners
-      # have cmake already. The Linux runner has no GPU, so the window tests that draw use
-      # Mesa's software Vulkan driver. The Mac runner draws with Metal.
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y nasm mesa-vulkan-drivers
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runner has
+      # cmake already. It has no GPU, so the window tests that draw use Mesa's software Vulkan
+      # driver.
+      # The package servers are slow at times, so a stuck download is dropped and tried again.
       - run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm mesa-vulkan-drivers
+      - run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy \
+            --target aarch64-apple-darwin
           rustup default stable
       - run: cargo fmt --all --check
       # The Mac app's own features (#79). The other checks build with the test libraries, which
       # turn more on, so they'd pass with these wrong. Without Metal, Cerno wouldn't start.
-      - if: runner.os == 'macOS'
-        name: Check the Mac app's graphics features
+      - name: Check the Mac app's graphics features
         run: |
           features=$(cargo tree --locked -p cerno-app --target aarch64-apple-darwin \
             -e no-dev --prefix none --depth 0 -f '{p} {f}' -i egui-wgpu -i wgpu)
           echo "$features"
           grep -qE '^wgpu .*metal' <<<"$features"
           if grep -q macos-window-resize-jitter-fix <<<"$features"; then exit 1; fi
-      # Keeps the compiled dependencies between runs. A push to main saves them, and pull
-      # requests start from there.
+      # Keeps the compiled dependencies between runs. Only a push to main saves them, and pull
+      # requests start from there. Copies from pull requests would fill GitHub's 10 GB limit and
+      # push main's out.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The code only the Mac app has, which the step above skips. Nothing is linked, so this needs
+      # no Mac. Zig brings the macOS headers that SQLite and libjpeg-turbo are compiled with.
+      - name: Check the Mac app's code
+        run: |
+          python3 -m pip install --user cargo-zigbuild==0.25.1 ziglang==0.17.1
+          cargo-zigbuild clippy --workspace --all-targets --locked \
+            --target aarch64-apple-darwin -- -D warnings
       - run: cargo test --workspace --locked
