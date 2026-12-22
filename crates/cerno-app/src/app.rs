@@ -74,6 +74,8 @@ enum Act {
     Move(Move),
     /// X, 1–9 and 0.
     Mark(MarkKey),
+    /// Ctrl+Z, or Cmd+Z on a Mac.
+    Undo,
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -827,8 +829,8 @@ impl App {
     /// held down acts once for each repeat, and the others act once. In the strip and in full view,
     /// a repeat steps only once the current photo's picture has been on screen, so a held key goes
     /// as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
-    /// count, so those stay free for other commands. The exception is ?, which counts with Shift
-    /// too. None acts while a dialog is open. Gives whether any key acted.
+    /// count, so those stay free for other commands. The exceptions are ?, which counts with Shift
+    /// too, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         if !self.has_keys(ctx) {
             return false;
@@ -856,8 +858,10 @@ impl App {
                 // Many keyboards need Shift to type a ?.
                 let plain = modifiers.is_none()
                     || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT;
+                let undo =
+                    *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
                 // A key pressed after the one that opens a dialog is for the dialog.
-                if dialog || !plain {
+                if dialog || !plain && !undo {
                     return true;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
@@ -865,6 +869,7 @@ impl App {
                 // Full view's keys, held down, are still full view's, though they act once.
                 let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
                 let act = match key {
+                    _ if undo => once(Act::Undo),
                     _ if let Some(mark) = MarkKey::for_key(*key) => once(Act::Mark(mark)),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
@@ -898,7 +903,7 @@ impl App {
                     Some(Act::Fit) => zoomed = false,
                     Some(Act::Open(_)) => dialog = true,
                     // It may go on to a photo that hasn't been on screen.
-                    Some(Act::Mark(_)) => drawn = false,
+                    Some(Act::Mark(_) | Act::Undo) => drawn = false,
                     _ => {}
                 }
                 let consumed =
@@ -927,6 +932,7 @@ impl App {
                     self.moved_at = ctx.input(|i| i.time);
                 }
                 Act::Mark(key) => self.mark(key),
+                Act::Undo => self.undo(),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
@@ -984,6 +990,21 @@ impl App {
         if marked && settings.go_to_next {
             self.current.go(&self.rows, Move::Next, 1);
         }
+    }
+
+    /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
+    /// picked in the tree.
+    fn undo(&mut self) {
+        let Some(row) = self.marks.undo() else {
+            return self.notice.say("Nothing to undo.");
+        };
+        if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
+            self.current.pick(&self.rows, i);
+        } else if let Some(folder) = row.key.parent() {
+            self.select_folder(folder.to_path_buf());
+            self.current.seek(&row.key);
+        }
+        self.notice.say("Mark undone.");
     }
 
     /// Takes in the marks read, and says which ones couldn't be written.

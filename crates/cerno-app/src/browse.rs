@@ -172,6 +172,15 @@ impl Current {
         self.key = index.map(|i| rows[i].key.clone());
     }
 
+    /// Makes the photo with `key` current once `find` has the rows of its folder.
+    pub fn seek(&mut self, key: &Path) {
+        *self = Current {
+            key: Some(key.to_path_buf()),
+            picked: true,
+            ..Current::default()
+        };
+    }
+
     /// Forgets the current photo, for another folder.
     pub fn clear(&mut self) {
         *self = Current::default();
