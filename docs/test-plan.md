@@ -28,6 +28,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4). Emptying and moving it while thumbnails load (#60).
 - **The last photo viewed:** each folder returns to it after another folder and after a restart, and to its first photo once the cache is emptied (#49).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
+- **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
 - **Orientation:** portrait photos and their previews come out upright (#4).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
