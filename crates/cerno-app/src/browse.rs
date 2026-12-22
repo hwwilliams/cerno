@@ -142,6 +142,27 @@ impl Current {
         let Some(to) = step.target(self.index, rows.len(), columns) else {
             return false;
         };
+        self.go_to(rows, to)
+    }
+
+    /// Goes to the nearest photo that `wanted` takes: the next one, or the previous one when `back`.
+    /// With none that way, the current photo stays. Whether there was one.
+    pub fn seek(&mut self, rows: &[Row], back: bool, mut wanted: impl FnMut(&Row) -> bool) -> bool {
+        let Some(from) = self.index.filter(|&i| i < rows.len()) else {
+            return false;
+        };
+        let found = if back {
+            rows[..from].iter().rposition(&mut wanted)
+        } else {
+            let ahead = rows[from + 1..].iter().position(&mut wanted);
+            ahead.map(|steps| from + 1 + steps)
+        };
+        self.go_to(rows, found.unwrap_or(from));
+        found.is_some()
+    }
+
+    /// Makes row `to` current. Whether the current photo changed.
+    fn go_to(&mut self, rows: &[Row], to: usize) -> bool {
         let moved = self.index != Some(to);
         if moved && let Some(from) = self.index {
             self.backwards = to < from;
@@ -413,6 +434,30 @@ mod tests {
         let b = rows(&["x", "a", "b", "c"]);
         current.find(&b);
         assert_eq!(name(&current, &b), Some("c"));
+    }
+
+    #[test]
+    fn seek_goes_to_the_nearest_photo_wanted_and_stays_when_there_is_none() {
+        let rows = rows(&["a", "b", "c", "d", "e", "f"]);
+        let mut current = Current::default();
+        let wanted = |row: &Row| ["a", "d", "e"].contains(&row.name.as_str());
+        assert!(!current.seek(&rows, false, wanted), "no current photo");
+        current.find(&rows);
+        assert!(current.seek(&rows, false, wanted));
+        assert_eq!(name(&current, &rows), Some("d"));
+        assert!(current.seek(&rows, false, wanted));
+        assert!(!current.seek(&rows, false, wanted));
+        assert_eq!(name(&current, &rows), Some("e"));
+        assert!(current.seek(&rows, true, wanted));
+        // The pictures behind load first now.
+        assert_eq!(current.near(rows.len()).nth(1), Some((2, 1)));
+        assert!(current.seek(&rows, true, wanted));
+        assert!(!current.seek(&rows, true, wanted));
+        assert_eq!(name(&current, &rows), Some("a"));
+        // The rows were cut short.
+        current.pick(&rows, 5);
+        assert!(!current.seek(&rows[..2], true, wanted));
+        assert_eq!(current.index(), Some(5));
     }
 
     #[test]
