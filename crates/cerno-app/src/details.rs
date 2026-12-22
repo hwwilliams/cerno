@@ -105,6 +105,12 @@ impl Details {
         self.loaded.contains_key(key) || self.failed.contains(key)
     }
 
+    /// Puts a loaded photo's focus point here.
+    #[cfg(test)]
+    pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
+        self.loaded.get_mut(key).expect("loaded details").focus = Some(focus);
+    }
+
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed
     /// since are as it is now.
     pub fn clear(&mut self) {
