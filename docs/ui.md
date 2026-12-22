@@ -145,7 +145,7 @@ C starts crop mode (D-25). Crop mode has two kinds of crop, and both show the sa
 - The ratio follows the photo's orientation, so 3:2 on a portrait photo is 2:3.
 - Stepping back to Free clears the box, so a free crop always starts with a drag (D-43).
 
-In both kinds, scrolling and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
+In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pans (D-36). Esc leaves zoom first, then crop mode.
 
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
@@ -225,7 +225,9 @@ The Clear all button in the Show section removes every mark from the photos in v
 | Z | Switch between fit and 100% zoom, centered on the mouse |
 | Shift+Z | Zoom to 100% centred on the focus point (D-98) |
 | H | Show or hide clipped highlights (D-100) |
-| Scroll / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
+| Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
+| Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
+| Two-finger swipe | On a Mac's trackpad, pan when zoomed in. On Linux, zoom (D-122) |
 | Middle-button drag | Pan when zoomed in, in any mode, including crop mode |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |
