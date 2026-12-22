@@ -143,6 +143,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Toggle Full Screen (Ctrl+Cmd+F). Closing the window quits Cerno, which has only one window. |
 | D-124 | Each release ships a notices file with the licence of every part built into Cerno. The list of licences Cerno accepts holds only those that can be combined with GPL-3.0 (D-89). A pull request that brings in a dependency with another licence fails its checks. Font licences are accepted for fonts only. |
 | D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
+| D-126 | Cerno can show its text in languages other than English, so photographers who don't read English well can use it. The first version makes all the text translatable and ships one more language. Each further language is added on its own. An agent drafts a translation, and someone who speaks the language checks it before it ships. |
 | D-127 | The filter (D-37) stays on when another folder is picked. Picking a filter keeps the current photo when the filter shows it, and otherwise starts at the first photo shown. Undo goes back to its photo even when the filter hides it. That photo then stays in view until the filter or the folder changes. |
 
 ## Scope
@@ -177,11 +178,17 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Return to the last photo viewed in each folder (D-104) |
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
+| Later | Show Cerno in other languages (D-126) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
 
-None are open. A new question gets the next O-xx number, with a recommendation.
+A new question gets the next O-xx number, with a recommendation.
+
+| ID | Question | Recommendation |
+|---|---|---|
+| O-17 | The first language besides English (D-126) | German. The typeface (D-110) has all its letters, and its long words show early where the window lacks room for a translation. |
+| O-18 | How the language is chosen (D-126) | Follow the system's language, and use English when Cerno doesn't have it. Settings has a choice under Viewing for anyone who wants another one. |
 
 ## Findings from the sample files (X100VI)
 
