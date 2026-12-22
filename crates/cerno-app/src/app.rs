@@ -1165,6 +1165,8 @@ impl App {
                 Act::Details => self.show_details = !self.show_details,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
+                // With no folder there's nothing to apply, and nothing to draw the dialog from.
+                Act::Open(Dialog::Apply) if self.scan.is_none() => {}
                 Act::Open(Dialog::Apply) => self.apply.open(),
                 Act::Move(step) => {
                     let columns = if self.layout == Layout::Grid && !self.full_view {
