@@ -35,16 +35,39 @@ pub struct Moved {
 /// After an error, the files are where they were, unless its text says otherwise.
 pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
     let _writing = sidecar::lock();
+    trash_with(photo, |path| trash.put(path))
+}
+
+/// Does what `trash_photo` does, for a caller that holds the sidecar lock. `put` puts one file in the
+/// trash. Another Cerno doesn't share the lock.
+fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) -> io::Result<()> {
     let (sidecar_path, _) = check(photo, &Mark::Delete)?;
-    let mut gone: Vec<Trashed> = Vec::new();
     // The sidecar goes last, so a crash partway leaves the mark with what is still there.
-    for path in photo.files().chain([sidecar_path.as_path()]) {
-        match trash.put(path) {
+    let files = || photo.files().chain([sidecar_path.as_path()]);
+    for path in files() {
+        refuse_locked(path, &fs::symlink_metadata(path)?)?;
+    }
+    let mut gone: Vec<Trashed> = Vec::new();
+    for path in files() {
+        // Another Cerno may have changed the mark while a file was copied to the trash.
+        let still_marked = match path == sidecar_path {
+            true => refuse_other_mark(path, &Mark::Delete),
+            false => Ok(()),
+        };
+        match still_marked.and_then(|()| put(path)) {
             Ok(trashed) => gone.push(trashed),
             Err(e) => return Err(put_back(&gone, about(path, e))),
         }
     }
     Ok(())
+}
+
+/// An error when the sidecar at `path` no longer holds `mark`.
+fn refuse_other_mark(path: &Path, mark: &Mark) -> io::Result<()> {
+    match sidecar::read(path)? {
+        Some(now) if xmp::mark(&now.text)?.as_ref() == Some(mark) => Ok(()),
+        _ => Err(mark_changed()),
+    }
 }
 
 /// Takes files back out of the trash after `error`, the last one first. Gives the error, with the files
@@ -92,10 +115,7 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
             let why = "it's a link to another file, and Cerno doesn't move links";
             return Err(about(path, io::Error::new(io::ErrorKind::Unsupported, why)));
         }
-        if is_locked(&meta) {
-            let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
-            return Err(about(path, why));
-        }
+        refuse_locked(path, &meta)?;
     }
     if sidecar.permissions.readonly() {
         let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's read-only");
@@ -114,6 +134,14 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
         }
     })?;
     Ok(Moved { folder, left })
+}
+
+fn refuse_locked(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if is_locked(meta) {
+        let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
+        return Err(about(path, why));
+    }
+    Ok(())
 }
 
 /// Whether the file is locked in the Finder, so that it can be copied but not deleted.
@@ -1196,6 +1224,67 @@ mod tests {
         let before = all(tmp.path());
         trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap_err();
         assert_eq!(all(tmp.path()), before);
+    }
+
+    #[test]
+    fn a_mark_that_changes_partway_brings_the_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                // As another Cerno does, which doesn't share the lock.
+                mark(tmp.path(), "./picks");
+            }
+            trash.put(path)
+        });
+        assert!(error.unwrap_err().to_string().contains("mark has changed"));
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(
+            sidecar::read_mark(&a).unwrap(),
+            Some(Mark::Move("./picks".into()))
+        );
+        assert!(all(bin.path()).is_empty());
+    }
+
+    /// On a disk of its own, the photo is copied to the trash.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_cernos_that_trash_one_photo_leave_none_of_it_behind() {
+        let mut disks = vec![std::env::temp_dir()];
+        disks.extend(Some(PathBuf::from("/dev/shm")).filter(|shm| shm.is_dir()));
+        for round in 0..200 {
+            let tmp = tempfile::tempdir_in(&disks[round % disks.len()]).unwrap();
+            for name in ["a.raf", "a.jpg"] {
+                fs::write(tmp.path().join(name), name).unwrap();
+            }
+            write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
+            let a = photo(tmp.path(), "a");
+            let bin = tempfile::tempdir().unwrap();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let start = std::sync::Barrier::new(2);
+            let won = std::thread::scope(|s| {
+                let runs = [0, 1].map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        trash_with(&a, |path| trash.put(path)).is_ok()
+                    })
+                });
+                runs.map(|run| run.join().unwrap())
+            });
+            let held = names(&bin.path().join("files"));
+            let what = format!("round {round}, {won:?}, {held:?}");
+            assert_eq!(won.iter().filter(|won| **won).count(), 1, "{what}");
+            assert!(names(tmp.path()).is_empty(), "{what}");
+            // The name may be `a.2.raf`, when the other one had taken the first.
+            let texts: Vec<String> = (held.iter())
+                .map(|name| fs::read_to_string(bin.path().join("files").join(name)).unwrap())
+                .collect();
+            for text in ["a.raf", "a.jpg", "<x:xmpmeta"] {
+                assert!(texts.iter().any(|held| held.contains(text)), "{what}");
+            }
+            // A trash shows only the files with a note.
+            assert_eq!(names(&bin.path().join("info")).len(), held.len(), "{what}");
+        }
     }
 
     #[test]

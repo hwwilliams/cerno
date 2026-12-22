@@ -288,20 +288,73 @@ pub(crate) fn remove_unchanged(path: &Path, stamp: Stamp) -> io::Result<()> {
 /// What a system says when the disk has no way to rename without replacing.
 const CANT_REFUSE: [Errno; 4] = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
 
+/// How a file came to its new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Went {
+    Moved,
+    /// It has the new name, but its old one was gone before this could remove it. Another app may have
+    /// deleted it, or moved it somewhere else.
+    Doubled,
+}
+
 /// Renames `from` to `to`, which may be in another folder of the same disk. It never takes the place
 /// of anything: when the name is taken, even by a link, the error is `AlreadyExists`. On another disk
 /// the error is `CrossesDevices`. Either way, `from` stays where it is.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename(from, to).map(|_| ())
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<Went> {
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         // Some disks can't do it in one step, such as an NFS one on Linux.
         Err(e) if CANT_REFUSE.contains(&e) => link_then_remove(from, to),
-        result => Ok(result?),
+        result => {
+            result?;
+            Ok(Went::Moved)
+        }
+    }
+}
+
+/// Does what `rename_new` does, and also to another disk. The file is then copied before the original
+/// is deleted.
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<Went> {
+    let went = match rename(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_across(from, to)?,
+        result => result?,
+    };
+    sync_folder(to);
+    sync_folder(from);
+    Ok(went)
+}
+
+/// Copies the file to another disk, where it gets its name once it's whole, and deletes the original. A
+/// link is made again there.
+fn copy_across(from: &Path, to: &Path) -> io::Result<Went> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        let new = Identity::of(&fs::symlink_metadata(to)?);
+        return finish(remove_only(from, Identity::of(&meta)), to, new);
+    }
+    let Copied { temp, stamp } = copy_beside(from, folder_of(to))?;
+    let placed = temp.place(to)?;
+    sync_folder(to);
+    match remove_unchanged(from, stamp) {
+        Ok(()) => Ok(Went::Moved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Went::Doubled),
+        Err(e) => {
+            // Unless the original is known to be there, the copy may be the last one.
+            if exists(from).unwrap_or(false) {
+                let _ = remove_unchanged(to, placed);
+            }
+            Err(e)
+        }
     }
 }
 
 /// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
 /// A crash between the two leaves it under both.
-fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+fn link_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
     let file = Identity::of(&fs::symlink_metadata(from)?);
     if let Err(e) = fs::hard_link(from, to) {
         return match e.kind() {
@@ -318,7 +371,7 @@ fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
 /// Does what `rename_new` does, on a disk that has no better way: the file is copied to a new one under
 /// the new name, and then deleted. A crash partway leaves the original, and a part of it under the new
 /// name.
-fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
     let mut file = create_new(to, true)?;
     let own = Identity::of(&file.metadata()?);
     match copy_into(from, &mut file) {
@@ -333,13 +386,14 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
 /// Ends a rename that made the new name `to` for `file` first, and then tried to remove the old one.
 /// When that failed, the new name goes again. When the old one was gone already, the new one may be the
 /// last, so it stays.
-fn finish(removed: io::Result<()>, to: &Path, file: Identity) -> io::Result<()> {
+fn finish(removed: io::Result<()>, to: &Path, file: Identity) -> io::Result<Went> {
     match removed {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+        Ok(()) => Ok(Went::Moved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Went::Doubled),
+        Err(e) => {
             let _ = remove_only(to, file);
             Err(e)
         }
-        _ => Ok(()),
     }
 }
 
@@ -445,8 +499,8 @@ mod tests {
     }
 
     /// Every way to rename without replacing.
-    const RENAMES: [fn(&Path, &Path) -> io::Result<()>; 3] =
-        [rename_new, link_then_remove, copy_then_remove];
+    const RENAMES: [fn(&Path, &Path) -> io::Result<Went>; 4] =
+        [rename, link_then_remove, copy_then_remove, copy_across];
 
     #[test]
     fn a_rename_never_takes_the_place_of_anything() {
@@ -549,7 +603,8 @@ mod tests {
         let to = tmp.path().join("b");
         fs::write(&to, "a").unwrap();
         let file = Identity::of(&fs::metadata(&to).unwrap());
-        finish(Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
+        let went = finish(Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
+        assert_eq!(went, Went::Doubled);
         assert!(exists(&to).unwrap());
         finish(Err(io::ErrorKind::PermissionDenied.into()), &to, file).unwrap_err();
         assert!(!exists(&to).unwrap());
