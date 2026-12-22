@@ -25,6 +25,7 @@ const fn keys(caps: &'static [&'static str], action: &'static str) -> Keys {
 
 const MAC: bool = cfg!(target_os = "macos");
 const COMMAND_Z: &str = if MAC { "Cmd+Z" } else { "Ctrl+Z" };
+const COMMAND_ENTER: &str = if MAC { "Cmd+Enter" } else { "Ctrl+Enter" };
 const COMMAND_SCROLL: &str = if MAC { "Cmd+scroll" } else { "Ctrl+scroll" };
 
 /// The keys that work, in the order they're listed. A group with no keys yet doesn't show.
@@ -67,6 +68,7 @@ const GROUPS: &[Group] = &[
             keys(&["1–9"], "Move target, or clear it when pressed again"),
             keys(&["0"], "Clear the mark"),
             keys(&[COMMAND_Z], "Undo the last mark"),
+            keys(&[COMMAND_ENTER], "Review and apply marks"),
         ],
     },
     Group {

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_core::{Cache, Settings, settings};
+use cerno_app::run::Places;
+use cerno_core::{Cache, Settings, Trash, settings};
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -44,9 +45,19 @@ fn main() -> eframe::Result {
             let settings = load_settings(file.as_deref());
             let cache = open_cache(&settings).map(Arc::new);
             let app = App::new(&cc.egui_ctx, given.or(last), cache);
-            Ok(Box::new(app.with_settings(file, settings, cc.storage)))
+            let app = app.with_settings(file, settings, cc.storage);
+            Ok(Box::new(app.with_places(Places {
+                trash: Some(Trash::system()),
+                home: home(),
+            })))
         }),
     )
+}
+
+/// The user's home folder. Only a full path counts.
+fn home() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.filter(|home| home.is_absolute())
 }
 
 /// The settings from the last time (D-114), or the defaults when the file can't be used. The file
