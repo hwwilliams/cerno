@@ -255,7 +255,7 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-Settings opens on the section used last. A list on the left switches between six sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
+Settings opens on the section used last. A list on the left switches between six sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). When that file can't be read, the dialog says so and shows the settings Cerno is using now (D-125). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
 
 | Section | What it holds |
 |---|---|

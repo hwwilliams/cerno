@@ -142,6 +142,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-122 | In full view, a pinch on a trackpad zooms around the pointer, within the same limits as the mouse wheel. Scrolling with Ctrl or Cmd held zooms too. On macOS, moving two fingers across the trackpad pans a zoomed photo and does nothing at fit. A Magic Mouse does the same, because Cerno can't tell the two apart. On Linux, Cerno can't tell a trackpad from a mouse wheel, so scrolling with either one zooms. |
 | D-123 | On macOS, the menu bar has a Window menu with Minimise (Cmd+M), Close (Cmd+W) and Toggle Full Screen (Ctrl+Cmd+F). Closing the window quits Cerno, which has only one window. |
 | D-124 | Each release ships a notices file with the licence of every part built into Cerno. The list of licences Cerno accepts holds only those that can be combined with GPL-3.0 (D-89). A pull request that brings in a dependency with another licence fails its checks. Font licences are accepted for fonts only. |
+| D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
 
 ## Scope
 
