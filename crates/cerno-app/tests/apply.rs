@@ -341,6 +341,17 @@ fn with_nothing_marked_the_plan_says_so() {
 }
 
 #[test]
+fn with_no_folder_open_the_keys_go_on_working() {
+    let mut harness = Harness::builder().build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    harness.run();
+    assert!(!is_open(&harness));
+    harness.key_press(egui::Key::Questionmark);
+    harness.run();
+    harness.get_by_label("This list");
+}
+
+#[test]
 fn a_mark_made_just_before_is_in_the_plan() {
     let shoot = shoot(&[("a.jpg", None)]);
     let mut harness = shoot.open();
