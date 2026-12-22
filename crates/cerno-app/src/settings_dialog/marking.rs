@@ -32,29 +32,9 @@ impl SettingsDialog {
         let Some(open) = &mut self.open else { return };
         let folder = &mut open.draft.targets[i].folder;
         let from = Some(Path::new(folder.as_str())).filter(|from| from.is_absolute());
-        let Some(picked) = (self.pick_folder)(from) else {
-            return;
-        };
-        match picked.to_str() {
-            Some(picked) => picked.clone_into(folder),
-            None => {
-                let why = "Can't use the folder picked, since its name isn't UTF-8 text.";
-                open.problem = Some(why.to_owned());
-            }
-        }
-    }
-}
-
-/// Takes the spaces around the names and folders typed. One written by hand stays as it is.
-pub(super) fn trim_typed(targets: &mut [MoveTarget; TARGETS], saved: &[MoveTarget; TARGETS]) {
-    for (target, saved) in targets.iter_mut().zip(saved) {
-        for (text, saved) in [
-            (&mut target.name, &saved.name),
-            (&mut target.folder, &saved.folder),
-        ] {
-            if text != saved {
-                *text = text.trim().to_owned();
-            }
+        if let Some(picked) = (self.pick_folder)(from) {
+            // A name that isn't UTF-8 text gets a sign that `target_problem` finds.
+            *folder = picked.to_string_lossy().into_owned();
         }
     }
 }
@@ -68,19 +48,25 @@ pub(super) fn has_problem(settings: &Settings) -> bool {
 fn advice(problem: TargetProblem) -> String {
     match problem {
         TargetProblem::NoFolder => "Type a folder, or pick one.".to_owned(),
+        TargetProblem::BadCharacter => {
+            "The folder's name has a character Cerno can't save. Pick another folder.".to_owned()
+        }
         TargetProblem::NotInside => "Name a folder inside the shoot, such as ./picks.".to_owned(),
         TargetProblem::NotFull => "Start the folder with ./, ~/ or /.".to_owned(),
         TargetProblem::SameAs(other) => format!("Target {} has this folder too.", other + 1),
     }
 }
 
-/// The field with the name of target `i`.
-fn name_field(i: usize) -> egui::Id {
-    egui::Id::unique("target name").with(i)
+/// The field that holds the name or the folder of target `i`, whichever `what` says.
+fn field_id(i: usize, what: &str) -> egui::Id {
+    egui::Id::unique("target").with((i, what))
 }
 
 impl Open {
-    pub(super) fn marking_section(&mut self, ui: &mut egui::Ui) -> Option<Click> {
+    pub(super) fn marking_section(&mut self, ui: &mut egui::Ui, can_save: bool) -> Option<Click> {
+        if !can_save {
+            ui.disable();
+        }
         ui.label(look::bold_text("Move targets"));
         ui.weak(
             "Keys 1–9 mark a photo for a target. A folder that starts with ./ is inside the shoot. \
@@ -89,7 +75,7 @@ impl Open {
         ui.add_space(8.0);
         let clicked = self.targets(ui);
         if self.targets_listed < TARGETS && ui.button("Add a target").clicked() {
-            ui.memory_mut(|memory| memory.request_focus(name_field(self.targets_listed)));
+            ui.memory_mut(|memory| memory.request_focus(field_id(self.targets_listed, "name")));
             self.targets_listed += 1;
         }
 
@@ -138,30 +124,36 @@ impl Open {
 
         let mut clicked = None;
         let edited = self.edited();
-        for (i, target) in self.draft.targets[..self.targets_listed]
-            .iter_mut()
-            .enumerate()
-        {
+        let targets = self.draft.targets.iter_mut().zip(&self.saved.targets);
+        for (i, (target, saved)) in targets.take(self.targets_listed).enumerate() {
             let key = i + 1;
             ui.horizontal_wrapped(|ui| {
                 let height = ui.spacing().interact_size.y;
                 ui.add_sized([KEY_WIDTH, height], egui::Label::new(key.to_string()));
-                for (id, what, text, hint, width) in [
-                    (name_field(i), "name", &mut target.name, "Name", name_width),
+                for (what, text, saved, hint, width) in [
+                    ("name", &mut target.name, &saved.name, "Name", name_width),
                     (
-                        egui::Id::unique("target folder").with(i),
                         "folder",
                         &mut target.folder,
+                        &saved.folder,
                         "./folder or ~/path",
                         folder_width,
                     ),
                 ] {
                     let field = egui::TextEdit::singleline(text)
-                        .id(id)
+                        .id(field_id(i, what))
                         .hint_text(hint)
                         .desired_width(width);
                     let field = look::text_box(ui, field);
                     look::name_for_readers(&field, format!("Target {key} {what}"));
+                    // Spaces around what's typed are dropped. A space at the end may still have a
+                    // word after it. One written by hand stays.
+                    if field.changed() {
+                        text.drain(..text.len() - text.trim_start().len());
+                    }
+                    if field.lost_focus() && text != saved {
+                        text.truncate(text.trim_end().len());
+                    }
                 }
                 let browse = ui.button("Browse…");
                 look::name_for_readers(&browse, format!("Browse… for target {key}"));
@@ -188,40 +180,22 @@ mod tests {
     use std::path::PathBuf;
 
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
-    use super::super::tests::{click, click_outside, click_save, dialog, shown};
-    use super::super::{Section, tests};
+    use super::super::Section;
+    use super::super::tests::{
+        click, click_outside, click_save, dialog, is_off, open_at, shown, type_in,
+    };
     use super::*;
 
-    /// The dialog, open at the Marking section on the settings in `text`, and the file that holds
-    /// them.
     fn open(text: &str) -> (tempfile::TempDir, PathBuf, Harness<'static, SettingsDialog>) {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.toml");
-        fs::write(&file, text).unwrap();
-        let mut dialog = dialog(Some(file.clone()), None, tmp.path().join("cache"));
-        dialog.section = Section::Marking;
-        (tmp, file, shown(dialog))
+        open_at(Section::Marking, text)
     }
 
     const THREE: &str = "[marking.targets]\n\
         1 = { name = \"Picks\", folder = \"./picks\" }\n\
         2 = { name = \"Family\", folder = \"./family\" }\n\
         3 = { name = \"Prints\", folder = \"/photos/prints\" }\n";
-
-    /// Types `text` over what the field called `label` holds.
-    fn type_in(harness: &mut Harness<'_, SettingsDialog>, label: &str, text: &str) {
-        harness.get_by_label(label).focus();
-        harness.run();
-        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        harness.key_press(egui::Key::Backspace);
-        harness.run();
-        if !text.is_empty() {
-            harness.get_by_label(label).type_text(text);
-            harness.run();
-        }
-    }
 
     fn target(name: &str, folder: &str) -> MoveTarget {
         MoveTarget {
@@ -241,10 +215,6 @@ mod tests {
             harness.query_by_label(&label).is_some()
         };
         (1..=TARGETS).filter(is_listed).count()
-    }
-
-    fn save_is_off(harness: &Harness<'_, SettingsDialog>) -> bool {
-        harness.get_by_label("Save").accesskit_node().is_disabled()
     }
 
     #[test]
@@ -321,16 +291,16 @@ mod tests {
         ] {
             type_in(&mut harness, "Target 2 folder", folder);
             harness.get_by_label_contains(problem);
-            assert!(save_is_off(&harness), "with {folder:?}");
+            assert!(is_off(&harness, "Save"), "with {folder:?}");
         }
         harness.get_by_label("Target 2 has this folder too.");
 
         // The other sections show where the problem is.
         click(&mut harness, "Cache");
-        assert!(save_is_off(&harness));
+        assert!(is_off(&harness, "Save"));
         click(&mut harness, "Marking, to be corrected");
         type_in(&mut harness, "Target 2 folder", "./family");
-        assert!(!save_is_off(&harness));
+        assert!(!is_off(&harness, "Save"));
         harness.get_by_label("Marking");
     }
 
@@ -338,7 +308,7 @@ mod tests {
     fn a_problem_written_by_hand_is_no_change() {
         let (_tmp, _file, mut harness) = open("[marking.targets]\n1 = { name = \"Picks\" }\n");
         harness.get_by_label_contains("Type a folder");
-        assert!(save_is_off(&harness));
+        assert!(is_off(&harness, "Save"));
         click_outside(&mut harness);
         assert!(!harness.state().is_open());
     }
@@ -354,6 +324,15 @@ mod tests {
         let targets = saved(&file).targets;
         assert_eq!(targets[0], target(" Picks ", "./picks "));
         assert_eq!(targets[1], target("My family", "./family"));
+    }
+
+    #[test]
+    fn a_folder_picked_keeps_a_space_at_its_end() {
+        let (_tmp, file, mut harness) = open(THREE);
+        harness.state_mut().pick_folder = Box::new(|_| Some("/photos/best ".into()));
+        click(&mut harness, "Browse… for target 1");
+        click_save(&mut harness);
+        assert_eq!(saved(&file).targets[0].folder, "/photos/best ");
     }
 
     #[test]
@@ -396,14 +375,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_folder_picked_that_isnt_utf8_says_so() {
+    fn a_folder_picked_that_isnt_utf8_cant_be_saved() {
         use std::os::unix::ffi::OsStrExt;
         let (_tmp, _file, mut harness) = open(THREE);
         let picked = std::ffi::OsStr::from_bytes(b"/photos/caf\xe9");
         harness.state_mut().pick_folder = Box::new(move |_| Some(picked.into()));
-        click(&mut harness, "Browse… for target 1");
-        harness.get_by_label_contains("isn't UTF-8 text");
-        assert!(!harness.state().open.as_ref().unwrap().is_changed());
+        // The test's fonts have no sign for the part that isn't text, so it isn't drawn.
+        harness.state_mut().marking_clicked(Click::Browse(0));
+        let edited = harness.state().open.as_ref().unwrap().edited();
+        assert_eq!(edited.target_problem(0), Some(TargetProblem::BadCharacter));
     }
 
     #[test]
@@ -422,12 +402,11 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_nothing_can_be_changed() {
-        let mut dialog = tests::dialog(None, None, "/none".into());
+        let mut dialog = dialog(None, None, "/none".into());
         dialog.section = Section::Marking;
         let harness = shown(dialog);
         for label in ["Add a target", "Go to the next photo"] {
-            let node = harness.get_by_label(label);
-            assert!(node.accesskit_node().is_disabled(), "{label}");
+            assert!(is_off(&harness, label), "{label}");
         }
     }
 }

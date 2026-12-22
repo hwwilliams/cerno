@@ -37,6 +37,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::cache::{self, DEFAULT_LIMIT};
 use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
+use crate::xmp;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
 pub const TARGETS: usize = 9;
@@ -134,6 +135,9 @@ impl Settings {
         if folder.trim().is_empty() {
             return Some(TargetProblem::NoFolder);
         }
+        if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
+            return Some(TargetProblem::BadCharacter);
+        }
         if let Some(inside) = folder.strip_prefix("./") {
             let mut parts = Path::new(inside).components();
             let names = parts
@@ -147,10 +151,10 @@ impl Settings {
         }
         // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
         // paths, since "./picks/" is "./picks" too.
-        let same = |other: &MoveTarget| Path::new(&other.folder) == Path::new(folder);
-        let mut others = (0..TARGETS).filter(|other| *other != i);
-        let other = others.find(|other| same(&self.targets[*other]))?;
-        Some(TargetProblem::SameAs(other))
+        let same = |other: &usize| Path::new(&self.targets[*other].folder) == Path::new(folder);
+        (0..TARGETS)
+            .find(|other| *other != i && same(other))
+            .map(TargetProblem::SameAs)
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
@@ -468,6 +472,9 @@ impl MoveTarget {
 pub enum TargetProblem {
     /// It has a name, and no folder.
     NoFolder,
+    /// The folder has a character that a sidecar can't hold, or the sign that stands in for a part
+    /// that isn't UTF-8 text.
+    BadCharacter,
     /// The folder starts with `./`, and isn't one inside the shoot.
     NotInside,
     /// The folder starts with none of `./`, `~/` and `/`.
@@ -853,6 +860,8 @@ limit_mb = 2000
             ("Hidden", "./.picks", None),
             ("Picks", "", Some(NoFolder)),
             ("Picks", " ", Some(NoFolder)),
+            ("Bell", "./a\u{7}b", Some(BadCharacter)),
+            ("Cafe", "/photos/caf\u{fffd}", Some(BadCharacter)),
             ("Shoot", "./", Some(NotInside)),
             ("Shoot", "././", Some(NotInside)),
             ("Beside", "./../other", Some(NotInside)),

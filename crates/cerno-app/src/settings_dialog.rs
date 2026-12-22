@@ -96,6 +96,8 @@ struct Open {
     saving: Option<Task<Saved>>,
     /// The size last drawn at.
     size: egui::Vec2,
+    /// What the cache holds has been counted for the Cache section.
+    counted: bool,
     /// The dialog hasn't been drawn yet, so nothing in it has the keyboard focus.
     new: bool,
 }
@@ -158,6 +160,7 @@ impl SettingsDialog {
             ask: false,
             saving: None,
             size: egui::Vec2::ZERO,
+            counted: false,
             new: true,
         });
     }
@@ -192,8 +195,10 @@ impl SettingsDialog {
                 return emptied;
             }
         }
-        // As the dialog opens, and after a save that may have changed it.
-        if (open.new || saved)
+        // Counted once the section that shows it opens, and after a save that may have changed it.
+        open.counted &= !saved;
+        if self.section == Section::Cache
+            && !std::mem::replace(&mut open.counted, true)
             && let Some(held) = &mut self.held
         {
             held.count(ctx);
@@ -294,7 +299,6 @@ impl Open {
     /// The settings as the dialog has them. A size limit that isn't valid is left as it was.
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
-        marking::trim_typed(&mut edited.targets, &self.saved.targets);
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
@@ -376,9 +380,7 @@ impl Open {
                 .show(ui, |ui| {
                     ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
                         Section::Marking => {
-                            ui.add_enabled_ui(can_save, |ui| {
-                                clicked = self.marking_section(ui).map(Button::Marking);
-                            });
+                            clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
                         Section::Cache => {
                             clicked = self
@@ -404,9 +406,7 @@ impl Open {
                 .min_size(egui::vec2(ui.available_width(), 0.0));
             let row = ui.add(row);
             if self.has_problem(section) {
-                let side = row.rect.height();
-                let corner = row.rect.right_bottom() - egui::Vec2::splat(side);
-                let sign = egui::Rect::from_min_size(corner, egui::Vec2::splat(side));
+                let sign = row.rect.with_min_x(row.rect.right() - row.rect.height());
                 look::warning_sign(ui.painter(), sign.shrink(4.0));
                 look::name_for_readers(&row, format!("{}, to be corrected", section.name()));
             }
@@ -488,7 +488,6 @@ impl Save {
     fn run(&self) -> Saved {
         let (shown, settings) = (&self.shown, &self.settings);
         let cache = self.cache.as_deref();
-        let folder_changed = settings.cache_folder != shown.cache_folder;
         let update = || settings.save_changes(&self.file, shown);
 
         let mut left = None;
@@ -539,7 +538,7 @@ impl Save {
                        Save again to move it there.";
             problems.push(why.to_owned());
         }
-        if cache.is_none() && folder_changed {
+        if cache.is_none() && settings.cache_folder != shown.cache_folder {
             let why = "The settings are saved. Cerno uses the folder from its next start.";
             problems.push(why.to_owned());
         }
@@ -561,15 +560,24 @@ mod tests {
 
     use super::*;
 
-    /// The dialog, open on the settings in `text`, and the file that holds them.
+    /// The dialog, open at the Cache section on the settings in `text`, and the file that holds
+    /// them.
     pub(super) fn open(
+        text: &str,
+    ) -> (tempfile::TempDir, PathBuf, Harness<'static, SettingsDialog>) {
+        open_at(Section::Cache, text)
+    }
+
+    pub(super) fn open_at(
+        section: Section,
         text: &str,
     ) -> (tempfile::TempDir, PathBuf, Harness<'static, SettingsDialog>) {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("settings.toml");
         fs::write(&file, text).unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
-        let dialog = dialog(Some(file.clone()), Some(cache), tmp.path().join("cache"));
+        let mut dialog = dialog(Some(file.clone()), Some(cache), tmp.path().join("cache"));
+        dialog.section = section;
         (tmp, file, shown(dialog))
     }
 
@@ -609,12 +617,25 @@ mod tests {
 
     /// Types `text` over what the size limit's field holds.
     pub(super) fn type_limit(harness: &mut Harness<'_, SettingsDialog>, text: &str) {
-        harness.get_by_label("Size limit (MB)").focus();
+        type_in(harness, "Size limit (MB)", text);
+    }
+
+    /// Types `text` over what the field called `label` holds.
+    pub(super) fn type_in(harness: &mut Harness<'_, SettingsDialog>, label: &str, text: &str) {
+        harness.get_by_label(label).focus();
         harness.run();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.key_press(egui::Key::Backspace);
         harness.run();
-        harness.get_by_label("Size limit (MB)").type_text(text);
-        harness.run();
+        if !text.is_empty() {
+            harness.get_by_label(label).type_text(text);
+            harness.run();
+        }
+    }
+
+    /// Whether the control called `label` is turned off.
+    pub(super) fn is_off(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
+        harness.get_by_label(label).accesskit_node().is_disabled()
     }
 
     pub(super) fn click(harness: &mut Harness<'_, SettingsDialog>, label: &str) {
@@ -756,8 +777,7 @@ mod tests {
         harness.run_ok();
         assert!(harness.state().is_open());
         for button in ["Save", "Cancel"] {
-            let button = harness.get_by_label(button);
-            assert!(button.accesskit_node().is_disabled());
+            assert!(is_off(&harness, button));
         }
         end.send(()).unwrap();
         settle(&mut harness);
@@ -800,8 +820,7 @@ mod tests {
         harness.get_by_label_contains("no home folder");
         // With nothing to save, the limit can't be changed either.
         for label in ["Save", "Size limit (MB)"] {
-            let node = harness.get_by_label(label);
-            assert!(node.accesskit_node().is_disabled(), "{label}");
+            assert!(is_off(&harness, label), "{label}");
         }
     }
 
