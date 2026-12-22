@@ -13,6 +13,7 @@ pub mod marks;
 pub mod menu;
 pub mod notice;
 pub mod other_apps;
+pub mod photo_menu;
 pub mod picture;
 pub mod settings_dialog;
 pub mod slots;
