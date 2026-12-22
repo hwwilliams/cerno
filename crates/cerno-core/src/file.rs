@@ -4,6 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -183,8 +184,7 @@ impl TempFile {
     /// `private`, only its owner can read it until it gets the old file's permissions.
     fn new(folder: &Path, private: bool) -> io::Result<(TempFile, File)> {
         loop {
-            let n = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
-            let path = folder.join(format!(".cerno-{}-{n}.tmp", std::process::id()));
+            let path = TempFile::name(folder);
             match create_new(&path, private) {
                 Ok(file) => {
                     let temp = TempFile {
@@ -197,6 +197,12 @@ impl TempFile {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// A hidden name in `folder` that this run hasn't used yet.
+    fn name(folder: &Path) -> PathBuf {
+        let n = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
+        folder.join(format!(".cerno-{}-{n}.tmp", std::process::id()))
     }
 
     /// A new temp file in `folder` that holds `contents`, safely on the disk, with `permissions` if
@@ -263,48 +269,12 @@ pub(crate) struct Copied {
     pub(crate) stamp: Stamp,
 }
 
-/// Copies the file at `from` to a hidden file in `folder`, whole and safely on the disk. Its
-/// permissions, the time it was saved and its attributes go along as far as the disk can keep them. A
-/// file that changes while it's copied is an error. After any error, nothing is left of the copy.
+/// Copies the file at `from` to a hidden file in `folder`, as `copy_into` does. After an error, nothing
+/// is left of the copy.
 pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
-    let stamp = Stamp::of(from)?;
-    let original = File::open(from)?;
-    let permissions = original.metadata()?.permissions();
     let (temp, mut file) = TempFile::new(folder, true)?;
-    // `fs::copy` would give up on a disk that can't keep the permissions. On macOS, it would also lock
-    // the copy of a locked file, which then couldn't be deleted.
-    let copied = io::copy(&mut BufReader::with_capacity(1 << 20, &original), &mut file)?;
-    // Before the permissions, since a read-only file takes no attributes.
-    copy_attributes(&original, &file);
-    copy_permissions(&file, &permissions);
-    let _ = file.set_modified(stamp.modified);
-    file.sync_all()?;
-    if copied != stamp.len || file.metadata()?.len() != stamp.len || Stamp::of(from)? != stamp {
-        return Err(io::Error::other("it changed while Cerno copied it"));
-    }
+    let stamp = copy_into(from, &mut file)?;
     Ok(Copied { temp, stamp })
-}
-
-/// Gives `to` the attributes other apps keep beside a file, such as a file manager's tags. What the
-/// disk can't keep is left out.
-fn copy_attributes(from: &File, to: &File) {
-    use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
-    // As long as they may be on Linux, and plenty for a tag on macOS.
-    const MOST: usize = 64 << 10;
-    let mut names = Vec::with_capacity(MOST);
-    if flistxattr(from, rustix::buffer::spare_capacity(&mut names)).is_err() {
-        return;
-    }
-    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
-        // The others belong to the system, such as who may read the file.
-        if cfg!(target_os = "linux") && !name.starts_with(b"user.") {
-            continue;
-        }
-        let mut value = Vec::with_capacity(MOST);
-        if fgetxattr(from, name, rustix::buffer::spare_capacity(&mut value)).is_ok() {
-            let _ = fsetxattr(to, name, &value, XattrFlags::empty());
-        }
-    }
 }
 
 /// Deletes the file at `path`, as long as it's still as it was when it got its `stamp`.
@@ -332,48 +302,125 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
 /// A crash between the two leaves it under both.
 fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    let file = Identity::of(&fs::symlink_metadata(from)?);
     if let Err(e) = fs::hard_link(from, to) {
         return match e.kind() {
             io::ErrorKind::AlreadyExists
             | io::ErrorKind::NotFound
             | io::ErrorKind::CrossesDevices => Err(e),
             // Some disks, such as exFAT ones, can't give a file a second name.
-            _ => rename_onto_own(from, to),
+            _ => copy_then_remove(from, to),
         };
     }
-    // Another app may have saved a new file under the old name since. That one isn't Cerno's to delete.
-    let same = fs::symlink_metadata(from)
-        .and_then(|from| Ok(is_same(&from, &fs::symlink_metadata(to)?)))
-        .and_then(|same| {
-            let changed = || io::Error::other("it changed while Cerno moved it");
-            same.then_some(()).ok_or_else(changed)
-        });
-    same.and_then(|()| fs::remove_file(from)).inspect_err(|_| {
-        let _ = fs::remove_file(to);
-    })
+    finish(remove_only(from, file), to, file)
 }
 
-/// Does what `rename_new` does, on a disk that has no better way: an empty file takes the name, and
-/// `from` then takes that file's place. Another app that puts a file there between the two loses it.
-fn rename_onto_own(from: &Path, to: &Path) -> io::Result<()> {
-    // So a name is never taken for a file that isn't there.
-    fs::symlink_metadata(from)?;
-    let own = create_new(to, true)?;
-    fs::rename(from, to).inspect_err(|_| {
-        let still_own = || {
-            let (own, now) = (own.metadata()?, fs::symlink_metadata(to)?);
-            Ok::<_, io::Error>(is_same(&own, &now) && now.len() == 0)
-        };
-        if still_own().unwrap_or(false) {
-            let _ = fs::remove_file(to);
+/// Does what `rename_new` does, on a disk that has no better way: the file is copied to a new one under
+/// the new name, and then deleted. A crash partway leaves the original, and a part of it under the new
+/// name.
+fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    let mut file = create_new(to, true)?;
+    let own = Identity::of(&file.metadata()?);
+    match copy_into(from, &mut file) {
+        Ok(stamp) => finish(remove_unchanged(from, stamp), to, own),
+        Err(e) => {
+            let _ = remove_only(to, own);
+            Err(e)
         }
-    })
+    }
 }
 
-/// Whether both are of one file, whatever its names.
-fn is_same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
+/// Ends a rename that made the new name `to` for `file` first, and then tried to remove the old one.
+/// When that failed, the new name goes again. When the old one was gone already, the new one may be the
+/// last, so it stays.
+fn finish(removed: io::Result<()>, to: &Path, file: Identity) -> io::Result<()> {
+    match removed {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            let _ = remove_only(to, file);
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Which file it is, whatever its names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    disk: u64,
+    file: u64,
+}
+
+impl Identity {
+    fn of(meta: &fs::Metadata) -> Identity {
+        Identity {
+            disk: meta.dev(),
+            file: meta.ino(),
+        }
+    }
+}
+
+/// Deletes the name `path`, as long as it's still a name of `file`. It first gets a hidden name that no
+/// other app knows, so what another app saves as `path` in the meantime is never deleted.
+fn remove_only(path: &Path, file: Identity) -> io::Result<()> {
+    let hidden = TempFile::name(folder_of(path));
+    match fs::rename(path, &hidden) {
+        // A share that dropped for a moment can say this of a rename it has done.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden)? => {}
+        result => result?,
+    }
+    if Identity::of(&fs::symlink_metadata(&hidden)?) == file {
+        return fs::remove_file(&hidden);
+    }
+    // It's another app's, so it gets its name back, unless that is taken again.
+    let changed = "another app changed it in the meantime";
+    let back = fs::hard_link(&hidden, path).and_then(|()| fs::remove_file(&hidden));
+    Err(io::Error::other(match back {
+        Ok(()) => changed.to_owned(),
+        Err(_) => format!("{changed}, and it's now {}", hidden.display()),
+    }))
+}
+
+/// Copies the file at `from` into `file`, a new and empty one, safely onto the disk. Its permissions, the
+/// time it was saved and its attributes go along as far as the disk can keep them. A file that changes
+/// while it's copied is an error. Gives the stamp it had.
+fn copy_into(from: &Path, file: &mut File) -> io::Result<Stamp> {
+    let stamp = Stamp::of(from)?;
+    let original = File::open(from)?;
+    let permissions = original.metadata()?.permissions();
+    // `fs::copy` would give up on a disk that can't keep the permissions. On macOS, it would also lock
+    // the copy of a locked file, which then couldn't be deleted.
+    let copied = io::copy(&mut BufReader::with_capacity(1 << 20, &original), file)?;
+    // Before the permissions, since a read-only file takes no attributes.
+    copy_attributes(&original, file);
+    copy_permissions(file, &permissions);
+    let _ = file.set_modified(stamp.modified);
+    file.sync_all()?;
+    if copied != stamp.len || file.metadata()?.len() != stamp.len || Stamp::of(from)? != stamp {
+        return Err(io::Error::other("it changed while Cerno copied it"));
+    }
+    Ok(stamp)
+}
+
+/// Gives `to` the attributes other apps keep beside a file, such as a file manager's tags. What the
+/// disk can't keep is left out.
+fn copy_attributes(from: &File, to: &File) {
+    use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
+    // As long as they may be on Linux, and plenty for a tag on macOS.
+    const MOST: usize = 64 << 10;
+    let mut names = Vec::with_capacity(MOST);
+    if flistxattr(from, rustix::buffer::spare_capacity(&mut names)).is_err() {
+        return;
+    }
+    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        // The others belong to the system, such as who may read the file.
+        if cfg!(target_os = "linux") && !name.starts_with(b"user.") {
+            continue;
+        }
+        let mut value = Vec::with_capacity(MOST);
+        if fgetxattr(from, name, rustix::buffer::spare_capacity(&mut value)).is_ok() {
+            let _ = fsetxattr(to, name, &value, XattrFlags::empty());
+        }
+    }
 }
 
 /// Makes sure a rename or a delete in the file's folder reaches the disk. This is a best
@@ -399,7 +446,7 @@ mod tests {
 
     /// Every way to rename without replacing.
     const RENAMES: [fn(&Path, &Path) -> io::Result<()>; 3] =
-        [rename_new, link_then_remove, rename_onto_own];
+        [rename_new, link_then_remove, copy_then_remove];
 
     #[test]
     fn a_rename_never_takes_the_place_of_anything() {
@@ -461,24 +508,97 @@ mod tests {
     }
 
     #[test]
-    fn two_renames_of_one_file_keep_one_of_it() {
-        for rename in RENAMES {
+    fn two_renames_of_one_file_never_lose_it() {
+        for (way, rename) in RENAMES.iter().enumerate() {
             let tmp = tempfile::tempdir().unwrap();
-            for round in 0..50 {
+            // What each said, which of the names were there after, and how often.
+            let mut seen = std::collections::BTreeMap::new();
+            for round in 0..500 {
                 let from = tmp.path().join("a");
                 fs::write(&from, "a").unwrap();
                 let to = ["b", "c"].map(|name| tmp.path().join(format!("{name}{round}")));
-                let won = std::thread::scope(|s| {
-                    let renames = to.each_ref().map(|to| s.spawn(|| rename(&from, to)));
-                    renames.map(|r| r.join().unwrap().is_ok())
+                let start = std::sync::Barrier::new(2);
+                let said = std::thread::scope(|s| {
+                    let renames = to.each_ref().map(|to| {
+                        s.spawn(|| {
+                            start.wait();
+                            rename(&from, to).map_err(|e| e.kind())
+                        })
+                    });
+                    renames.map(|r| r.join().unwrap())
                 });
-                assert_eq!(won.iter().filter(|won| **won).count(), 1);
-                assert!(!exists(&from).unwrap());
-                for (to, won) in to.iter().zip(won) {
-                    assert_eq!(fs::read_to_string(to).is_ok_and(|text| text == "a"), won);
-                    assert_eq!(exists(to).unwrap(), won);
+                let there = to.each_ref().map(|to| exists(to).unwrap());
+                *seen.entry(format!("{said:?} {there:?}")).or_insert(0) += 1;
+                // Each has the file exactly when it says so.
+                if said.map(|said| said.is_ok()) != there || there == [false, false] {
+                    seen.insert(format!("WRONG {said:?} {there:?}"), round);
                 }
             }
+            println!("way {way}: {seen:#?}");
+            assert!(
+                !seen.keys().any(|k| k.starts_with("WRONG")),
+                "way {way}: {seen:#?}"
+            );
+            assert!(!exists(&tmp.path().join("a")).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_new_name_stays_when_the_old_one_is_gone_already() {
+        let tmp = tempfile::tempdir().unwrap();
+        let to = tmp.path().join("b");
+        fs::write(&to, "a").unwrap();
+        let file = Identity::of(&fs::metadata(&to).unwrap());
+        finish(Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
+        assert!(exists(&to).unwrap());
+        finish(Err(io::ErrorKind::PermissionDenied.into()), &to, file).unwrap_err();
+        assert!(!exists(&to).unwrap());
+    }
+
+    #[test]
+    fn a_file_another_app_put_in_its_place_is_never_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let mine = Identity::of(&fs::metadata(&file).unwrap());
+        // Beside the first one, so the two can't get the same number.
+        fs::write(tmp.path().join("b"), "theirs").unwrap();
+        fs::rename(tmp.path().join("b"), &file).unwrap();
+        remove_only(&file, mine).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        let theirs = Identity::of(&fs::metadata(&file).unwrap());
+        remove_only(&file, theirs).unwrap();
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_keeps_the_time_the_permissions_and_a_file_managers_tags() {
+        use rustix::fs::{XattrFlags, getxattr, setxattr};
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, vec![7; 3_000_000]).unwrap();
+        let tag = "user.xdg.tags";
+        let tagged = setxattr(&from, tag, b"harbour", XattrFlags::empty()).is_ok();
+        let saved = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        File::open(&from).unwrap().set_modified(saved).unwrap();
+        // A read-only file takes no more attributes, and its copy needs them all the same.
+        let mut permissions = fs::metadata(&from).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&from, permissions.clone()).unwrap();
+
+        copy_then_remove(&from, &to).unwrap();
+        assert!(!exists(&from).unwrap());
+        assert_eq!(fs::read(&to).unwrap(), vec![7; 3_000_000]);
+        let meta = fs::metadata(&to).unwrap();
+        assert_eq!(meta.modified().unwrap(), saved);
+        assert_eq!(meta.permissions(), permissions);
+        if tagged {
+            let mut kept = Vec::with_capacity(100);
+            getxattr(&to, tag, rustix::buffer::spare_capacity(&mut kept)).unwrap();
+            assert_eq!(kept, b"harbour");
+        } else {
+            println!("skipped the tags: the temp folder's disk keeps none");
         }
     }
 
@@ -494,53 +614,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "another");
         remove_unchanged(&file, Stamp::of(&file).unwrap()).unwrap();
         assert!(!exists(&file).unwrap());
-    }
-
-    #[test]
-    fn a_copy_is_whole_and_keeps_its_time_and_permissions() {
-        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let file = from.path().join("a");
-        fs::write(&file, vec![7; 300_000]).unwrap();
-        let saved = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        File::open(&file).unwrap().set_modified(saved).unwrap();
-        let mut permissions = fs::metadata(&file).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&file, permissions.clone()).unwrap();
-
-        let Copied { temp, stamp } = copy_beside(&file, to.path()).unwrap();
-        let copy = to.path().join("a");
-        temp.place(&copy).unwrap();
-        assert_eq!(fs::read(&copy).unwrap(), vec![7; 300_000]);
-        let meta = fs::metadata(&copy).unwrap();
-        assert_eq!(meta.modified().unwrap(), saved);
-        assert_eq!(meta.permissions(), permissions);
-        remove_unchanged(&file, stamp).unwrap();
-        assert!(!exists(&file).unwrap());
-    }
-
-    #[test]
-    fn a_copy_keeps_what_a_file_manager_put_beside_the_file() {
-        use rustix::fs::{XattrFlags, getxattr, setxattr};
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("a");
-        fs::write(&file, "a").unwrap();
-        let tag = "user.xdg.tags";
-        if let Err(e) = setxattr(&file, tag, b"harbour", XattrFlags::empty()) {
-            println!("skipped: the temp folder's disk keeps no attributes: {e}");
-            return;
-        }
-        // A read-only file takes no more attributes, and its copy needs them all the same.
-        let mut permissions = fs::metadata(&file).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&file, permissions).unwrap();
-        let to = tmp.path().join("b");
-        (copy_beside(&file, tmp.path()).unwrap().temp)
-            .place(&to)
-            .unwrap();
-        let mut kept = Vec::with_capacity(100);
-        getxattr(&to, tag, rustix::buffer::spare_capacity(&mut kept)).unwrap();
-        assert_eq!(kept, b"harbour");
-        assert!(fs::metadata(&to).unwrap().permissions().readonly());
     }
 
     #[test]
