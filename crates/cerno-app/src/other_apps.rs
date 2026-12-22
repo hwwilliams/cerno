@@ -20,6 +20,14 @@ pub enum Action {
 }
 
 impl Action {
+    /// What didn't happen, when it fails.
+    fn failure(self, file: &Path) -> String {
+        match self {
+            Action::Open => format!("can't open {}", file.display()),
+            Action::ShowInFolder => format!("can't show {} in its folder", file.display()),
+        }
+    }
+
     /// Waits for the system's answer.
     fn run(self, file: &Path) -> io::Result<()> {
         match self {
@@ -57,7 +65,7 @@ impl OtherApps {
             .name("other app".into())
             .spawn(move || {
                 if let Err(e) = run(action, &file) {
-                    eprintln!("cerno: can't open {}: {e}", file.display());
+                    eprintln!("cerno: {}: {e}", action.failure(&file));
                 }
             })
             .expect("a thread for another app");

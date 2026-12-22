@@ -9,7 +9,7 @@ use crate::app::{display_name, drop_focus};
 use crate::look;
 use crate::other_apps::Action;
 
-/// The widest a file's name gets before it goes on to another line.
+/// The widest the menu gets. A longer file name goes on to another line.
 const WIDTH: f32 = 280.0;
 
 /// The space around the text of an entry, and of the name over them.
@@ -26,9 +26,9 @@ const ENTRIES: [(Action, &str); 2] = [
 #[derive(Default)]
 pub struct PhotoMenu {
     open: Option<Open>,
-    /// How many times it has opened. Each time is a new popup to egui, so the click that opens it
-    /// on another photo doesn't close it too.
-    opens: u64,
+    /// Which of two popups it is to egui. It changes each time the menu opens, so the click that
+    /// opens it on another photo doesn't close it too.
+    second: bool,
 }
 
 struct Open {
@@ -54,9 +54,24 @@ impl PhotoMenu {
             files: files.map(Path::to_path_buf).collect(),
             at,
         });
-        self.opens += 1;
+        self.second = !self.second;
         // A control in the window would still take Enter.
         drop_focus(&response.ctx);
+    }
+
+    /// Has Tab and Shift+Tab move through the entries while it's open, as ↓ and ↑ do. egui would
+    /// take them to a control behind the menu. Call it before the window's controls are drawn.
+    pub fn take_tab(&self, ctx: &egui::Context) {
+        if !self.is_open() {
+            return;
+        }
+        let tab = ctx.input(|i| i.key_pressed(egui::Key::Tab).then_some(i.modifiers.shift));
+        let direction = match tab {
+            Some(false) => egui::FocusDirection::Down,
+            Some(true) => egui::FocusDirection::Up,
+            None => return,
+        };
+        ctx.memory_mut(|memory| memory.move_focus(direction));
     }
 
     /// Draws it when it's open. Gives the entry that was picked, with its file.
@@ -64,15 +79,15 @@ impl PhotoMenu {
         let Open { files, at } = self.open.as_ref()?;
         let mut open = true;
         let mut picked = None;
-        let id = egui::Id::unique("photo menu").with(self.opens);
+        let id = egui::Id::unique("photo menu").with(self.second);
         egui::Popup::new(id, ctx.clone(), *at, egui::LayerId::background())
             .kind(egui::PopupKind::Menu)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .style(style)
+            .width(WIDTH)
             .accessible_name("Photo menu")
             .open_bool(&mut open)
             .show(|ui| {
-                ui.set_max_width(WIDTH);
                 for (i, file) in files.iter().enumerate() {
                     if i > 0 {
                         ui.separator();
