@@ -138,6 +138,29 @@ impl Cache {
         self.with_db(|inner, _| inner.get(&stamp))
     }
 
+    /// The bytes the cache holds now, counted the way its limit is.
+    pub fn size(&self) -> io::Result<u64> {
+        self.with_db(|inner, _| inner.recount())
+    }
+
+    /// Changes the size limit. When the cache holds more than that, the photos viewed longest ago
+    /// are dropped now. That can take a while on a big cache.
+    pub fn set_limit(&self, limit: u64) -> io::Result<()> {
+        self.lock().limit = limit;
+        self.with_db(|inner, limit| {
+            inner.recount()?;
+            inner.keep_to(limit)
+        })
+    }
+
+    /// Drops every thumbnail (D-116). They're made again as they're shown. That can take a while
+    /// on a big cache.
+    pub fn empty(&self) -> io::Result<()> {
+        // A damaged database fails the first time, and is then made again.
+        self.with_db(|inner, _| inner.empty())
+            .or_else(|_| self.with_db(|inner, _| inner.empty()))
+    }
+
     /// Runs `f` on the database and the size limit, opening the database first if it isn't open.
     /// One found damaged is thrown away and made again.
     fn with_db<T>(&self, f: impl FnOnce(&mut Inner, u64) -> rusqlite::Result<T>) -> io::Result<T> {
@@ -324,14 +347,30 @@ impl Inner {
             .saturating_sub(old);
         self.puts += 1;
         if self.puts >= PUTS_PER_COUNT {
-            self.total = self.count()?;
-            self.puts = 0;
+            self.recount()?;
         }
+        self.keep_to(limit)
+    }
+
+    /// Prunes when the thumbnails take up more than `limit`.
+    fn keep_to(&mut self, limit: u64) -> rusqlite::Result<()> {
         if self.total > limit {
             let target = u128::from(limit) * u128::from(PRUNE_TO_PERCENT) / 100;
             self.prune(u64::try_from(target).unwrap_or(u64::MAX))?;
         }
         Ok(())
+    }
+
+    /// Drops every thumbnail, and gives the space back to the disk.
+    fn empty(&mut self) -> rusqlite::Result<()> {
+        // Views not written yet are of thumbnails that are going.
+        self.views.clear();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("DELETE FROM thumbs; DELETE FROM views;")?;
+        tx.commit()?;
+        self.shrink()
     }
 
     /// Drops the photos viewed longest ago until the thumbnails take up at most `target` bytes,
@@ -360,7 +399,13 @@ impl Inner {
         )?;
         tx.commit()?;
         self.views.clear();
-        self.total = self.count()?;
+        self.shrink()
+    }
+
+    /// Counts the bytes again after thumbnails were dropped, and gives their space back to the
+    /// disk.
+    fn shrink(&mut self) -> rusqlite::Result<()> {
+        self.recount()?;
         // Each freed page is a row of the pragma's result, so it runs until no rows are left.
         self.db
             .pragma_query(None, "incremental_vacuum", |_| Ok(()))?;
@@ -381,6 +426,13 @@ impl Inner {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         save_views(&tx, &views)?;
         tx.commit()
+    }
+
+    /// Counts the bytes again, since another Cerno may have changed them.
+    fn recount(&mut self) -> rusqlite::Result<u64> {
+        self.total = self.count()?;
+        self.puts = 0;
+        Ok(self.total)
     }
 
     /// The bytes the thumbnails take up, counted in the database.
@@ -964,5 +1016,112 @@ mod tests {
         fs::remove_file(&folder).unwrap();
         cache.thumbnail(&p).unwrap();
         assert_eq!(rows(&cache), 1);
+    }
+
+    /// `n` photos in folders of their own under `root`.
+    fn photos(root: &Path, n: u8) -> Vec<Photo> {
+        (0..n)
+            .map(|i| {
+                let dir = root.join(format!("shoot {i}"));
+                fs::create_dir(&dir).unwrap();
+                photo(&dir, &[("a.jpg", solid_jpeg(400, 300, [i, 0, 0]))])
+            })
+            .collect()
+    }
+
+    /// Loads the thumbnails of `photos` over and over on two threads, while `f` runs.
+    fn while_loading(cache: &Cache, photos: &[Photo], f: impl FnOnce()) {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let stop = &stop;
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        for p in photos {
+                            assert_eq!(cache.thumbnail(p).unwrap().width, 400);
+                        }
+                    }
+                });
+            }
+            // Stops the threads even when `f` panics, or the test would never end.
+            struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let _stop = Stop(stop);
+            f();
+        });
+    }
+
+    #[test]
+    fn emptying_drops_every_thumbnail_and_gives_the_space_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        let cache = open(tmp.path());
+        let photos = photos(tmp.path(), 100);
+        for p in &photos {
+            cache.thumbnail(p).unwrap();
+        }
+        assert!(cache.size().unwrap() > 0);
+        cache.empty().unwrap();
+        assert_eq!(cache.size().unwrap(), 0);
+        assert_eq!(rows(&cache), 0);
+        assert!(size(&path, "") < 65_536, "{}", size(&path, ""));
+        assert_eq!(size(&path, "-wal"), 0);
+        // Thumbnails are kept again from here on.
+        cache.thumbnail(&photos[0]).unwrap();
+        assert_eq!(rows(&cache), 1);
+        assert!(cache.size().unwrap() > 0);
+    }
+
+    #[test]
+    fn emptying_while_thumbnails_load_causes_no_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        while_loading(&cache, &photos(tmp.path(), 8), || {
+            for _ in 0..20 {
+                cache.empty().unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn emptying_a_damaged_cache_makes_it_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        let cache = open(tmp.path());
+        cache.thumbnail(&photos(tmp.path(), 1)[0]).unwrap();
+        with(&cache, |i| {
+            i.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        })
+        .unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[4096..].fill(0x5a);
+        fs::write(&path, bytes).unwrap();
+        with(&cache, |i| i.db = Connection::open(&path).unwrap());
+        cache.empty().unwrap();
+        assert_eq!(cache.size().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_smaller_limit_drops_thumbnails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let photos = photos(tmp.path(), 4);
+        for p in &photos {
+            cache.thumbnail(p).unwrap();
+        }
+        let all = cache.size().unwrap();
+        cache.set_limit(all).unwrap();
+        assert_eq!(rows(&cache), 4);
+        cache.set_limit(all / 2).unwrap();
+        assert_eq!(rows(&cache), 1);
+        assert!(cache.get(&photos[3]).unwrap().is_some());
+        // The new limit holds for the thumbnails after it too.
+        cache.thumbnail(&photos[0]).unwrap();
+        cache.thumbnail(&photos[1]).unwrap();
+        assert!(cache.size().unwrap() <= all / 2);
     }
 }
