@@ -243,6 +243,24 @@ pub(crate) fn orient(
     (out_w as u32, out_h as u32, out)
 }
 
+/// Which way to turn a photo by 90° (D-105).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Left,
+    Right,
+}
+
+/// The EXIF orientation, from 1 to 8, that shows a photo turned by `turn` from how `orientation`
+/// shows it.
+pub(crate) fn turned(orientation: u16, turn: Turn) -> u16 {
+    // What each orientation becomes, from 1 to 8. A mirrored photo stays mirrored.
+    let next: [u16; 8] = match turn {
+        Turn::Left => [8, 5, 6, 7, 4, 1, 2, 3],
+        Turn::Right => [6, 7, 8, 5, 2, 3, 4, 1],
+    };
+    next[usize::from(orientation) - 1]
+}
+
 /// Turns a point of a photo upright by an EXIF orientation from 1 to 8, as the photo's pixels are
 /// turned. The point is given as parts of the photo's width and height, from (0, 0) at its top left
 /// to (1, 1) at its bottom right.
@@ -542,6 +560,19 @@ mod tests {
         assert_eq!(upright(6), (2, 3, vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(upright(7), (2, 3, vec![6, 3, 5, 2, 4, 1]));
         assert_eq!(upright(8), (2, 3, vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn a_turned_orientation_shows_the_upright_picture_turned() {
+        let px: Vec<u8> = (1..=6).flat_map(|v| [v; 3]).collect();
+        for o in 1..=8 {
+            let (w, h, upright) = orient(3, 2, px.clone(), o);
+            // 6 turns a picture 90° to the right, and 8 to the left.
+            for (turn, by) in [(Turn::Right, 6), (Turn::Left, 8)] {
+                let expected = orient(w, h, upright.clone(), by);
+                assert_eq!(orient(3, 2, px.clone(), turned(o, turn)), expected, "{o}");
+            }
+        }
     }
 
     #[test]
