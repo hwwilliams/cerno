@@ -28,7 +28,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4). Emptying and moving it while thumbnails load (#60).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Orientation:** portrait photos and their previews come out upright (#4).
-- **Marks:** each key's effect on the sidecar, and undo (#10).
+- **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
