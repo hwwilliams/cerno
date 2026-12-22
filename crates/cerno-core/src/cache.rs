@@ -1,4 +1,5 @@
 //! Keeps thumbnails in an SQLite database, so a folder opens fast the second time (D-55, D-95).
+//! It also keeps each photo's shot details.
 //!
 //! The database is only a cache (D-05). A damaged one, or one from another version of Cerno, is
 //! thrown away and built again.
@@ -10,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chrono::DateTime;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
+use crate::details::{ShotDetails, shot_details};
 use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::pairing::Photo;
@@ -87,7 +90,7 @@ struct Inner {
     puts: u32,
 }
 
-/// The file a thumbnail was made from, as it was when the thumbnail was made.
+/// The file a thumbnail or shot details came from, as it was at the time.
 struct Stamp {
     path: Vec<u8>,
     size: i64,
@@ -155,6 +158,19 @@ impl Cache {
         self.with_db(|inner, _| inner.get(&stamp))
     }
 
+    /// The photo's shot details, from the cache if they're there and its file hasn't changed since.
+    /// Otherwise they're read from the file and kept. A cache that can't be read or written doesn't
+    /// stop them being read. It doesn't count as a view.
+    pub fn details(&self, photo: &Photo) -> io::Result<ShotDetails> {
+        let stamp = Stamp::of(photo)?;
+        if let Ok(Some(details)) = self.with_db(|inner, _| inner.details(&stamp)) {
+            return Ok(details);
+        }
+        let details = shot_details(photo)?;
+        let _ = self.with_db(|inner, _| inner.put_details(&stamp, &details));
+        Ok(details)
+    }
+
     /// The bytes the cache holds now, counted the way its limit is.
     pub fn size(&self) -> io::Result<u64> {
         self.with_db_now(|inner, _| inner.recount())
@@ -170,8 +186,8 @@ impl Cache {
         })
     }
 
-    /// Drops every thumbnail (D-116). They're made again as they're shown. That can take a while
-    /// on a big cache.
+    /// Drops every thumbnail and the shot details (D-116). They're made again as they're shown. That
+    /// can take a while on a big cache.
     pub fn empty(&self) -> io::Result<()> {
         self.with_db_now(|inner, _| inner.empty())
     }
@@ -421,6 +437,7 @@ impl Inner {
             tx.execute_batch(
                 "DROP TABLE IF EXISTS thumbs;
                  DROP TABLE IF EXISTS views;
+                 DROP TABLE IF EXISTS details;
                  CREATE TABLE thumbs (
                      path BLOB PRIMARY KEY,
                      size INTEGER NOT NULL,
@@ -438,6 +455,23 @@ impl Inner {
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
+        // Run for a cache that's laid out too, since one from an earlier Cerno lacks this table.
+        // Adding a table leaves SCHEMA as it is, so the thumbnails there are kept. A row is tiny
+        // next to a thumbnail, so it doesn't count towards the size limit.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS details (
+                 path BLOB PRIMARY KEY,
+                 size INTEGER NOT NULL,
+                 modified INTEGER NOT NULL,
+                 shutter REAL,
+                 aperture REAL,
+                 iso INTEGER,
+                 focal_length REAL,
+                 lens TEXT,
+                 film_simulation TEXT,
+                 taken INTEGER
+             ) WITHOUT ROWID;",
+        )?;
         tx.commit()?;
         // A database made by something else may not have given space back. Emptied, it is
         // quick to rebuild.
@@ -529,6 +563,52 @@ impl Inner {
         self.keep_to(limit)
     }
 
+    fn details(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<ShotDetails>> {
+        self.db
+            .prepare_cached(
+                "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken
+                 FROM details WHERE path = ?1 AND size = ?2 AND modified = ?3",
+            )?
+            .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
+                let taken: Option<i64> = r.get(6)?;
+                Ok(ShotDetails {
+                    shutter: r.get(0)?,
+                    aperture: r.get(1)?,
+                    iso: r.get(2)?,
+                    focal_length: r.get(3)?,
+                    lens: r.get(4)?,
+                    film_simulation: r.get(5)?,
+                    taken: taken
+                        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+                        .map(|at| at.naive_utc()),
+                })
+            })
+            .optional()
+    }
+
+    fn put_details(&mut self, stamp: &Stamp, details: &ShotDetails) -> rusqlite::Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO details (path, size, modified, shutter, aperture, iso,
+                     focal_length, lens, film_simulation, taken)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?
+            .execute(params![
+                stamp.path,
+                stamp.size,
+                stamp.modified,
+                details.shutter,
+                details.aperture,
+                details.iso,
+                details.focal_length,
+                details.lens,
+                details.film_simulation,
+                // The camera's clock, kept as if it were UTC.
+                details.taken.map(|at| at.and_utc().timestamp()),
+            ])?;
+        Ok(())
+    }
+
     /// Prunes when the thumbnails take up more than `limit`.
     fn keep_to(&mut self, limit: u64) -> rusqlite::Result<()> {
         if self.total > limit {
@@ -538,20 +618,20 @@ impl Inner {
         Ok(())
     }
 
-    /// Drops every thumbnail, and gives the space back to the disk.
+    /// Drops every thumbnail and the shot details, and gives the space back to the disk.
     fn empty(&mut self) -> rusqlite::Result<()> {
         // Views not written yet are of thumbnails that are going.
         self.views.clear();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM thumbs; DELETE FROM views;")?;
+        tx.execute_batch("DELETE FROM thumbs; DELETE FROM views; DELETE FROM details;")?;
         tx.commit()?;
         self.shrink()
     }
 
     /// Drops the photos viewed longest ago until the thumbnails take up at most `target` bytes,
-    /// and gives the space back to the disk.
+    /// and gives the space back to the disk. Their shot details go too.
     fn prune(&mut self, target: u64) -> rusqlite::Result<()> {
         let target = i64::try_from(target).unwrap_or(i64::MAX);
         let tx = self
@@ -570,9 +650,9 @@ impl Inner {
              )",
             [target],
         )?;
-        tx.execute(
-            "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs)",
-            [],
+        tx.execute_batch(
+            "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs);
+             DELETE FROM details WHERE path NOT IN (SELECT path FROM thumbs);",
         )?;
         tx.commit()?;
         self.views.clear();
@@ -762,6 +842,7 @@ fn io_error(e: rusqlite::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::details::tests::detailed_jpeg;
     use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
     use crate::sidecar::tests::{is_root, names};
@@ -871,6 +952,85 @@ mod tests {
         // A file that grew.
         fs::write(jpg, solid_jpeg(80, 60, [0, 200, 0])).unwrap();
         assert_eq!(cache.get(&p).unwrap(), None);
+    }
+
+    /// The paths and shutter speeds of the details kept.
+    fn kept_details(cache: &Cache) -> Vec<(Vec<u8>, Option<f64>)> {
+        with(cache, |i| {
+            let mut select = i.db.prepare("SELECT path, shutter FROM details").unwrap();
+            let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+            rows.unwrap().map(Result::unwrap).collect()
+        })
+    }
+
+    #[test]
+    fn details_are_read_once_and_then_come_from_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let read = shot_details(&p).unwrap();
+        assert!(read.lens.is_some() && read.taken.is_some());
+        let cache = open(tmp.path());
+        assert_eq!(cache.details(&p).unwrap(), read);
+        assert_eq!(cache.details(&p).unwrap(), read);
+        drop(cache);
+
+        // Changed in the cache alone, to tell where they come from after reopening.
+        let cache = open(tmp.path());
+        with(&cache, |i| i.db.execute("UPDATE details SET iso = 1", [])).unwrap();
+        assert_eq!(cache.details(&p).unwrap().iso, Some(1));
+
+        // A file that changed is read again, in the place of the old one.
+        let mut longer = detailed_jpeg((1, 60));
+        longer.push(0);
+        fs::write(p.jpg().unwrap(), longer).unwrap();
+        assert_eq!(cache.details(&p).unwrap(), shot_details(&p).unwrap());
+        assert_eq!(kept_details(&cache).len(), 1);
+    }
+
+    #[test]
+    fn a_photo_with_no_exif_is_read_once_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        let cache = open(tmp.path());
+        assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
+        assert_eq!(kept_details(&cache).len(), 1);
+        assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
+    }
+
+    #[test]
+    fn details_go_with_their_thumbnail_and_when_the_cache_is_emptied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("cache"));
+        let photos = photos(tmp.path(), 3);
+        for p in &photos {
+            cache.details(p).unwrap();
+            cache.thumbnail(p).unwrap();
+        }
+        // Room for one, the last viewed.
+        let one = with(&cache, |i| i.total) / 3;
+        cache.set_limit(one + one / 2).unwrap();
+        assert_eq!(rows(&cache), 1);
+        let kept = kept_details(&cache);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, key(photos[2].jpg().unwrap()).unwrap());
+        cache.empty().unwrap();
+        assert!(kept_details(&cache).is_empty());
+    }
+
+    #[test]
+    fn a_cache_from_before_the_details_keeps_its_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let made = {
+            let cache = open(tmp.path());
+            let made = cache.thumbnail(&p).unwrap();
+            with(&cache, |i| i.db.execute_batch("DROP TABLE details;")).unwrap();
+            made
+        };
+        let cache = open(tmp.path());
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
+        cache.details(&p).unwrap();
+        assert_eq!(kept_details(&cache).len(), 1);
     }
 
     #[test]
@@ -990,6 +1150,7 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE thumbs (path TEXT PRIMARY KEY, picture BLOB);
                  INSERT INTO thumbs VALUES ('a', x'00');
+                 CREATE TABLE details (path TEXT PRIMARY KEY);
                  PRAGMA user_version = 99;",
             )
             .unwrap();
@@ -1005,6 +1166,8 @@ mod tests {
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         let made = cache.thumbnail(&p).unwrap();
         assert_eq!(cache.get(&p).unwrap(), Some(made));
+        cache.details(&p).unwrap();
+        assert_eq!(kept_details(&cache).len(), 1);
     }
 
     #[test]
