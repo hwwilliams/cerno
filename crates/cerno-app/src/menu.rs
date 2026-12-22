@@ -13,7 +13,7 @@ pub fn show() {
     }
 }
 
-fn build() -> Result<(Menu, Submenu)> {
+fn build() -> Result<Menu> {
     let app = Submenu::with_items(
         "Cerno",
         true,
@@ -35,13 +35,14 @@ fn build() -> Result<(Menu, Submenu)> {
         true,
         &[
             &Item::minimize(Some("Minimise")),
-            &Item::close_window(None),
+            &Item::close_window(Some("Close")),
             &Item::separator(),
-            &Item::fullscreen(Some("Enter Full Screen")),
+            // The same words in and out of full screen, since muda's items keep their text.
+            &Item::fullscreen(Some("Toggle Full Screen")),
         ],
     )?;
     let menu = Menu::with_items(&[&app, &window])?;
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
-    Ok((menu, window))
+    Ok(menu)
 }
