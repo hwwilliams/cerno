@@ -1270,6 +1270,81 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
 }
 
 #[test]
+fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    // A trackpad sends a pinch as many small steps, here 4 times in all.
+    for _ in 0..4 {
+        harness.event(egui::Event::Zoom(2f32.sqrt()));
+    }
+    // The seam 100 points from the pointer at fit is 400 points away.
+    wait_for_pixels(
+        &mut harness,
+        &[
+            ((400.0, 80.0), RED),
+            ((794.0, 350.0), RED),
+            ((806.0, 350.0), BLUE),
+        ],
+        |_| true,
+    );
+    harness.event(egui::Event::Zoom(0.01));
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+/// Two fingers moved across a Mac's trackpad by `delta` points, or the glide after them.
+fn swipe(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn a_two_finger_swipe_does_nothing_at_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    for source in [
+        egui::MouseWheelSource::Trackpad,
+        egui::MouseWheelSource::Momentum,
+    ] {
+        harness.event(swipe(source, egui::vec2(0.0, 400.0)));
+        harness.run_steps(12);
+        wait_for_split_photo_at_fit(&mut harness);
+    }
+}
+
+#[test]
+fn a_two_finger_swipe_pans_when_zoomed_up_to_the_edges() {
+    for source in [
+        egui::MouseWheelSource::Trackpad,
+        egui::MouseWheelSource::Momentum,
+    ] {
+        let (_tmp, mut harness) = bordered_photo_at_100_percent();
+        harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
+        // The photo moves with the fingers, right and down, so its top left corner shows. The
+        // border is 64 points wide, and the view doesn't go past it.
+        harness.event(swipe(source, egui::vec2(840.0, 840.0)));
+        wait_for_pixels(
+            &mut harness,
+            &[
+                ((2.0, 350.0), BLUE),
+                ((58.0, 350.0), BLUE),
+                ((70.0, 350.0), RED),
+                ((500.0, 2.0), BLUE),
+                ((500.0, 58.0), BLUE),
+                ((500.0, 70.0), RED),
+            ],
+            |_| true,
+        );
+    }
+}
+
+#[test]
 fn clicks_on_the_quarters_step_through_the_photos() {
     let tmp = red_and_blue();
     let mut harness = open(tmp.path());
