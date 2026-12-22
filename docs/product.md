@@ -196,6 +196,11 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - At 100% the developed raw is softer than the camera JPEG. rawler fills in the X-Trans colours with a bilinear filter, and Cerno doesn't sharpen the result.
 - **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
 - **Cerno's thumbnails** (the `thumb_speed` example on 2026-12-21, two runs with the samples already in memory): 1.4–2.3 ms a photo from the camera JPEG's 640 × 480 preview on one thread, and about 5,500–5,900 a second on 16 threads. From the RAF preview at 1/8 size: 22–27 ms on one thread, and about 375 a second on 16.
+- **Stepping through photos** (the `step_speed` test on 2026-12-22, D-107): 3,000 photos linked to the thirteen sample pairs, in full view at 1920 × 1080. The samples were already in memory, and nothing was drawn on a GPU.
+  - Four photos a second at fit: 200 of 200 showed in the first frame.
+  - Four photos a second at 100%: 39 of 40 showed at full size in the first frame. The other took 34 ms.
+  - Holding →: 59 photos a second, on a test that draws 60 frames a second. None were skipped.
+  - The pictures and thumbnails took 50 MB at most at fit, and 480 MB at 100%.
 - **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
   - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
   - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
