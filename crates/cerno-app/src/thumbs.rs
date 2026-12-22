@@ -302,7 +302,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -317,7 +317,7 @@ mod tests {
     }
 
     /// A red JPEG.
-    fn jpeg(width: usize, height: usize) -> Vec<u8> {
+    pub(crate) fn jpeg(width: usize, height: usize) -> Vec<u8> {
         let rgb: Vec<u8> = [200, 0, 0].repeat(width * height);
         turbojpeg::compress(
             turbojpeg::Image {

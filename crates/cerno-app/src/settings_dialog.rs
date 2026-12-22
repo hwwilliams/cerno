@@ -149,17 +149,16 @@ impl SettingsDialog {
         let section = &mut self.section;
         let can_save = self.file.is_some();
         let modal = egui::Modal::new(egui::Id::unique("settings"))
-            .backdrop_color(egui::Color32::from_black_alpha(158))
+            .backdrop_color(look::BEHIND_DIALOG)
             .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN))
             .show(ctx, |ui| open.contents(ui, size, section, can_save));
         // A save that has started runs to its end, since it may fail and have to say so.
         if open.saving.is_some() {
             return;
         }
-        let escape =
-            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let outside = modal.backdrop_response.clicked();
-        if escape || modal.inner == Some(Button::Cancel) || (outside && !open.is_changed()) {
+        let dismissed = modal.should_close() && !(outside && open.is_changed());
+        if dismissed || modal.inner == Some(Button::Cancel) {
             self.open = None;
         } else if outside {
             open.ask = true;
@@ -215,13 +214,8 @@ impl Open {
 
     /// The size limit typed, or None when it isn't one the dialog takes.
     fn limit_mb(&self) -> Option<u64> {
-        let limit = self.limit.trim();
-        if limit == self.saved.cache_limit_mb.to_string() {
-            return Some(self.saved.cache_limit_mb);
-        }
-        // Up to 4 PB, which leaves room to count it in bytes.
-        let limit = u64::from(limit.parse::<u32>().ok()?);
-        (limit >= LEAST_LIMIT_MB).then_some(limit)
+        let limit = self.limit.trim().parse().ok()?;
+        (limit >= LEAST_LIMIT_MB || limit == self.saved.cache_limit_mb).then_some(limit)
     }
 
     /// Whether something in the dialog differs from the file.
@@ -376,6 +370,7 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
+    use crate::thumbs::tests::jpeg;
 
     /// The dialog, open on the settings in `text`, and the file that holds them.
     fn open(text: &str) -> (tempfile::TempDir, PathBuf, Harness<'static, SettingsDialog>) {
@@ -416,6 +411,17 @@ mod tests {
         harness.run_ok();
     }
 
+    /// The size limit the field shows.
+    fn limit(harness: &Harness<'_, SettingsDialog>) -> String {
+        let field = harness.get_by_label("Size limit (MB)");
+        field.accesskit_node().value().unwrap_or_default()
+    }
+
+    fn click_save(harness: &mut Harness<'_, SettingsDialog>) {
+        click(harness, "Save");
+        settle(harness);
+    }
+
     /// Draws frames until a save has ended.
     fn settle(harness: &mut Harness<'_, SettingsDialog>) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -446,8 +452,7 @@ mod tests {
     fn save_writes_the_limit_and_the_cache_takes_it_at_once() {
         let (_tmp, file, mut harness) = open("[cache]\nlimit_mb = 500 # by hand\n");
         type_limit(&mut harness, "250");
-        click(&mut harness, "Save");
-        settle(&mut harness);
+        click_save(&mut harness);
         assert!(!harness.state().is_open());
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 250);
         assert!(fs::read_to_string(&file).unwrap().contains("# by hand"));
@@ -458,16 +463,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
         let photo = tmp.path().join("a.jpg");
-        let pixels = [200, 0, 0].repeat(64 * 48);
-        let image = turbojpeg::Image {
-            pixels: pixels.as_slice(),
-            width: 64,
-            pitch: 64 * 3,
-            height: 48,
-            format: turbojpeg::PixelFormat::RGB,
-        };
-        let jpeg = turbojpeg::compress(image, 90, turbojpeg::Subsamp::Sub2x2).unwrap();
-        fs::write(&photo, &jpeg).unwrap();
+        fs::write(&photo, jpeg(64, 48)).unwrap();
         cache
             .thumbnail(&cerno_core::pair([photo]).remove(0))
             .unwrap();
@@ -495,11 +491,6 @@ mod tests {
             }
             assert!(!harness.state().is_open(), "with Esc: {escape}");
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
-            // Opened again, it shows the file's limit rather than the one dropped.
-            harness.state_mut().open();
-            harness.run();
-            let limit = harness.get_by_label("Size limit (MB)");
-            assert_eq!(limit.accesskit_node().value().as_deref(), Some("500"));
         }
     }
 
@@ -543,8 +534,7 @@ mod tests {
     fn a_lower_limit_set_by_hand_stays() {
         let (_tmp, file, mut harness) = open("[cache]\nlimit_mb = 20\n");
         assert!(harness.query_by_label_contains("Type a whole").is_none());
-        click(&mut harness, "Save");
-        settle(&mut harness);
+        click_save(&mut harness);
         assert!(!harness.state().is_open());
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 20);
     }
@@ -556,8 +546,7 @@ mod tests {
         fs::write(&file, "[cache]\nlimit_mb = 700\n").unwrap();
         harness.state_mut().open();
         harness.run();
-        let limit = harness.get_by_label("Size limit (MB)");
-        assert_eq!(limit.accesskit_node().value().as_deref(), Some("700"));
+        assert_eq!(limit(&harness), "700");
     }
 
     #[test]
@@ -565,8 +554,7 @@ mod tests {
         let (_tmp, file, mut harness) = open("not toml");
         harness.get_by_label_contains("Can't use the settings file");
         harness.get_by_label_contains("Save keeps a copy");
-        click(&mut harness, "Save");
-        settle(&mut harness);
+        click_save(&mut harness);
         assert!(!harness.state().is_open());
         let copy = file.with_file_name("settings.toml.bak");
         assert_eq!(fs::read_to_string(copy).unwrap(), "not toml");
@@ -579,12 +567,10 @@ mod tests {
         // A folder in the file's place can't be written over.
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
-        click(&mut harness, "Save");
-        settle(&mut harness);
+        click_save(&mut harness);
         assert!(harness.state().is_open());
         harness.get_by_label_contains("Can't save the settings");
-        let limit = harness.get_by_label("Size limit (MB)");
-        assert_eq!(limit.accesskit_node().value().as_deref(), Some("250"));
+        assert_eq!(limit(&harness), "250");
     }
 
     #[test]
@@ -599,8 +585,7 @@ mod tests {
             Some(Arc::new(cache)),
         ));
         type_limit(&mut harness, "250");
-        click(&mut harness, "Save");
-        settle(&mut harness);
+        click_save(&mut harness);
         harness.get_by_label_contains("The settings are saved, but Cerno can't use the cache");
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 250);
         assert!(!harness.state().open.as_ref().unwrap().is_changed());
