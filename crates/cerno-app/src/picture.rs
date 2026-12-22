@@ -1247,17 +1247,24 @@ mod tests {
         assert_eq!(size(&picture, &a.0), Some([1000, 750]));
     }
 
+    /// Pictures with one photo's raw developed at `long` px, past its preview of 400 px.
+    fn developed(key: &Path, photo: &Photo, long: u32) -> Picture {
+        let mut picture = idle();
+        want(&mut picture, key, photo, long);
+        let preview = take(&picture);
+        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        want(&mut picture, key, photo, long);
+        let raw = take(&picture);
+        assert!(raw.kind == Kind::Develop && raw.sharpen);
+        let long = long as usize;
+        finish_raf(&mut picture, raw, Some([long, long * 3 / 4]), Some(400));
+        picture
+    }
+
     #[test]
     fn a_raw_is_developed_again_when_sharpening_changes() {
         let (a, pa) = fake("a");
-        let mut picture = idle();
-        want(&mut picture, &a, &pa, 1000);
-        let preview = take(&picture);
-        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-        want(&mut picture, &a, &pa, 1000);
-        let sharp = take(&picture);
-        assert!(sharp.sharpen);
-        finish_raf(&mut picture, sharp, Some([1000, 750]), Some(400));
+        let mut picture = developed(&a, &pa, 1000);
         picture.sharpen_raws(true);
         want(&mut picture, &a, &pa, 1000);
         assert!(!waiting(&picture), "nothing changed");
@@ -1286,13 +1293,7 @@ mod tests {
         let photos = ["a", "b"].map(fake);
         let [(a, pa), b] = &photos;
         for neighbour in [false, true] {
-            let mut picture = idle();
-            want(&mut picture, a, pa, 700);
-            let preview = take(&picture);
-            finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-            want(&mut picture, a, pa, 700);
-            let raw = take(&picture);
-            finish_raf(&mut picture, raw, Some([700, 525]), Some(400));
+            let mut picture = developed(a, pa, 700);
             picture.sharpen_raws(false);
             if neighbour {
                 want_all(&mut picture, &[b.clone(), (a.clone(), pa.clone())], 700);
@@ -1321,8 +1322,8 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([100, 75]));
     }
 
-    /// Zooms, steps, sharpening switched and pictures that come late, in thousands of random orders. However it went,
-    /// loading ends once the view rests, with a picture that fits.
+    /// Zooms, steps, switches of sharpening and pictures that come late, in thousands of random
+    /// orders. However it went, loading ends once the view rests, with a picture that fits.
     #[test]
     fn loading_always_settles_on_a_picture_that_fits() {
         // The long side of each photo at 100%, that of its preview when it has only a RAF, and

@@ -218,6 +218,8 @@ impl App {
         storage: Option<&dyn eframe::Storage>,
     ) -> App {
         self.settings.file = file;
+        // Before any picture is asked for, since the ones on their way would be left out.
+        self.picture.sharpen_raws(settings.sharpen_raws);
         self.settings.in_use = settings;
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
@@ -1024,8 +1026,7 @@ impl App {
             ctx.request_repaint();
         }
         // After Settings, so a save shows at once.
-        let sharpen = self.settings.in_use.sharpen_raws;
-        self.picture.sharpen_raws(sharpen);
+        self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(action, file);
