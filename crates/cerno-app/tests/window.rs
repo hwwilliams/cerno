@@ -2990,6 +2990,20 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
     }
 }
 
+#[test]
+fn the_focus_point_follows_a_turn_in_the_sidecar() {
+    // Stored lying on its side. The camera's turn and the sidecar's make it upside down.
+    let photo = focused(&jpeg(600, 400, WHITE), [600, 400], [150, 100], 8);
+    let tmp = in_order(&[("a.jpg", photo)]);
+    let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+    cerno_core::turn_photo(&a, cerno_core::Turn::Left).unwrap();
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "Picture of a");
+    wait_for_label(&mut harness, FOCUS);
+    let at = fitted(&harness, "a", 600.0, 400.0).lerp_inside(egui::vec2(0.75, 0.75));
+    assert!(focus_at(&harness, at));
+}
+
 /// Shift+Z, pressed with the mouse at `mouse`.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
