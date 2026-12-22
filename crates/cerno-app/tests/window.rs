@@ -2732,10 +2732,11 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     wait_for_label(&mut harness, FOCUS);
     let shift = egui::Modifiers::SHIFT;
     let press_all = |harness: &mut Harness<'_, App>, keys: &[(egui::Key, egui::Modifiers)]| {
-        for &(k, modifiers) in keys {
-            harness.event(key(k, true, modifiers));
-            harness.event(key(k, false, modifiers));
-        }
+        // Not `event`, which gives each one a frame of its own.
+        let events = keys
+            .iter()
+            .flat_map(|&(k, modifiers)| [true, false].map(|down| key(k, down, modifiers)));
+        harness.input_mut().events.extend(events);
         harness.run();
     };
     let (z, esc) = (egui::Key::Z, egui::Key::Escape);
