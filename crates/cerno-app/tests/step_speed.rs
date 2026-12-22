@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_app::look;
 use cerno_core::{Kind, Size, load_picture, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
@@ -148,15 +149,43 @@ fn wait_for_frame(start: Instant, frame: u32) {
     thread::sleep(due.saturating_duration_since(Instant::now()));
 }
 
-/// Steps through `steps` photos from the first, at four a second. At least `least_instant` of them
-/// have to show at once, and the others before the next step.
+/// How soon the pictures showed in one run at four steps a second.
+struct Pace {
+    name: &'static str,
+    steps: u32,
+    /// How many showed at once.
+    instant: usize,
+    worst: Duration,
+}
+
+impl Pace {
+    /// Asserts that at least `least` pictures showed at once, and each one before the next step. A
+    /// few may take a moment, on a machine that is busy with something else.
+    fn check(&self, least: usize) {
+        let Pace {
+            name,
+            steps,
+            instant,
+            worst,
+        } = self;
+        assert!(
+            *instant >= least,
+            "{name}: only {instant}/{steps} showed at once"
+        );
+        assert!(
+            *worst < PRESS_INTERVAL,
+            "{name}: worst picture wait was {worst:?}"
+        );
+    }
+}
+
+/// Steps through `steps` photos from the first, at four a second.
 fn steady_pace(
     harness: &mut Harness<'_, App>,
-    name: &str,
+    name: &'static str,
     steps: u32,
-    least_instant: usize,
     least: &[usize],
-) {
+) -> Pace {
     let start = Instant::now();
     for frame in 0..FRAMES_PER_PRESS {
         wait_for_frame(start, frame);
@@ -208,14 +237,12 @@ fn steady_pace(
     if missed > 0 {
         println!("{name}: {missed} not shown before the next press, counted as 250 ms");
     }
-    assert!(
-        instant >= least_instant,
-        "{name}: only {instant}/{steps} showed at once"
-    );
-    assert!(
-        worst < PRESS_INTERVAL,
-        "{name}: worst picture wait was {worst:?}"
-    );
+    Pace {
+        name,
+        steps,
+        instant,
+        worst,
+    }
 }
 
 fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32) -> Picture {
@@ -267,12 +294,22 @@ fn first_picture(harness: &mut Harness<'_, App>, least: &[usize]) {
     wait_for_picture(harness, 0, least);
 }
 
+/// Presses H, and checks that it turned clipped highlights on or off, as `on` says.
+fn press_h(harness: &mut Harness<'_, App>, on: bool) {
+    tap(harness, egui::Key::H);
+    harness.step();
+    let red = harness.output().shapes.iter().any(|paint| {
+        matches!(&paint.shape, egui::Shape::Mesh(mesh)
+            if mesh.vertices.iter().any(|vertex| vertex.color == look::CLIPPED))
+    });
+    assert_eq!(red, on, "H didn't switch clipped highlights");
+}
+
 /// Steps through 200 photos at fit, then holds the key for 10 seconds. Gives the photo it stopped
-/// at.
-fn fit_pace(harness: &mut Harness<'_, App>, name: &str) -> Picture {
+/// at too.
+fn fit_pace(harness: &mut Harness<'_, App>, name: &'static str) -> (Pace, Picture) {
     first_picture(harness, &[1]);
-    // A few may take a moment, on a machine that is busy with something else.
-    steady_pace(harness, name, 200, 190, &[1]);
+    let pace = steady_pace(harness, name, 200, &[1]);
     let current = wait_for_picture(harness, 200, &[1]);
     let current = hold_right(harness, current, 10);
     let shown = current.index - 200 - usize::from(!current.shown);
@@ -281,7 +318,7 @@ fn fit_pace(harness: &mut Harness<'_, App>, name: &str) -> Picture {
         shown as f64 / 10.0
     );
     assert!(shown > 0, "the held key did not show any new photos");
-    let_go(harness, current)
+    (pace, let_go(harness, current))
 }
 
 fn peak_rss() -> Option<u64> {
@@ -335,9 +372,9 @@ fn stepping_through_3000_photos_keeps_up() {
     tap(&mut harness, egui::Key::Enter);
     harness.step();
 
-    fit_pace(&mut harness, "Fit, H off");
-    tap(&mut harness, egui::Key::H);
-    let current = fit_pace(&mut harness, "Fit, H on");
+    let (fit_off, _) = fit_pace(&mut harness, "Fit, H off");
+    press_h(&mut harness, true);
+    let (fit_on, current) = fit_pace(&mut harness, "Fit, H on");
 
     let start = peak_rss();
     let before_walk = current.index;
@@ -374,16 +411,24 @@ fn stepping_through_3000_photos_keeps_up() {
         "Z did not zoom the picture beyond the window"
     );
     // H is still on.
-    for name in ["100% zoom, H on", "100% zoom, H off"] {
-        first_picture(&mut harness, &full);
-        steady_pace(&mut harness, name, 40, 36, &full);
-        tap(&mut harness, egui::Key::H);
-    }
+    first_picture(&mut harness, &full);
+    let zoomed_on = steady_pace(&mut harness, "100% zoom, H on", 40, &full);
+    press_h(&mut harness, false);
+    first_picture(&mut harness, &full);
+    let zoomed_off = steady_pace(&mut harness, "100% zoom, H off", 40, &full);
     if let Some(peak) = peak_rss() {
         println!("Peak resident memory at 100%: {:.1} MiB", mib(peak));
     }
     println!("Peak texture memory at 100%: {:.1} MiB", textures());
 
+    for (pace, least) in [
+        (fit_off, 190),
+        (fit_on, 190),
+        (zoomed_on, 36),
+        (zoomed_off, 36),
+    ] {
+        pace.check(least);
+    }
     let most = most_textures.load(Ordering::Relaxed);
     assert!(
         most <= MOST_TEXTURE_BYTES,

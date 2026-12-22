@@ -440,7 +440,8 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
     }
 
-    /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads.
+    /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads. It never
+    /// shows clipped highlights: it's shrunk and compressed again, so it clips in other places.
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Too small to show anything, as in a window squeezed short or narrow.
         if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {

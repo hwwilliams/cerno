@@ -2041,9 +2041,16 @@ fn clipped_highlights_stay_on_through_zoom_and_full_view() {
 fn h_held_down_acts_once_and_h_with_a_modifier_or_in_a_dialog_doesnt() {
     let tmp = blown_then_grey();
     let mut harness = open(tmp.path());
-    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::CTRL] {
+    // Checked after each one, since two wrong switches would cancel out.
+    for modifiers in [
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::CTRL,
+        egui::Modifiers::ALT,
+        egui::Modifiers::COMMAND,
+    ] {
         harness.key_press_modifiers(modifiers, egui::Key::H);
         harness.run();
+        wait_for_halves(&mut harness, "01-blown", WHITE, GREY);
     }
     press(&mut harness, egui::Key::Comma);
     press(&mut harness, egui::Key::H);
