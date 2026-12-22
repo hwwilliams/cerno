@@ -1,0 +1,463 @@
+//! Develops a RAF's raw data, for a photo with only a RAF shown bigger than its built-in preview
+//! (D-67). rawler gives the colours in linear light. Cerno then adds back the brightness the
+//! camera's dynamic range setting held back, and applies sRGB gamma and an S-curve (D-106).
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::Arc;
+
+use exif::{In, Reader, Tag, Value};
+use fast_image_resize::images::Image as Pixels;
+use fast_image_resize::{PixelType, Resizer};
+use rawler::decoders::RawDecodeParams;
+use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use rawler::rawsource::RawSource;
+
+use crate::preview::{Preview, exif_block};
+use crate::thumb::{Rgb, fit, orient};
+
+/// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
+/// curve lightens. Tuned against the samples' camera JPEGs (D-106).
+const PIVOT: f32 = 0.175;
+
+/// The most pixels a raw may hold. The X100VI's sensor gives 7872 × 5196.
+const MOST_PIXELS: usize = 8192 * 8192;
+
+/// The biggest RAF read. The biggest sample is 53 MB.
+const MOST_RAF_BYTES: u64 = 256 << 20;
+
+/// Steps in the table that turns linear light into 8-bit values. Enough that the darkest steps,
+/// where sRGB gamma is steepest, still land on separate values.
+const LEVELS: usize = 1 << 16;
+
+/// The Fujifilm maker notes' tags for the dynamic range. Exiv2 and ExifTool name the last two the
+/// other way round from each other. These are Exiv2's names, which fit the sample shot with D-Range
+/// Priority: it says Fixed, and has only 0x1444.
+const DEVELOPMENT_DYNAMIC_RANGE: u16 = 0x1403;
+const AUTO_DYNAMIC_RANGE: u16 = 0x140b;
+const D_RANGE_PRIORITY: u16 = 0x1443;
+const D_RANGE_PRIORITY_FIXED: u16 = 0x1444;
+const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
+/// and turned upright as the preview is. `size` is the preview's width and height, as stored.
+pub(crate) fn develop_raw(
+    raf: &Path,
+    preview: &Preview,
+    size: (u32, u32),
+    long: u32,
+) -> io::Result<Rgb> {
+    let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+    // Read whole rather than mapped into memory, where a card pulled out while it's read would
+    // end the app.
+    let mut bytes = Vec::new();
+    File::open(raf)?
+        .take(MOST_RAF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MOST_RAF_BYTES {
+        return Err(invalid("the RAF is too big".into()));
+    }
+    // A RAF whose settings can't be read develops without the extra brightness.
+    let stops = exif_block(&preview.jpeg)
+        .and_then(|exif| dynamic_range_stops(&exif))
+        .unwrap_or(0);
+    // rawler panics on some damaged files, where it should give an error.
+    catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
+        let (w, h, light) = linear_light(bytes)?;
+        let table = tone_table(stops);
+        finish(w, h, light, size, long, preview.orientation, &table)
+    }))
+    .map_err(|_| invalid("the raw data is damaged".into()))?
+    .map_err(invalid)
+}
+
+/// A RAF's raw as linear light in sRGB's colours, from 0 to 1, row by row, with its width and
+/// height.
+fn linear_light(raf: Vec<u8>) -> Result<(usize, usize, Vec<[f32; 3]>), Error> {
+    let source = RawSource::new_from_shared_vec(Arc::new(raf));
+    let raw = rawler::decode(&source, &RawDecodeParams::default())?;
+    drop(source);
+    // Checked before the develop, which needs about 30 bytes for each pixel.
+    if raw.width.saturating_mul(raw.height) > MOST_PIXELS {
+        return Err("the raw is too big to show".into());
+    }
+    // Everything up to sRGB gamma, which Cerno applies with its own curve.
+    let steps = [
+        ProcessingStep::Rescale,
+        ProcessingStep::Demosaic,
+        ProcessingStep::FujiRotate,
+        ProcessingStep::CropActiveArea,
+        ProcessingStep::WhiteBalance,
+        ProcessingStep::Calibrate,
+        ProcessingStep::CropDefault,
+    ];
+    match RawDevelop::new_with(&steps).develop_intermediate(&raw)? {
+        Intermediate::ThreeColor(light) => Ok((light.width, light.height, light.data)),
+        _ => Err("the raw isn't in colour".into()),
+    }
+}
+
+/// The picture from a raw's linear light: cut to the shape of `preview`, put through the tone
+/// `table`, shrunk to `long` and turned by the EXIF `orientation`.
+fn finish(
+    w: usize,
+    h: usize,
+    light: Vec<[f32; 3]>,
+    preview: (u32, u32),
+    long: u32,
+    orientation: u16,
+    table: &[u8],
+) -> Result<Rgb, Error> {
+    if w == 0 || h == 0 || light.len() != w * h {
+        return Err("the raw is empty".into());
+    }
+    let (cut_w, cut_h) = cut_to_shape((u32::try_from(w)?, u32::try_from(h)?), preview);
+    let (cw, ch) = (cut_w as usize, cut_h as usize);
+    let (left, top) = ((w - cw) / 2, (h - ch) / 2);
+    let last = (LEVELS - 1) as f32;
+    let mut pixels = Vec::with_capacity(cw * ch * 3);
+    for row in light.chunks_exact(w).skip(top).take(ch) {
+        for px in &row[left..left + cw] {
+            // NaN goes to 0, since `as` turns it into 0.
+            pixels.extend(px.map(|v| table[(v * last).clamp(0.0, last) as usize]));
+        }
+    }
+    drop(light);
+    let (out_w, out_h) = fit(cut_w, cut_h, long.max(1));
+    let pixels = if (out_w, out_h) == (cut_w, cut_h) {
+        pixels
+    } else {
+        let whole = Pixels::from_vec_u8(cut_w, cut_h, pixels, PixelType::U8x3)?;
+        let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
+        Resizer::new().resize(&whole, &mut small, None)?;
+        small.into_vec()
+    };
+    let (width, height, pixels) = orient(out_w, out_h, pixels, orientation);
+    Ok(Rgb {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// The biggest size within `raw` that has the shape of `preview`. The raw always holds the whole
+/// sensor, and the preview is cut when the camera is set to a shape such as 1:1. Shapes less than
+/// 1% apart count as the same, since a preview's size is rounded.
+pub(crate) fn cut_to_shape(raw: (u32, u32), preview: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (f64::from(raw.0), f64::from(raw.1));
+    let shape = f64::from(preview.0.max(1)) / f64::from(preview.1.max(1));
+    let change = shape / (w / h.max(1.0));
+    if (change - 1.0).abs() < 0.01 {
+        raw
+    } else if change < 1.0 {
+        (((h * shape).round() as u32).clamp(1, raw.0.max(1)), raw.1)
+    } else {
+        (raw.0, ((w / shape).round() as u32).clamp(1, raw.1.max(1)))
+    }
+}
+
+/// The 8-bit value for each step of linear light from 0 to 1: brightened by `stops`, then sRGB
+/// gamma and the S-curve. Light brightened past 1 clips to white.
+fn tone_table(stops: u8) -> Vec<u8> {
+    let gain = 2f32.powi(i32::from(stops));
+    let last = (LEVELS - 1) as f32;
+    (0..LEVELS)
+        .map(|i| {
+            let curved = s_curve(srgb_gamma((i as f32 / last * gain).min(1.0)));
+            (curved * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+/// A smoothstep, bent by a power so that it leaves `PIVOT` where it is rather than ½. It keeps 0
+/// and 1, and never steps back.
+fn s_curve(x: f32) -> f32 {
+    let bend = 0.5f32.ln() / PIVOT.ln();
+    smoothstep(x.powf(bend)).powf(1.0 / bend)
+}
+
+/// sRGB's transfer function, from linear light to the encoded value, both from 0 to 1.
+fn srgb_gamma(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// An S-curve from 0 to 1 that keeps 0, ½ and 1 where they are.
+fn smoothstep(x: f32) -> f32 {
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The stops of brightness the camera's dynamic range setting held back, from an EXIF block: 1
+/// for DR200 and 2 for DR400. With D-Range Priority on, Weak counts as DR200 and Strong as DR400
+/// (D-106). None when the block has no Fujifilm maker notes or they give no setting.
+fn dynamic_range_stops(exif: &[u8]) -> Option<u8> {
+    let exif = Reader::new().read_raw(exif.to_vec()).ok()?;
+    let field = exif.get_field(Tag::MakerNote, In::PRIMARY)?;
+    let Value::Undefined(note, _) = &field.value else {
+        return None;
+    };
+    stops_from_maker_notes(note)
+}
+
+fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
+    let get = |tag| fujifilm_tag(note, tag);
+    if let Some(priority) = get(D_RANGE_PRIORITY) {
+        // 0 for Auto and 1 for Fixed. Each has a strength of its own, and the one in use counts.
+        // The other is read only when that one is missing, in case a camera has them swapped.
+        let (used, other) = if priority == 0 {
+            (D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED)
+        } else {
+            (D_RANGE_PRIORITY_FIXED, D_RANGE_PRIORITY_AUTO)
+        };
+        // 1 for Weak and 2 for Strong.
+        return match get(used).or(get(other))? {
+            1 => Some(1),
+            2 => Some(2),
+            _ => None,
+        };
+    }
+    // Set by hand, or chosen by the camera when set to Auto.
+    match get(DEVELOPMENT_DYNAMIC_RANGE).or(get(AUTO_DYNAMIC_RANGE))? {
+        100 => Some(0),
+        200 => Some(1),
+        400 => Some(2),
+        _ => None,
+    }
+}
+
+/// A number from the Fujifilm maker notes, by its tag.
+///
+/// The notes start with `FUJIFILM` and the offset of their one IFD, little-endian, counted from
+/// the start of the notes. The IFD is a count, then 12 bytes for each entry: the tag, the type,
+/// how many values, and the value itself when it fits in 4 bytes. Only single numbers are read.
+fn fujifilm_tag(note: &[u8], tag: u16) -> Option<u32> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(note.get(i..i + 2)?.try_into().ok()?));
+    let u32_at = |i: usize| Some(u32::from_le_bytes(note.get(i..i + 4)?.try_into().ok()?));
+    if !note.starts_with(b"FUJIFILM") {
+        return None;
+    }
+    let ifd = usize::try_from(u32_at(8)?).ok()?;
+    let count = usize::from(u16_at(ifd)?);
+    (0..count).find_map(|n| {
+        let entry = ifd.checked_add(2 + 12 * n)?;
+        if u16_at(entry)? != tag || u32_at(entry + 4)? != 1 {
+            return None;
+        }
+        match u16_at(entry + 2)? {
+            // A short, or a long.
+            3 => u16_at(entry + 8).map(u32::from),
+            4 => u32_at(entry + 8),
+            _ => None,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview::raf_preview;
+    use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
+
+    /// Fujifilm maker notes holding these tags, each a short.
+    fn maker_notes(tags: &[(u16, u16)]) -> Vec<u8> {
+        let mut note = b"FUJIFILM".to_vec();
+        note.extend(12u32.to_le_bytes());
+        note.extend((tags.len() as u16).to_le_bytes());
+        for &(tag, value) in tags {
+            note.extend(tag.to_le_bytes());
+            note.extend(3u16.to_le_bytes());
+            note.extend(1u32.to_le_bytes());
+            note.extend(value.to_le_bytes());
+            note.extend([0, 0]);
+        }
+        note
+    }
+
+    #[test]
+    fn each_dynamic_range_gives_its_stops() {
+        for (dr, stops) in [(100, 0), (200, 1), (400, 2)] {
+            let note = maker_notes(&[(0x1000, 7), (DEVELOPMENT_DYNAMIC_RANGE, dr)]);
+            assert_eq!(stops_from_maker_notes(&note), Some(stops), "DR{dr}");
+            // Chosen by the camera, with the setting on Auto.
+            let note = maker_notes(&[(0x1402, 0), (AUTO_DYNAMIC_RANGE, dr)]);
+            assert_eq!(stops_from_maker_notes(&note), Some(stops), "auto DR{dr}");
+        }
+    }
+
+    #[test]
+    fn d_range_priority_counts_weak_as_dr200_and_strong_as_dr400() {
+        for (priority, auto, fixed, stops) in [
+            (0, 1, 0, 1),
+            (0, 2, 0, 2),
+            (1, 0, 1, 1),
+            (1, 0, 2, 2),
+            // The strength of the one not in use is left out.
+            (0, 1, 2, 1),
+            (1, 2, 1, 1),
+        ] {
+            let note = maker_notes(&[
+                (D_RANGE_PRIORITY, priority),
+                (D_RANGE_PRIORITY_AUTO, auto),
+                (D_RANGE_PRIORITY_FIXED, fixed),
+            ]);
+            assert_eq!(
+                stops_from_maker_notes(&note),
+                Some(stops),
+                "{priority} {auto} {fixed}"
+            );
+        }
+        // A camera writes only one strength, which counts whichever tag it's in.
+        for priority in [0, 1] {
+            for tag in [0x1444, 0x1445] {
+                let note = maker_notes(&[(D_RANGE_PRIORITY, priority), (tag, 2)]);
+                assert_eq!(
+                    stops_from_maker_notes(&note),
+                    Some(2),
+                    "{priority} {tag:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn notes_with_no_setting_or_damaged_give_none() {
+        assert_eq!(stops_from_maker_notes(&maker_notes(&[(0x1000, 7)])), None);
+        let odd = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 300)]);
+        assert_eq!(stops_from_maker_notes(&odd), None);
+        let mut cut = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 200)]);
+        cut.truncate(cut.len() - 4);
+        assert_eq!(stops_from_maker_notes(&cut), None);
+        let mut wrong = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 200)]);
+        wrong[..8].copy_from_slice(b"NIKON\0\0\0");
+        assert_eq!(stops_from_maker_notes(&wrong), None);
+        let mut far = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 200)]);
+        far[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(stops_from_maker_notes(&far), None);
+    }
+
+    #[test]
+    fn the_tone_table_runs_from_black_to_white_without_steps_back() {
+        for stops in 0..=2 {
+            let table = tone_table(stops);
+            assert_eq!(table[0], 0);
+            assert_eq!(*table.last().unwrap(), 255);
+            assert!(table.windows(2).all(|w| w[0] <= w[1]), "{stops} stops");
+        }
+    }
+
+    #[test]
+    fn each_stop_doubles_the_light() {
+        let at = |stops, light: f32| tone_table(stops)[(light * (LEVELS - 1) as f32) as usize];
+        assert_eq!(at(1, 0.1), at(0, 0.2));
+        assert_eq!(at(2, 0.05), at(0, 0.2));
+        // Light brightened past white clips to it.
+        assert_eq!(at(2, 0.3), 255);
+    }
+
+    #[test]
+    fn the_curve_keeps_its_pivot_darkens_below_and_lightens_above() {
+        assert!((s_curve(PIVOT) - PIVOT).abs() < 1e-4);
+        assert!(s_curve(PIVOT / 2.0) < PIVOT / 2.0);
+        assert!(s_curve(0.6) > 0.6);
+        assert_eq!(s_curve(0.0), 0.0);
+        assert!((s_curve(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_setting_is_read_from_a_jpegs_maker_notes() {
+        let note = maker_notes(&[(DEVELOPMENT_DYNAMIC_RANGE, 400)]);
+        let jpeg = jpeg_with_maker_notes(&solid_jpeg(8, 8, [0; 3]), note);
+        assert_eq!(dynamic_range_stops(&exif_block(&jpeg).unwrap()), Some(2));
+        assert_eq!(exif_block(&solid_jpeg(8, 8, [0; 3])), None);
+    }
+
+    #[test]
+    fn the_raw_is_cut_to_its_previews_shape() {
+        let raw = (7728, 5152);
+        assert_eq!(cut_to_shape(raw, (4416, 2944)), raw);
+        assert_eq!(cut_to_shape(raw, (2944, 2944)), (5152, 5152));
+        assert_eq!(cut_to_shape(raw, (4416, 2208)), (7728, 3864));
+        // Less than 1% apart is rounding.
+        assert_eq!(cut_to_shape(raw, (4416, 2960)), raw);
+    }
+
+    /// Linear light `w` × `h`, red on its left half and blue on its right.
+    fn red_and_blue(w: usize, h: usize) -> Vec<[f32; 3]> {
+        (0..w * h)
+            .map(|i| {
+                if i % w < w / 2 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_developed_raw_is_shrunk_and_turned() {
+        let table = tone_table(0);
+        let done = finish(60, 40, red_and_blue(60, 40), (60, 40), 30, 6, &table).unwrap();
+        assert_eq!((done.width, done.height), (20, 30));
+        // Turned a quarter to the right, its left side is on top.
+        assert_eq!(done.pixels[..3], [255, 0, 0]);
+        assert_eq!(done.pixels[done.pixels.len() - 3..], [0, 0, 255]);
+    }
+
+    #[test]
+    fn a_developed_raw_is_cut_from_its_middle() {
+        let table = tone_table(0);
+        let done = finish(60, 40, red_and_blue(60, 40), (40, 40), 100, 1, &table).unwrap();
+        assert_eq!((done.width, done.height), (40, 40));
+        let row: Vec<_> = done.pixels[..120].chunks(3).collect();
+        assert!(row[..20].iter().all(|px| *px == [255, 0, 0]));
+        assert!(row[20..].iter().all(|px| *px == [0, 0, 255]));
+    }
+
+    #[test]
+    fn light_outside_0_to_1_and_nan_stay_in_range() {
+        let light = vec![[-1.0, 0.0, f32::NAN], [2.0, 1.0, f32::INFINITY]];
+        let done = finish(2, 1, light, (2, 1), 2, 1, &tone_table(0)).unwrap();
+        assert_eq!(done.pixels, [0, 0, 0, 255, 255, 255]);
+    }
+
+    fn sample(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-photos")
+            .join(name)
+    }
+
+    /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
+    #[test]
+    #[ignore]
+    fn the_samples_give_their_dynamic_range() {
+        for (name, stops) in [
+            ("2026-12-20_0001.raf", 1),
+            ("2026-12-20_0032.raf", 0),
+            ("DSCF2460.RAF", 2),
+            // D-Range Priority Strong.
+            ("DSCF2446.RAF", 2),
+        ] {
+            let preview = raf_preview(&sample(name)).unwrap();
+            let exif = exif_block(&preview.jpeg).unwrap();
+            assert_eq!(dynamic_range_stops(&exif), Some(stops), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_isnt_a_raw_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.raf");
+        let preview = solid_jpeg(60, 40, [0; 3]);
+        std::fs::write(&path, raf_with(&preview)).unwrap();
+        let preview = raf_preview(&path).unwrap();
+        assert!(develop_raw(&path, &preview, (60, 40), 100).is_err());
+    }
+}

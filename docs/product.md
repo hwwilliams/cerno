@@ -84,7 +84,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-64 | Border text comes in two sizes in every layout. The camera name and exposure are full size, and everything else is smaller and lighter. |
 | D-65 | Borders carry no brand logos. The camera name is plain text. |
 | D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust and develops 2.5 times faster than LibRaw. The spike's numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
-| D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added. The developed raw has no film simulation. |
+| D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added (D-106). The developed raw has no film simulation. |
 | D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
 | D-70 | `.jpeg` counts as a JPEG extension, like `.jpg`. Extensions match in any case. |
@@ -123,6 +123,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-103 | Cerno watches the folders in view. A photo that another app adds joins the strip or grid in its sorted place, and one that another app removes leaves it. A sidecar that another app changes is read again, and the photo's mark follows it. |
 | D-104 | Cerno keeps the last photo viewed in each folder in the cache (D-95). Selecting the folder again, or starting Cerno on it, returns to that photo. When that photo is gone or the cache was emptied, the view starts at the first photo. |
 | D-105 | [ and ] turn a photo 90° left and right. The turn is saved in the sidecar as `tiff:Orientation`, and the photo files never change. The picture, the thumbnail and the export all show the turn. A saved crop turns with the photo. |
+| D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. A raw always holds the whole sensor, so a photo shot in a shape such as 1:1 is cut to its preview's shape, from the middle. |
 
 ## Scope
 
@@ -182,6 +183,14 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - rawler: 128 ms to unpack and 530 ms to develop to RGB, so about 0.66 s in total. It reads all eleven RAF files.
   - LibRaw 0.22.3: 150 ms to unpack and 1.7 s to develop at full size. At half size the develop takes 46 ms.
   - Neither looks like the camera JPEG. Both lack Fujifilm's tone curve, the extra stop of brightness that DR 200% expects, and the film simulation. rawler's result is also darker than LibRaw's.
+- **Tone curve for a developed raw** (D-106): tuned on 2026-12-21 against all thirteen sample pairs, each developed by rawler and shrunk to 600 or 800 px.
+  - The measure is how far the brightness at 5%, 25%, 50%, 75% and 95% of each picture's pixels lies from its camera JPEG's, summed over the pairs.
+  - With the DR brightness and sRGB gamma alone, the developed raws have lighter shadows and darker highlights than the JPEGs, and the sum is 1355 levels.
+  - An S-curve that leaves 0.5 in place hardly helps, at best 1344. Leaving 0.175 in place brings it to 582.
+  - More brightness on top of the DR stops helps little. The best, 0.75 stops more, brings it to 575.
+  - The camera's DR setting is read from `DevelopmentDynamicRange` when set by hand, as on DSCF2460 (400). On Auto it's in `AutoDynamicRange` (200 or 100 on the samples). DSCF2446, with D-Range Priority Strong, has neither.
+  - Developing at full size takes about 0.8 s and peaks at 1.2 GB of memory.
+  - At 100% the developed raw is softer than the camera JPEG. rawler fills in the X-Trans colours with a bilinear filter, and Cerno doesn't sharpen the result.
 - **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
 - **Cerno's thumbnails** (the `thumb_speed` example on 2026-12-21, two runs with the samples already in memory): 1.4–2.3 ms a photo from the camera JPEG's 640 × 480 preview on one thread, and about 5,500–5,900 a second on 16 threads. From the RAF preview at 1/8 size: 22–27 ms on one thread, and about 375 a second on 16.
 - **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
