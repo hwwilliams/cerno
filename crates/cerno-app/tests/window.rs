@@ -2171,6 +2171,7 @@ fn emptying_the_cache_starts_each_folder_at_its_first_photo() {
     }
     press(&mut harness, egui::Key::Comma);
     harness.get_by_label("Cache").click();
+    harness.run();
     // The button is off while the cache is counted, and until it's empty.
     let ready = |harness: &mut Harness<'_, App>| {
         let deadline = Instant::now() + Duration::from_secs(10);
