@@ -14,6 +14,7 @@ use crate::task::Task;
 
 mod cache;
 mod marking;
+mod viewing;
 
 /// The dialog's size, in a window with room for it.
 const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
@@ -32,15 +33,17 @@ const LIST_WIDTH: f32 = 160.0;
 pub enum Section {
     #[default]
     Marking,
+    Viewing,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 2] = [Section::Marking, Section::Cache];
+    const ALL: [Section; 3] = [Section::Marking, Section::Viewing, Section::Cache];
 
     fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
+            Section::Viewing => "Viewing",
             Section::Cache => "Cache",
         }
     }
@@ -49,6 +52,7 @@ impl Section {
     pub fn key(self) -> &'static str {
         match self {
             Section::Marking => "marking",
+            Section::Viewing => "viewing",
             Section::Cache => "cache",
         }
     }
@@ -142,19 +146,20 @@ impl SettingsDialog {
     }
 
     /// Opens the dialog on the section shown last. The file is read again, so a change made to it
-    /// by hand since Cerno started isn't lost in the next save.
+    /// by hand since Cerno started isn't lost in the next save. When it can't be used, the dialog
+    /// has the settings in use, so a save keeps those (D-125).
     pub fn open(&mut self) {
         if self.is_open() {
             return;
         }
         let (saved, problem) = match &self.file {
             None => (
-                Settings::default(),
+                self.in_use.clone(),
                 Some("There is no home folder to keep the settings in.".to_owned()),
             ),
             Some(file) => match Settings::load(file) {
                 Ok(settings) => (settings, None),
-                Err(e) => (Settings::default(), Some(cant_read(&e))),
+                Err(e) => (self.in_use.clone(), Some(cant_read(&e))),
             },
         };
         self.open = Some(Open {
@@ -328,6 +333,7 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
+            Section::Viewing => false,
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -395,6 +401,7 @@ impl Open {
                         Section::Marking => {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
+                        Section::Viewing => self.viewing_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
@@ -473,7 +480,8 @@ impl Open {
 
 /// Says that the settings file can't be used, and what a save does with it (D-114).
 fn cant_read(e: &io::Error) -> String {
-    let mut text = format!("Can't use the settings file, so these are the defaults: {e}.");
+    let mut text =
+        format!("Can't use the settings file, so these are the settings in use now: {e}.");
     if e.kind() == io::ErrorKind::InvalidData {
         text.push_str(" Save keeps a copy of the old file.");
     }
@@ -826,12 +834,34 @@ mod tests {
     #[test]
     fn a_damaged_file_says_so_and_is_kept_on_save() {
         let (_tmp, file, mut harness) = open("not toml");
-        harness.get_by_label_contains("these are the defaults: line 1: ");
+        harness.get_by_label_contains("these are the settings in use now: line 1: ");
         harness.get_by_label_contains("Save keeps a copy");
         click_save(&mut harness);
         assert!(!harness.state().is_open());
         let copy = file.with_file_name("settings.toml.bak");
         assert_eq!(fs::read_to_string(copy).unwrap(), "not toml");
+    }
+
+    #[test]
+    fn a_file_damaged_while_cerno_runs_keeps_the_settings_in_use() {
+        let (_tmp, file, mut harness) = open("");
+        click(&mut harness, "Cancel");
+        let mut in_use = Settings::default();
+        in_use.targets[0].folder = "./picks".into();
+        harness.state_mut().in_use = in_use.clone();
+        fs::write(&file, "[marking").unwrap();
+        harness.state_mut().open();
+        harness.run();
+        // Nothing has changed yet, so a click outside would close it.
+        assert!(!harness.state().open.as_ref().unwrap().is_changed());
+        type_limit(&mut harness, "250");
+        click_save(&mut harness);
+        assert!(!harness.state().is_open());
+        in_use.cache_limit_mb = 250;
+        assert_eq!(Settings::load(&file).unwrap(), in_use);
+        assert_eq!(harness.state().in_use, in_use);
+        let copy = file.with_file_name("settings.toml.bak");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "[marking");
     }
 
     #[test]
