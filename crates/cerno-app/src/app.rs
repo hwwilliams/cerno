@@ -91,8 +91,8 @@ enum Act {
     Zoom,
     /// Shift+Z: 100% centred on the focus point. Without one, it does what Z does (D-98).
     ZoomToFocus,
-    /// Esc: out of zoom, or at fit, out of full view.
-    Esc,
+    /// Esc, when zoomed: back to fit.
+    Fit,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
     /// I: the shot details over the picture, or none.
@@ -545,10 +545,12 @@ impl App {
         Some(upright.map(|part| part as f32).into())
     }
 
-    /// Whether the current photo's details are still loading, so it may yet have a focus point.
-    fn focus_loading(&self) -> bool {
-        self.current_row()
-            .is_some_and(|row| !self.details.is_done(&row.key))
+    /// Whether the current photo is known to have no focus point, rather than still loading.
+    fn has_no_focus_point(&self) -> bool {
+        self.current_row().is_none_or(|Row { key, .. }| {
+            let focus = self.details.get(key).and_then(|details| details.focus);
+            self.details.is_done(key) && focus.is_none()
+        })
     }
 
     /// Whether full view is zoomed, or will be once it's laid out.
@@ -979,137 +981,121 @@ impl App {
         if !self.has_keys(ctx) {
             return false;
         }
-        let mut steps: Vec<Act> = Vec::new();
-        let mut layout = self.layout;
-        let mut full_view = self.full_view;
-        let mut zoomed = self.zoomed();
-        // Whether the current photo's picture has been on screen. That of a photo stepped to now
-        // hasn't.
-        let mut drawn = self.current.key() == self.drawn.as_deref();
-        let mut dialog = false;
-        ctx.input_mut(|input| {
-            input.events.retain(|event| {
-                let egui::Event::Key {
+        // Taken out of the input, so each key acts before the next is looked at.
+        let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
+        let mut acted = false;
+        events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            // Shift+Z is a key of its own, and many keyboards need Shift to type a ?.
+            let plain = modifiers.is_none()
+                || matches!(key, egui::Key::Questionmark | egui::Key::Z)
+                    && *modifiers == egui::Modifiers::SHIFT;
+            // A key pressed after the one that opens a dialog is for the dialog.
+            if self.dialog_open() || !plain {
+                return true;
+            }
+            // Held down, these act once, rather than back and forth, or past fit and out.
+            let once = |act| (!*repeat).then_some(act);
+            let (full_view, layout) = (self.full_view, self.layout);
+            // Full view's keys, held down, are still full view's, though they act once.
+            let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
+            let act = match key {
+                egui::Key::G if !full_view => once(Act::Layout),
+                egui::Key::Enter => once(Act::FullView),
+                egui::Key::H => once(Act::Clipped),
+                egui::Key::I => once(Act::Details),
+                egui::Key::Comma => once(Act::Open(Dialog::Settings)),
+                // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
+                // the next ? for a repeat.
+                egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
+                egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
+                egui::Key::Z if full_view => once(Act::Zoom),
+                // Esc leaves zoom, then full view.
+                egui::Key::Escape if self.zoomed() => once(Act::Fit),
+                egui::Key::Escape if full_view => once(Act::FullView),
+                // ↑ and ↓ have no rows to move through in full view.
+                _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
+                _ => Move::for_key(*key, layout).map(Act::Move),
+            };
+            // Whether the current photo's picture has been on screen. That of a photo stepped to
+            // now hasn't.
+            let drawn = self.current.key() == self.drawn.as_deref();
+            let waits = *repeat && !drawn && (full_view || layout == Layout::Strip);
+            if waits && matches!(act, Some(Act::Move(_))) {
+                // Still the view's key, though it doesn't act.
+                return false;
+            }
+            let consumed = act.is_some()
+                || held
+                || matches!(
                     key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } = event
-                else {
-                    return true;
-                };
-                // Shift+Z is a key of its own, and many keyboards need Shift to type a ?.
-                let plain = modifiers.is_none()
-                    || matches!(key, egui::Key::Questionmark | egui::Key::Z)
-                        && *modifiers == egui::Modifiers::SHIFT;
-                // A key pressed after the one that opens a dialog is for the dialog.
-                if dialog || !plain {
-                    return true;
-                }
-                // Held down, these act once, rather than back and forth, or past fit and out.
-                let once = |act| (!*repeat).then_some(act);
-                // Full view's keys, held down, are still full view's, though they act once.
-                let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
-                let act = match key {
-                    egui::Key::G if !full_view => once(Act::Layout),
-                    egui::Key::Enter => once(Act::FullView),
-                    egui::Key::H => once(Act::Clipped),
-                    egui::Key::I => once(Act::Details),
-                    egui::Key::Comma => once(Act::Open(Dialog::Settings)),
-                    // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
-                    // the next ? for a repeat.
-                    egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
-                    egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
-                    egui::Key::Z if full_view => once(Act::Zoom),
-                    // Esc leaves zoom, then full view.
-                    egui::Key::Escape if full_view => once(Act::Esc),
-                    // ↑ and ↓ have no rows to move through in full view.
-                    _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
-                    _ => Move::for_key(*key, layout).map(Act::Move),
-                };
-                if let Some(Act::Move(_)) = act {
-                    if *repeat && !drawn && (full_view || layout == Layout::Strip) {
-                        // Still the view's key, though it doesn't act.
-                        return false;
-                    }
-                    drawn = false;
-                }
-                // Kept up to date as the keys go, so the next key acts on what this one made.
-                match act {
-                    Some(Act::Layout) => layout = layout.toggled(),
-                    Some(Act::FullView) => {
-                        full_view = !full_view;
-                        zoomed = false;
-                    }
-                    Some(Act::Zoom) => zoomed = !zoomed,
-                    Some(Act::ZoomToFocus) => zoomed = true,
-                    Some(Act::Esc) if zoomed => zoomed = false,
-                    Some(Act::Esc) => full_view = false,
-                    Some(Act::Open(_)) => dialog = true,
-                    _ => {}
-                }
-                let consumed = act.is_some()
-                    || held
-                    || matches!(
-                        key,
-                        egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
-                    );
-                steps.extend(act);
-                !consumed
-            });
+                    egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                );
+            if let Some(act) = act {
+                self.act(act, ctx);
+                acted = true;
+            }
+            !consumed
         });
-        if steps.is_empty() {
-            return false;
+        ctx.input_mut(|input| input.events = events);
+        if acted {
+            // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         }
-        // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
-        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        acted
+    }
+
+    /// Does what one key does.
+    fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
         // leaves the view as it is, and so do H and I, which change only the picture.
-        self.reveal |=
-            (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped | Act::Details));
-        for step in steps {
-            match step {
-                // The current photo stays current, and the new layout scrolls to it.
-                Act::Layout => self.layout = self.layout.toggled(),
-                Act::Esc if self.zoomed() => self.fit(),
-                // An earlier key in this frame left full view already.
-                Act::Esc if !self.full_view => {}
-                Act::FullView | Act::Esc => {
-                    self.full_view = !self.full_view;
-                    // Opened on this photo, so the scan can't put another in its place.
-                    if self.full_view
-                        && let Some(i) = self.current.index()
-                    {
-                        self.current.pick(&self.rows, i);
-                    }
-                    self.fit();
-                    // The way out shows at first.
-                    self.moved_at = ctx.input(|i| i.time);
+        self.reveal |= !matches!(act, Act::Open(_) | Act::Clipped | Act::Details);
+        match act {
+            // The current photo stays current, and the new layout scrolls to it.
+            Act::Layout => self.layout = self.layout.toggled(),
+            Act::FullView => {
+                self.full_view = !self.full_view;
+                // Opened on this photo, so the scan can't put another in its place.
+                if self.full_view
+                    && let Some(i) = self.current.index()
+                {
+                    self.current.pick(&self.rows, i);
                 }
-                Act::ZoomToFocus if let Some(at) = self.focus_point() => {
-                    self.zoom.centre_on(at.to_pos2());
-                    self.zoom_key = false;
-                }
-                // Whether there's a focus point isn't known yet.
-                Act::ZoomToFocus if self.focus_loading() => {}
-                Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
-                Act::Zoom | Act::ZoomToFocus => self.zoom_key = true,
-                Act::Clipped => self.show_clipped = !self.show_clipped,
-                Act::Details => self.show_details = !self.show_details,
-                Act::Open(Dialog::Settings) => self.settings.open(),
-                Act::Open(Dialog::KeyList) => self.key_list.open(),
-                Act::Move(step) => {
-                    let columns = if self.layout == Layout::Grid && !self.full_view {
-                        self.columns
-                    } else {
-                        1
-                    };
-                    self.current.go(&self.rows, step, columns);
-                }
+                self.fit();
+                // The way out shows at first.
+                self.moved_at = ctx.input(|i| i.time);
+            }
+            Act::ZoomToFocus if let Some(at) = self.focus_point() => {
+                self.zoom.centre_on(at.to_pos2());
+                self.zoom_key = false;
+            }
+            // Its details or its picture are still loading, so there's nowhere to zoom to yet.
+            Act::ZoomToFocus if !self.has_no_focus_point() => {}
+            Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
+            Act::Zoom | Act::ZoomToFocus => self.zoom_key = true,
+            Act::Fit => self.fit(),
+            Act::Clipped => self.show_clipped = !self.show_clipped,
+            Act::Details => self.show_details = !self.show_details,
+            Act::Open(Dialog::Settings) => self.settings.open(),
+            Act::Open(Dialog::KeyList) => self.key_list.open(),
+            Act::Move(step) => {
+                let columns = if self.layout == Layout::Grid && !self.full_view {
+                    self.columns
+                } else {
+                    1
+                };
+                self.current.go(&self.rows, step, columns);
             }
         }
-        true
     }
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
@@ -1849,14 +1835,19 @@ mod tests {
     }
 
     #[test]
-    fn shift_z_does_nothing_until_the_details_say_whether_theres_a_focus_point() {
+    fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
         let (_tmp, app) = open_jpegs(1);
         let mut harness = Harness::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let deadline = Instant::now() + Duration::from_secs(10);
         let wait_for_details = |harness: &mut Harness<'_, App>| {
-            while harness.state().focus_loading() {
+            while harness
+                .state()
+                .details
+                .get(&harness.state().rows[0].key)
+                .is_none()
+            {
                 assert!(Instant::now() < deadline, "the details never came");
                 harness.step();
                 std::thread::sleep(Duration::from_millis(1));
@@ -1879,7 +1870,17 @@ mod tests {
         app.details.clear();
         shift_z(&mut harness);
         assert!(harness.state().zoomed());
+        // It has one, but its picture isn't there to say how it's turned.
+        wait_for_details(&mut harness);
+        let app = harness.state_mut();
+        let key = app.rows[0].key.clone();
+        app.details.set_focus(&key, [0.5, 0.5]);
+        app.picture = Picture::with_workers(&app.ctx, Vec::new());
+        shift_z(&mut harness);
+        assert!(harness.state().zoomed());
         // The photo turns out to have none, so the key does what Z does.
+        harness.state_mut().details.clear();
+        harness.step();
         wait_for_details(&mut harness);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());

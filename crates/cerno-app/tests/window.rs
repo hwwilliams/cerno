@@ -2796,3 +2796,28 @@ fn esc_after_a_step_and_shift_z_in_one_frame_goes_back_to_fit() {
     let at = fitted(&harness, "b", 4000.0, 1000.0).center();
     assert!(focus_at(&harness, at), "it's still zoomed");
 }
+
+#[test]
+fn g_after_shift_z_and_esc_in_one_frame_switches_the_layout_when_they_left_full_view() {
+    let tmp = in_order(&[("a.jpg", exposed_jpeg((1, 250), 28, 400))]);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "Picture of a");
+    let strip = harness.get_by_label("Picture of a").rect();
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Picture of a");
+    // Its details have loaded, and they have no focus point.
+    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
+    press(&mut harness, egui::Key::Z);
+    let none = egui::Modifiers::NONE;
+    harness.input_mut().events.extend([
+        // Out to fit, as Z does, then out of full view, then to the grid.
+        key(egui::Key::Z, true, egui::Modifiers::SHIFT),
+        key(egui::Key::Escape, true, none),
+        key(egui::Key::G, true, none),
+    ]);
+    harness.run();
+    harness.get_by_label("Open folder");
+    wait_for_label(&mut harness, "Picture of a");
+    let grid = harness.get_by_label("Picture of a").rect();
+    assert!(grid.width() < strip.width(), "it stayed in the strip");
+}
