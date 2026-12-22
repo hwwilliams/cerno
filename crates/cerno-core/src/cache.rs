@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::DateTime;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-use crate::details::{ShotDetails, shot_details};
+use crate::details::{ShotDetails, details_with};
 use crate::file::folder_of;
 use crate::folders::cerno_folder;
 use crate::pairing::Photo;
@@ -158,17 +158,20 @@ impl Cache {
         self.with_db(|inner, _| inner.get(&stamp))
     }
 
-    /// The photo's shot details, from the cache if they're there and its file hasn't changed since.
-    /// Otherwise they're read from the file and kept. A cache that can't be read or written doesn't
-    /// stop them being read. It doesn't count as a view.
+    /// The photo's shot details, as `shot_details` gives them. Those of each file come from the cache
+    /// if they're there and the file hasn't changed since. Otherwise they're read from the file and
+    /// kept. A cache that can't be read or written doesn't stop them being read. It doesn't count as
+    /// a view.
     pub fn details(&self, photo: &Photo) -> io::Result<ShotDetails> {
-        let stamp = Stamp::of(photo)?;
-        if let Ok(Some(details)) = self.with_db(|inner, _| inner.details(&stamp)) {
-            return Ok(details);
-        }
-        let details = shot_details(photo)?;
-        let _ = self.with_db(|inner, _| inner.put_details(&stamp, &details));
-        Ok(details)
+        details_with(photo, |file, read| {
+            let stamp = Stamp::of_file(file)?;
+            if let Ok(Some(details)) = self.with_db(|inner, _| inner.details(&stamp)) {
+                return Ok(details);
+            }
+            let details = read()?;
+            let _ = self.with_db(|inner, _| inner.put_details(&stamp, &details));
+            Ok(details)
+        })
     }
 
     /// The bytes the cache holds now, counted the way its limit is.
@@ -742,6 +745,10 @@ impl Stamp {
             .jpg()
             .or(photo.raf())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))?;
+        Stamp::of_file(path)
+    }
+
+    fn of_file(path: &Path) -> io::Result<Stamp> {
         let meta = fs::metadata(path)?;
         Ok(Stamp {
             path: key(path)?,
@@ -843,6 +850,7 @@ fn io_error(e: rusqlite::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::details::shot_details;
     use crate::details::tests::detailed_jpeg;
     use crate::folders::tests::vars;
     use crate::preview::tests::{photo, solid_jpeg};
@@ -996,6 +1004,25 @@ mod tests {
         assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
         assert_eq!(kept_details(&cache).len(), 1);
         assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
+    }
+
+    #[test]
+    fn details_from_the_raf_follow_the_raf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let raf = |shutter| crate::preview::tests::raf_with(&detailed_jpeg(shutter));
+        let no_exif = solid_jpeg(64, 48, [200, 0, 0]);
+        let p = photo(
+            tmp.path(),
+            &[("a.jpg", no_exif), ("a.raf", b"half".to_vec())],
+        );
+        assert_eq!(cache.details(&p).unwrap(), ShotDetails::default());
+        // The rest of the RAF arrives, as when a card is still being copied.
+        fs::write(p.raf().unwrap(), raf((1, 60))).unwrap();
+        assert_eq!(cache.details(&p).unwrap().shutter, Some(1.0 / 60.0));
+        // They come from the RAF when the JPEG is gone too.
+        fs::remove_file(p.jpg().unwrap()).unwrap();
+        assert_eq!(cache.details(&p).unwrap().shutter, Some(1.0 / 60.0));
     }
 
     #[test]
