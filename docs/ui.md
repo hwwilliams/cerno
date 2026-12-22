@@ -88,6 +88,18 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 
 Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
+### Marking
+
+X marks the current photo for delete, and 1–9 mark it for a move target. Cerno then goes to the next photo, unless Settings turn that off (D-18). The key for the mark the photo already has clears it, and so does 0. Clearing a mark stays on the photo.
+
+- The mark shows for a moment in the middle of the picture, in its own colour. Full view has no thumbnails, so this is what shows there that the key worked.
+- A key held down marks one photo.
+- Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in view. Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
+- The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds.
+- A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
+
+A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer.
+
 ### Right-click menu
 
 Right-clicking the picture or a thumbnail opens a menu (D-102):
