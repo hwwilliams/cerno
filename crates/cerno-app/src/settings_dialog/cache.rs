@@ -299,7 +299,7 @@ mod tests {
                 ..Settings::default()
             },
         };
-        assert!(matches!(save.run(), Saved::Done));
+        assert!(matches!(save.run(), Saved::Done(_)));
         assert_eq!(cache.size().unwrap(), 0);
     }
 
@@ -608,6 +608,7 @@ mod tests {
         assert!(harness.state().is_open());
         harness.get_by_label_contains("Can't save the settings");
         assert_eq!(limit(&harness), "250");
+        assert_eq!(harness.state().in_use, Settings::default());
         // The cache stays where it was, and so do its thumbnails.
         assert!(cache(&harness).size().unwrap() > 0);
         assert!(!new.join(DATABASE).exists());
@@ -627,6 +628,7 @@ mod tests {
         harness.get_by_label_contains("The settings are saved, but Cerno can't use the cache");
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 250);
         assert!(!harness.state().open.as_ref().unwrap().is_changed());
+        assert_eq!(harness.state().in_use.cache_limit_mb, 250);
     }
 
     #[test]
