@@ -30,6 +30,11 @@ impl Zoom {
         self.zoomed.is_none()
     }
 
+    /// Screen pixels to each photo pixel, 1 at 100%. None at fit, where it's up to the photo.
+    pub fn scale(&self) -> Option<f32> {
+        self.zoomed.map(|z| z.scale)
+    }
+
     /// Back to fit.
     pub fn fit(&mut self) {
         self.zoomed = None;
