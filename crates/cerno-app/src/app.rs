@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::details::Details;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
@@ -65,6 +66,10 @@ const GRID_CELL_WIDTH: f32 = 150.0;
 
 /// The widest slot that the file names in the status bar share. A longer name gets its own.
 const NAME_SLOT_MAX: f32 = 220.0;
+
+/// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
+/// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
+const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
 
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
@@ -154,6 +159,7 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    details: Details,
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
@@ -197,6 +203,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            details: Details::new(ctx, cache.clone()),
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
@@ -237,6 +244,7 @@ impl App {
         self.thumbs.clear();
         self.picture.clear();
         self.marks.clear();
+        self.details.clear();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -360,8 +368,9 @@ impl App {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 match self.current_row() {
                     Some(row) => {
-                        let mark = self.marks.get(&row.key);
-                        let text = photo_status(ui, row, mark, name_slot, &bold);
+                        let (mark, details) =
+                            (self.marks.get(&row.key), self.details.get(&row.key));
+                        let text = photo_status(ui, row, mark, details, name_slot, &bold);
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -1015,10 +1024,12 @@ impl App {
     }
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
-    /// starts empty fills again with the thumbnails on screen, and has no last photos (D-104).
+    /// starts empty fills again with the thumbnails on screen and the details of the photos near the
+    /// current one, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
+            self.details.clear();
             self.last_photos.clear();
             self.current.forget_last();
             ctx.request_repaint();
@@ -1058,6 +1069,10 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.picture.poll();
         self.marks.poll();
+        self.details.poll();
+        let near = self.current.near(self.rows.len());
+        let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
+        self.details.want(near);
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -1122,12 +1137,14 @@ impl eframe::App for App {
     }
 }
 
-/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, and
-/// then what only some photos have. The slots keep the text still while stepping (D-110).
+/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, its
+/// exposure, and then what only some photos have. The slots keep the text still while stepping
+/// (D-110). Details that haven't loaded, or that the photo doesn't have, leave their slots empty.
 fn photo_status(
     ui: &egui::Ui,
     row: &Row,
     mark: Option<&Mark>,
+    details: Option<&ShotDetails>,
     name_slot: f32,
     bold: &egui::FontId,
 ) -> egui::text::LayoutJob {
@@ -1142,6 +1159,17 @@ fn photo_status(
     line.slot(&row.name, own_slot.max(name_slot), bold, text);
     line.text(" · ", &font, weak);
     line.slot(list::kind_label(row.kind), kind_slot, &font, weak);
+    let exposure = details.map(list::exposure).unwrap_or_default();
+    for (detail, widest) in exposure.iter().zip(EXPOSURE_SLOTS) {
+        let slot = slots::fit(ui, widest, &font);
+        match detail {
+            Some(detail) => {
+                line.text(" · ", &font, weak);
+                line.slot(detail, slot, &font, text);
+            }
+            None => line.gap(slots::fit(ui, " · ", &font) + slot),
+        }
+    }
     for note in list::status_notes(row) {
         line.text(" · ", &font, weak);
         line.text(&note, &font, weak);
