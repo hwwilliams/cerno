@@ -114,15 +114,36 @@ impl Settings {
     }
 
     /// Saves the settings in the file at `path`, making it and its folder if needed. Every value
-    /// is set, so one changed by hand since the last `load` is lost.
+    /// is set, so one changed by hand since the last `load` is lost. `update` keeps those.
     ///
     /// A file that `load` can't use is first copied beside it, with `.bak` after its name. When
     /// that fails, nothing is saved.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        Settings::update(path, self, |settings| settings.clone_from(self))?;
+        Ok(())
+    }
+
+    /// Makes `change` to the settings in the file at `path`, and saves them as `save` does. Every
+    /// other value stays as the file has it, even one changed while Cerno saves. When the file
+    /// can't be used, the other values come from `otherwise`. Gives the settings saved.
+    pub fn update(
+        path: &Path,
+        otherwise: &Settings,
+        change: impl Fn(&mut Settings),
+    ) -> io::Result<Settings> {
         let target = file::Target::of(path, FILE)?.path;
         for _ in 0..TRIES {
-            if self.save_over(path, &target, file::read(&target, FILE)?)? {
-                return Ok(());
+            let old = file::read(&target, FILE)?;
+            let mut settings = match &old {
+                None => Settings::default(),
+                Some((bytes, _)) => match parse(bytes) {
+                    Ok((_, settings)) => settings,
+                    Err(_) => otherwise.clone(),
+                },
+            };
+            change(&mut settings);
+            if settings.save_over(path, &target, old)? {
+                return Ok(settings);
             }
         }
         Err(io::Error::other(
@@ -234,9 +255,19 @@ fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
     let text = str::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
     let doc: DocumentMut = text
         .parse()
-        .map_err(|e: toml_edit::TomlError| invalid(e.to_string()))?;
+        .map_err(|e: toml_edit::TomlError| invalid(one_line(text, &e)))?;
     let settings = settings_in(&doc).map_err(invalid)?;
     Ok((doc, settings))
+}
+
+/// What's wrong with `text`, and on which line. The error's own words quote the file too, over
+/// several lines.
+fn one_line(text: &str, e: &toml_edit::TomlError) -> String {
+    let why = e.message().lines().collect::<Vec<_>>().join(", ");
+    match e.span().and_then(|span| text.get(..span.start)) {
+        Some(before) => format!("line {}: {why}", before.matches('\n').count() + 1),
+        None => why,
+    }
 }
 
 /// The settings `doc` holds, with the default for each one it leaves out. The error says which
@@ -686,6 +717,40 @@ limit_mb = 2000
     }
 
     #[test]
+    fn an_update_keeps_what_the_file_says_even_when_it_changes_partway() {
+        let (_tmp, path) = file("[marking]\ngo_to_next = true\n");
+        let tries = std::cell::Cell::new(0);
+        let saved = Settings::update(&path, &Settings::default(), |settings| {
+            // Someone edits the file after Cerno read it, the first time round.
+            if tries.replace(tries.get() + 1) == 0 {
+                fs::write(&path, "[marking]\ngo_to_next = false\n").unwrap();
+            }
+            settings.cache_limit_mb = 250;
+        })
+        .unwrap();
+        assert_eq!(tries.get(), 2);
+        assert!(!saved.go_to_next);
+        assert_eq!(saved.cache_limit_mb, 250);
+        assert_eq!(Settings::load(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn an_update_of_a_damaged_file_takes_the_other_values_given() {
+        let (_tmp, path) = file("not toml");
+        let otherwise = all_changed();
+        let saved = Settings::update(&path, &otherwise, |s| s.cache_limit_mb = 250).unwrap();
+        let expected = Settings {
+            cache_limit_mb: 250,
+            ..otherwise
+        };
+        assert_eq!(saved, expected);
+        assert_eq!(
+            fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
+            b"not toml"
+        );
+    }
+
+    #[test]
     fn the_error_says_which_value_is_wrong() {
         for (text, wrong) in [
             (
@@ -701,6 +766,14 @@ limit_mb = 2000
             let (_tmp, path) = file(text);
             assert_eq!(Settings::load(&path).unwrap_err().to_string(), wrong);
         }
+    }
+
+    #[test]
+    fn a_file_that_isnt_toml_gives_its_line_and_the_reason_on_one_line() {
+        let (_tmp, path) = file("[cache]\nlimit_mb = lots\n");
+        let e = Settings::load(&path).unwrap_err().to_string();
+        assert!(e.starts_with("line 2: "), "{e}");
+        assert!(e.len() > "line 2: ".len() && !e.contains('\n'), "{e}");
     }
 
     #[cfg(unix)]
