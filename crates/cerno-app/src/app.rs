@@ -145,6 +145,9 @@ pub struct App {
     /// at the top even when it was shown, and scrolled, before.
     opens: u64,
     picks: u64,
+    /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
+    /// parents are closed.
+    show_folder: bool,
     thumbs: Thumbs,
     picture: Picture,
     /// The photo whose picture has been on screen, or that has none to show. A held key waits for
@@ -186,6 +189,7 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
+            show_folder: false,
             thumbs: Thumbs::new(ctx, cache.clone(), THUMB_LONG),
             picture: Picture::new(ctx),
             drawn: None,
@@ -280,6 +284,7 @@ impl App {
             self.drawn = None;
             self.picked_folder = true;
             self.picks += 1;
+            self.show_folder = false;
         }
     }
 
@@ -389,7 +394,8 @@ impl App {
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                folder_row(ui, tree, true, self.selected.as_deref(), &mut picked);
+                let show = &mut self.show_folder;
+                folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
             });
         if let Some(folder) = picked {
             self.select_folder(folder);
@@ -1039,7 +1045,12 @@ impl App {
         } else if let Some(folder) = row.key.parent() {
             self.select_folder(folder.to_path_buf());
             self.current.seek(&row.key);
+            self.show_folder = true;
+            // Takes in the folder's photos now, for the next key and for scrolling to this one.
+            self.picked_folder = true;
+            self.refresh();
         }
+        self.flash.clear();
         self.notice.say("Mark undone.");
     }
 
@@ -1381,12 +1392,14 @@ fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
 /// subfolders under it. The top folder starts open. The selected folder's row is lit, with a
-/// blue bar on its left (D-119).
+/// blue bar on its left (D-119). `show` opens the folders it's in and scrolls to it, until the whole
+/// row is in view.
 fn folder_row(
     ui: &mut egui::Ui,
     folder: &Folder,
     top: bool,
     selected: Option<&Path>,
+    show: &mut bool,
     picked: &mut Option<PathBuf>,
 ) {
     let on = selected == Some(folder.path());
@@ -1441,13 +1454,15 @@ fn folder_row(
         })
     } else {
         let id = ui.make_persistent_id(folder.path());
-        let (arrow, header, _) = CollapsingState::load_with_default_open(ui.ctx(), id, top)
-            .show_header(ui, |ui| row(ui, picked))
-            .body(|ui| {
-                for child in folder.children() {
-                    folder_row(ui, child, false, selected, picked);
-                }
-            });
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, top);
+        if *show && !on && selected.is_some_and(|s| s.starts_with(folder.path())) {
+            state.set_open(true);
+        }
+        let (arrow, header, _) = state.show_header(ui, |ui| row(ui, picked)).body(|ui| {
+            for child in folder.children() {
+                folder_row(ui, child, false, selected, show, picked);
+            }
+        });
         // egui's own arrow looks the same with keyboard focus as without.
         if arrow.has_focus() {
             let outline = egui::Stroke::new(2.0, look::HERE);
@@ -1466,6 +1481,14 @@ fn folder_row(
             egui::Shape::rect_filled(bar, 0.0, look::HERE),
         ];
         ui.painter().set(under, light);
+        if *show {
+            // While a folder it's in opens, the row is cut off, or isn't in its place yet.
+            let (row, seen) = (shown.response.rect.y_range(), ui.clip_rect().y_range());
+            *show = !(seen.contains(row.min) && seen.contains(row.max));
+            if *show {
+                shown.response.scroll_to_me(None);
+            }
+        }
     }
 }
 
