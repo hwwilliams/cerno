@@ -33,6 +33,13 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
 
+/// The space between a thumbnail and the line under it. The current photo's outline takes 4 points
+/// of it.
+const LINE_ABOVE: f32 = 6.0;
+
+/// The space under that line, which keeps it nearer its own photo than the next row's.
+const LINE_BELOW: f32 = 8.0;
+
 /// The space between the parts of the line under a thumbnail.
 const LINE_GAP: f32 = 6.0;
 
@@ -979,7 +986,8 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
 /// The height of a cell whose thumbnail fits in a box `thumb_height` high: that box, the line under
 /// it and the space around them.
 fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
-    thumb_height + ui.text_style_height(&egui::TextStyle::Small) + 3.0 * CELL_MARGIN
+    let line = ui.text_style_height(&egui::TextStyle::Small);
+    CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
@@ -1002,8 +1010,9 @@ fn photo_cell(
         return response;
     }
     let inside = rect.shrink(CELL_MARGIN);
-    let line = inside.with_min_y(inside.bottom() - ui.text_style_height(&egui::TextStyle::Small));
-    let frame = inside.with_max_y(line.top() - CELL_MARGIN);
+    let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
+    let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
+    let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     photo_line(ui, line, row, mark, on);
     // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
@@ -1080,19 +1089,27 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
         return;
     };
     let room = line.right() - left - 2.0 * TAG_PADDING;
-    // Less than about two characters says nothing.
-    if room < font.size {
-        return;
-    }
-    let tag = egui::RichText::new(tag).family(look::bold());
-    let truncate = Some(egui::TextWrapMode::Truncate);
-    let galley =
-        egui::WidgetText::from(tag).into_galley(ui, truncate, room, egui::TextStyle::Small);
-    let width = galley.size().x + 2.0 * TAG_PADDING;
+    let lay_out = |text: String| {
+        let text = egui::RichText::new(text).family(look::bold());
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
+    };
+    // In a cell with no room for a few letters, the tag alone still shows the mark.
+    let text = (room >= 2.0 * font.size).then(|| {
+        let whole = lay_out(tag.to_owned());
+        // The end of a long path tells two folders apart better than its start.
+        match list::folder_end(tag) {
+            Some(end) if whole.elided => lay_out(end),
+            _ => whole,
+        }
+    });
+    let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     painter.rect_filled(fill, 2.0, look::MOVE);
-    let at = fill.min + egui::vec2(TAG_PADDING, 0.0);
-    painter.galley(at, galley, look::ON_MOVE);
+    if let Some(text) = text {
+        let at = fill.min + egui::vec2(TAG_PADDING, 0.0);
+        painter.galley(at, text, look::ON_MOVE);
+    }
 }
 
 /// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
