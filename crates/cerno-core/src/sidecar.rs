@@ -139,7 +139,10 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if let Some(path) = photo.sidecar() {
         return Ok(path.to_owned());
     }
-    if let Some(path) = on_disk(photo)? {
+    // Most photos marked have no sidecar yet, so a quick look comes before reading the folder.
+    if any_case_exists(photo)?
+        && let Some(path) = on_disk(photo)?
+    {
         return Ok(path);
     }
     let path = new_path(photo);
