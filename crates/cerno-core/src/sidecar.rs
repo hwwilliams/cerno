@@ -57,9 +57,6 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     }
     let path = match photo.sidecar() {
         Some(path) => path.to_owned(),
-        // Most photos have no sidecar, so a quick look for each letter case of the name comes
-        // before reading the folder.
-        None if !any_case_exists(photo)? => return Ok(None),
         None => match on_disk(photo)? {
             Some(path) => path,
             None => return Ok(None),
@@ -113,10 +110,9 @@ pub(crate) fn write_locked(
     mut edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
     refuse_duplicate(photo)?;
-    refuse_gone(photo)?;
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
     for _ in 0..TRIES {
-        if write_once(&target, &mut edit)? {
+        if write_once(photo, &target, &mut edit)? {
             return Ok(());
         }
     }
@@ -159,9 +155,11 @@ pub(crate) fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
 /// One try at a write. `false` means the sidecar changed after Cerno read it, so nothing was
 /// written.
 fn write_once(
+    photo: &Photo,
     target: &Target,
     edit: impl FnOnce(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<bool> {
+    refuse_gone(photo)?;
     let old = read(&target.path)?;
     if old.as_ref().is_some_and(|o| o.permissions.readonly()) {
         return Err(io::Error::new(
@@ -178,7 +176,7 @@ fn write_once(
     match (old, new) {
         (None, None) => Ok(true),
         (Some(old), Some(new)) if old.text == new => Ok(true),
-        (old, Some(new)) => replace(&target.path, old.as_ref(), new.as_bytes()),
+        (old, Some(new)) => replace(photo, &target.path, old.as_ref(), new.as_bytes()),
         (Some(old), None) => remove(&target.path, &old),
     }
 }
@@ -192,12 +190,6 @@ fn new_path(photo: &Photo) -> PathBuf {
     let mut name = photo.base().to_owned();
     name.push(".xmp");
     file.with_file_name(name)
-}
-
-/// Whether a file has the photo's base name with `.xmp` in any letter case, such as `a.XMP`.
-fn any_case_exists(photo: &Photo) -> io::Result<bool> {
-    let folder = folder_of(&new_path(photo)).to_owned();
-    Ok(any_case(&folder, photo.base(), "xmp")?.is_some())
 }
 
 /// What `folder` has under the name `base` with the extension `ext`, in any letter case. The eight
@@ -233,10 +225,7 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     if let Some(path) = photo.sidecar() {
         return Ok(path.to_owned());
     }
-    // Most photos marked have no sidecar yet, so a quick look comes before reading the folder.
-    if any_case_exists(photo)?
-        && let Some(path) = on_disk(photo)?
-    {
+    if let Some(path) = on_disk(photo)? {
         return Ok(path);
     }
     let path = new_path(photo);
@@ -250,17 +239,27 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The photo's sidecar as its folder holds it now, by the rules a scan finds it by. Only names are
-/// compared, since this runs each time a photo marked or turned since the scan is loaded.
+/// The photo's sidecar as its folder holds it now, by the rules a scan finds it by.
 fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
+    file_named(folder_of(&new_path(photo)), photo.base(), "xmp")
+}
+
+/// The file `folder` holds with exactly this base name, and the extension `ext` in any letter case.
+/// Only names are compared, since this runs each time a photo marked or turned since the scan is
+/// loaded.
+pub(crate) fn file_named(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Option<PathBuf>> {
+    // Most often there is none, so a quick look comes before reading the folder.
+    if any_case(folder, base, ext)?.is_none() {
+        return Ok(None);
+    }
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder_of(&new_path(photo)))? {
+    for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = PathBuf::from(entry.file_name());
-        let is_sidecar = name.file_stem() == Some(photo.base())
-            && (name.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"));
+        let matches = name.file_stem() == Some(base)
+            && (name.extension()).is_some_and(|found| found.eq_ignore_ascii_case(ext));
         // `fs::metadata` follows a link, so a link to a file counts.
-        if is_sidecar && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
+        if matches && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
             found.push(entry.path());
         }
     }
@@ -295,10 +294,12 @@ fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
     })
 }
 
-/// Replaces the sidecar at `path` with `contents`, as long as it's still as Cerno read it
-/// (`old`). `false` means the sidecar changed, so nothing was written.
-fn replace(path: &Path, old: Option<&Sidecar>, contents: &[u8]) -> io::Result<bool> {
+/// Replaces the photo's sidecar, at `path`, with `contents`, as long as it's still as Cerno read it
+/// (`old`). `false` means the sidecar changed, so nothing was written. Another Cerno may move the photo
+/// away at any moment, so that's looked at last too.
+fn replace(photo: &Photo, path: &Path, old: Option<&Sidecar>, contents: &[u8]) -> io::Result<bool> {
     file::replace(path, old.map(|o| &o.permissions), contents, || {
+        refuse_gone(photo)?;
         unchanged(path, old)
     })
 }
@@ -578,6 +579,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_photo_that_goes_during_a_write_gets_no_sidecar() {
+        // The first time it had no sidecar. The second time that goes too, so the write starts again.
+        for files in [&["a.jpg"][..], &["a.jpg", "a.xmp"]] {
+            let tmp = folder(&[("a.jpg", "")]);
+            if files.len() == 2 {
+                write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
+            }
+            let result = write(&photo(tmp.path(), "a"), |old| {
+                for file in files {
+                    let _ = fs::remove_file(tmp.path().join(file));
+                }
+                xmp::with_mark(old, Some(&Mark::Delete))
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+            assert!(names(tmp.path()).is_empty());
+        }
+    }
+
+    #[test]
     fn a_sidecar_that_isnt_text_is_left_alone() {
         let tmp = folder(&[("a.jpg", "")]);
         fs::write(tmp.path().join("a.xmp"), b"\xff\xfe").unwrap();
@@ -655,7 +675,8 @@ pub(crate) mod tests {
                 .unwrap()
                 .permissions(),
         };
-        assert!(replace(&tmp.path().join("a.xmp"), Some(&old), b"new").is_err());
+        let a = photo(tmp.path(), "a");
+        assert!(replace(&a, &tmp.path().join("a.xmp"), Some(&old), b"new").is_err());
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
 
@@ -666,10 +687,10 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let mut old = read(&path).unwrap().unwrap();
         old.text = OTHER_APP.replace("RATING", "4");
-        assert!(!replace(&path, Some(&old), b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &path, Some(&old), b"new").unwrap());
         assert!(!remove(&path, &old).unwrap());
         // A sidecar that appeared since Cerno found none.
-        assert!(!replace(&path, None, b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &path, None, b"new").unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
@@ -683,7 +704,7 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let old = read(&path).unwrap().unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        assert!(!replace(&path, Some(&old), b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &path, Some(&old), b"new").unwrap());
         assert!(!remove(&path, &old).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
