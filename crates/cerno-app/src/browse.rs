@@ -99,6 +99,8 @@ pub struct Current {
     /// The photo last viewed in this folder, until it's found in the rows or another is picked
     /// (D-104).
     last: Option<PathBuf>,
+    /// `last` was current before the rows changed, so it doesn't come from the cache.
+    was_current: bool,
     /// A photo was picked since `take_viewed` last gave one.
     viewed: bool,
     /// The last step went towards the first photo.
@@ -126,9 +128,12 @@ impl Current {
         }
     }
 
-    /// Forgets the photo last viewed in this folder, if it hasn't been found yet.
+    /// Forgets the photo last viewed in this folder, if it hasn't been found yet. For a cache that
+    /// starts empty, so a photo kept by `start_over` stays.
     pub fn forget_last(&mut self) {
-        self.last = None;
+        if !self.was_current {
+            self.last = None;
+        }
     }
 
     /// The photo picked since the last call, to keep as the last one viewed in its folder.
@@ -177,8 +182,9 @@ impl Current {
     /// when it's gone, the first photo is.
     pub fn find(&mut self, rows: &[Row]) {
         if rows.is_empty() {
-            let last = self.last.take();
+            let (last, was_current) = (self.last.take(), self.was_current);
             self.start_at(last);
+            self.was_current = was_current;
             return;
         }
         if let Some(i) = self.last.as_deref().and_then(|last| row_of(rows, last)) {
@@ -197,6 +203,17 @@ impl Current {
         };
         self.index = index;
         self.key = index.map(|i| rows[i].key.clone());
+    }
+
+    /// Starts over in the same folder, for rows with other photos in them. The current photo stays
+    /// current once it's in them. Until then, and when it isn't, the first photo is. After rows with
+    /// no photos, the one current before them is. The photo last viewed in the folder still goes
+    /// first when the scan hasn't found it yet (D-104).
+    pub fn start_over(&mut self) {
+        let was_current = self.last.is_none() || self.was_current;
+        let (key, last) = (self.key.take(), self.last.take());
+        self.start_at(if was_current { key.or(last) } else { last });
+        self.was_current = was_current;
     }
 
     /// Starts over in another folder, at `last`, the photo last viewed in it.
@@ -424,6 +441,50 @@ mod tests {
         assert_eq!(current.index(), None);
         current.find(&a);
         assert_eq!(name(&current, &a), Some("a"));
+    }
+
+    #[test]
+    fn rows_with_other_photos_keep_the_current_one_or_start_at_the_first() {
+        let mut current = Current::default();
+        let all = rows(&["a", "b", "c"]);
+        current.pick(&all, 2);
+        // None of the photos has come in yet, and then only one that comes before it.
+        current.start_over();
+        current.find(&[]);
+        current.find(&rows(&["b"]));
+        assert_eq!(current.index(), Some(0));
+        let some = rows(&["b", "c"]);
+        current.find(&some);
+        assert_eq!(name(&current, &some), Some("c"));
+        // It's back after no rows. Emptying the cache doesn't touch it.
+        current.start_over();
+        current.find(&[]);
+        assert_eq!(current.index(), None);
+        current.forget_last();
+        current.start_over();
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("c"));
+        // After rows without it, the one that was current there is.
+        current.start_over();
+        let others = rows(&["b", "d"]);
+        current.find(&others);
+        assert_eq!(name(&current, &others), Some("b"));
+        current.start_over();
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("b"));
+    }
+
+    #[test]
+    fn the_last_photo_viewed_is_still_waited_for_after_starting_over() {
+        let mut current = last("c.jpg");
+        let some = rows(&["a", "b"]);
+        current.find(&some);
+        current.start_over();
+        current.find(&some);
+        assert_eq!(name(&current, &some), Some("a"));
+        let all = rows(&["a", "b", "c"]);
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("c"));
     }
 
     /// A folder's photo that was last viewed.
