@@ -59,8 +59,10 @@ pub struct Marks {
     marks: HashMap<PathBuf, Held>,
     /// How many writes there have been. Each one's number tells it apart.
     writes: u64,
-    /// The marks made in this folder, oldest first, for undo.
+    /// The marks made since the window last started over, oldest first, for undo.
     changes: Vec<Change>,
+    /// The last write before the window last started over. A mark read since then is newer.
+    old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
     worker: Option<JoinHandle<()>>,
@@ -69,8 +71,8 @@ pub struct Marks {
 /// A photo's mark, as far as the window knows.
 struct Held {
     mark: Option<Mark>,
-    /// The number of its last write. None for a mark that was only read.
-    write: Option<u64>,
+    /// The number of its last write, or 0 for a mark that was only read.
+    write: u64,
 }
 
 /// A mark made, and what undo needs to take it back.
@@ -162,6 +164,7 @@ impl Marks {
             marks: HashMap::new(),
             writes: 0,
             changes: Vec::new(),
+            old_writes: 0,
             generation: 0,
             worker: None,
         };
@@ -176,8 +179,11 @@ impl Marks {
             match done {
                 Done::Read { generation, marks } if generation == self.generation => {
                     for (key, mark) in marks {
+                        let held = self.marks.get(&key);
                         // One made since it was read is newer.
-                        self.marks.entry(key).or_insert(Held { mark, write: None });
+                        if held.is_none_or(|held| held.write <= self.old_writes) {
+                            self.marks.insert(key, Held { mark, write: 0 });
+                        }
                     }
                 }
                 Done::Read { .. } => {}
@@ -188,7 +194,7 @@ impl Marks {
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(&write.key)
-                        && held.write == Some(write.number)
+                        && held.write == write.number
                     {
                         held.mark = holds;
                     }
@@ -237,7 +243,7 @@ impl Marks {
         self.writes += 1;
         let held = Held {
             mark: mark.clone(),
-            write: Some(self.writes),
+            write: self.writes,
         };
         self.marks.insert(row.key.clone(), held);
         lock(&self.shared).writes.push_back(Write {
@@ -254,7 +260,7 @@ impl Marks {
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
         let held = self.marks.entry(row.key.clone()).or_insert_with(|| Held {
             mark: read(&row.photo),
-            write: None,
+            write: 0,
         });
         held.mark.clone()
     }
@@ -265,11 +271,13 @@ impl Marks {
     }
 
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
-    /// still waiting go first. Undo doesn't go back past this.
+    /// still waiting go first, so the marks made show until they're read back. Undo doesn't go back
+    /// past this.
     pub fn clear(&mut self) {
         self.changes.clear();
         self.asked.clear();
-        self.marks.clear();
+        self.marks.retain(|_, held| held.write > 0);
+        self.old_writes = self.writes;
         self.generation += 1;
         let mut queue = lock(&self.shared);
         queue.reads.clear();
@@ -301,6 +309,11 @@ impl Drop for Marks {
         // The worker finishes its writes first.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        // The window is gone, so it can't say so.
+        for Failed { photo, error } in self.poll() {
+            let name = photo.base().to_string_lossy();
+            eprintln!("cerno: can't save the mark of {name}: {error}");
         }
     }
 }
@@ -656,8 +669,25 @@ mod tests {
         fail(&marks);
         marks.clear();
         assert_eq!(marks.poll().len(), 1);
-        // Still to be read, and not taken for a photo with no mark.
-        assert!(marks.marks.is_empty());
+        assert_eq!(marks.get(&rows[0].key), None);
+    }
+
+    #[test]
+    fn a_mark_on_its_way_to_the_sidecar_shows_in_a_folder_opened_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, send) = Marks::without_worker();
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.clear();
+        assert_eq!(marks.read_now(&rows[0]), Some(Mark::Delete));
+        // Read once it was written, and another app changed it since.
+        let read = Done::Read {
+            generation: marks.generation,
+            marks: vec![(rows[0].key.clone(), None)],
+        };
+        send.send(read).unwrap();
+        marks.poll();
+        assert_eq!(marks.get(&rows[0].key), None);
     }
 
     #[test]
