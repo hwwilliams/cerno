@@ -935,7 +935,6 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
     }
 }
 
-/// A key, and what's held down with it.
 /// Five photos, of which the second and fourth are marked for delete and the third for `./picks`.
 fn five_with_marks() -> tempfile::TempDir {
     let tmp = numbered(5);
@@ -1076,6 +1075,7 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     assert!(count.right() < 700.0, "{count:?}");
 }
 
+/// A key, and what's held down with it.
 type Pressed = (egui::Key, egui::Modifiers);
 const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
 const D: Pressed = (egui::Key::D, egui::Modifiers::NONE);

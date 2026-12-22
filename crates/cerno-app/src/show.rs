@@ -66,17 +66,6 @@ impl Choice {
             None => self.name.clone(),
         }
     }
-
-    /// Says that it takes none of the folder's photos, and how to see them.
-    pub fn none_shown(&self) -> String {
-        let are = match self.filter {
-            Filter::All => "shown".to_owned(),
-            Filter::Unmarked => "unmarked".to_owned(),
-            Filter::Delete => "marked for delete".to_owned(),
-            Filter::Target(_) => format!("marked for {}", self.label()),
-        };
-        format!("No photos here are {are}. Pick All under Show to see every photo.")
-    }
 }
 
 /// The filters for these `targets`, with nothing counted yet. Of two targets with the same folder,
@@ -86,23 +75,21 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
         list::target_for(targets, &target.folder).is_some_and(|(first, _)| first == *key)
     };
     let targets = (1..).zip(targets).filter(is_first);
-    let targets = targets.map(|(key, target)| Choice {
-        filter: Filter::Target(target.folder.clone().into()),
-        key: Some(key),
-        name: list::target_name(key, &target.name),
+    let choice = |filter, key, name| Choice {
+        filter,
+        key,
+        name,
         count: 0,
+    };
+    let targets = targets.map(|(key, target)| {
+        let filter = Filter::Target(target.folder.clone().into());
+        choice(filter, Some(key), list::target_name(key, &target.name))
     });
     let marks = [
-        (Filter::All, "All"),
-        (Filter::Unmarked, "Unmarked"),
-        (Filter::Delete, "Delete"),
+        choice(Filter::All, None, "All".to_owned()),
+        choice(Filter::Unmarked, None, "Unmarked".to_owned()),
+        choice(Filter::Delete, None, "Delete".to_owned()),
     ];
-    let marks = marks.map(|(filter, name)| Choice {
-        filter,
-        key: None,
-        name: name.to_owned(),
-        count: 0,
-    });
     marks.into_iter().chain(targets).collect()
 }
 
@@ -151,6 +138,22 @@ impl Show {
         self.unread > 0
     }
 
+    /// What the window says when no photo shows: why, and how to see the photos that the filter hides.
+    pub fn why_empty(&self) -> String {
+        let Some(choice) = self.picked().filter(|_| !self.photos.is_empty()) else {
+            return "No photos in this folder.".to_owned();
+        };
+        if self.is_reading() {
+            return "Reading marks…".to_owned();
+        }
+        let are = match choice.filter {
+            Filter::Delete => list::mark_label(&Mark::Delete),
+            Filter::Target(_) => format!("marked for {}", choice.label()),
+            _ => "unmarked".to_owned(),
+        };
+        format!("No photos here are {are}. Pick All under Show to see every photo.")
+    }
+
     /// Goes to another folder, with no photos yet. The filter stays.
     pub fn start_over(&mut self) {
         self.set_photos(Vec::new());
@@ -175,8 +178,8 @@ impl Show {
 
     /// Lets this photo through until another filter or folder is picked, whatever its mark.
     pub fn keep(&mut self, key: &Path) {
-        self.settled.insert(key.to_path_buf(), true);
-        self.stale = true;
+        let before = self.settled.insert(key.to_path_buf(), true);
+        self.stale |= before != Some(true);
     }
 
     /// Takes in the marks known now, and counts them. Gives the photos that show, in order, when they
@@ -313,6 +316,26 @@ mod tests {
         assert_eq!(folder.show.picked().unwrap().label(), "4 Family");
         folder.pick(Filter::All);
         assert_eq!(folder.show.picked(), None);
+    }
+
+    #[test]
+    fn an_empty_view_says_what_the_filter_found_none_of() {
+        let mut folder = folder(&[None], &["./picks"]);
+        let all = |are: &str| {
+            format!("No photos here are {are}. Pick All under Show to see every photo.")
+        };
+        folder.pick(Filter::Delete);
+        assert_eq!(folder.show.why_empty(), "Reading marks…");
+        folder.read_all();
+        folder.update();
+        assert_eq!(folder.show.why_empty(), all("marked for delete"));
+        folder.pick(Filter::Target("./picks".into()));
+        assert_eq!(folder.show.why_empty(), all("marked for 1 Target 1"));
+        folder.marks.set(&folder.rows[0], Some(Mark::Delete));
+        folder.pick(Filter::Unmarked);
+        assert_eq!(folder.show.why_empty(), all("unmarked"));
+        folder.show.start_over();
+        assert_eq!(folder.show.why_empty(), "No photos in this folder.");
     }
 
     #[test]
