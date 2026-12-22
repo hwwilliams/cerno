@@ -56,21 +56,8 @@ pub(crate) fn jpeg_exif(path: &Path) -> io::Result<Option<Exif>> {
 }
 
 /// The EXIF in the RAF's built-in JPEG preview, as `jpeg_exif` gives it.
-///
-/// A RAF starts with `FUJIFILMCCD-RAW`. The offset of the preview sits at byte 84, big-endian.
 pub(crate) fn raf_exif(path: &Path) -> io::Result<Option<Exif>> {
-    let mut r = BufReader::new(File::open(path)?);
-    let mut segment = || {
-        let mut head = [0u8; 88];
-        r.read_exact(&mut head)?;
-        if !head.starts_with(b"FUJIFILMCCD-RAW") {
-            return Ok(None);
-        }
-        let offset = u32::from_be_bytes(head[84..88].try_into().unwrap());
-        r.seek(SeekFrom::Start(offset.into()))?;
-        exif_segment(&mut r)
-    };
-    parse(segment())
+    parse(raf_exif_segment(&mut BufReader::new(File::open(path)?)))
 }
 
 /// Parses an EXIF block. A file that ends too soon has none.
@@ -80,6 +67,19 @@ fn parse(segment: io::Result<Option<Vec<u8>>>) -> io::Result<Option<Exif>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// A RAF starts with `FUJIFILMCCD-RAW`. The offset of its built-in JPEG preview sits at byte 84,
+/// big-endian.
+fn raf_exif_segment(r: &mut BufReader<File>) -> io::Result<Option<Vec<u8>>> {
+    let mut head = [0u8; 88];
+    r.read_exact(&mut head)?;
+    if !head.starts_with(b"FUJIFILMCCD-RAW") {
+        return Ok(None);
+    }
+    let offset = u32::from_be_bytes(head[84..88].try_into().unwrap());
+    r.seek(SeekFrom::Start(offset.into()))?;
+    exif_segment(r)
 }
 
 /// Walks a JPEG's segments to its EXIF, skipping the others unread. It stops where the image
@@ -207,34 +207,13 @@ fn parse_offset(s: &str) -> Option<FixedOffset> {
 mod tests {
     use super::*;
     use crate::pair;
-    use exif::Field;
-    use exif::experimental::Writer;
-    use std::io::Cursor;
     use std::path::PathBuf;
 
     /// A minimal JPEG holding only an EXIF segment with the given text fields.
     fn jpeg_with(fields: &[(Tag, &str)]) -> Vec<u8> {
-        let fields: Vec<Field> = fields
-            .iter()
-            .map(|(tag, v)| Field {
-                tag: *tag,
-                ifd_num: In::PRIMARY,
-                value: Value::Ascii(vec![v.as_bytes().to_vec()]),
-            })
-            .collect();
-        let mut w = Writer::new();
-        for f in &fields {
-            w.push_field(f);
-        }
-        let mut tiff = Cursor::new(Vec::new());
-        w.write(&mut tiff, false).unwrap();
-        let tiff = tiff.into_inner();
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        jpeg.extend(((tiff.len() + 8) as u16).to_be_bytes());
-        jpeg.extend(b"Exif\0\0");
-        jpeg.extend(tiff);
-        jpeg.extend([0xFF, 0xD9]);
-        jpeg
+        let ascii = |&(tag, text): &(Tag, &str)| (tag, Value::Ascii(vec![text.into()]));
+        let fields: Vec<_> = fields.iter().map(ascii).collect();
+        crate::preview::tests::jpeg_with(&[0xFF, 0xD8, 0xFF, 0xD9], &fields)
     }
 
     /// A RAF header pointing at an embedded JPEG preview.

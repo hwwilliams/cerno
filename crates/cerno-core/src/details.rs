@@ -44,11 +44,14 @@ pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
         (Err(e), Some(raf)) => Some(raf_exif(raf).ok().flatten().ok_or(e)?),
         (jpeg, _) => jpeg?,
     };
-    Ok(exif.as_ref().map(ShotDetails::from).unwrap_or_default())
+    Ok(exif
+        .as_ref()
+        .map(ShotDetails::from_exif)
+        .unwrap_or_default())
 }
 
-impl From<&Exif> for ShotDetails {
-    fn from(exif: &Exif) -> ShotDetails {
+impl ShotDetails {
+    fn from_exif(exif: &Exif) -> ShotDetails {
         ShotDetails {
             shutter: ratio(exif, Tag::ExposureTime),
             aperture: ratio(exif, Tag::FNumber),
@@ -62,9 +65,7 @@ impl From<&Exif> for ShotDetails {
             taken: camera_time(exif),
         }
     }
-}
 
-impl ShotDetails {
     /// The shutter speed, such as "1/250" or "2.5 s".
     pub fn shutter_text(&self) -> Option<String> {
         self.shutter.map(|seconds| {
@@ -105,7 +106,7 @@ impl ShotDetails {
 /// The number to one decimal place, or to none when that's a 0.
 fn one_decimal(n: f64) -> String {
     let text = format!("{n:.1}");
-    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+    text.strip_suffix(".0").unwrap_or(&text).to_owned()
 }
 
 /// The fraction in an EXIF field. None for one that isn't above 0, which a camera writes for what
@@ -120,20 +121,17 @@ fn ratio(exif: &Exif, tag: Tag) -> Option<f64> {
 /// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
 /// exiftool's tables.
 fn film_simulation(note: &[u8]) -> Option<&'static str> {
-    let black_and_white = match number(note, SATURATION) {
-        Some(0x300) => Some("Monochrome"),
-        Some(0x301) => Some("Monochrome+R"),
-        Some(0x302) => Some("Monochrome+Ye"),
-        Some(0x303) => Some("Monochrome+G"),
-        Some(0x310) => Some("Sepia"),
-        Some(0x500) => Some("Acros"),
-        Some(0x501) => Some("Acros+R"),
-        Some(0x502) => Some("Acros+Ye"),
-        Some(0x503) => Some("Acros+G"),
-        _ => None,
-    };
-    black_and_white.or_else(|| {
-        Some(match number(note, FILM_MODE)? {
+    Some(match number(note, SATURATION) {
+        Some(0x300) => "Monochrome",
+        Some(0x301) => "Monochrome+R",
+        Some(0x302) => "Monochrome+Ye",
+        Some(0x303) => "Monochrome+G",
+        Some(0x310) => "Sepia",
+        Some(0x500) => "Acros",
+        Some(0x501) => "Acros+R",
+        Some(0x502) => "Acros+Ye",
+        Some(0x503) => "Acros+G",
+        _ => match number(note, FILM_MODE)? {
             0x000 => "Provia",
             0x120 => "Astia",
             0x200 | 0x400 => "Velvia",
@@ -146,7 +144,7 @@ fn film_simulation(note: &[u8]) -> Option<&'static str> {
             0xa00 => "Nostalgic Neg.",
             0xb00 => "Reala Ace",
             _ => return None,
-        })
+        },
     })
 }
 
