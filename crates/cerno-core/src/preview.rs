@@ -35,12 +35,40 @@ pub(crate) struct Preview {
     pub orientation: u16,
 }
 
+impl Preview {
+    /// The preview, turned by `orientation` in place of its own when it's given.
+    pub fn turned_by(mut self, orientation: Option<u16>) -> Preview {
+        self.orientation = orientation.unwrap_or(self.orientation);
+        self
+    }
+}
+
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
 /// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     match (photo.jpg(), photo.raf()) {
         (Some(jpg), _) => jpeg_preview(jpg),
         (None, Some(raf)) => raf_preview(raf),
+        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+    }
+}
+
+/// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
+/// JPEG has none, as for the picture (D-97). A photo with neither is upright.
+pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
+    let jpg = (photo.jpg()).map(|jpg| jpeg_header(jpg).map(|h| h.orientation));
+    if let Some(Ok(Some(orientation))) = jpg {
+        return Ok(orientation);
+    }
+    let raf = photo.raf().map(|raf| {
+        // Only the preview's header is read.
+        let headers = Headers::read(&mut BufReader::new(open_raf_preview(raf)?), false)?;
+        Ok(headers.orientation())
+    });
+    match (raf, jpg) {
+        (Some(Ok(orientation)), _) => Ok(orientation),
+        (_, Some(Ok(_))) => Ok(1),
+        (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
     }
 }
@@ -156,9 +184,9 @@ pub(crate) fn raf_raw_size(path: &Path) -> io::Result<Option<(u32, u32)>> {
     Ok(None)
 }
 
-/// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
-/// and 88, big-endian.
-pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
+/// The RAF's built-in JPEG, ready to read, up to its end. A RAF starts with `FUJIFILMCCD-RAW`. The
+/// JPEG's offset and length sit at bytes 84 and 88, big-endian.
+fn open_raf_preview(path: &Path) -> io::Result<io::Take<File>> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
@@ -172,9 +200,16 @@ pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
         return Err(invalid("the RAF's preview isn't where its header says"));
     }
     file.seek(SeekFrom::Start(offset.into()))?;
+    Ok(file.take(len.into()))
+}
+
+/// The JPEG built into the RAF at `path`.
+pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
+    let mut file = open_raf_preview(path)?;
+    let len = file.limit();
     let mut jpeg = Vec::new();
-    file.take(len.into()).read_to_end(&mut jpeg)?;
-    if jpeg.len() != len as usize {
+    file.read_to_end(&mut jpeg)?;
+    if jpeg.len() as u64 != len {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
     let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
@@ -387,6 +422,19 @@ pub(crate) mod tests {
             .copied()
             .cycle()
             .take(width * height * 3)
+            .collect();
+        encode(width, height, &pixels)
+    }
+
+    /// A JPEG of `width` × `height` pixels, each coloured by `colour(x, y)`.
+    pub(crate) fn jpeg(
+        width: usize,
+        height: usize,
+        colour: impl Fn(usize, usize) -> [u8; 3],
+    ) -> Vec<u8> {
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| colour(x, y))
             .collect();
         encode(width, height, &pixels)
     }
@@ -738,5 +786,27 @@ pub(crate) mod tests {
         assert_eq!(raf_raw_size(&path).unwrap(), None);
         fs::write(&path, b"not a raf").unwrap();
         assert!(raf_raw_size(&path).is_err());
+    }
+
+    #[test]
+    fn the_cameras_orientation_is_the_jpegs_or_else_the_rafs() {
+        let picture = |o| camera_jpeg(&solid_jpeg(60, 40, [0; 3]), o, None, 0);
+        let damaged = b"FUJIFILM".to_vec();
+        let of = |files: &[(&str, Vec<u8>)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            camera_orientation(&photo(tmp.path(), files)).ok()
+        };
+        let raf = raf_with(&picture(Some(8)));
+        assert_eq!(of(&[("a.raf", raf.clone())]), Some(8));
+        assert_eq!(
+            of(&[("a.raf", raf.clone()), ("a.jpg", picture(Some(6)))]),
+            Some(6)
+        );
+        assert_eq!(of(&[("a.raf", raf), ("a.jpg", picture(None))]), Some(8));
+        assert_eq!(
+            of(&[("a.raf", damaged.clone()), ("a.jpg", picture(None))]),
+            Some(1)
+        );
+        assert_eq!(of(&[("a.raf", damaged)]), None);
     }
 }
