@@ -65,9 +65,9 @@ const GRID_CELL_WIDTH: f32 = 150.0;
 /// The widest slot that the file names in the status bar share. A longer name gets its own.
 const NAME_SLOT_MAX: f32 = 220.0;
 
-/// What the slots of the shutter speed, the aperture and the ISO in the status bar fit. A wider one
-/// gets its own, such as the 1/32000 of an electronic shutter.
-const EXPOSURE_SLOTS: [&str; 3] = ["1/8000", "f/5.6", "ISO 12800"];
+/// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
+/// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
+const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
 
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).

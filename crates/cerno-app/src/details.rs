@@ -1,7 +1,7 @@
 //! Loads the shot details of the current photo and those near it, in the background and through the
 //! cache (D-55), so they're there when the photo is stepped to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,8 +14,11 @@ use crate::task::Task;
 pub struct Details {
     ctx: egui::Context,
     cache: Option<Arc<Cache>>,
-    /// By the photo's key. A photo whose file can't be read has none of the details.
+    /// By the photo's key.
     loaded: HashMap<PathBuf, ShotDetails>,
+    /// The keys of the photos whose file couldn't be read. Each is forgotten once the photo isn't
+    /// asked for, so coming back to it tries again.
+    failed: HashSet<PathBuf>,
     loading: Option<Loading>,
 }
 
@@ -23,7 +26,8 @@ pub struct Details {
 /// comes first.
 struct Loading {
     key: PathBuf,
-    task: Task<ShotDetails>,
+    /// Gives None for a photo whose file can't be read.
+    task: Task<Option<ShotDetails>>,
     /// Asked for before the window started over, so what it gives is left out.
     old: bool,
 }
@@ -35,6 +39,7 @@ impl Details {
             ctx: ctx.clone(),
             cache,
             loaded: HashMap::new(),
+            failed: HashSet::new(),
             loading: None,
         }
     }
@@ -48,17 +53,22 @@ impl Details {
             && !old
         {
             // A panic fails this photo alone.
-            self.loaded.insert(key, result.unwrap_or_default());
+            match result.ok().flatten() {
+                Some(details) => _ = self.loaded.insert(key, details),
+                None => _ = self.failed.insert(key),
+            }
         }
     }
 
-    /// Asks for the details of these photos, the one needed soonest first.
+    /// Asks for the details of these few photos, the one needed soonest first. Call it once a frame.
     pub fn want<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
+        let photos: Vec<_> = photos.into_iter().collect();
+        (self.failed).retain(|failed| photos.iter().any(|(key, _)| key == failed));
         if self.loading.is_some() {
             return;
         }
-        let mut photos = photos.into_iter();
-        let Some((key, photo)) = photos.find(|(key, _)| !self.loaded.contains_key(*key)) else {
+        let done = |key: &Path| self.loaded.contains_key(key) || self.failed.contains(key);
+        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !done(key)) else {
             return;
         };
         let (cache, photo) = (self.cache.clone(), photo.clone());
@@ -67,7 +77,7 @@ impl Details {
                 Some(cache) => cache.details(&photo),
                 None => shot_details(&photo),
             };
-            details.unwrap_or_default()
+            details.ok()
         });
         self.loading = Some(Loading {
             key: key.to_path_buf(),
@@ -76,7 +86,7 @@ impl Details {
         });
     }
 
-    /// The photo's details, by its key. None until they've loaded.
+    /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
         self.loaded.get(key)
     }
@@ -85,6 +95,7 @@ impl Details {
     /// since are as it is now.
     pub fn clear(&mut self) {
         self.loaded.clear();
+        self.failed.clear();
         if let Some(loading) = &mut self.loading {
             loading.old = true;
         }
@@ -97,9 +108,11 @@ mod tests {
 
     use super::*;
 
-    /// A photo whose file isn't there, so it has no details.
-    fn missing(name: &str) -> Photo {
-        cerno_core::pair([PathBuf::from(format!("/nowhere/{name}.jpg"))]).remove(0)
+    /// A photo in `dir` with no EXIF, so it has no details.
+    fn plain(dir: &Path, name: &str) -> Photo {
+        let path = dir.join(format!("{name}.jpg"));
+        std::fs::write(&path, b"").unwrap();
+        cerno_core::pair([path]).remove(0)
     }
 
     fn key(photo: &Photo) -> &Path {
@@ -118,7 +131,8 @@ mod tests {
 
     #[test]
     fn photos_load_one_at_a_time_in_the_order_theyre_needed() {
-        let [a, b, c] = ["a", "b", "c"].map(missing);
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|name| plain(tmp.path(), name));
         let mut details = Details::new(&egui::Context::default(), None);
         details.want([&a, &b].map(|p| (key(p), p)));
         // The window moved on to c while a was read.
@@ -137,12 +151,31 @@ mod tests {
 
     #[test]
     fn details_from_before_starting_over_are_left_out() {
-        let a = missing("a");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = plain(tmp.path(), "a");
         let mut details = Details::new(&egui::Context::default(), None);
         details.want([(key(&a), &a)]);
         details.clear();
         finish(&mut details);
         assert_eq!(details.get(key(&a)), None);
+        details.want([(key(&a), &a)]);
+        finish(&mut details);
+        assert!(details.get(key(&a)).is_some());
+    }
+
+    #[test]
+    fn a_file_that_couldnt_be_read_is_tried_again_on_coming_back_to_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
+        std::fs::remove_file(key(&a)).unwrap();
+        let mut details = Details::new(&egui::Context::default(), None);
+        details.want([(key(&a), &a)]);
+        finish(&mut details);
+        plain(tmp.path(), "a");
+        details.want([(key(&a), &a)]);
+        assert!(details.loading.is_none(), "it was tried again at once");
+        details.want([(key(&b), &b)]);
+        finish(&mut details);
         details.want([(key(&a), &a)]);
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
