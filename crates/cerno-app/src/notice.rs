@@ -1,5 +1,5 @@
-//! A short message at the bottom of the window, over everything else. It goes away by itself, and a
-//! new one takes the place of the last.
+//! Short messages at the bottom of the window, over everything else. Each goes away by itself. A new
+//! one takes the place of the last, but a warning stays its time.
 
 use eframe::egui::{self, accesskit};
 
@@ -23,13 +23,22 @@ const AROUND: f32 = 16.0;
 /// The space between its edges and its text.
 const MARGIN: egui::Margin = egui::Margin::symmetric(16, 9);
 
-/// The message, when there is one.
+/// The space between two messages.
+const BETWEEN: f32 = 8.0;
+
+/// The most warnings shown at once.
+const WARNINGS: usize = 3;
+
+/// The messages shown now, oldest first.
 #[derive(Default)]
 pub struct Notice {
-    shown: Option<Shown>,
+    shown: Vec<Shown>,
+    /// How many messages there have been. Each one's number tells it apart.
+    count: u64,
 }
 
 struct Shown {
+    number: u64,
     text: String,
     warning: bool,
     /// When it goes, in egui's time, once it has been drawn.
@@ -37,54 +46,66 @@ struct Shown {
 }
 
 impl Notice {
+    /// Shows `text` in place of the last ordinary message.
     pub fn say(&mut self, text: impl Into<String>) {
-        self.set(text.into(), false);
+        self.shown.retain(|shown| shown.warning);
+        self.add(text.into(), false);
     }
 
-    /// Says that something went wrong.
+    /// Says that something went wrong. It stays when another message comes.
     pub fn warn(&mut self, text: impl Into<String>) {
-        self.set(text.into(), true);
+        let text = text.into();
+        self.shown.retain(|shown| shown.text != text);
+        let warnings = self.shown.iter().filter(|shown| shown.warning).count();
+        if warnings >= WARNINGS
+            && let Some(oldest) = self.shown.iter().position(|shown| shown.warning)
+        {
+            self.shown.remove(oldest);
+        }
+        self.add(text, true);
     }
 
-    fn set(&mut self, text: String, warning: bool) {
-        self.shown = Some(Shown {
+    fn add(&mut self, text: String, warning: bool) {
+        self.count += 1;
+        self.shown.push(Shown {
+            number: self.count,
             text,
             warning,
             until: None,
         });
     }
 
-    /// Draws the message when there is one. Call it last in the frame, so it's over everything else.
+    /// Draws the messages, the newest at the bottom. Call it last in the frame, so they're over
+    /// everything else.
     pub fn show(&mut self, ctx: &egui::Context) {
-        let Some(shown) = &mut self.shown else {
-            return;
-        };
         let now = ctx.input(|i| i.time);
-        let stays = if shown.warning { WARNING_STAYS } else { STAYS };
-        let left = *shown.until.get_or_insert(now + stays) - now;
-        if left <= 0.0 {
-            self.shown = None;
-            return;
-        }
-        let window = ctx.content_rect();
-        let room = window.width() - 2.0 * AROUND - MARGIN.sum().x;
-        // Over a dialog too, since a write can fail while one is open.
-        let area = egui::Area::new(egui::Id::unique("notice"))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -ABOVE_BOTTOM])
-            .constrain_to(window);
-        area.show(ctx, |ui| {
-            ui.set_max_width(room.max(0.0));
-            ui.set_opacity((left / FADE).min(1.0) as f32);
-            let label = shown.contents(ui);
-            // A screen reader says it, though nothing has the focus.
-            ctx.accesskit_node_builder(label.id, |node| {
-                node.set_live(accesskit::Live::Polite);
-            });
+        self.shown.retain_mut(|shown| {
+            let stays = if shown.warning { WARNING_STAYS } else { STAYS };
+            *shown.until.get_or_insert(now + stays) > now
         });
-        // Wakes for the fade, if nothing else does first.
-        ctx.request_repaint_after_secs((left - FADE).max(0.0) as f32);
+        let window = ctx.content_rect();
+        let mut above = ABOVE_BOTTOM;
+        for shown in self.shown.iter().rev() {
+            let left = shown.until.map_or(0.0, |until| until - now);
+            // Over a dialog too, since a write can fail while one is open.
+            let area = egui::Area::new(egui::Id::unique("notice").with(shown.number))
+                .order(egui::Order::Tooltip)
+                .interactable(false)
+                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -above])
+                .constrain_to(window);
+            let area = area.show(ctx, |ui| {
+                ui.set_max_width((window.width() - 2.0 * AROUND).max(0.0));
+                ui.set_opacity((left / FADE).min(1.0) as f32);
+                let label = shown.contents(ui);
+                // A screen reader says it, though nothing has the focus.
+                ctx.accesskit_node_builder(label.id, |node| {
+                    node.set_live(accesskit::Live::Polite);
+                });
+            });
+            above += area.response.rect.height() + BETWEEN;
+            // Wakes for the fade, if nothing else does first.
+            ctx.request_repaint_after_secs((left - FADE).max(0.0) as f32);
+        }
     }
 }
 
@@ -163,19 +184,39 @@ mod tests {
     }
 
     #[test]
+    fn warnings_stay_when_a_message_comes_and_the_oldest_gives_way_to_a_fourth() {
+        let mut harness = window([600.0, 400.0]);
+        for text in ["One", "Two", "Three", "Three"] {
+            harness.state_mut().warn(text);
+        }
+        harness.state_mut().say("Said");
+        harness.run_steps(5);
+        let rects = ["One", "Two", "Three", "Said"].map(|text| harness.get_by_label(text).rect());
+        assert!(rects.windows(2).all(|two| two[0].bottom() < two[1].top()));
+        harness.state_mut().warn("Four");
+        harness.run_steps(5);
+        assert!(harness.query_by_label("One").is_none());
+        for text in ["Two", "Three", "Said", "Four"] {
+            harness.get_by_label(text);
+        }
+    }
+
+    #[test]
     fn it_stays_inside_the_window_at_the_bottom() {
         let text =
             "Can't save the mark of DSCF0001: the sidecar kept changing while Cerno wrote it";
         for size in [[900.0, 400.0], [260.0, 300.0]] {
             for warning in [false, true] {
                 let mut harness = window(size);
-                harness.state_mut().set(text.to_owned(), warning);
+                harness.state_mut().add(text.to_owned(), warning);
                 harness.run_steps(5);
                 let rect = harness.get_by_label(text).rect();
+                // The text is inside the edges by the margin.
+                let rect = rect.expand2(egui::vec2(MARGIN.leftf(), MARGIN.topf()));
                 let sides = size[0] - rect.right();
                 assert!((sides - rect.left()).abs() < 2.0, "{size:?}: {rect:?}");
                 assert!(sides >= AROUND, "{size:?}: {rect:?}");
-                assert!(rect.bottom() < size[1] - ABOVE_BOTTOM && rect.top() > 0.0);
+                assert!(rect.bottom() <= size[1] - ABOVE_BOTTOM && rect.top() > 0.0);
             }
         }
     }
