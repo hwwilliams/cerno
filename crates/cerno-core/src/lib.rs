@@ -7,6 +7,7 @@ mod develop;
 mod file;
 mod folders;
 mod maker_notes;
+mod network;
 pub mod pairing;
 pub mod picture;
 mod preview;
