@@ -832,8 +832,13 @@ pub(crate) mod tests {
         std::fs::write(&rows[1].key, b"").unwrap();
         write_mark(&rows[1].photo, move_to("./picks").as_ref()).unwrap();
         marks.want(&rows);
-        settle(&mut marks, &rows, 1);
-        assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
+        // What was read before it left may still come in, and the new mark follows it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while marks.get(&rows[1].key) != move_to("./picks").as_ref() {
+            assert!(Instant::now() < deadline, "the new mark never came");
+            thread::sleep(Duration::from_millis(1));
+            marks.poll();
+        }
     }
 
     #[test]
