@@ -77,8 +77,7 @@ impl Details {
         if self.loading.is_some() {
             return;
         }
-        let done = |key: &Path| self.loaded.contains_key(key) || self.failed.contains(key);
-        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !done(key)) else {
+        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !self.is_done(key)) else {
             return;
         };
         let (cache, photo) = (self.cache.clone(), photo.clone());
@@ -99,6 +98,11 @@ impl Details {
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
         self.loaded.get(key)
+    }
+
+    /// Whether the photo's details, by its key, have loaded or can't be read, so `get` has all there is.
+    pub fn is_done(&self, key: &Path) -> bool {
+        self.loaded.contains_key(key) || self.failed.contains(key)
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed

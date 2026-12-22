@@ -2633,6 +2633,10 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
         wait_for_label(&mut harness, FOCUS);
         let at = fitted(&harness, "a", 600.0, 400.0).lerp_inside(egui::vec2(0.25, 0.25));
         assert!(focus_at(&harness, at), "{view}");
+        // Smaller on the grid's narrow preview.
+        let side = if view == "grid" { 16.0 } else { 28.0 };
+        let width = harness.get_by_label(FOCUS).rect().width();
+        assert!((width - side).abs() < 0.1, "{view}: {width}");
         // Its line reads on a white photo.
         let square = harness.get_by_label(FOCUS).rect();
         let row = square
@@ -2680,8 +2684,15 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     ]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    wait_for_label(&mut harness, "Picture of a");
-    wait_for_label(&mut harness, FOCUS);
+    // b first, at fit, so its details are there when it's stepped to while zoomed.
+    for (key, picture) in [
+        (egui::Key::D, "Picture of b"),
+        (egui::Key::A, "Picture of a"),
+    ] {
+        press(&mut harness, key);
+        wait_for_label(&mut harness, picture);
+        wait_for_label(&mut harness, FOCUS);
+    }
     let middle = egui::pos2(500.0, 350.0);
     let seam = [((494.0, 80.0), RED), ((506.0, 80.0), BLUE)];
     // From fit, wherever the mouse is.
@@ -2700,7 +2711,10 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     // The next photo opens at the same place, and goes to its own point.
     press(&mut harness, egui::Key::D);
     wait_for_label(&mut harness, "Picture of b");
+    // With the shot details hidden too.
+    press(&mut harness, egui::Key::I);
     press_shift_z(&mut harness, egui::pos2(100.0, 350.0));
+    press(&mut harness, egui::Key::I);
     assert!(focus_at(&harness, middle));
     // Esc goes back to fit, then to the browser view.
     press(&mut harness, egui::Key::Escape);
@@ -2745,9 +2759,40 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     press_all(&mut harness, &[(z, none), (z, shift), (esc, none)]);
     wait_for_split_photo_at_fit(&mut harness);
     assert!(harness.query_by_label("Open folder").is_none());
-    // Shift+Z then Z is back at fit.
+    // Shift+Z then Z is back at fit, and another Z goes to the mouse.
     press_all(&mut harness, &[(z, shift), (z, none)]);
     wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    press_all(&mut harness, &[(z, shift), (z, none), (z, none)]);
+    let seam = [((794.0, 350.0), RED), ((806.0, 350.0), BLUE)];
+    wait_for_pixels(&mut harness, &seam, |_| true);
+    press(&mut harness, egui::Key::Escape);
     press_all(&mut harness, &[(z, none), (z, shift)]);
     assert!(focus_at(&harness, egui::pos2(500.0, 350.0)));
+}
+
+#[test]
+fn esc_after_a_step_and_shift_z_in_one_frame_goes_back_to_fit() {
+    // The first photo has no focus point, and the next one has.
+    let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
+    let tmp = in_order(&[("a.jpg", split_jpeg(RED, BLUE)), ("b.jpg", photo)]);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    press(&mut harness, egui::Key::D);
+    wait_for_label(&mut harness, "Picture of b");
+    wait_for_label(&mut harness, FOCUS);
+    press(&mut harness, egui::Key::A);
+    press(&mut harness, egui::Key::Z);
+    let none = egui::Modifiers::NONE;
+    harness.input_mut().events.extend([
+        key(egui::Key::D, true, none),
+        key(egui::Key::Z, true, egui::Modifiers::SHIFT),
+        key(egui::Key::Escape, true, none),
+    ]);
+    harness.run();
+    wait_for_label(&mut harness, "Picture of b");
+    wait_for_label(&mut harness, FOCUS);
+    assert!(harness.query_by_label("Open folder").is_none());
+    let at = fitted(&harness, "b", 4000.0, 1000.0).center();
+    assert!(focus_at(&harness, at), "it's still zoomed");
 }

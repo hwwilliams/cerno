@@ -91,8 +91,8 @@ enum Act {
     Zoom,
     /// Shift+Z: 100% centred on the focus point. Without one, it does what Z does (D-98).
     ZoomToFocus,
-    /// Esc, when zoomed: back to fit.
-    Fit,
+    /// Esc: out of zoom, or at fit, out of full view.
+    Esc,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
     /// I: the shot details over the picture, or none.
@@ -138,7 +138,7 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
-    /// Z was pressed, for full view to zoom about the mouse once it's laid out.
+    /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
@@ -545,6 +545,23 @@ impl App {
         Some(upright.map(|part| part as f32).into())
     }
 
+    /// Whether the current photo's details are still loading, so it may yet have a focus point.
+    fn focus_loading(&self) -> bool {
+        self.current_row()
+            .is_some_and(|row| !self.details.is_done(&row.key))
+    }
+
+    /// Whether full view is zoomed, or will be once it's laid out.
+    fn zoomed(&self) -> bool {
+        self.zoom_key || !self.zoom.is_fit()
+    }
+
+    /// Back to fit.
+    fn fit(&mut self) {
+        self.zoom.fit();
+        self.zoom_key = false;
+    }
+
     /// A small square where the camera focused, on the current photo's picture, unless I has turned
     /// the shot details off (D-98). The picture is drawn in `picture`, and shows in `space`.
     fn focus_square(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
@@ -587,7 +604,7 @@ impl App {
         if !self.full_view {
             return;
         }
-        // Z acts on the photo shown now, or not at all, so it can't wait and zoom the next.
+        // Z zooms the photo shown now, or none, so it can't wait and zoom the next.
         let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
@@ -965,8 +982,7 @@ impl App {
         let mut steps: Vec<Act> = Vec::new();
         let mut layout = self.layout;
         let mut full_view = self.full_view;
-        let mut zoomed = !self.zoom.is_fit();
-        let focus = self.focus_point().is_some();
+        let mut zoomed = self.zoomed();
         // Whether the current photo's picture has been on screen. That of a photo stepped to now
         // hasn't.
         let mut drawn = self.current.key() == self.drawn.as_deref();
@@ -983,7 +999,7 @@ impl App {
                 else {
                     return true;
                 };
-                // Many keyboards need Shift to type a ?.
+                // Shift+Z is a key of its own, and many keyboards need Shift to type a ?.
                 let plain = modifiers.is_none()
                     || matches!(key, egui::Key::Questionmark | egui::Key::Z)
                         && *modifiers == egui::Modifiers::SHIFT;
@@ -1007,8 +1023,7 @@ impl App {
                     egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
                     egui::Key::Z if full_view => once(Act::Zoom),
                     // Esc leaves zoom, then full view.
-                    egui::Key::Escape if zoomed => once(Act::Fit),
-                    egui::Key::Escape if full_view => once(Act::FullView),
+                    egui::Key::Escape if full_view => once(Act::Esc),
                     // ↑ and ↓ have no rows to move through in full view.
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
@@ -1027,9 +1042,10 @@ impl App {
                         full_view = !full_view;
                         zoomed = false;
                     }
-                    Some(Act::ZoomToFocus) if focus => zoomed = true,
-                    Some(Act::Zoom | Act::ZoomToFocus) => zoomed = !zoomed,
-                    Some(Act::Fit) => zoomed = false,
+                    Some(Act::Zoom) => zoomed = !zoomed,
+                    Some(Act::ZoomToFocus) => zoomed = true,
+                    Some(Act::Esc) if zoomed => zoomed = false,
+                    Some(Act::Esc) => full_view = false,
                     Some(Act::Open(_)) => dialog = true,
                     _ => {}
                 }
@@ -1056,7 +1072,10 @@ impl App {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
                 Act::Layout => self.layout = self.layout.toggled(),
-                Act::FullView => {
+                Act::Esc if self.zoomed() => self.fit(),
+                // An earlier key in this frame left full view already.
+                Act::Esc if !self.full_view => {}
+                Act::FullView | Act::Esc => {
                     self.full_view = !self.full_view;
                     // Opened on this photo, so the scan can't put another in its place.
                     if self.full_view
@@ -1064,8 +1083,7 @@ impl App {
                     {
                         self.current.pick(&self.rows, i);
                     }
-                    self.zoom.fit();
-                    self.zoom_key = false;
+                    self.fit();
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
@@ -1073,11 +1091,10 @@ impl App {
                     self.zoom.centre_on(at.to_pos2());
                     self.zoom_key = false;
                 }
-                Act::Zoom | Act::ZoomToFocus => self.zoom_key = !self.zoom_key,
-                Act::Fit => {
-                    self.zoom.fit();
-                    self.zoom_key = false;
-                }
+                // Whether there's a focus point isn't known yet.
+                Act::ZoomToFocus if self.focus_loading() => {}
+                Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
+                Act::Zoom | Act::ZoomToFocus => self.zoom_key = true,
                 Act::Clipped => self.show_clipped = !self.show_clipped,
                 Act::Details => self.show_details = !self.show_details,
                 Act::Open(Dialog::Settings) => self.settings.open(),
@@ -1829,6 +1846,43 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn shift_z_does_nothing_until_the_details_say_whether_theres_a_focus_point() {
+        let (_tmp, app) = open_jpegs(1);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut wait_for_details = |harness: &mut Harness<'_, App>| {
+            while harness.state().focus_loading() {
+                assert!(Instant::now() < deadline, "the details never came");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let shift_z = |harness: &mut Harness<'_, App>| {
+            let events = [true, false].map(|pressed| egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            });
+            harness.input_mut().events.extend(events);
+            harness.step();
+        };
+        let app = harness.state_mut();
+        app.full_view = true;
+        app.zoom.centre_on(egui::pos2(0.5, 0.5));
+        app.details.clear();
+        shift_z(&mut harness);
+        assert!(harness.state().zoomed());
+        // The photo turns out to have none, so the key does what Z does.
+        wait_for_details(&mut harness);
+        shift_z(&mut harness);
+        assert!(!harness.state().zoomed());
     }
 
     #[test]
