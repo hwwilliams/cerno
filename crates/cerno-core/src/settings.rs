@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::cache::DEFAULT_LIMIT;
+use crate::cache::{self, DEFAULT_LIMIT};
 use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
 
@@ -91,6 +91,12 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The folder the cache goes in: the one picked, or else the default one. None when there is
+    /// no home folder to hold that.
+    pub fn cache_folder_or_default(&self) -> Option<PathBuf> {
+        self.cache_folder.clone().or_else(cache::default_folder)
+    }
+
     /// The cache's size limit, in bytes.
     pub fn cache_limit(&self) -> u64 {
         self.cache_limit_mb.saturating_mul(MB)
