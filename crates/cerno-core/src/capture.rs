@@ -1,13 +1,13 @@
 //! When a photo was taken, for sorting a view (D-32). Only the start of each file is read.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use chrono::{
     DateTime, FixedOffset, Local, LocalResult, NaiveDateTime, Offset, TimeDelta, TimeZone, Utc,
 };
-use exif::{In, Reader, Tag, Value};
+use exif::{Exif, In, Reader, Tag, Value};
 
 use crate::pairing::Photo;
 
@@ -42,74 +42,109 @@ fn modified(photo: &Photo) -> Option<DateTime<Utc>> {
 }
 
 fn jpeg_time(path: &Path) -> Option<DateTime<Utc>> {
-    exif_time(exif_segment(&mut BufReader::new(File::open(path).ok()?))?)
+    exif_time(&jpeg_exif(path).ok()??)
+}
+
+fn raf_time(path: &Path) -> Option<DateTime<Utc>> {
+    exif_time(&raf_exif(path).ok()??)
+}
+
+/// The EXIF of the JPEG at `path`. None when it has none Cerno can read, and an error when the
+/// file itself can't be read.
+pub(crate) fn jpeg_exif(path: &Path) -> io::Result<Option<Exif>> {
+    parse(exif_segment(&mut BufReader::new(File::open(path)?)))
+}
+
+/// The EXIF in the RAF's built-in JPEG preview, as `jpeg_exif` gives it.
+pub(crate) fn raf_exif(path: &Path) -> io::Result<Option<Exif>> {
+    parse(raf_exif_segment(&mut BufReader::new(File::open(path)?)))
+}
+
+/// Parses an EXIF block. A file that ends too soon has none.
+fn parse(segment: io::Result<Option<Vec<u8>>>) -> io::Result<Option<Exif>> {
+    match segment {
+        Ok(tiff) => Ok(tiff.and_then(|tiff| Reader::new().read_raw(tiff).ok())),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// A RAF starts with `FUJIFILMCCD-RAW`. The offset of its built-in JPEG preview sits at byte 84,
 /// big-endian.
-fn raf_time(path: &Path) -> Option<DateTime<Utc>> {
-    let mut r = BufReader::new(File::open(path).ok()?);
+fn raf_exif_segment(r: &mut BufReader<File>) -> io::Result<Option<Vec<u8>>> {
     let mut head = [0u8; 88];
-    r.read_exact(&mut head).ok()?;
+    r.read_exact(&mut head)?;
     if !head.starts_with(b"FUJIFILMCCD-RAW") {
-        return None;
+        return Ok(None);
     }
     let offset = u32::from_be_bytes(head[84..88].try_into().unwrap());
-    r.seek(SeekFrom::Start(offset.into())).ok()?;
-    exif_time(exif_segment(&mut r)?)
+    r.seek(SeekFrom::Start(offset.into()))?;
+    exif_segment(r)
 }
 
 /// Walks a JPEG's segments to its EXIF, skipping the others unread. It stops where the image
 /// data starts, so only the headers at the front of the file are read.
-fn exif_segment(r: &mut BufReader<File>) -> Option<Vec<u8>> {
+fn exif_segment(r: &mut BufReader<File>) -> io::Result<Option<Vec<u8>>> {
     let mut b = [0u8; 2];
-    r.read_exact(&mut b).ok()?;
+    r.read_exact(&mut b)?;
     if b != [0xFF, 0xD8] {
-        return None;
+        return Ok(None);
     }
     loop {
-        r.read_exact(&mut b[..1]).ok()?;
+        r.read_exact(&mut b[..1])?;
         if b[0] != 0xFF {
-            return None;
+            return Ok(None);
         }
         // A marker may follow any number of 0xFF fill bytes.
         while b[0] == 0xFF {
-            r.read_exact(&mut b[..1]).ok()?;
+            r.read_exact(&mut b[..1])?;
         }
         let marker = b[0];
-        // Start of scan: the image data follows, and EXIF never comes after it.
-        if marker == 0xDA {
-            return None;
+        match marker {
+            // Start of scan, where the image data follows, or the end of the image. EXIF never comes
+            // after either.
+            0xDA | 0xD9 => return Ok(None),
+            // Markers that stand alone, with no length or contents.
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
         }
-        r.read_exact(&mut b).ok()?;
-        let len = u16::from_be_bytes(b).checked_sub(2)?;
+        r.read_exact(&mut b)?;
+        let Some(len) = u16::from_be_bytes(b).checked_sub(2) else {
+            return Ok(None);
+        };
         if marker == 0xE1 {
             let mut seg = Vec::with_capacity(len.into());
-            r.by_ref().take(len.into()).read_to_end(&mut seg).ok()?;
+            r.by_ref().take(len.into()).read_to_end(&mut seg)?;
             if let Some(tiff) = seg.strip_prefix(b"Exif\0\0") {
-                return Some(tiff.to_vec());
+                return Ok(Some(tiff.to_vec()));
             }
         } else {
-            r.seek_relative(len.into()).ok()?;
+            r.seek_relative(len.into())?;
         }
     }
 }
 
-fn exif_time(tiff: Vec<u8>) -> Option<DateTime<Utc>> {
-    let exif = Reader::new().read_raw(tiff).ok()?;
-    let ascii = |tag: Tag| match &exif.get_field(tag, In::PRIMARY)?.value {
-        Value::Ascii(v) => v
-            .first()
-            .map(|s| String::from_utf8_lossy(s).trim().to_string()),
-        _ => None,
+/// The text in an EXIF field, without the spaces around it. None when it's empty.
+pub(crate) fn text(exif: &Exif, tag: Tag) -> Option<String> {
+    let Value::Ascii(parts) = &exif.get_field(tag, In::PRIMARY)?.value else {
+        return None;
     };
-    let mut local =
-        NaiveDateTime::parse_from_str(&ascii(Tag::DateTimeOriginal)?, "%Y:%m:%d %H:%M:%S").ok()?;
-    if let Some(nanos) = ascii(Tag::SubSecTimeOriginal).and_then(|s| subsec_nanos(&s)) {
+    let text = String::from_utf8_lossy(parts.first()?).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// When the photo was taken, by the camera's own clock, to the second.
+pub(crate) fn camera_time(exif: &Exif) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(&text(exif, Tag::DateTimeOriginal)?, "%Y:%m:%d %H:%M:%S").ok()
+}
+
+fn exif_time(exif: &Exif) -> Option<DateTime<Utc>> {
+    let mut local = camera_time(exif)?;
+    if let Some(nanos) = text(exif, Tag::SubSecTimeOriginal).and_then(|s| subsec_nanos(&s)) {
         local += TimeDelta::nanoseconds(nanos);
     }
     Some(
-        match ascii(Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
+        match text(exif, Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
             Some(offset) => in_zone(&offset, local),
             None => in_zone(&Local, local),
         },
@@ -176,34 +211,13 @@ fn parse_offset(s: &str) -> Option<FixedOffset> {
 mod tests {
     use super::*;
     use crate::pair;
-    use exif::Field;
-    use exif::experimental::Writer;
-    use std::io::Cursor;
     use std::path::PathBuf;
 
     /// A minimal JPEG holding only an EXIF segment with the given text fields.
     fn jpeg_with(fields: &[(Tag, &str)]) -> Vec<u8> {
-        let fields: Vec<Field> = fields
-            .iter()
-            .map(|(tag, v)| Field {
-                tag: *tag,
-                ifd_num: In::PRIMARY,
-                value: Value::Ascii(vec![v.as_bytes().to_vec()]),
-            })
-            .collect();
-        let mut w = Writer::new();
-        for f in &fields {
-            w.push_field(f);
-        }
-        let mut tiff = Cursor::new(Vec::new());
-        w.write(&mut tiff, false).unwrap();
-        let tiff = tiff.into_inner();
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        jpeg.extend(((tiff.len() + 8) as u16).to_be_bytes());
-        jpeg.extend(b"Exif\0\0");
-        jpeg.extend(tiff);
-        jpeg.extend([0xFF, 0xD9]);
-        jpeg
+        let ascii = |&(tag, text): &(Tag, &str)| (tag, Value::Ascii(vec![text.into()]));
+        let fields: Vec<_> = fields.iter().map(ascii).collect();
+        crate::preview::tests::jpeg_with(&[0xFF, 0xD8, 0xFF, 0xD9], &fields)
     }
 
     /// A RAF header pointing at an embedded JPEG preview.
@@ -335,6 +349,18 @@ mod tests {
             jpeg.extend(vec![0u8; 0xFFFF - 2]);
         }
         jpeg.extend(&exif[2..]);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        assert_eq!(capture_time(&p), Some(utc("2026-12-20T13:25:48Z")));
+    }
+
+    #[test]
+    fn finds_exif_behind_a_marker_that_stands_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exif = jpeg_with(&[
+            (Tag::DateTimeOriginal, "2026:12:20 13:25:48"),
+            (Tag::OffsetTimeOriginal, "+00:00"),
+        ]);
+        let jpeg = [&exif[..2], &[0xFF, 0x01, 0xFF, 0xD0], &exif[2..]].concat();
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         assert_eq!(capture_time(&p), Some(utc("2026-12-20T13:25:48Z")));
     }
