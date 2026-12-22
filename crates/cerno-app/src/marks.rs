@@ -62,14 +62,27 @@ impl MarkKey {
     }
 }
 
-/// The digit keys held down: where each one sits, and what it came down as. With Shift pressed or let
-/// go in between, a key comes up as another one, such as a 1 as a !. egui would then hold on to the 1
-/// and take the next one for a repeat.
-#[derive(Default)]
-pub struct HeldDigits(HashSet<(egui::Key, egui::Key)>);
+/// Whether `key` is one of the keys that turn a photo.
+fn is_bracket(key: egui::Key) -> bool {
+    matches!(key, egui::Key::OpenBracket | egui::Key::CloseBracket)
+}
 
-impl HeldDigits {
-    /// Lets go of the digit keys released this frame. Call it once a frame.
+/// Whether this is a [ or ] typed with Option, which many keyboards on a Mac need for it. Some need
+/// Shift as well. Elsewhere AltGr types them, and egui doesn't count that as a modifier.
+pub fn typed_with_option(key: egui::Key, modifiers: egui::Modifiers) -> bool {
+    let command = modifiers.ctrl || modifiers.command;
+    cfg!(target_os = "macos") && is_bracket(key) && modifiers.alt && !command
+}
+
+/// The digit keys and the [ and ] held down: where each one sits, and what it came down as. With Shift
+/// pressed or let go in between, a key comes up as another one, such as a 1 as a !. egui would then
+/// hold on to the 1 and take the next one for a repeat. AltGr and Option do the same to a ] on
+/// keyboards that need them for it.
+#[derive(Default)]
+pub struct HeldKeys(HashSet<(egui::Key, egui::Key)>);
+
+impl HeldKeys {
+    /// Lets go of the keys released this frame. Call it once a frame.
     pub fn update(&mut self, input: &mut egui::InputState) {
         for event in &input.events {
             let (key, physical, pressed) = match event {
@@ -78,7 +91,7 @@ impl HeldDigits {
                     physical_key: Some(physical),
                     pressed,
                     ..
-                } if is_digit(*physical) => (*key, *physical, *pressed),
+                } => (*key, *physical, *pressed),
                 // egui lets go of every key then.
                 egui::Event::WindowFocused(false) => {
                     self.0.clear();
@@ -87,8 +100,10 @@ impl HeldDigits {
                 _ => continue,
             };
             if pressed {
-                self.0.insert((physical, key));
-                input.keys_down.insert(key);
+                if is_digit(physical) || is_bracket(key) {
+                    self.0.insert((physical, key));
+                    input.keys_down.insert(key);
+                }
             } else {
                 for (_, down) in self.0.extract_if(|(sits, _)| *sits == physical) {
                     input.keys_down.remove(&down);

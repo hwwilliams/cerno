@@ -14,7 +14,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::{self, HeldDigits, MarkKey, Marks};
+use crate::marks::{self, HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
@@ -180,7 +180,7 @@ pub struct App {
     key_list: KeyList,
     notice: Notice,
     flash: Flash,
-    digits: HeldDigits,
+    held_keys: HeldKeys,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
@@ -229,7 +229,7 @@ impl App {
             key_list: KeyList::default(),
             notice: Notice::default(),
             flash: Flash::default(),
-            digits: HeldDigits::default(),
+            held_keys: HeldKeys::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
         };
@@ -954,11 +954,12 @@ impl App {
     /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// The exceptions are ?, which counts with Shift too, and Ctrl+Z or Cmd+Z. None acts while a
-    /// dialog is open. Gives whether any key acted.
+    /// The exceptions are ?, which counts with Shift too, [ and ], which count with Option on
+    /// a Mac, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key
+    /// acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // Even when the keys go elsewhere, or a digit let go of then would stay down.
-        ctx.input_mut(|input| self.digits.update(input));
+        // Even when the keys go elsewhere, or one let go of then would stay down.
+        ctx.input_mut(|input| self.held_keys.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
@@ -984,7 +985,8 @@ impl App {
                 };
                 // Many keyboards need Shift to type a ?.
                 let plain = modifiers.is_none()
-                    || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT;
+                    || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT
+                    || marks::typed_with_option(*key, *modifiers);
                 let undo =
                     *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
                 // A key pressed after the one that opens a dialog is for the dialog.
@@ -1212,6 +1214,10 @@ impl App {
             self.notice.warn(failed.to_string());
         }
         for key in self.marks.take_turned() {
+            // Zoomed, it would come back somewhere else in the photo.
+            if self.current.key() == Some(key.as_path()) {
+                self.zoom.fit();
+            }
             self.picture.renew(&key);
             self.thumbs.renew(&key);
         }

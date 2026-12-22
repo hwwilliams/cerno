@@ -3193,10 +3193,12 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
 #[test]
 fn a_turn_key_held_down_turns_once_and_not_at_all_with_a_modifier_or_in_a_dialog() {
     let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::CloseBracket);
-    press_in_one_frame(&mut harness, &[(egui::Key::Comma, egui::Modifiers::NONE)]);
-    press_in_one_frame(&mut harness, &[RIGHT]);
-    harness.run();
+    for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::SHIFT] {
+        harness.key_press_modifiers(modifiers, egui::Key::CloseBracket);
+        harness.run();
+    }
+    press(&mut harness, egui::Key::Comma);
+    press(&mut harness, egui::Key::CloseBracket);
     press(&mut harness, egui::Key::Escape);
     for repeat in [false, true, true] {
         harness.event(key_down(egui::Key::CloseBracket, repeat));
@@ -3205,6 +3207,46 @@ fn a_turn_key_held_down_turns_once_and_not_at_all_with_a_modifier_or_in_a_dialog
     wait_for_upright(&mut harness, RED, BLUE);
     drop(harness);
     wait_for_orientation(&tmp.path().join("photo.jpg"), Some(6));
+}
+
+#[test]
+fn a_bracket_let_go_after_alt_gr_turns_the_photo_the_next_time() {
+    use egui::Key::{CloseBracket, Minus, Plus};
+    // On a Spanish keyboard and on a French one: where ] sits, and what's on that key without AltGr.
+    for (sits, plain) in [(CloseBracket, Plus), (Minus, Minus)] {
+        let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+        for orientation in [6, 3] {
+            harness.event(typed(CloseBracket, sits, true, false));
+            harness.run();
+            harness.event(typed(plain, sits, false, false));
+            harness.run();
+            wait_for_orientation(&tmp.path().join("photo.jpg"), Some(orientation));
+        }
+    }
+}
+
+#[test]
+fn option_types_a_bracket_only_on_a_mac() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    let shift_option = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    for modifiers in [egui::Modifiers::ALT, shift_option] {
+        harness.key_press_modifiers(modifiers, egui::Key::CloseBracket);
+        harness.run();
+    }
+    drop(harness);
+    let turned = cfg!(target_os = "macos").then_some(3);
+    wait_for_orientation(&tmp.path().join("photo.jpg"), turned);
+}
+
+#[test]
+fn a_zoomed_photo_turns_back_to_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    press_in_one_frame(&mut harness, &[RIGHT]);
+    wait_for_upright(&mut harness, RED, BLUE);
 }
 
 #[test]
