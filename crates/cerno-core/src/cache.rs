@@ -168,6 +168,11 @@ impl Cache {
         self.with_db(|inner, _| inner.set_last_photo(&folder, &photo))
     }
 
+    /// Forgets the last photo viewed in every folder, and keeps the thumbnails.
+    pub fn forget_last_photos(&self) -> io::Result<()> {
+        self.with_db(|inner, _| inner.db.execute("DELETE FROM last_photos", []).map(drop))
+    }
+
     /// The bytes the cache holds now, counted the way its limit is.
     pub fn size(&self) -> io::Result<u64> {
         self.with_db_now(|inner, _| inner.recount())
@@ -1139,6 +1144,9 @@ mod tests {
         assert_eq!(rows(&cache), 0);
         assert_eq!(last_photo(&cache, "/s"), Some("/s/a.jpg".into()));
         cache.empty().unwrap();
+        assert_eq!(last_photo(&cache, "/s"), None);
+        set_last_photo(&cache, "/s", "/s/a.jpg");
+        cache.forget_last_photos().unwrap();
         assert_eq!(last_photo(&cache, "/s"), None);
         set_last_photo(&cache, "/s", "/s/a.jpg");
         cache.move_to(&tmp.path().join("new")).unwrap();
