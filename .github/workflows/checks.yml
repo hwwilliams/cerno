@@ -1,6 +1,6 @@
-# Runs Cerno's checks on every pull request and every push to main: formatting, clippy and the
-# tests (#26). Tests marked #[ignore] need the sample photos, which CI doesn't have, so they stay
-# skipped.
+# Runs Cerno's checks on every pull request and every push to main: formatting, licence notices,
+# clippy and the tests (#26). Tests marked #[ignore] need the sample photos, which CI doesn't have,
+# so they stay skipped.
 name: Checks
 
 on:
@@ -40,5 +40,8 @@ jobs:
       # Keeps the compiled dependencies between runs. A push to main saves them, and pull
       # requests start from there.
       - uses: Swatinem/rust-cache@v2
+      # Fails when a dependency brings a licence that packaging/notices/about.toml doesn't accept, or
+      # when a licence notice is missing (#24).
+      - run: packaging/notices/build-notices.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
