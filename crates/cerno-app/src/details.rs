@@ -102,7 +102,7 @@ impl Details {
     }
 
     /// Has the photo's details read again, since its file changed. Until then it has none.
-    pub fn refresh(&mut self, key: &Path) {
+    pub fn renew(&mut self, key: &Path) {
         self.loaded.remove(key);
         self.failed.remove(key);
         if let Some(loading) = self.loading.as_mut().filter(|l| l.key == key) {
@@ -190,11 +190,11 @@ mod tests {
         details.want([(key(&a), &a)]);
         // While it's read, and then once it has been.
         for _ in 0..2 {
-            details.refresh(key(&a));
+            details.renew(key(&a));
             finish(&mut details);
             assert_eq!(details.get(key(&a)), None);
             details.want([(key(&a), &a)]);
-            details.refresh(key(&b));
+            details.renew(key(&b));
             finish(&mut details);
             assert!(details.get(key(&a)).is_some());
         }

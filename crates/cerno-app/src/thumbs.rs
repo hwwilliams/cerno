@@ -14,6 +14,8 @@ use std::thread::{self, JoinHandle};
 use cerno_core::{Cache, Photo, Rgb, THUMBNAIL_SIZE, make_thumbnail};
 use eframe::egui;
 
+use crate::generations::Generations;
+
 /// The most thumbnails kept, as textures or as failures. A thumbnail is shrunk to the size it's
 /// drawn at, so 300 of them take a few tens of MB of video memory.
 const MOST_SLOTS: usize = 300;
@@ -57,20 +59,10 @@ struct Queue {
     wanted: Vec<Job>,
     /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
-    /// Goes up each time the window starts over or a photo changes, so thumbnails asked for before
-    /// are left out.
-    generation: u64,
-    /// The generation each photo that changed since the window started over is in.
-    changed: HashMap<PathBuf, u64>,
-    /// The generation of the other photos.
-    started: u64,
+    /// Leaves out the thumbnails asked for before the window started over or their photo turned
+    /// or changed.
+    generations: Generations,
     stop: bool,
-}
-
-impl Queue {
-    fn generation(&self, key: &Path) -> u64 {
-        self.changed.get(key).copied().unwrap_or(self.started)
-    }
 }
 
 struct Job {
@@ -91,8 +83,9 @@ struct Slot {
     /// None when the thumbnail failed.
     texture: Option<egui::TextureHandle>,
     shown: u64,
-    /// The photo changed since, so this shows only until the new one comes.
-    outdated: bool,
+    /// The generation it was asked for in. One from before its photo turned or changed shows until the
+    /// new one comes.
+    generation: u64,
 }
 
 impl Thumbs {
@@ -161,13 +154,13 @@ impl Thumbs {
         let added = !done.is_empty();
         for Done {
             key,
-            generation: made_for,
+            generation,
             image,
         } in done
         {
             // Taken out of `making` as its slot goes in, so `want` always sees one or the other.
             queue.making.remove(&key);
-            if made_for != queue.generation(&key) {
+            if generation != queue.generations.of(&key) {
                 continue;
             }
             let texture = image.map(|image| {
@@ -177,11 +170,10 @@ impl Thumbs {
                     egui::TextureOptions::LINEAR,
                 )
             });
-            let shown = self.frame;
             let slot = Slot {
                 texture,
-                shown,
-                outdated: false,
+                shown: self.frame,
+                generation,
             };
             self.slots.insert(key, slot);
         }
@@ -212,13 +204,16 @@ impl Thumbs {
         let long = (self.long * self.pixels_per_point)
             .ceil()
             .clamp(1.0, THUMBNAIL_SIZE as f32) as u32;
-        let has = |key: &Path| self.slots.get(key).is_some_and(|slot| !slot.outdated);
         let wanted: Vec<Job> = photos
-            .filter(|(key, _)| !has(key) && !queue.making.contains(*key))
+            .filter(|(key, _)| {
+                let slot = self.slots.get(*key);
+                slot.is_none_or(|slot| slot.generation != queue.generations.of(key))
+            })
+            .filter(|(key, _)| !queue.making.contains(*key))
             .map(|(key, photo)| Job {
                 key: key.to_path_buf(),
                 photo: photo.clone(),
-                generation: queue.generation(key),
+                generation: queue.generations.of(key),
                 long,
             })
             .collect();
@@ -239,21 +234,6 @@ impl Thumbs {
         }
     }
 
-    /// Has the photo's thumbnail made again, since its file changed. The one there is shows until then,
-    /// and one that failed is tried again.
-    pub fn refresh(&mut self, key: &Path) {
-        if let Some(slot) = self.slots.get_mut(key) {
-            slot.outdated = true;
-            if slot.texture.is_none() {
-                self.slots.remove(key);
-            }
-        }
-        let mut queue = lock(&self.shared);
-        queue.generation += 1;
-        let generation = queue.generation;
-        queue.changed.insert(key.to_path_buf(), generation);
-    }
-
     /// Starts over, for a folder opened again: every thumbnail is loaded afresh, through the
     /// cache, so a photo changed since shows as it is now, and one that failed is tried again.
     /// Thumbnails asked for before are left out when they come.
@@ -261,9 +241,13 @@ impl Thumbs {
         self.slots.clear();
         let mut queue = lock(&self.shared);
         queue.wanted.clear();
-        queue.generation += 1;
-        queue.started = queue.generation;
-        queue.changed.clear();
+        queue.generations.start_over();
+    }
+
+    /// Has the thumbnail of a photo that turned or changed made again when it's next asked for. The
+    /// one from before shows until the new one comes.
+    pub fn renew(&mut self, key: &Path) {
+        lock(&self.shared).generations.change(key);
     }
 }
 
@@ -440,48 +424,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_photo_that_changed_shows_its_old_thumbnail_until_the_new_one_comes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
-        let bad = photo(tmp.path(), "bad", b"half");
-        let mut thumbs = thumbs(1);
-        load(&mut thumbs, &[&a, &b, &bad]);
-        let size = |thumbs: &mut Thumbs| match thumbs.get(key(&a)) {
-            Thumb::Ready(texture) => texture.resolution(),
-            _ => panic!("no thumbnail"),
-        };
-        for photo in [&a, &bad] {
-            std::fs::write(key(photo), jpeg(20, 40)).unwrap();
-            thumbs.refresh(key(photo));
-        }
-        assert_eq!(size(&mut thumbs), [30, 20]);
-        assert!(matches!(thumbs.get(key(&bad)), Thumb::Loading));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while size(&mut thumbs) != [20, 40] || !matches!(thumbs.get(key(&bad)), Thumb::Ready(_)) {
-            assert!(Instant::now() < deadline, "the new ones never came");
-            thumbs.want([&a, &b, &bad].map(|p| (key(p), p)).into_iter());
-            std::thread::sleep(Duration::from_millis(1));
-            thumbs.poll();
-        }
-        thumbs.want([&a, &b, &bad].map(|p| (key(p), p)).into_iter());
-        assert!(queued(&thumbs).is_empty(), "it would load without end");
-    }
-
-    #[test]
-    fn a_thumbnail_on_its_way_when_its_photo_changes_is_left_out() {
-        let tmp = tempfile::tempdir().unwrap();
-        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
-        let mut thumbs = thumbs(0);
-        thumbs.refresh(key(&a));
-        for photo in [&a, &b] {
-            done(&thumbs, key(photo), 0);
-        }
-        thumbs.poll();
-        assert!(matches!(thumbs.get(key(&a)), Thumb::Loading));
-        assert!(matches!(thumbs.get(key(&b)), Thumb::Ready(_)));
-    }
-
-    #[test]
     fn a_screen_of_another_density_gets_its_own_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let big = photo(tmp.path(), "big", &jpeg(300, 200));
@@ -558,6 +500,30 @@ pub(crate) mod tests {
         // It's asked for again, for the new start.
         thumbs.want([(key(&p), &p)].into_iter());
         assert_eq!(queued(&thumbs), [key(&p)]);
+    }
+
+    #[test]
+    fn a_turned_photo_keeps_its_thumbnail_until_the_new_one_comes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), "a", &jpeg(30, 20));
+        let mut thumbs = thumbs(0);
+        done(&thumbs, key(&p), 0);
+        thumbs.poll();
+        // One from before the turn is on its way.
+        lock(&thumbs.shared).making.insert(key(&p).to_path_buf());
+        thumbs.renew(key(&p));
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
+        done(&thumbs, key(&p), 0);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert_eq!(queued(&thumbs), [key(&p)], "that one is left out");
+        assert!(matches!(thumbs.get(key(&p)), Thumb::Ready(_)));
+        let turned = lock(&thumbs.shared).generations.of(key(&p));
+        done(&thumbs, key(&p), turned);
+        thumbs.poll();
+        thumbs.want([(key(&p), &p)].into_iter());
+        assert!(queued(&thumbs).is_empty());
     }
 
     #[test]
