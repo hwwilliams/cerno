@@ -726,17 +726,23 @@ fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
 /// A small JPEG whose EXIF has this exposure: the shutter speed, the aperture in tenths and the ISO.
 fn exposed_jpeg(shutter: (u32, u32), tenths: u32, iso: u16) -> Vec<u8> {
     let rational = |num, denom| Value::Rational(vec![Rational { num, denom }]);
-    let fields = [
+    let fields = vec![
         (Tag::ExposureTime, rational(shutter.0, shutter.1)),
         (Tag::FNumber, rational(tenths, 10)),
         (Tag::PhotographicSensitivity, Value::Short(vec![iso])),
         (Tag::FocalLength, rational(23, 1)),
     ];
-    let fields = fields.map(|(tag, value)| Field {
+    with_exif(&jpeg(60, 40, [90; 3]), fields)
+}
+
+/// `jpeg` with an EXIF block holding these fields.
+fn with_exif(jpeg: &[u8], fields: Vec<(Tag, Value)>) -> Vec<u8> {
+    let field = |(tag, value)| Field {
         tag,
         ifd_num: In::PRIMARY,
         value,
-    });
+    };
+    let fields: Vec<Field> = fields.into_iter().map(field).collect();
     let mut writer = Writer::new();
     for field in &fields {
         writer.push_field(field);
@@ -744,7 +750,6 @@ fn exposed_jpeg(shutter: (u32, u32), tenths: u32, iso: u16) -> Vec<u8> {
     let mut tiff = std::io::Cursor::new(Vec::new());
     writer.write(&mut tiff, false).unwrap();
     let segment = [b"Exif\0\0".as_slice(), tiff.get_ref()].concat();
-    let jpeg = jpeg(60, 40, [90; 3]);
     let length = (segment.len() as u16 + 2).to_be_bytes();
     [&jpeg[..2], &[0xFF, 0xE1], &length, &segment, &jpeg[2..]].concat()
 }
@@ -2569,4 +2574,87 @@ fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
     );
     let column = pixels(&mut harness, edge);
     assert!(column.iter().all(|pixel| *pixel == column[0]), "{column:?}");
+}
+
+/// `jpeg`, stored `width` × `height`, as a Fujifilm camera would write it: focused at this pixel, and
+/// turned by this EXIF orientation.
+fn focused(jpeg: &[u8], [width, height]: [u16; 2], [x, y]: [u16; 2], orientation: u16) -> Vec<u8> {
+    let mut notes = b"FUJIFILM".to_vec();
+    notes.extend(12u32.to_le_bytes());
+    // One entry: `FocusPixel`, as two shorts.
+    for short in [1, 0x1023, 3, 2, 0, x, y] {
+        notes.extend(u16::to_le_bytes(short));
+    }
+    let fields = vec![
+        (Tag::Orientation, Value::Short(vec![orientation])),
+        (Tag::MakerNote, Value::Undefined(notes, 0)),
+        (Tag::PixelXDimension, Value::Short(vec![width])),
+        (Tag::PixelYDimension, Value::Short(vec![height])),
+    ];
+    with_exif(jpeg, fields)
+}
+
+const FOCUS: &str = "Focus point";
+
+/// Whether the focus point's square shows with its middle at `at`, give or take 2 points.
+fn focus_at(harness: &Harness<'_, App>, at: egui::Pos2) -> bool {
+    (harness.query_by_label(FOCUS)).is_some_and(|n| n.rect().center().distance(at) < 2.0)
+}
+
+/// Where a photo this size is, fitted in the picture named `name`.
+fn fitted(harness: &Harness<'_, App>, name: &str, width: f32, height: f32) -> egui::Rect {
+    let space = harness.get_by_label(&format!("Picture of {name}")).rect();
+    let scale = (space.width() / width).min(space.height() / height);
+    egui::Rect::from_center_size(space.center(), egui::vec2(width, height) * scale)
+}
+
+#[test]
+fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
+    let tmp = in_order(&[
+        (
+            "a.jpg",
+            focused(&jpeg(600, 400, WHITE), [600, 400], [150, 100], 1),
+        ),
+        // Stored lying on its side, and turned 90° to the left to stand upright.
+        (
+            "b.jpg",
+            focused(&jpeg(600, 400, WHITE), [600, 400], [150, 100], 8),
+        ),
+        ("c.jpg", exposed_jpeg((1, 250), 28, 400)),
+    ]);
+    let mut harness = open(tmp.path());
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        wait_for_label(&mut harness, "Picture of a");
+        wait_for_label(&mut harness, FOCUS);
+        let at = fitted(&harness, "a", 600.0, 400.0).lerp_inside(egui::vec2(0.25, 0.25));
+        assert!(focus_at(&harness, at), "{view}");
+        // Its line reads on a white photo.
+        let square = harness.get_by_label(FOCUS).rect();
+        let row = square
+            .with_max_y(square.top() + 1.0)
+            .expand2(egui::vec2(3.0, 0.0));
+        let shades = pixels(&mut harness, row);
+        assert!(shades.iter().any(|px| px[0] < 0x90), "{view}: {shades:?}");
+        press(&mut harness, egui::Key::I);
+        assert!(harness.query_by_label(FOCUS).is_none(), "{view}");
+        press(&mut harness, egui::Key::I);
+
+        press(&mut harness, egui::Key::D);
+        wait_for_label(&mut harness, "Picture of b");
+        wait_for_label(&mut harness, FOCUS);
+        let at = fitted(&harness, "b", 400.0, 600.0).lerp_inside(egui::vec2(0.25, 0.75));
+        assert!(focus_at(&harness, at), "{view}");
+
+        // A photo with no focus point has no square.
+        press(&mut harness, egui::Key::D);
+        wait_for_label(&mut harness, "Picture of c");
+        wait_for_overlay(&mut harness, "c, 1/250, f/2.8, ISO 400");
+        assert!(harness.query_by_label(FOCUS).is_none(), "{view}");
+        press(&mut harness, egui::Key::Home);
+    }
 }
