@@ -8,6 +8,7 @@ mod develop;
 mod file;
 mod folders;
 mod maker_notes;
+mod mounts;
 pub mod pairing;
 pub mod picture;
 mod preview;

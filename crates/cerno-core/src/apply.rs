@@ -9,16 +9,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::file::{self, TempFile, folder_of, rename_new};
+use crate::file::{self, Stamp, TempFile, folder_of, remove_unchanged, rename_new};
+use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
 use crate::sidecar::{self, Sidecar};
 use crate::xmp::{self, Mark};
-
-/// The extensions of a photo's files and its sidecar.
-const RAF: &[&str] = &["raf"];
-const JPG: &[&str] = &["jpg", "jpeg"];
-const ALL: &[&str] = &["raf", "jpg", "jpeg", "xmp"];
 
 /// A photo that was moved.
 #[derive(Debug)]
@@ -60,28 +56,48 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     }
     let from = folder_of(&sidecar_path);
     let folder = target_folder(to, from, home)?;
-    make_folder(&folder, to.starts_with("./")).map_err(|e| about(&folder, e))?;
-    if fs::canonicalize(&folder)? == fs::canonicalize(from)? {
+    let made = make_folder(&folder, to.starts_with("./"))?;
+    let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar)).inspect_err(|_| {
+        // Only empty ones go.
+        for folder in made.iter().rev() {
+            let _ = fs::remove_dir(folder);
+        }
+    })?;
+    Ok(Moved { folder, left })
+}
+
+/// Moves the photo to `folder`, which is there. Gives what couldn't be deleted from the old one.
+fn move_into(
+    photo: &Photo,
+    folder: &Path,
+    mark: &Mark,
+    sidecar: (&Path, &Sidecar),
+) -> io::Result<Option<String>> {
+    if fs::canonicalize(folder)? == fs::canonicalize(folder_of(sidecar.0))? {
         // It's there already.
-        sidecar::write_locked(photo, |old| xmp::with_mark(old, None))?;
-        return Ok(Moved { folder, left: None });
+        sidecar::write_locked(photo, |old| {
+            if old.map_or(Ok(None), xmp::mark)?.as_ref() != Some(mark) {
+                return Err(mark_changed());
+            }
+            xmp::with_mark(old, None)
+        })?;
+        return Ok(None);
     }
     // One with the same base name would pair up with this photo, or give it its sidecar.
-    if let Some(taken) = any_of(&folder, photo, ALL)? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} already has {}", folder.display(), name(&taken)),
-        ));
+    for ext in ["raf", "jpg", "jpeg", "xmp"] {
+        if let Some(taken) = sidecar::any_case(folder, photo.base(), ext)? {
+            let why = format!("{} already has {}", folder.display(), name(&taken));
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+        }
     }
-    let text = xmp::with_mark(Some(&sidecar.text), None)?;
+    let text = xmp::with_mark(Some(&sidecar.1.text), None)?;
     let going = Going {
         photo,
-        folder: &folder,
-        sidecar: (&sidecar_path, &sidecar),
+        folder,
+        sidecar,
         text: text.as_deref(),
     };
-    let left = going.rename()?;
-    Ok(Moved { folder, left })
+    going.rename()
 }
 
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
@@ -90,31 +106,28 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     for file in photo.files() {
         fs::symlink_metadata(file).map_err(|e| about(file, e))?;
     }
-    // The other file of a pair may have come since the scan, and would be left behind.
+    // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
+    // the photo's own is a photo by itself (D-72).
     let folder = folder_of(photo.files().next().expect("a photo has a file"));
-    for (file, extensions) in [(photo.raf(), RAF), (photo.jpg(), JPG)] {
-        if file.is_none()
-            && let Some(new) = any_of(folder, photo, extensions)?
-        {
-            let why = format!("{} has come since the plan was made", name(&new));
-            return Err(io::Error::other(why));
+    for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &["jpg", "jpeg"])] {
+        for ext in extensions {
+            if let Some(found) = sidecar::file_named(folder, photo.base(), ext)?
+                && own.is_none_or(|own| found.file_name() < own.file_name())
+            {
+                let why = format!("{} has come since the plan was made", name(&found));
+                return Err(io::Error::other(why));
+            }
         }
     }
     let found = sidecar::find(photo)?;
     match found {
         Some(found) if xmp::mark(&found.1.text)?.as_ref() == Some(mark) => Ok(found),
-        _ => Err(io::Error::other("its mark has changed")),
+        _ => Err(mark_changed()),
     }
 }
 
-/// What `folder` has with the photo's base name and one of these extensions, in any letter case.
-fn any_of(folder: &Path, photo: &Photo, extensions: &[&str]) -> io::Result<Option<PathBuf>> {
-    for ext in extensions {
-        if let Some(path) = sidecar::any_case(folder, photo.base(), ext)? {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
+fn mark_changed() -> io::Error {
+    io::Error::other("its mark has changed")
 }
 
 /// The folder a mark's `to` stands for, for a photo in the folder `from`.
@@ -135,22 +148,34 @@ fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<PathB
     }
 }
 
-/// Makes `folder` when it isn't there, and with `parents`, the folders it's in.
-fn make_folder(folder: &Path, parents: bool) -> io::Result<()> {
-    if fs::metadata(folder).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
+/// Makes `folder` when it isn't there, and with `parents`, the folders it's in. Gives the ones it made,
+/// each before those inside it.
+fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
+    let missing_folder = |folder: &Path, why: &str| {
+        let why = format!("{} isn't {why}", folder.display());
+        io::Error::new(io::ErrorKind::NotFound, why)
+    };
+    // With `parents`, it's next to a photo, whose disk is there.
+    if !parents && let Some(disk) = missing_disk(folder) {
+        return Err(missing_folder(&disk, "connected"));
     }
-    if parents {
-        fs::create_dir_all(folder)?;
-    } else {
+    let missing: Vec<&Path> = (folder.ancestors())
+        .take_while(|folder| !folder.is_dir())
+        .collect();
+    if !parents && let Some(parent) = missing.get(1) {
+        return Err(missing_folder(parent, "there"));
+    }
+    let mut made = Vec::new();
+    for folder in missing.into_iter().rev() {
         match fs::create_dir(folder) {
+            Ok(()) => made.push(folder.to_owned()),
             // Another Cerno made it.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
-            other => other?,
+            Err(e) => return Err(about(folder, e)),
         }
+        file::sync_folder(folder);
     }
-    file::sync_folder(folder);
-    Ok(())
+    Ok(made)
 }
 
 /// A photo on its way to a folder.
@@ -206,6 +231,8 @@ impl Going<'_> {
             Ok(false) => io::Error::other("it changed while Cerno moved the photo"),
             Err(e) => e,
         };
+        // Its delete would have made sure of the renames there.
+        file::sync_folder(path);
         Some(about(path, why).to_string())
     }
 }
@@ -220,7 +247,10 @@ enum Step {
         to: PathBuf,
     },
     /// A new file. What it was made from is still there.
-    Added(PathBuf),
+    Added {
+        at: PathBuf,
+        stamp: Stamp,
+    },
 }
 
 impl Steps {
@@ -234,8 +264,11 @@ impl Steps {
     }
 
     fn add(&mut self, new: TempFile, to: &Path) -> io::Result<()> {
-        new.place(to).map_err(|e| about(to, e))?;
-        self.0.push(Step::Added(to.to_owned()));
+        let stamp = new.place(to).map_err(|e| about(to, e))?;
+        self.0.push(Step::Added {
+            at: to.to_owned(),
+            stamp,
+        });
         Ok(())
     }
 
@@ -243,14 +276,27 @@ impl Steps {
     /// couldn't go back and where they are.
     fn undo(&mut self, error: io::Error) -> io::Error {
         let mut stuck = Vec::new();
+        let mut photo_stuck = false;
         for step in self.0.drain(..).rev() {
-            let (at, back) = match &step {
-                Step::Renamed { from, to } => (to, rename_new(to, from)),
-                Step::Added(at) => (at, fs::remove_file(at)),
-            };
-            match back {
-                Ok(()) => file::sync_folder(at),
-                Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
+            match step {
+                Step::Renamed { from, to } => match rename_new(&to, &from) {
+                    Ok(()) => {
+                        file::sync_folder(&from);
+                        file::sync_folder(&to);
+                    }
+                    Err(e) => {
+                        photo_stuck = true;
+                        stuck.push(format!("{} is left there: {e}", to.display()));
+                    }
+                },
+                // The photo's file that is left there needs its crop and its turn.
+                Step::Added { at, .. } if photo_stuck => {
+                    stuck.push(format!("{} is left with it", at.display()));
+                }
+                Step::Added { at, stamp } => match remove_unchanged(&at, stamp) {
+                    Ok(()) => file::sync_folder(&at),
+                    Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
+                },
             }
         }
         if stuck.is_empty() {
@@ -422,6 +468,36 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_fails_takes_away_the_folder_it_made() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::sidecar::tests::is_root() {
+            return;
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        let to = elsewhere.path().join("new");
+        let (tmp, a) = marked(to.to_str().unwrap());
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = move_photo(&a, to.to_str().unwrap(), None);
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(names(elsewhere.path()).is_empty());
+    }
+
+    /// Two photos to Cerno (D-71), also on a disk that ignores letter case, where one's name finds the
+    /// other's file.
+    #[test]
+    fn a_photo_named_the_same_in_another_letter_case_is_another_photo() {
+        let tmp = folder(&[("a.raf", ""), ("A.jpg", "")]);
+        mark(tmp.path(), "./picks");
+        move_photo(&photo(tmp.path(), "a"), "./picks", None).unwrap();
+        assert_eq!(names(tmp.path()), ["A.jpg", "picks"]);
+        assert_eq!(names(&tmp.path().join("picks")), ["a.raf"]);
+    }
+
     #[test]
     fn other_photos_in_the_folder_dont_matter() {
         let (tmp, a) = marked("./picks");
@@ -462,7 +538,8 @@ mod tests {
 
     #[test]
     fn a_photo_whose_other_file_came_since_the_plan_stays() {
-        for (first, second) in [("a.raf", "a.JPG"), ("a.jpg", "a.raf")] {
+        // A scan would pair the last one in place of the JPEG that is there.
+        for (first, second) in [("a.raf", "a.JPG"), ("a.jpg", "a.raf"), ("a.jpg", "a.jpeg")] {
             let tmp = folder(&[(first, "")]);
             mark(tmp.path(), "./picks");
             let a = photo(tmp.path(), "a");
@@ -470,6 +547,26 @@ mod tests {
             let error = fails(tmp.path(), &a, "./picks");
             assert!(error.to_string().contains("has come since"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_mark_that_changed_since_the_check_is_never_cleared() {
+        let tmp = folder(&[("a.raf", "")]);
+        mark(tmp.path(), "./best");
+        let a = photo(tmp.path(), "a");
+        let (path, old) = sidecar::find(&a).unwrap().unwrap();
+        let planned = Mark::Move("./picks".into());
+        move_into(&a, tmp.path(), &planned, (&path, &old)).unwrap_err();
+        let now = sidecar::read_mark(&a).unwrap();
+        assert_eq!(now, Some(Mark::Move("./best".into())));
+    }
+
+    #[test]
+    fn a_duplicate_stays_when_its_photo_moves() {
+        let tmp = folder(&[("a.jpg", "a.jpg"), ("a.jpeg", "a.jpeg")]);
+        mark(tmp.path(), "./picks");
+        move_photo(&photo(tmp.path(), "a"), "./picks", None).unwrap();
+        assert_eq!(paths(tmp.path()), ["a.jpg", "picks/a.jpeg"]);
     }
 
     #[test]
@@ -553,6 +650,50 @@ mod tests {
             assert_eq!(names(tmp.path()), ["a.raf", "a.xmp"]);
             assert!(names(to.path()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_raf_that_cant_go_back_keeps_the_sidecar_it_came_with() {
+        let tmp = folder(&[
+            ("a.raf", "a.raf"),
+            ("a.xmp", &OTHER_APP.replace("RATING", "2")),
+        ]);
+        mark(tmp.path(), "./picks");
+        let to = tempfile::tempdir().unwrap();
+        let a = photo(tmp.path(), "a");
+        let error = going(&a, to.path(), |going| {
+            let mut steps = Steps::default();
+            going
+                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .unwrap();
+            let raf = a.raf().unwrap();
+            steps.rename(raf, &going.at(raf)).unwrap();
+            // Another app took the old name in the meantime.
+            fs::write(raf, "theirs").unwrap();
+            steps.undo(io::Error::other("no room")).to_string()
+        });
+        assert!(
+            error.contains("a.raf") && error.contains("a.xmp"),
+            "{error}"
+        );
+        assert_eq!(names(to.path()), ["a.raf", "a.xmp"]);
+    }
+
+    #[test]
+    fn an_undo_never_deletes_what_another_app_wrote() {
+        let tmp = folder(&[("a.raf", ""), ("a.xmp", &OTHER_APP.replace("RATING", "2"))]);
+        mark(tmp.path(), "./picks");
+        let to = tempfile::tempdir().unwrap();
+        going(&photo(tmp.path(), "a"), to.path(), |going| {
+            let mut steps = Steps::default();
+            going
+                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .unwrap();
+            fs::write(to.path().join("a.xmp"), "theirs").unwrap();
+            let error = steps.undo(io::Error::other("no room")).to_string();
+            assert!(error.contains("a.xmp is left there"), "{error}");
+        });
+        assert_eq!(all(to.path()), [("a.xmp".to_owned(), "theirs".to_owned())]);
     }
 
     #[test]

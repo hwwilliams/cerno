@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
@@ -214,11 +215,13 @@ impl TempFile {
     }
 
     /// Gives the file its name, `path`, in the same folder. It never takes the place of anything: when
-    /// the name is taken, the error is `AlreadyExists`, and the temp file is deleted.
-    pub(crate) fn place(mut self, path: &Path) -> io::Result<()> {
+    /// the name is taken, the error is `AlreadyExists`, and the temp file is deleted. Gives the stamp
+    /// of the file.
+    pub(crate) fn place(mut self, path: &Path) -> io::Result<Stamp> {
+        let stamp = Stamp::of(&self.path)?;
         rename_new(&self.path, path)?;
         self.renamed = true;
-        Ok(())
+        Ok(stamp)
     }
 }
 
@@ -230,6 +233,36 @@ impl Drop for TempFile {
     }
 }
 
+/// What tells whether a file has changed since Cerno looked at it: its size and the time saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl Stamp {
+    /// The stamp of the file at `path`. A link or a folder is an error.
+    fn of(path: &Path) -> io::Result<Stamp> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() {
+            let why = "it isn't a file any more";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        Ok(Stamp {
+            len: meta.len(),
+            modified: meta.modified()?,
+        })
+    }
+}
+
+/// Deletes the file at `path`, as long as it's still as it was when it got its `stamp`.
+pub(crate) fn remove_unchanged(path: &Path, stamp: Stamp) -> io::Result<()> {
+    if Stamp::of(path)? != stamp {
+        return Err(io::Error::other("it changed in the meantime"));
+    }
+    fs::remove_file(path)
+}
+
 /// What a system says when the disk has no way to rename without replacing.
 const CANT_REFUSE: [Errno; 4] = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
 
@@ -239,23 +272,56 @@ const CANT_REFUSE: [Errno; 4] = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errn
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         // Some disks can't do it in one step, such as an NFS one on Linux.
-        Err(e) if CANT_REFUSE.contains(&e) => rename_onto_own(from, to),
+        Err(e) if CANT_REFUSE.contains(&e) => link_then_remove(from, to),
         result => Ok(result?),
     }
 }
 
-/// Does what `rename_new` does, in two steps: an empty file takes the name, and `from` then takes
-/// that file's place.
+/// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
+/// A crash between the two leaves it under both.
+fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    if let Err(e) = fs::hard_link(from, to) {
+        return match e.kind() {
+            io::ErrorKind::AlreadyExists
+            | io::ErrorKind::NotFound
+            | io::ErrorKind::CrossesDevices => Err(e),
+            // Some disks, such as exFAT ones, can't give a file a second name.
+            _ => rename_onto_own(from, to),
+        };
+    }
+    // Another app may have saved a new file under the old name since. That one isn't Cerno's to delete.
+    let same = fs::symlink_metadata(from)
+        .and_then(|from| Ok(is_same(&from, &fs::symlink_metadata(to)?)))
+        .and_then(|same| {
+            let changed = || io::Error::other("it changed while Cerno moved it");
+            same.then_some(()).ok_or_else(changed)
+        });
+    same.and_then(|()| fs::remove_file(from)).inspect_err(|_| {
+        let _ = fs::remove_file(to);
+    })
+}
+
+/// Does what `rename_new` does, on a disk that has no better way: an empty file takes the name, and
+/// `from` then takes that file's place. Another app that puts a file there between the two loses it.
 fn rename_onto_own(from: &Path, to: &Path) -> io::Result<()> {
     // So a name is never taken for a file that isn't there.
     fs::symlink_metadata(from)?;
-    create_new(to, true)?;
+    let own = create_new(to, true)?;
     fs::rename(from, to).inspect_err(|_| {
-        // Still the empty one, unless something was put in it since.
-        if fs::symlink_metadata(to).is_ok_and(|now| now.is_file() && now.len() == 0) {
+        let still_own = || {
+            let (own, now) = (own.metadata()?, fs::symlink_metadata(to)?);
+            Ok::<_, io::Error>(is_same(&own, &now) && now.len() == 0)
+        };
+        if still_own().unwrap_or(false) {
             let _ = fs::remove_file(to);
         }
     })
+}
+
+/// Whether both are of one file, whatever its names.
+fn is_same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 /// Makes sure a rename or a delete in the file's folder reaches the disk. This is a best
@@ -279,8 +345,9 @@ mod tests {
         assert_eq!(folder_of(Path::new("/shoot/a.xmp")), Path::new("/shoot"));
     }
 
-    /// Both ways to rename without replacing.
-    const RENAMES: [fn(&Path, &Path) -> io::Result<()>; 2] = [rename_new, rename_onto_own];
+    /// Every way to rename without replacing.
+    const RENAMES: [fn(&Path, &Path) -> io::Result<()>; 3] =
+        [rename_new, link_then_remove, rename_onto_own];
 
     #[test]
     fn a_rename_never_takes_the_place_of_anything() {
@@ -339,5 +406,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn two_renames_of_one_file_keep_one_of_it() {
+        for rename in RENAMES {
+            let tmp = tempfile::tempdir().unwrap();
+            for round in 0..50 {
+                let from = tmp.path().join("a");
+                fs::write(&from, "a").unwrap();
+                let to = ["b", "c"].map(|name| tmp.path().join(format!("{name}{round}")));
+                let won = std::thread::scope(|s| {
+                    let renames = to.each_ref().map(|to| s.spawn(|| rename(&from, to)));
+                    renames.map(|r| r.join().unwrap().is_ok())
+                });
+                assert_eq!(won.iter().filter(|won| **won).count(), 1);
+                assert!(!exists(&from).unwrap());
+                for (to, won) in to.iter().zip(won) {
+                    assert_eq!(fs::read_to_string(to).is_ok_and(|text| text == "a"), won);
+                    assert_eq!(exists(to).unwrap(), won);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_changed_since_its_stamp_isnt_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        let permissions = fs::metadata(tmp.path()).unwrap().permissions();
+        let temp = TempFile::holding(tmp.path(), Some(&permissions), b"one").unwrap();
+        let stamp = temp.place(&file).unwrap();
+        fs::write(&file, "another").unwrap();
+        assert!(remove_unchanged(&file, stamp).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "another");
+        remove_unchanged(&file, Stamp::of(&file).unwrap()).unwrap();
+        assert!(!exists(&file).unwrap());
     }
 }
