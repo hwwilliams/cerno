@@ -763,6 +763,77 @@ fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
 }
 
 #[test]
+fn a_move_badge_is_yellow() {
+    let tmp = in_order(&[("a.jpg", jpeg(300, 200, RED))]);
+    let picks = cerno_core::Mark::Move("./picks".into());
+    mark(&tmp.path().join("a.jpg"), picks);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked to move to ./picks");
+    let cell = harness.get_by_label_contains("a  ·").rect();
+    // Above the arrow in the badge, whose middle is 11 points in from the photo's corner.
+    let badge = (cell.right() - 4.0 - 11.0, cell.top() + 4.0 + 5.0);
+    wait_for_pixels(&mut harness, &[(badge, rgb(look::MOVE))], |_| true);
+}
+
+/// How many of the pixels in `rect` have `colour`, about.
+fn count_pixels(harness: &mut Harness<'_, App>, rect: egui::Rect, colour: [u8; 3]) -> usize {
+    let image = harness.render().unwrap();
+    let (xs, ys) = (rect.x_range(), rect.y_range());
+    (ys.min as u32..ys.max as u32)
+        .flat_map(|y| (xs.min as u32..xs.max as u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let px = image.get_pixel(x, y).0;
+            (0..3).all(|i| px[i].abs_diff(colour[i]) < 30)
+        })
+        .count()
+}
+
+#[test]
+fn a_warning_starts_with_its_triangle_however_small_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut harness = open(&tmp.path().join("gone-".repeat(40)));
+    for size in [egui::vec2(1000.0, 700.0), egui::vec2(330.0, 110.0)] {
+        harness.set_size(size);
+        harness.run();
+        let label = harness.get_by_label_contains("Can't open").rect();
+        // The triangle is as tall as a line of text, and solid at its foot.
+        let foot =
+            egui::Rect::from_min_size(label.min + egui::vec2(1.0, 11.0), egui::vec2(11.0, 2.0));
+        let orange = count_pixels(&mut harness, foot, rgb(look::WARNING));
+        assert!(
+            orange >= 12,
+            "{orange} orange pixels at {size:?}, {label:?}"
+        );
+    }
+}
+
+#[test]
+fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
+    let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2), ("x/c.jpg", 3)]);
+    let mut harness = open(tmp.path());
+    let name = tmp
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let top = harness.get_by_label(&name).rect();
+    let arrow = egui::Rect::from_min_max(egui::pos2(4.0, top.top()), top.left_bottom());
+    let (mut seen, mut photos) = (false, 0);
+    for _ in 0..8 {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        seen |= count_pixels(&mut harness, arrow, rgb(look::HERE)) > 20;
+        photos += harness
+            .get_all_by_label_contains("  ·  ")
+            .filter(|n| n.is_focused())
+            .count();
+    }
+    assert!(seen, "no Tab lit the top folder's arrow");
+    assert_eq!(photos, 0);
+}
+
+#[test]
 fn the_picked_folder_has_a_blue_bar_on_its_left() {
     let tmp = shoot(&[("x/a.jpg", 1), ("y/b.jpg", 2)]);
     let mut harness = open(tmp.path());

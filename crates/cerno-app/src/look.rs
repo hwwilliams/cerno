@@ -16,7 +16,7 @@ pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
 pub const ON_MOVE: Color32 = Color32::from_rgb(0x1d, 0x16, 0x00);
 
 /// A warning's text and its triangle. The exclamation mark in the triangle is `ON_WARNING`.
-const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3d);
+pub const WARNING: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3d);
 const ON_WARNING: Color32 = ON_MOVE;
 
 /// Text, and text that matters less, such as a count.
@@ -38,7 +38,9 @@ const PRESSED: Color32 = Color32::from_gray(0x4a);
 /// The lines between areas of the window.
 const LINE: Color32 = Color32::from_gray(0x38);
 /// An outline that has to be seen, such as a menu's.
-pub const EDGE: Color32 = Color32::from_gray(0x6e);
+pub const EDGE: Color32 = Color32::from_gray(0x70);
+/// Behind text selected with the mouse.
+const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
 /// Gives the window Cerno's colours. It's always dark, whatever the system is set to (D-118).
 pub fn apply(ctx: &egui::Context) {
@@ -81,6 +83,12 @@ impl Warning {
         label
     }
 
+    /// Where its top left corner goes to put it in the middle of `rect`. One too tall starts at
+    /// the top, so that its triangle and first words show.
+    fn middle_of(&self, rect: egui::Rect) -> egui::Pos2 {
+        (rect.center() - self.size() / 2.0).max(rect.min)
+    }
+
     /// Draws the triangle, for text with its top left corner at `at`.
     fn paint_triangle(&self, painter: &egui::Painter, at: egui::Pos2) {
         let sign = egui::Rect::from_min_size(at, egui::Vec2::splat(self.line)).shrink(1.0);
@@ -99,7 +107,7 @@ impl Warning {
 /// Draws `text` as a warning in the middle of `rect`, cut off at its edges.
 pub fn warn_in(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     let warning = Warning::new(ui, text, rect.width());
-    let at = rect.center() - warning.size() / 2.0;
+    let at = warning.middle_of(rect);
     let painter = ui.painter().with_clip_rect(rect);
     painter.galley(at, warning.galley.clone(), WARNING);
     warning.paint_triangle(&painter, at);
@@ -109,7 +117,7 @@ pub fn warn_in(ui: &egui::Ui, rect: egui::Rect, text: &str) {
 pub fn warning_page(ui: &mut egui::Ui, text: &str) {
     let space = ui.available_rect_before_wrap();
     let warning = Warning::new(ui, text, space.width());
-    let rect = egui::Align2::CENTER_CENTER.align_size_within_rect(warning.size(), space);
+    let rect = egui::Rect::from_min_size(warning.middle_of(space), warning.size());
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| warning.show(ui));
 }
 
@@ -124,7 +132,7 @@ fn visuals() -> Visuals {
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = WARNING;
     visuals.hyperlink_color = HERE;
-    visuals.selection.bg_fill = ROW;
+    visuals.selection.bg_fill = SELECTED_TEXT;
     visuals.selection.stroke = Stroke::new(1.0, TEXT);
 
     let widgets = &mut visuals.widgets;
@@ -198,6 +206,7 @@ mod tests {
                 (WARNING, behind),
             ]);
         }
+        pairs.push((visuals.selection.stroke.color, SELECTED_TEXT));
         let widgets = &visuals.widgets;
         for widget in [
             &widgets.inactive,
@@ -217,6 +226,7 @@ mod tests {
     fn outlines_and_marks_stand_out_from_what_is_behind_them() {
         for (shape, behind) in [
             (EDGE, PANEL),
+            (EDGE, VIEW),
             (EDGE, FILM),
             (HERE, PANEL),
             (HERE, FILM),

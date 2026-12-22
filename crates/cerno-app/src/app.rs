@@ -283,7 +283,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
         if let Some(preview) = preview {
             // To the panel's edges, past its margin.
-            let around = ui.clip_rect().with_min_y(preview.top());
+            let around = ui.clip_rect().with_min_y(tree.bottom());
             ui.painter().rect_filled(around, 0.0, look::VIEW);
             self.picture(ui, preview);
         }
@@ -912,7 +912,9 @@ fn photo_cell(
     named: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
-    let response = ui.allocate_rect(rect, egui::Sense::click());
+    // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
+    // and a focused one would look like a second current one.
+    let response = ui.allocate_rect(rect, egui::Sense::CLICK);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row, mark))
     });
@@ -973,8 +975,6 @@ fn photo_cell(
     // (D-119). It fits in the cell's margin.
     let outline = if on {
         Some((3.0, look::HERE))
-    } else if response.has_focus() {
-        Some((2.0, look::HERE))
     } else if response.hovered() {
         Some((1.0, look::EDGE))
     } else {
@@ -1112,6 +1112,8 @@ fn folder_row(
             let name = ui
                 .scope(|ui| {
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
+                    // The whole row is lit instead.
+                    ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
                     ui.selectable_label(on, display_name(folder.path()))
                 })
                 .inner;
@@ -1132,14 +1134,20 @@ fn folder_row(
         })
     } else {
         let id = ui.make_persistent_id(folder.path());
-        CollapsingState::load_with_default_open(ui.ctx(), id, top)
+        let (arrow, header, _) = CollapsingState::load_with_default_open(ui.ctx(), id, top)
             .show_header(ui, |ui| row(ui, picked))
             .body(|ui| {
                 for child in folder.children() {
                     folder_row(ui, child, false, selected, picked);
                 }
-            })
-            .1
+            });
+        // egui's own arrow looks the same with keyboard focus as without.
+        if arrow.has_focus() {
+            let outline = egui::Stroke::new(2.0, look::HERE);
+            let kind = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(arrow.rect, 2.0, outline, kind);
+        }
+        header
     };
     if on {
         // Across the whole panel, past its margin.
