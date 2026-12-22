@@ -42,7 +42,8 @@ pub struct Run {
 #[derive(Default)]
 struct Progress {
     done: AtomicUsize,
-    /// The user pressed Stop, or closed the window. The photo being moved is finished, and the others keep their marks.
+    /// The user pressed Stop, or closed the window. The photo being moved is finished, and the others
+    /// keep their marks.
     stop: AtomicBool,
 }
 
