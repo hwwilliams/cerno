@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
+use cerno_core::{Cache, DeleteMark, Folder, Mark, Scan, Settings, ShotDetails, Size, Turn};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -827,7 +827,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
@@ -867,7 +867,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -901,7 +901,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
@@ -942,7 +942,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -1511,7 +1511,7 @@ fn photo_cell(
     rect: egui::Rect,
     row: &Row,
     mark: Option<&Mark>,
-    targets: &[MoveTarget],
+    settings: &Settings,
     on: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
@@ -1528,7 +1528,7 @@ fn photo_cell(
     let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
-    let tag = mark.and_then(|mark| list::tag_texts(mark, targets));
+    let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
     photo_line(ui, line, row, tag, on);
     // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
@@ -1578,8 +1578,11 @@ fn photo_cell(
             egui::StrokeKind::Outside,
         );
     }
-    if mark == Some(&Mark::Delete) {
-        delete_mark(ui, corner);
+    if mark == Some(&Mark::Delete) && corner.is_positive() {
+        match settings.delete_mark {
+            DeleteMark::Dot => delete_dot(ui, corner),
+            DeleteMark::Cross => delete_cross(ui, corner),
+        }
     }
     response.on_hover_text(&row.name)
 }
@@ -1621,10 +1624,7 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
 
 /// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
 /// right corner of `photo` (D-111). Drawn as lines, since the fonts have no such sign.
-fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
-    if !photo.is_positive() {
-        return;
-    }
+fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
     // The dot and its inset are 22 points across. On a photo too thin for that, such as a
     // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
     let scale = (photo.size().min_elem() / 22.0).min(1.0);
@@ -1639,6 +1639,31 @@ fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
     let d = radius * 0.45;
     for arm in [egui::vec2(d, d), egui::vec2(d, -d)] {
         painter.line_segment([centre - arm, centre + arm], stroke);
+    }
+}
+
+/// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
+/// slightly bent strokes.
+fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
+    // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
+    const STROKES: [[(f32, f32); 3]; 2] = [
+        [(0.07, 0.09), (0.55, 0.47), (0.93, 0.93)],
+        [(0.93, 0.07), (0.44, 0.55), (0.06, 0.91)],
+    ];
+    // Thinner on a photo too thin for it, such as a panorama.
+    let width = (photo.size().min_elem() * 0.08).min(4.0);
+    let painter = ui.painter();
+    for stroke in STROKES {
+        let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
+        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+            points,
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width, look::DELETE_CROSS),
+        ));
+        for end in [points[0], points[2]] {
+            painter.circle_filled(end, width / 2.0, look::DELETE_CROSS);
+        }
     }
 }
 
