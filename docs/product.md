@@ -53,7 +53,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 | D-34 | A ratio crop can move. A drag moves the box within the photo, and its size stays the largest that fits. Arrows inside the box, in both kinds of crop, show which ways it can still move. |
 | D-35 | Panning stops at the photo's edges, so the view never shows past them. A plain drag pans outside crop mode. |
-| D-36 | Crop mode zooms like the rest of Cerno, with scrolling and Z. A middle-button drag pans in any mode. |
+| D-36 | Crop mode zooms like the rest of Cerno, with scrolling, a pinch (D-122) and Z. A middle-button drag pans in any mode. |
 | D-37 | A Show section under the folder tree filters the strip or grid by mark: all photos, unmarked, marked for delete, or marked for one move target. A photo whose mark changes stays in view until the filter or the folder changes. |
 | D-38 | With a filter on, Apply marks and Clear all act only on the photos shown. |
 | D-39 | A dialog closes on a click outside it when nothing in it has changed. If something changed, it stays open and asks you to save or cancel. |
@@ -138,6 +138,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-118 | Cerno is always dark, even when the system is set to light. It has no colour themes, because a photo viewer shouldn't distract from the photo. |
 | D-119 | The current photo has a blue outline in the strip and the grid, and the selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and the current filter have a blue bar on their left edge. |
 | D-120 | Text has a contrast of at least 4.5 to 1 against what's behind it. The outlines of text boxes and menus have at least 3 to 1. The lines between areas of the window are fainter. A control that is off is exempt. |
+| D-122 | In full view, a pinch on a trackpad zooms around the pointer. It stops at the same limits as scrolling, which still zooms too. |
 
 ## Scope
 

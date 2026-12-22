@@ -1205,6 +1205,29 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
 }
 
 #[test]
+fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
+    let (_tmp, mut harness) = open_full_photo(split_jpeg());
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    // A trackpad sends a pinch as many small steps, here 4 times in all.
+    for _ in 0..4 {
+        harness.event(egui::Event::Zoom(2f32.sqrt()));
+    }
+    // The seam 100 points from the pointer at fit is 400 points away.
+    wait_for_pixels(
+        &mut harness,
+        &[
+            ((400.0, 80.0), RED),
+            ((794.0, 350.0), RED),
+            ((806.0, 350.0), BLUE),
+        ],
+        |_| true,
+    );
+    harness.event(egui::Event::Zoom(0.01));
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
 fn clicks_on_the_quarters_step_through_the_photos() {
     let tmp = red_and_blue();
     let mut harness = open(tmp.path());

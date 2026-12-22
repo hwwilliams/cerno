@@ -446,10 +446,11 @@ impl App {
             if zoom_key {
                 self.zoom.toggle(size, space, ppp, pointer);
             }
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if response.hovered() && scroll != 0.0 {
+            // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if response.hovered() && (scroll != 0.0 || pinch != 1.0) {
                 // A notch of a wheel, about 50 points, zooms by about a fifth.
-                let factor = 2f32.powf(scroll / 200.0);
+                let factor = 2f32.powf(scroll / 200.0) * pinch;
                 self.zoom.scroll(factor, size, space, ppp, pointer);
             }
             // The middle button pans in every mode, and the left one wherever it doesn't do
@@ -574,6 +575,7 @@ impl App {
                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                 || i.pointer.any_pressed()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO
+                || i.zoom_delta() != 1.0
         });
         // The pointer resting on the button keeps it, though nothing moves.
         if moved || self.exit_hovered {
