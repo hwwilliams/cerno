@@ -795,6 +795,41 @@ fn u_with_no_unmarked_photo_left_leaves_a_scrolled_strip_where_it_is() {
     harness.get_by_label_contains("p0000  ·");
 }
 
+#[test]
+fn u_held_down_keeps_its_way_and_says_only_once_that_none_is_left() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    // The grid doesn't wait for the pictures, which these photos don't have.
+    press(&mut harness, egui::Key::G);
+    press(&mut harness, egui::Key::End);
+    let hold = |harness: &mut Harness<'_, App>, modifiers| {
+        harness.event(key(egui::Key::U, true, modifiers));
+        harness.run_steps(2);
+    };
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    // Shift is let go first.
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::NONE);
+    hold(&mut harness, egui::Modifiers::NONE);
+    let message = |harness: &Harness<'_, App>| {
+        let message = harness.get_by_label("No unmarked photo before this one.");
+        message.accesskit_node().id()
+    };
+    let first = message(&harness);
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(message(&harness), first, "the same message still shows");
+    // Pressed again, it goes the other way.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::U);
+    assert_eq!(pictured(&harness), "p0001");
+    for modifiers in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        harness.key_press_modifiers(modifiers, egui::Key::U);
+        harness.run();
+        assert_eq!(pictured(&harness), "p0001");
+    }
+}
+
 /// The names of the sidecars in `folder`.
 fn sidecars(folder: &Path) -> Vec<String> {
     let files = fs::read_dir(folder).unwrap();

@@ -146,7 +146,7 @@ impl Current {
     }
 
     /// Goes to the nearest photo that `wanted` takes: the next one, or the previous one when `back`.
-    /// With none that way, the current photo stays. Whether there was one.
+    /// With none that way, nothing changes. Whether there was one.
     pub fn seek(&mut self, rows: &[Row], back: bool, mut wanted: impl FnMut(&Row) -> bool) -> bool {
         let Some(from) = self.index.filter(|&i| i < rows.len()) else {
             return false;
@@ -157,7 +157,9 @@ impl Current {
         } else {
             (from + 1..rows.len()).find(&mut wanted)
         };
-        self.go_to(rows, found.unwrap_or(from));
+        if let Some(to) = found {
+            self.go_to(rows, to);
+        }
         found.is_some()
     }
 
@@ -458,6 +460,18 @@ mod tests {
         current.pick(&rows, 5);
         assert!(!current.seek(&rows[..2], true, wanted));
         assert_eq!(current.index(), Some(5));
+    }
+
+    #[test]
+    fn a_seek_that_finds_none_leaves_the_last_photo_to_be_found() {
+        let mut current = last("c.jpg");
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        assert!(!current.seek(&a, false, |_| false));
+        assert_eq!(current.take_viewed(), None);
+        let b = rows(&["a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("c"));
     }
 
     #[test]
