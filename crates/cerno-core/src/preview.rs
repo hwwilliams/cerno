@@ -18,6 +18,9 @@ const MOST_PREVIEW_BYTES: usize = 16 << 20;
 /// The most a RAF's built-in preview may hold. The X100VI's is about 3 MB.
 const MOST_RAF_PREVIEW_BYTES: u32 = 64 << 20;
 
+/// The most a RAF's header directory may hold. The X100VI's is about 22 KB.
+const MOST_RAF_DIRECTORY_BYTES: u32 = 1 << 20;
+
 /// The biggest JPEG read whole, when it has no preview of its own. A camera JPEG is about 25 MB.
 const MOST_JPEG_BYTES: u64 = 256 << 20;
 
@@ -104,9 +107,70 @@ fn read_jpeg(path: &Path) -> io::Result<Vec<u8>> {
     Ok(jpeg)
 }
 
-/// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
-/// and 88, big-endian.
+/// The RAF's built-in JPEG, turned by its own orientation.
 pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
+    let jpeg = raf_jpeg(path)?;
+    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
+    Ok(Preview {
+        jpeg,
+        shape: None,
+        orientation,
+    })
+}
+
+/// The EXIF block of the RAF's built-in JPEG, from its TIFF header on, or None when it has none.
+/// It holds the camera's settings, the Fujifilm maker notes among them.
+pub(crate) fn raf_exif(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let jpeg = raf_jpeg(path)?;
+    Ok(Headers::read(&mut io::Cursor::new(&jpeg), false)?.exif)
+}
+
+/// The width and height the RAF's raw develops to, as stored before any turn, or None when the
+/// RAF doesn't give them. They're in the directory that the header points to with the offset and
+/// length at bytes 92 and 96, big-endian. The directory is a count, then for each entry a tag, a
+/// length and the data. Tag 0x111 holds the height, then the width.
+pub(crate) fn raf_raw_size(path: &Path) -> io::Result<Option<(u32, u32)>> {
+    let mut file = File::open(path)?;
+    let mut head = [0u8; 100];
+    file.read_exact(&mut head)?;
+    if !head.starts_with(b"FUJIFILMCCD-RAW") {
+        return Err(invalid("the RAF doesn't start the way a RAF does"));
+    }
+    let at = |i: usize| u32::from_be_bytes(head[i..i + 4].try_into().expect("four bytes"));
+    let (offset, len) = (at(92), at(96));
+    if len > MOST_RAF_DIRECTORY_BYTES {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(offset.into()))?;
+    let mut directory = Vec::new();
+    file.take(len.into()).read_to_end(&mut directory)?;
+    let u16_at = |i: usize| {
+        Some(u16::from_be_bytes(
+            directory.get(i..i + 2)?.try_into().ok()?,
+        ))
+    };
+    let count = directory
+        .get(..4)
+        .map(|b| u32::from_be_bytes(b.try_into().expect("four bytes")));
+    let mut at = 4;
+    for _ in 0..count.unwrap_or(0) {
+        let (Some(tag), Some(size)) = (u16_at(at), u16_at(at + 2)) else {
+            break;
+        };
+        if tag == 0x111 && size == 4 {
+            let size = u16_at(at + 4).zip(u16_at(at + 6));
+            return Ok(size
+                .map(|(h, w)| (u32::from(w), u32::from(h)))
+                .filter(|&(w, h)| w > 0 && h > 0));
+        }
+        at += 4 + usize::from(size);
+    }
+    Ok(None)
+}
+
+/// The RAF's built-in JPEG. A RAF starts with `FUJIFILMCCD-RAW`. The JPEG's offset and length
+/// sit at bytes 84 and 88, big-endian.
+fn raf_jpeg(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
@@ -125,12 +189,7 @@ pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
     if jpeg.len() != len as usize {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
-    let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();
-    Ok(Preview {
-        jpeg,
-        shape: None,
-        orientation,
-    })
+    Ok(jpeg)
 }
 
 fn invalid(why: &str) -> io::Error {
@@ -324,6 +383,7 @@ pub(crate) mod tests {
     use crate::pair;
     use exif::experimental::Writer;
     use exif::{Field, Value};
+    use std::fs;
     use std::io::Cursor;
     use turbojpeg::{Compressor, Image, PixelFormat};
 
@@ -421,6 +481,23 @@ pub(crate) mod tests {
         raf.extend((preview.len() as u32).to_be_bytes());
         raf.resize(100, 0);
         raf.extend(preview);
+        raf
+    }
+
+    /// A RAF with this preview, whose header directory says the raw develops to `width` ×
+    /// `height`. It has no raw data, so it won't develop.
+    pub(crate) fn raf_claiming(preview: &[u8], width: u16, height: u16) -> Vec<u8> {
+        let mut raf = raf_with(preview);
+        let at = raf.len() as u32;
+        let mut directory = 2u32.to_be_bytes().to_vec();
+        // Another entry first, so the size is found past it.
+        directory.extend([0x01, 0x00, 0x00, 0x04, 0x14, 0x4c, 0x1e, 0xc0]);
+        directory.extend([0x01, 0x11, 0x00, 0x04]);
+        directory.extend(height.to_be_bytes());
+        directory.extend(width.to_be_bytes());
+        raf[92..96].copy_from_slice(&at.to_be_bytes());
+        raf[96..100].copy_from_slice(&(directory.len() as u32).to_be_bytes());
+        raf.extend(directory);
         raf
     }
 
@@ -628,5 +705,25 @@ pub(crate) mod tests {
             assert_eq!((header.width, header.height), (640, 480), "{photo:?}");
             assert_eq!(p.shape, Some((7728, 5152)), "{photo:?}");
         }
+    }
+
+    #[test]
+    fn a_raf_gives_the_size_its_raw_develops_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.raf");
+        fs::write(&path, raf_claiming(&solid_jpeg(60, 40, [0; 3]), 7728, 5152)).unwrap();
+        assert_eq!(raf_raw_size(&path).unwrap(), Some((7728, 5152)));
+        // A RAF whose header has no directory gives none.
+        fs::write(&path, raf_with(&solid_jpeg(60, 40, [0; 3]))).unwrap();
+        assert_eq!(raf_raw_size(&path).unwrap(), None);
+        // Nor does one whose directory is cut off, or that claims no size.
+        let mut cut = raf_claiming(&solid_jpeg(60, 40, [0; 3]), 7728, 5152);
+        cut.truncate(cut.len() - 3);
+        fs::write(&path, cut).unwrap();
+        assert_eq!(raf_raw_size(&path).unwrap(), None);
+        fs::write(&path, raf_claiming(&solid_jpeg(60, 40, [0; 3]), 0, 5152)).unwrap();
+        assert_eq!(raf_raw_size(&path).unwrap(), None);
+        fs::write(&path, b"not a raf").unwrap();
+        assert!(raf_raw_size(&path).is_err());
     }
 }
