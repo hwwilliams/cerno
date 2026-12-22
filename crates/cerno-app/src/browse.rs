@@ -95,6 +95,8 @@ pub struct Current {
     /// Picked by a click or a key. Until then the first photo is current, even as the rows fill
     /// in and another photo comes first.
     picked: bool,
+    /// The last step went towards the first photo.
+    backwards: bool,
 }
 
 impl Current {
@@ -122,8 +124,31 @@ impl Current {
             return false;
         };
         let moved = self.index != Some(to);
+        if moved && let Some(from) = self.index {
+            self.backwards = to < from;
+        }
         self.pick(rows, to);
         moved
+    }
+
+    /// The current photo and its neighbours in rows `count` long, by how soon each is needed:
+    /// the next in the direction last stepped, the one behind, then two more ahead (D-107). At
+    /// either end, the only way left to step is ahead. Gives where each one sits, and how many
+    /// steps away it is.
+    pub fn near(&self, count: usize) -> impl Iterator<Item = (usize, usize)> {
+        let current = self.index.filter(|&i| i < count);
+        let backwards = match current {
+            Some(0) => false,
+            Some(i) if i + 1 == count => true,
+            _ => self.backwards,
+        };
+        [0, 1, -1, 2, 3]
+            .into_iter()
+            .filter_map(move |ahead: isize| {
+                let step = if backwards { -ahead } else { ahead };
+                let i = current?.checked_add_signed(step).filter(|&i| i < count)?;
+                Some((i, ahead.unsigned_abs()))
+            })
     }
 
     /// Finds the current photo again in rebuilt rows. A photo no longer in them gives its place
@@ -297,6 +322,33 @@ mod tests {
         let e = rows(&["a", "b"]);
         current.find(&e);
         assert_eq!(name(&current, &e), Some("a"));
+    }
+
+    #[test]
+    fn near_leans_the_way_the_last_step_went() {
+        let rows = rows(&["a", "b", "c", "d", "e", "f", "g", "h"]);
+        let mut current = Current::default();
+        let near = |current: &Current| -> Vec<usize> {
+            let near = current.near(rows.len());
+            near.map(|(i, _)| i).collect()
+        };
+        assert!(near(&current).is_empty(), "no current photo");
+        current.find(&rows);
+        assert_eq!(near(&current), [0, 1, 2, 3]);
+        current.pick(&rows, 3);
+        current.go(&rows, Move::Next, 1);
+        assert_eq!(near(&current), [4, 5, 3, 6, 7]);
+        current.go(&rows, Move::Previous, 1);
+        assert_eq!(near(&current), [3, 2, 4, 1, 0]);
+        let steps: Vec<_> = current.near(rows.len()).map(|(_, steps)| steps).collect();
+        assert_eq!(steps, [0, 1, 1, 2, 3]);
+        // At either end, all three lie the only way left to go.
+        current.go(&rows, Move::First, 1);
+        current.go(&rows, Move::Previous, 1);
+        assert_eq!(near(&current), [0, 1, 2, 3]);
+        current.go(&rows, Move::Last, 1);
+        assert_eq!(near(&current), [7, 6, 5, 4]);
+        assert_eq!(current.near(5).count(), 0, "the rows were cut short");
     }
 
     #[test]
