@@ -878,13 +878,16 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
         let left = |by: f32| (picture.center().x - by, picture.center().y);
         let middle = left(32.0);
         wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
-        for (key, colour, at) in [
-            (egui::Key::X, look::DELETE, middle),
-            (egui::Key::Num1, look::MOVE, middle),
-            (egui::Key::Num0, look::CLEARED, left(62.0)),
+        for (key, colour, at, text) in [
+            (egui::Key::X, look::DELETE, middle, "Delete"),
+            (egui::Key::Num1, look::MOVE, middle, "1 Target 1"),
+            (egui::Key::Num0, look::CLEARED, left(62.0), "Mark cleared"),
         ] {
             harness.key_press(key);
             harness.step();
+            // For a screen reader, which says it at once.
+            let live = harness.get_by_label(text).accesskit_node().live();
+            assert_eq!(live, egui::accesskit::Live::Polite, "{key:?}");
             let image = harness.render().unwrap();
             let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
