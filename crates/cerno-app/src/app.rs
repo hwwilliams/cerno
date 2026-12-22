@@ -33,6 +33,19 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
 
+/// The space between a thumbnail and the line under it. The current photo's outline takes 4 points
+/// of it.
+const LINE_ABOVE: f32 = 6.0;
+
+/// The space under that line, which keeps it nearer its own photo than the next row's.
+const LINE_BELOW: f32 = 8.0;
+
+/// The space between the parts of the line under a thumbnail.
+const LINE_GAP: f32 = 6.0;
+
+/// The space at each end of a move target's tag.
+const TAG_PADDING: f32 = 5.0;
+
 /// The size of the warning sign in place of a thumbnail that can't be made.
 const FAILED_SIGN: f32 = 28.0;
 
@@ -377,7 +390,7 @@ impl App {
         }
         // The current photo's picture, with a strip of thumbnails under it.
         let space = ui.available_rect_before_wrap();
-        let strip_height = STRIP_BOX.y + 2.0 * CELL_MARGIN + ui.spacing().scroll.allocated_width();
+        let strip_height = cell_height(ui, STRIP_BOX.y) + ui.spacing().scroll.allocated_width();
         // Kept inside the space, so a short window squeezes the picture to nothing first.
         let strip = space.with_min_y((space.bottom() - strip_height).max(space.top()));
         let picture =
@@ -642,7 +655,10 @@ impl App {
     /// The strip of thumbnails, one for each photo in view. Only those on screen are drawn and
     /// loaded (D-33). A key that moves the current photo scrolls it into view.
     fn strip(&mut self, ui: &mut egui::Ui) {
-        let cell = STRIP_BOX + egui::Vec2::splat(2.0 * CELL_MARGIN);
+        let cell = egui::vec2(
+            STRIP_BOX.x + 2.0 * CELL_MARGIN,
+            cell_height(ui, STRIP_BOX.y),
+        );
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
@@ -675,7 +691,6 @@ impl App {
                         row,
                         marks.get(&row.key),
                         current == Some(i),
-                        false,
                         thumbs,
                     )
                     .clicked()
@@ -689,7 +704,7 @@ impl App {
         }
     }
 
-    /// The grid: rows of thumbnails with their names, as many to a row as fit. Only the rows on
+    /// The grid: rows of thumbnails, as many to a row as fit. Only the rows on
     /// screen are drawn and loaded (D-33). A key that moves the current photo scrolls it into
     /// view.
     fn grid(&mut self, ui: &mut egui::Ui) {
@@ -702,8 +717,7 @@ impl App {
         let columns = self.columns;
         let cell_width = (width / columns as f32).floor();
         let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
-        let name_height = ui.text_style_height(&egui::TextStyle::Body);
-        let cell = egui::vec2(cell_width, thumb_height + name_height + 3.0 * CELL_MARGIN);
+        let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
@@ -737,7 +751,6 @@ impl App {
                         row,
                         marks.get(&row.key),
                         current == Some(i),
-                        true,
                         thumbs,
                     )
                     .clicked()
@@ -983,16 +996,21 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
     line.finish()
 }
 
-/// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and in the
-/// grid its name under it. Its label names the photo, its kind and its subfolder, for screen
-/// readers.
+/// The height of a cell whose thumbnail fits in a box `thumb_height` high: that box, the line under
+/// it and the space around them.
+fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
+    let line = ui.text_style_height(&egui::TextStyle::Small);
+    CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
+}
+
+/// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
+/// it (D-111). Its label names the photo, its kind and its subfolder, for screen readers.
 fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     row: &Row,
     mark: Option<&Mark>,
     on: bool,
-    named: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
@@ -1004,31 +1022,12 @@ fn photo_cell(
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let mut frame = rect.shrink(CELL_MARGIN);
-    if named {
-        let galley = egui::WidgetText::from(row.name.as_str()).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            frame.width(),
-            egui::TextStyle::Body,
-        );
-        frame.max.y -= galley.size().y + CELL_MARGIN;
-        let at = egui::pos2(
-            rect.center().x - galley.size().x / 2.0,
-            frame.bottom() + CELL_MARGIN,
-        );
-        // A cell too narrow for even "…" leaves the name out rather than spill past its edge.
-        if galley.size().x <= rect.width() {
-            let visuals = ui.visuals();
-            let colour = if on {
-                visuals.text_color()
-            } else {
-                visuals.weak_text_color()
-            };
-            ui.painter().galley(at, galley, colour);
-        }
-    }
-    // The badge goes on the photo's own corner, which for a portrait photo is inside the box.
+    let inside = rect.shrink(CELL_MARGIN);
+    let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
+    let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
+    let frame = inside.with_max_y(line.top() - LINE_ABOVE);
+    photo_line(ui, line, row, mark, on);
+    // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
     match thumbs.get(&row.key) {
         Thumb::Ready(texture) => {
@@ -1076,52 +1075,76 @@ fn photo_cell(
             egui::StrokeKind::Outside,
         );
     }
-    if let Some(mark) = mark {
-        badge(ui, corner, mark);
+    if mark == Some(&Mark::Delete) {
+        delete_mark(ui, corner);
     }
     response.on_hover_text(&row.name)
 }
 
-/// A marked photo's badge in the top right of its thumbnail: a cross for delete, an arrow for a
-/// move (D-16). Drawn as lines, since egui's fonts have neither sign.
-fn badge(ui: &egui::Ui, frame: egui::Rect, mark: &Mark) {
-    if !frame.is_positive() {
+/// The line under a thumbnail (D-111): the end of the photo's name, its badge, and at the right the
+/// target of a move mark.
+fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, on: bool) {
+    let tag = mark.and_then(list::move_tag);
+    // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
+    // shows the mark even with no text.
+    let kept = tag.map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
+    let painter = ui.painter_at(line.with_max_x(line.right() - kept));
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let write = |left: f32, part: &str, colour| {
+        let at = egui::pos2(left, line.top());
+        let written = painter.text(at, egui::Align2::LEFT_TOP, part, font.clone(), colour);
+        written.right() + LINE_GAP
+    };
+    let number = if on { text } else { weak };
+    let mut left = write(line.left(), list::name_end(&row.name), number);
+    if let Some(badge) = list::kind_badge(row.kind) {
+        left = write(left, badge, weak);
+    }
+    let Some(tag) = tag else {
+        return;
+    };
+    let room = line.right() - left - 2.0 * TAG_PADDING;
+    let lay_out = |text: String| {
+        let text = egui::RichText::new(text).family(look::bold());
+        let truncate = Some(egui::TextWrapMode::Truncate);
+        egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
+    };
+    // The end of a long path tells two folders apart better than its start. A cell with no room for a
+    // few letters gets a tag with no text.
+    let text = (room >= 2.0 * font.size)
+        .then(|| list::tag_texts(tag).map(lay_out).find(|text| !text.elided))
+        .flatten();
+    let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
+    let fill = line.with_min_x(line.right() - width);
+    let painter = ui.painter_at(line);
+    painter.rect_filled(fill, 2.0, look::MOVE);
+    if let Some(text) = text {
+        let at = fill.min + egui::vec2(TAG_PADDING, 0.0);
+        painter.galley(at, text, look::ON_MOVE);
+    }
+}
+
+/// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
+/// right corner of `photo` (D-111). Drawn as lines, since the fonts have no such sign.
+fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
+    if !photo.is_positive() {
         return;
     }
-    // The badge and its inset are 22 points across. On a photo too thin for that, such as a
+    // The dot and its inset are 22 points across. On a photo too thin for that, such as a
     // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
-    let scale = (frame.width().min(frame.height()) / 22.0).min(1.0);
+    let scale = (photo.size().min_elem() / 22.0).min(1.0);
     let (radius, inset) = (9.0 * scale, 2.0 * scale);
-    let centre = frame.right_top() + egui::vec2(-radius - inset, radius + inset);
-    let (fill, sign) = match mark {
-        Mark::Delete => (look::DELETE, look::ON_DELETE),
-        Mark::Move(_) => (look::MOVE, look::ON_MOVE),
-    };
+    let centre = photo.right_top() + egui::vec2(-radius - inset, radius + inset);
     let painter = ui.painter();
-    painter.circle_filled(centre, radius, fill);
-    let stroke = egui::Stroke::new(2.0 * scale, sign);
+    painter.circle_filled(centre, radius, look::DELETE);
+    // The ring makes the dot stand out on a red photo too.
+    let ring = egui::Stroke::new(1.5 * scale, look::ON_DELETE);
+    painter.circle_stroke(centre, radius + ring.width / 2.0, ring);
+    let stroke = egui::Stroke::new(2.0 * scale, look::ON_DELETE);
     let d = radius * 0.45;
-    match mark {
-        Mark::Delete => {
-            // A ring, so the badge stands out on a red photo too.
-            let ring = egui::Stroke::new(1.5 * scale, sign);
-            painter.circle_stroke(centre, radius + ring.width / 2.0, ring);
-            painter.line_segment(
-                [centre + egui::vec2(-d, -d), centre + egui::vec2(d, d)],
-                stroke,
-            );
-            painter.line_segment(
-                [centre + egui::vec2(-d, d), centre + egui::vec2(d, -d)],
-                stroke,
-            );
-        }
-        // Shows the move target's digit once Settings names the targets.
-        Mark::Move(_) => {
-            let tip = centre + egui::vec2(d, 0.0);
-            painter.line_segment([centre - egui::vec2(d, 0.0), tip], stroke);
-            painter.line_segment([tip, tip + egui::vec2(-d * 0.8, -d * 0.8)], stroke);
-            painter.line_segment([tip, tip + egui::vec2(-d * 0.8, d * 0.8)], stroke);
-        }
+    for arm in [egui::vec2(d, d), egui::vec2(d, -d)] {
+        painter.line_segment([centre - arm, centre + arm], stroke);
     }
 }
 
