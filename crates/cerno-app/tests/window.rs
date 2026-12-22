@@ -1003,6 +1003,9 @@ fn a_filter_shows_its_photos_and_the_bars_name_it() {
             "No photos here are marked for 2 Family. Pick All under Show to see every photo.",
         );
         assert_eq!(harness.get_by_label("Show All, 5 photos").rect(), all);
+        press(&mut harness, egui::Key::Enter);
+        harness.get_by_label_contains("No photos here are marked for 2 Family.");
+        press(&mut harness, egui::Key::Enter);
         pick_filter(&mut harness, "Show All, 5 photos");
         assert_eq!(cells(&harness).len(), 5);
         assert!(harness.query_by_label_contains("Show: ").is_none());
@@ -1051,6 +1054,30 @@ fn the_filters_stay_in_view_and_scroll_only_in_a_short_window() {
         let first = harness.get_by_label("Show All, 60 photos").rect();
         assert!(first.bottom() <= status, "{first:?}");
     }
+    // Tab goes on to the last filter, which scrolls into view.
+    let mut tabs = 0;
+    loop {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        if let Some(last) = harness.query_by_label("Show 9 Target 9, 0 photos")
+            && last.is_focused()
+        {
+            let status = harness.get_by_label("q · JPG only · in z00").rect().top();
+            assert!(last.rect().bottom() <= status, "{:?}", last.rect());
+            break;
+        }
+        tabs += 1;
+        assert!(tabs < 100, "Tab never came to the last filter");
+    }
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    harness.get_by_label_contains("No photos here are marked for 9 Target 9.");
+    // Too short for a single filter, and then for anything.
+    for height in [120.0, 60.0, 10.0] {
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        assert!(harness.query_by_label("Show All, 60 photos").is_none());
+    }
 }
 
 #[test]
@@ -1071,8 +1098,21 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     for rect in named {
         assert!(rect.right() < 700.0 && rect.width() <= 200.0, "{rect:?}");
     }
-    let count = harness.get_by_label("(1 photo)").rect();
-    assert!(count.right() < 700.0, "{count:?}");
+    for width in [700.0, 330.0] {
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let count = harness.get_by_label("(1 photo)").rect();
+        assert!(count.right() < width, "{count:?}");
+    }
+    // The whole name shows under the mouse.
+    assert!(harness.query_by_label(&settings.targets[0].name).is_none());
+    harness
+        .get_by_label(&format!("Show {name}, 1 photo"))
+        .hover();
+    harness.run();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    harness.run();
+    harness.get_by_label(&settings.targets[0].name);
 }
 
 /// A key, and what's held down with it.

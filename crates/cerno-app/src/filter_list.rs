@@ -18,6 +18,12 @@ const KEY_SIDE: f32 = 18.0;
 /// The space between the parts of a row.
 const GAP: f32 = 8.0;
 
+/// How far the outline of the row with keyboard focus goes past its text on both sides.
+const FOCUS_SPACE: f32 = 4.0;
+
+/// The least height the section can be drawn in: its heading and one filter.
+pub const LEAST_HEIGHT: f32 = PADDING + 2.0 * ROW_HEIGHT;
+
 /// The height that shows every one of `count` filters.
 pub fn height(count: usize) -> f32 {
     2.0 * PADDING + (count + 1) as f32 * ROW_HEIGHT
@@ -42,6 +48,9 @@ pub fn show(ui: &mut egui::Ui, choices: &[Choice], picked: &Filter) -> Option<Fi
     let list = egui::UiBuilder::new().max_rect(list);
     ui.scope_builder(list, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // The scroll bar has its own space, or it would cover the counts.
+        let bar = &mut ui.spacing_mut().scroll;
+        bar.floating_allocated_width = bar.bar_width;
         egui::ScrollArea::vertical()
             .id_salt("filters")
             .auto_shrink(false)
@@ -70,6 +79,10 @@ fn row(ui: &mut egui::Ui, choice: &Choice, on: bool) -> bool {
         let label = format!("Show {}, {}", choice.label(), list::photos(choice.count));
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, label)
     });
+    if response.gained_focus() {
+        // It can be out of view in a short window.
+        response.scroll_to_me(None);
+    }
     if !ui.is_rect_visible(rect) {
         return response.clicked();
     }
@@ -83,12 +96,13 @@ fn row(ui: &mut egui::Ui, choice: &Choice, on: bool) -> bool {
     }
     if response.has_focus() {
         let outline = egui::Stroke::new(2.0, look::HERE);
-        painter.rect_stroke(rect, 2.0, outline, egui::StrokeKind::Inside);
+        let around = rect.expand2(egui::vec2(FOCUS_SPACE, 0.0));
+        painter.rect_stroke(around, 2.0, outline, egui::StrokeKind::Inside);
     }
     let middle = rect.center().y;
     // The filters with no key leave its place empty, so the names line up.
     let key = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + look::CURRENT_BAR, middle - KEY_SIDE / 2.0),
+        egui::pos2(rect.left(), middle - KEY_SIDE / 2.0),
         egui::Vec2::splat(KEY_SIDE),
     );
     let mark = match (&choice.filter, choice.key) {
@@ -121,6 +135,11 @@ fn row(ui: &mut egui::Ui, choice: &Choice, on: bool) -> bool {
     let name_left = key.right() + GAP;
     // One too long is cut short, so the count always shows.
     let name = lay_out(name, count_left - GAP - name_left, egui::TextStyle::Body);
+    let cut = name.elided;
     paint(name_left, name, colour);
-    response.clicked()
+    let clicked = response.clicked();
+    if cut {
+        response.on_hover_text(&choice.name);
+    }
+    clicked
 }
