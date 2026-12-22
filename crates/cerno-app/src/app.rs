@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
+use cerno_core::{Cache, Folder, Kind, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -14,6 +14,7 @@ use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
+use crate::mark_keys;
 use crate::marks::{self, HeldKeys, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
@@ -73,6 +74,9 @@ const NAME_SLOT_MAX: f32 = 220.0;
 /// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
 /// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
 const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
+
+/// The space left of the mark keys in the status bar, besides the one between any two parts of it.
+const KEYS_LEFT: f32 = 8.0;
 
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
@@ -380,7 +384,15 @@ impl App {
             list::progress(scanned.is_listed(), scanned.is_done())
         });
         let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
+        let targets = &self.settings.in_use.targets;
+        let row = self.current_row();
+        let mark = row.and_then(|row| self.marks.get(&row.key));
+        let lit = row.and_then(|_| mark_keys::lit(mark, targets));
+        let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
+            let room = room_for_keys(ui, name_slot, &bold, self.rows.len());
+            clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
+            ui.add_space(KEYS_LEFT);
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
             }
@@ -390,11 +402,12 @@ impl App {
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                match self.current_row() {
+                match row {
                     Some(row) => {
-                        let (mark, details) =
-                            (self.marks.get(&row.key), self.details.get(&row.key));
-                        let text = photo_status(ui, row, mark, details, name_slot, &bold);
+                        let details = self.details.get(&row.key);
+                        // The lit key says it for the others.
+                        let unlit = mark.filter(|_| lit.is_none());
+                        let text = photo_status(ui, row, unlit, details, name_slot, &bold);
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -404,6 +417,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), line);
         });
+        if let Some(key) = clicked {
+            self.mark(key);
+            self.reveal = true;
+            ui.ctx().request_discard("a mark key was clicked");
+        }
     }
 
     /// The left panel: the folder tree, and in the grid layout, the current photo's picture under
@@ -1345,7 +1363,7 @@ impl eframe::App for App {
 }
 
 /// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, its
-/// exposure, and then what only some photos have. The slots keep the text still while stepping
+/// exposure, and then what only some photos have. `mark` is one that no mark key is lit for. The slots keep the text still while stepping
 /// (D-110). Details that haven't loaded, or that the photo doesn't have, leave their slots empty.
 fn photo_status(
     ui: &egui::Ui,
@@ -1386,6 +1404,36 @@ fn photo_status(
         line.text(&list::mark_label(mark), &font, text);
     }
     line.finish()
+}
+
+/// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
+/// leave at their widest for the `photos` in view, so the keys stay as they are while stepping and
+/// marking.
+fn room_for_keys(
+    ui: &egui::Ui,
+    name_slot: f32,
+    bold: &egui::FontId,
+    photos: usize,
+) -> mark_keys::Room {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let counts = format!("{photos} to delete · {photos} to move");
+    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - slots::fit(ui, &counts, &font) - gaps;
+    // Before any name has a slot, or when they're all too long for one.
+    let name = if name_slot > 0.0 {
+        name_slot
+    } else {
+        slots::fit(ui, "DSCF0000", bold)
+    };
+    let widest_kind = list::kind_label(Kind::RafJpg);
+    let after_name = std::iter::once(widest_kind).chain(EXPOSURE_SLOTS);
+    let after_name: f32 = after_name
+        .map(|part| slots::fit(ui, &format!(" · {part}"), &font))
+        .sum();
+    mark_keys::Room {
+        named: room - name - after_name,
+        short: room - name,
+    }
 }
 
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
