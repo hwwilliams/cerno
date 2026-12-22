@@ -31,34 +31,29 @@ pub struct Picture {
     /// The biggest picture's width and height, upright: the size at 100%. It stays the same when
     /// that picture won't load, so the zoom doesn't jump.
     pub full: (u32, u32),
+    /// The long side of the RAF's preview, for a photo with only a RAF whose raw is bigger than
+    /// that. More than this comes from `develop_picture`.
+    pub preview: Option<u32>,
 }
 
 /// The photo's picture, upright, at most `long` px on its long side. A smaller picture stays
 /// its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
 /// orientation (D-97). It shows the camera JPEG when more is asked for than the preview holds,
-/// as at 100%, and when the preview won't load. A photo with only a RAF shows the developed raw
-/// when more is asked for than the preview holds (D-22, D-106). Developing is slow, so `first` gets
-/// the preview before it starts. A JPEG is decoded at the smallest scale that still fills `long`,
-/// then shrunk to it with a proper filter.
-pub fn load_picture(photo: &Photo, long: u32, first: impl FnOnce(Picture)) -> io::Result<Picture> {
-    let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
-    // The JPEG, turned by its own orientation, or by `turned` when it's given.
-    let whole = |jpg: &Path, turned: Option<u16>| -> io::Result<Picture> {
-        let mut jpeg = whole_jpeg(jpg)?;
-        if let Some(turned) = turned {
-            jpeg.orientation = turned;
-        }
-        let rgb = picture(&jpeg, long).map_err(invalid)?;
-        let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
-        Ok(Picture { rgb, full })
-    };
+/// as at 100%, and when the preview won't load. A photo with only a RAF shows no more than its
+/// preview here, since the raw is slow to develop (D-22). A JPEG is decoded at the smallest scale
+/// that still fills `long`, then shrunk to it with a proper filter.
+pub fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
     let Some(raf) = photo.raf() else {
-        return whole(photo.jpg().expect("a photo has a RAF or a JPEG"), None);
+        return whole(
+            photo.jpg().expect("a photo has a RAF or a JPEG"),
+            None,
+            long,
+        );
     };
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), mut preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => return whole(jpg, None),
+        (Err(_), Some(jpg)) => return whole(jpg, None, long),
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
@@ -66,40 +61,75 @@ pub fn load_picture(photo: &Photo, long: u32, first: impl FnOnce(Picture)) -> io
     if let Some(turned) = header.as_ref().and_then(|h| h.orientation) {
         preview.orientation = turned;
     }
-    // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's,
-    // cut to the preview's shape. Only when it's bigger than the preview and of a size a picture can have.
+    // The bigger picture's size: the camera JPEG's, or for a photo with only a RAF, the raw's.
+    // Only when it's bigger than the preview and of a size a picture can have.
     let bigger = match photo.jpg() {
         Some(_) => header.and_then(|h| h.size),
-        None => raf_raw_size(raf)
-            .ok()
-            .flatten()
-            .map(|size| cut_to_shape(size, (w, h))),
+        None => raw_size(raf, (w, h)),
     }
     .filter(|&(bw, bh)| bw.max(bh) > w.max(h))
     .filter(|&(bw, bh)| (bw as usize).saturating_mul(bh as usize) <= MOST_PIXELS);
-    // More than the preview holds shows the bigger picture, or the preview if that won't load.
-    // It's turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
     let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
-    if bigger.is_some() && long > w.max(h) {
-        let loaded = match photo.jpg() {
-            Some(jpg) => whole(jpg, Some(preview.orientation)),
-            None => {
-                if let Ok(rgb) = picture(&preview, long) {
-                    first(Picture { rgb, full });
-                }
-                develop_raw(raf, &preview, (w, h), long).map(|rgb| Picture { rgb, full })
-            }
-        };
-        if let Ok(picture) = loaded {
-            return Ok(picture);
-        }
+    // More than the preview holds shows the camera JPEG, or the preview if that won't load. It's
+    // turned as the preview is, so a JPEG with no orientation doesn't turn the photo on zoom.
+    if let Some(jpg) = photo.jpg()
+        && bigger.is_some()
+        && long > w.max(h)
+        && let Ok(picture) = whole(jpg, Some(preview.orientation), long)
+    {
+        return Ok(picture);
     }
     let rgb = match (picture(&preview, long), photo.jpg()) {
         (Ok(rgb), _) => rgb,
-        (Err(_), Some(jpg)) => return whole(jpg, None),
+        (Err(_), Some(jpg)) => return whole(jpg, None, long),
         (Err(e), None) => return Err(invalid(e)),
     };
-    Ok(Picture { rgb, full })
+    let raw_only = photo.jpg().is_none() && bigger.is_some();
+    Ok(Picture {
+        rgb,
+        full,
+        preview: raw_only.then_some(w.max(h)),
+    })
+}
+
+/// The developed raw of a photo with only a RAF, at most `long` px on its long side (D-106). It
+/// takes about a second, and is for more than the preview holds (`Picture::preview`).
+pub fn develop_picture(raf: &Path, long: u32) -> io::Result<Picture> {
+    let preview = raf_preview(raf)?;
+    let (w, h) = size(&preview).map_err(invalid)?;
+    let rgb = develop_raw(raf, &preview, (w, h), long)?;
+    let full = raw_size(raf, (w, h)).unwrap_or((w, h));
+    Ok(Picture {
+        rgb,
+        full: upright(full, preview.orientation),
+        preview: Some(w.max(h)),
+    })
+}
+
+/// The JPEG's picture, turned by its own orientation, or by `turned` when it's given.
+fn whole(jpg: &Path, turned: Option<u16>, long: u32) -> io::Result<Picture> {
+    let mut jpeg = whole_jpeg(jpg)?;
+    if let Some(turned) = turned {
+        jpeg.orientation = turned;
+    }
+    let rgb = picture(&jpeg, long).map_err(invalid)?;
+    let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
+    Ok(Picture {
+        rgb,
+        full,
+        preview: None,
+    })
+}
+
+/// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
+/// the RAF's header doesn't say.
+fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
+    let size = raf_raw_size(raf).ok().flatten()?;
+    Some(cut_to_shape(size, preview))
+}
+
+fn invalid(e: Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
 /// A width and height as stored, turned by an EXIF orientation.
@@ -168,11 +198,6 @@ fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, photo, raf_claiming, raf_with, solid_jpeg};
-
-    /// The picture `load_picture` ends with.
-    fn load_picture(photo: &Photo, long: u32) -> io::Result<Picture> {
-        super::load_picture(photo, long, |_| {})
-    }
 
     /// Whether every pixel is near `rgb`.
     fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
@@ -484,38 +509,39 @@ mod tests {
     }
 
     #[test]
-    fn a_raf_only_photo_knows_its_raw_size_and_keeps_its_preview_when_the_raw_wont_develop() {
+    fn a_raf_only_photo_shows_its_preview_and_knows_its_raws_size() {
         let tmp = tempfile::tempdir().unwrap();
         let turned = camera_jpeg(&solid_jpeg(300, 200, [200, 0, 0]), Some(6), None, 400);
         let p = photo(tmp.path(), &[("a.raf", raf_claiming(&turned, 900, 600))]);
         let fit = load_picture(&p, 300).unwrap();
         assert_eq!((fit.rgb.width, fit.rgb.height), (200, 300));
         assert_eq!(fit.full, (600, 900), "the raw's size, turned");
-        // Asked for more, the raw won't develop, so the preview shows at its own size.
+        assert_eq!(fit.preview, Some(300), "more comes from the raw");
+        // Asked for more, the preview shows at its own size.
         let more = load_picture(&p, 900).unwrap();
         assert!(all(&more.rgb, [200, 0, 0]));
         assert_eq!((more.rgb.width, more.rgb.height), (200, 300));
         assert_eq!(more.full, (600, 900), "100% stays the same size");
+        // It has no raw data.
+        assert!(develop_picture(p.raf().unwrap(), 900).is_err());
     }
 
     #[test]
-    fn only_a_raw_to_develop_gives_its_preview_first() {
+    fn only_a_raw_bigger_than_its_preview_is_worth_developing() {
         let tmp = tempfile::tempdir().unwrap();
-        let first = |p: &Photo, long| {
-            let mut first = None;
-            super::load_picture(p, long, |picture| first = Some(picture)).unwrap();
-            first
-        };
-        let raf = raf_claiming(&solid_jpeg(300, 200, [200, 0, 0]), 900, 600);
-        let alone = photo(tmp.path(), &[("a.raf", raf.clone())]);
-        assert!(first(&alone, 300).is_none(), "the preview is enough");
-        let preview = first(&alone, 900).expect("the preview, before the raw");
-        assert!(all(&preview.rgb, [200, 0, 0]));
-        assert_eq!((preview.rgb.width, preview.rgb.height), (300, 200));
-        assert_eq!(preview.full, (900, 600));
+        let small = solid_jpeg(300, 200, [200, 0, 0]);
         let jpg = solid_jpeg(900, 600, [0, 0, 200]);
-        let pair = photo(tmp.path(), &[("b.raf", raf), ("b.jpg", jpg)]);
-        assert!(first(&pair, 900).is_none(), "a pair has its JPEG");
+        for (name, files) in [
+            ("same", vec![("a.raf", raf_claiming(&small, 300, 200))]),
+            ("unknown", vec![("b.raf", raf_with(&small))]),
+            (
+                "pair",
+                vec![("c.raf", raf_claiming(&small, 900, 600)), ("c.jpg", jpg)],
+            ),
+        ] {
+            let p = photo(tmp.path(), &files);
+            assert_eq!(load_picture(&p, 300).unwrap().preview, None, "{name}");
+        }
     }
 
     #[test]
@@ -536,8 +562,12 @@ mod tests {
         let fit = load_picture(&p, 1600).unwrap();
         assert_eq!(fit.rgb.width.max(fit.rgb.height), 1600);
         assert_eq!(fit.full.0.max(fit.full.1), 7728);
-        let whole = load_picture(&p, 7728).unwrap();
+        assert_eq!(fit.preview, Some(4416));
+        let most = load_picture(&p, 7728).unwrap().rgb;
+        assert_eq!(most.width.max(most.height), 4416);
+        let whole = develop_picture(p.raf().unwrap(), 7728).unwrap();
         assert_eq!((whole.rgb.width, whole.rgb.height), fit.full);
+        assert_eq!(whole.full, fit.full);
     }
 
     /// An 8 px JPEG whose header claims `side` × `side` pixels.
