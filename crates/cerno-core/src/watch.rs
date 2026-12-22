@@ -10,13 +10,13 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rayon::prelude::*;
 
-use crate::file::Stamp;
+use crate::file::{Id, Stamp, touched_since};
 use crate::network::is_network;
 use crate::pairing::{FileType, Photo, file_type, pair};
 use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
@@ -30,16 +30,22 @@ const GATHER: Duration = Duration::from_millis(200);
 /// Some apps save a file by deleting it and writing it again.
 const SETTLE: Duration = Duration::from_secs(1);
 
+/// The longest that changes are gathered.
+const GATHER_MOST: Duration = Duration::from_secs(2);
+
+/// How far the clock of a file system may be behind, for telling what changed since the scan began.
+const CLOCK_SLACK: Duration = Duration::from_secs(2);
+
 /// A scan looks for half-written files only in folders where a file was added this lately. That
 /// saves a look at each file of an older shoot.
 const FILLED_LATELY: Duration = Duration::from_secs(600);
 
-/// A photo that another app changed.
+/// A photo that another app changed, or a new one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// The photo as it is now.
     pub photo: Photo,
-    /// Its RAF or its JPEG changed, came or went. Otherwise only its sidecar did.
+    /// Its RAF or its JPEG changed, came or went, or the photo is new. Otherwise only its sidecar did.
     pub files: bool,
 }
 
@@ -82,6 +88,12 @@ struct Watching {
     root: PathBuf,
     watcher: Option<RecommendedWatcher>,
     failed: Option<String>,
+    /// Which folder was at each path when it was last listed.
+    ids: HashMap<PathBuf, Id>,
+    /// The numbers of the drives the tree is on.
+    drives: HashSet<u64>,
+    /// One of them is a network drive.
+    network: bool,
 }
 
 impl Watching {
@@ -105,16 +117,23 @@ impl Watching {
             }
         };
         match RecommendedWatcher::new(hear, config) {
-            Ok(watcher) => Watching {
-                root,
-                watcher: Some(watcher),
-                failed: None,
-            },
-            Err(e) => Watching {
-                root,
-                watcher: None,
-                failed: failure(&e),
-            },
+            Ok(watcher) => Watching::with(root, Some(watcher), None),
+            Err(e) => Watching::with(root, None, failure(&e)),
+        }
+    }
+
+    fn with(
+        root: PathBuf,
+        watcher: Option<RecommendedWatcher>,
+        failed: Option<String>,
+    ) -> Watching {
+        Watching {
+            root,
+            watcher,
+            failed,
+            ids: HashMap::new(),
+            drives: HashSet::new(),
+            network: false,
         }
     }
 
@@ -124,24 +143,37 @@ impl Watching {
         list(folder)
     }
 
+    /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
+    /// watched already may have lost its watch, by moving away and back.
+    ///
     /// Linux watches one folder at a time, and leaving that to `notify` would hide which ones failed.
-    /// On macOS, a watch on the top folder covers the whole tree.
-    fn add(&mut self, folder: &Path) {
+    /// On macOS, a watch on the top folder covers the whole tree and stays.
+    fn add(&mut self, folder: &Path) -> bool {
+        let known = self.ids.contains_key(folder);
         let mode = match cfg!(target_os = "macos") {
-            true if folder != self.root => return,
-            true => RecursiveMode::Recursive,
-            false => RecursiveMode::NonRecursive,
+            true if known || folder != self.root => None,
+            true => Some(RecursiveMode::Recursive),
+            false => Some(RecursiveMode::NonRecursive),
         };
         // Once one failed, as when the system's limit is reached, the others would too.
         if self.failed.is_none()
-            && let Some(watcher) = &mut self.watcher
+            && let (Some(watcher), Some(mode)) = (&mut self.watcher, mode)
             && let Err(e) = watcher.watch(folder, mode)
         {
             self.failed = failure(&e);
         }
+        let Some(id) = Id::of(folder) else {
+            return false;
+        };
+        if self.drives.insert(id.drive) {
+            self.network |= is_network(folder);
+        }
+        let old = self.ids.insert(folder.to_path_buf(), id);
+        old.is_some_and(|old| old != id)
     }
 
     fn remove(&mut self, folder: &Path) {
+        self.ids.remove(folder);
         if let Some(watcher) = &mut self.watcher
             && !cfg!(target_os = "macos")
         {
@@ -175,6 +207,8 @@ fn messages(root: &Path, event: notify::Result<Event>) -> Vec<Message> {
     let whole = match event.kind {
         // Its two halves come on their own too.
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => return Vec::new(),
+        // From macOS, which goes on telling of a rename for a while after it.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => false,
         EventKind::Modify(ModifyKind::Name(_))
         | EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
         _ => false,
@@ -228,23 +262,29 @@ impl Unsettled {
 /// What reading folders again found.
 #[derive(Default)]
 struct Read {
-    /// Those that hold other photos than before, or can't be read any more.
-    again: Vec<Folder>,
-    gone: Vec<PathBuf>,
+    /// Those that hold other photos than before, or can't be read any more, and whether another folder
+    /// took the place of the one before.
+    again: Vec<(Folder, bool)>,
+    gone: BTreeSet<PathBuf>,
     new: Vec<PathBuf>,
 }
 
 /// The files and folders that a pass takes as they are.
 struct Whole {
     settled: HashMap<PathBuf, Unsettled>,
-    /// The folders Cerno asked to read again.
-    folders: Vec<PathBuf>,
+    /// The folders Cerno asked to read again. That goes for the files directly in them.
+    folders: HashSet<PathBuf>,
 }
 
 impl Whole {
     fn has(&self, path: &Path) -> bool {
-        self.settled.contains_key(path) || self.folders.iter().any(|f| path.starts_with(f))
+        self.settled.contains_key(path) || is_in(path, &self.folders)
     }
+}
+
+/// Whether the file at `path` is directly in one of `folders`.
+fn is_in(path: &Path, folders: &HashSet<PathBuf>) -> bool {
+    path.parent().is_some_and(|folder| folders.contains(folder))
 }
 
 /// The files that may still be being written.
@@ -308,8 +348,10 @@ struct Follower<'a> {
     seen: HashMap<PathBuf, bool>,
     /// Everything has to be looked at again.
     lost: bool,
+    /// When the scan began, by the clock of the slowest file system.
+    began: SystemTime,
     /// The folders Cerno asked to read again since the last pass.
-    again: Vec<PathBuf>,
+    again: HashSet<PathBuf>,
     /// The folders to read again.
     dirty: BTreeSet<PathBuf>,
     files: Files,
@@ -328,7 +370,8 @@ impl<'a> Follower<'a> {
             folders: BTreeMap::new(),
             seen: HashMap::new(),
             lost: false,
-            again: Vec::new(),
+            began: SystemTime::now() - CLOCK_SLACK,
+            again: HashSet::new(),
             dirty: BTreeSet::new(),
             files: Files::default(),
             timed: HashSet::new(),
@@ -348,7 +391,8 @@ impl<'a> Follower<'a> {
                 if let Ok(files) = &files {
                     held.note(&path, files);
                 }
-                let folder = keep(folders, Folder::read(path, files.map(pair)));
+                let folder = Folder::read(path, files.map(pair));
+                folders.insert(folder.path().to_path_buf(), folder.photos().to_vec());
                 // The unsettled files before the photos, so none is taken for damaged.
                 match held.send(out) && out.send(Update::Folder(folder)) {
                     true => ControlFlow::Continue(()),
@@ -361,7 +405,7 @@ impl<'a> Follower<'a> {
             return false;
         }
         out.send(Update::Listed)
-            && self.say_unwatched(is_network(self.root))
+            && self.say_unwatched()
             && self.send_times()
             && out.send(Update::Done)
     }
@@ -371,11 +415,17 @@ impl<'a> Follower<'a> {
         let mut gather = GATHER;
         loop {
             // With no file to look at again, nothing needs doing until something happens.
-            if self.files.held.is_empty() && !heard.recv().is_ok_and(|message| self.hear(message)) {
-                return;
+            if self.files.held.is_empty() {
+                gather = GATHER;
+                if !heard.recv().is_ok_and(|message| self.hear(message)) {
+                    return;
+                }
             }
             let until = Instant::now() + gather;
-            while let Some(left) = until.checked_duration_since(Instant::now()) {
+            // What Cerno asks for is done at once.
+            while self.again.is_empty()
+                && let Some(left) = until.checked_duration_since(Instant::now())
+            {
                 match heard.recv_timeout(left) {
                     Ok(message) => {
                         if !self.hear(message) {
@@ -390,7 +440,7 @@ impl<'a> Follower<'a> {
             if !self.pass() {
                 return;
             }
-            gather = GATHER.max(4 * began.elapsed());
+            gather = (4 * began.elapsed()).clamp(GATHER, GATHER_MOST);
         }
     }
 
@@ -413,9 +463,8 @@ impl<'a> Follower<'a> {
             file.look(path);
         }
         let folders = std::mem::take(&mut self.again);
-        let is_whole = |path: &PathBuf, file: &mut Unsettled| {
-            file.is_settled() || folders.iter().any(|folder| path.starts_with(folder))
-        };
+        let is_whole =
+            |path: &PathBuf, file: &mut Unsettled| file.is_settled() || is_in(path, &folders);
         let settled = self.files.held.extract_if(is_whole).collect();
         let whole = Whole { settled, folders };
         for path in whole.settled.keys().chain(&whole.folders) {
@@ -431,23 +480,27 @@ impl<'a> Follower<'a> {
                 return false;
             }
         }
-        let mut updates = Vec::new();
+        let mut new = Vec::new();
         for folder in read.new {
             // Not one in a folder that's gone meanwhile.
             if folder
                 .parent()
                 .is_some_and(|p| self.folders.contains_key(p))
             {
-                self.add(&folder, &whole, &mut updates);
+                self.add(&folder, &whole, &mut new);
             }
         }
-        for folder in read.again {
-            // Not one that's gone meanwhile, with a folder over it.
-            if self.folders.contains_key(folder.path()) {
-                updates.push(keep(&mut self.folders, folder));
-            }
+        // Not one that's gone meanwhile, with a folder over it.
+        let mut again = read.again;
+        again.retain(|(folder, _)| self.folders.contains_key(folder.path()));
+        let mut changes = BTreeMap::new();
+        let mut updates = Vec::new();
+        for (folder, other) in again.into_iter().chain(new) {
+            self.keep(&folder, other, &mut changes);
+            updates.push(folder);
         }
-        let changes = self.changes(&whole.settled);
+        self.add_changes(&whole.settled, &mut changes);
+        let changes: Vec<Change> = changes.into_values().collect();
         for change in changes.iter().filter(|change| change.files) {
             key(&change.photo).map(|key| self.timed.remove(key));
         }
@@ -457,23 +510,27 @@ impl<'a> Follower<'a> {
             && (updates.into_iter()).all(|folder| self.out.send(Update::Folder(folder)))
             && (changes.is_empty() || self.out.send(Update::Changed(changes)))
             && self.files.send(self.out)
-            && self.say_unwatched(false)
+            && self.say_unwatched()
     }
 
     /// Sorts what was heard into files to look at and folders to read again.
     fn sort_seen(&mut self) {
         if std::mem::take(&mut self.lost) {
-            for file in self.folders.values().flatten().flat_map(Photo::files) {
-                self.seen.entry(file.to_path_buf()).or_insert(false);
+            let photos: Vec<&Photo> = self.folders.values().flatten().collect();
+            let files = photos.par_iter().flat_map_iter(|photo| photo.files());
+            let changed = files.filter(|file| touched_since(file, self.began));
+            let changed: Vec<_> = changed.map(Path::to_path_buf).collect();
+            for file in changed {
+                self.seen.entry(file).or_insert(false);
             }
             self.dirty.extend(self.folders.keys().cloned());
         }
         for (path, whole) in std::mem::take(&mut self.seen) {
             if self.folders.contains_key(&path) {
-                // It may be another folder by the same name, which isn't watched yet.
-                self.watching.add(&path);
+                // It may be another folder by the same name, and then those under it are too.
                 self.dirty.extend(path.parent().and_then(|p| self.known(p)));
-                self.dirty.insert(path);
+                let under: Vec<_> = self.under(&path).cloned().collect();
+                self.dirty.extend(under);
             } else if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
                 self.dirty.extend(self.known(&path));
             } else if file_type(&path).is_some() {
@@ -490,22 +547,27 @@ impl<'a> Follower<'a> {
     fn read_dirty(&mut self, whole: &Whole) -> Read {
         let mut read = Read::default();
         for folder in std::mem::take(&mut self.dirty) {
+            if self.out.cancelled() {
+                break;
+            }
             let known = self.subfolders(&folder);
+            let other = self.watching.add(&folder);
             let photos = match list(&folder) {
                 Ok(listing) => {
                     let now: HashSet<PathBuf> = listing.dirs.into_iter().collect();
                     read.gone.extend(known.difference(&now).cloned());
                     read.new.extend(now.difference(&known).cloned());
                     let old = &self.folders[&folder];
-                    let photos = pair(taken_in(&mut self.files, old, listing.files, whole));
+                    let before = if other { &[][..] } else { old };
+                    let photos = pair(taken_in(&mut self.files, before, listing.files, whole));
                     // An empty one may have been unreadable before.
-                    if photos == *old && !old.is_empty() {
+                    if photos == *old && !old.is_empty() && !other {
                         continue;
                     }
                     Ok(photos)
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && folder != self.root => {
-                    read.gone.push(folder);
+                    read.gone.insert(folder);
                     continue;
                 }
                 Err(e) => {
@@ -513,7 +575,7 @@ impl<'a> Follower<'a> {
                     Err(e)
                 }
             };
-            read.again.push(Folder::read(folder, photos));
+            read.again.push((Folder::read(folder, photos), other));
         }
         read
     }
@@ -556,28 +618,55 @@ impl<'a> Follower<'a> {
     }
 
     /// Reads a new folder and every folder under it into `added`.
-    fn add(&mut self, folder: &Path, whole: &Whole, added: &mut Vec<Folder>) {
-        let (watching, folders, held) = (&mut self.watching, &mut self.folders, &mut self.files);
+    fn add(&mut self, folder: &Path, whole: &Whole, added: &mut Vec<(Folder, bool)>) {
+        let (watching, held, out) = (&mut self.watching, &mut self.files, self.out);
         let walked = walk_files(
             folder,
             |folder| watching.list(folder),
             |path, files| {
                 let photos = files.map(|files| pair(taken_in(held, &[], files, whole)));
-                added.push(keep(folders, Folder::read(path, photos)));
-                ControlFlow::Continue(())
+                added.push((Folder::read(path, photos), false));
+                match out.cancelled() {
+                    true => ControlFlow::Break(()),
+                    false => ControlFlow::Continue(()),
+                }
             },
         );
         match walked {
             // It's gone already.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => added.push(keep(folders, Folder::read(folder.to_path_buf(), Err(e)))),
+            Err(e) => added.push((Folder::read(folder.to_path_buf(), Err(e)), false)),
             Ok(()) => {}
         }
     }
 
-    /// The photos that the settled files belong to.
-    fn changes(&self, settled: &HashMap<PathBuf, Unsettled>) -> Vec<Change> {
-        let mut changes: BTreeMap<&Path, Change> = BTreeMap::new();
+    /// Keeps what a folder holds now, and adds its new photos to `changes`. All of them are new when
+    /// it's another folder than before.
+    fn keep(&mut self, folder: &Folder, other: bool, changes: &mut BTreeMap<PathBuf, Change>) {
+        let now = folder.photos();
+        let old = (self.folders).insert(folder.path().to_path_buf(), now.to_vec());
+        let old = old.unwrap_or_default();
+        let mut left: HashSet<&Path> = old.iter().filter_map(key).collect();
+        for photo in now {
+            if let Some(key) = key(photo)
+                && (!left.remove(key) || other)
+            {
+                let photo = photo.clone();
+                changes.insert(key.to_path_buf(), Change { photo, files: true });
+            }
+        }
+        // Another photo may come by the same name.
+        for key in left {
+            self.timed.remove(key);
+        }
+    }
+
+    /// Adds the photos that the settled files belong to.
+    fn add_changes(
+        &self,
+        settled: &HashMap<PathBuf, Unsettled>,
+        changes: &mut BTreeMap<PathBuf, Change>,
+    ) {
         for (path, _) in settled.iter().filter(|(_, file)| file.changed) {
             let photos = path.parent().and_then(|folder| self.folders.get(folder));
             let (Some(photos), Some(base)) = (photos, path.file_stem()) else {
@@ -591,11 +680,10 @@ impl<'a> Follower<'a> {
                         photo,
                         files: false,
                     };
-                    changes.entry(key).or_insert(change).files |= files;
+                    changes.entry(key.to_path_buf()).or_insert(change).files |= files;
                 }
             }
         }
-        changes.into_values().collect()
     }
 
     /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
@@ -615,8 +703,9 @@ impl<'a> Follower<'a> {
     }
 
     /// Says, once, that not every change can be seen.
-    fn say_unwatched(&mut self, network: bool) -> bool {
+    fn say_unwatched(&mut self) -> bool {
         let failed = self.watching.failed.clone().map(Unwatched::Failed);
+        let network = self.watching.network;
         let Some(why) = failed.or(network.then_some(Unwatched::Network)) else {
             return true;
         };
@@ -629,12 +718,6 @@ fn named<'a>(photos: &'a [Photo], base: &OsStr) -> &'a [Photo] {
     let start = photos.partition_point(|photo| photo.base() < base);
     let end = photos.partition_point(|photo| photo.base() <= base);
     &photos[start..end]
-}
-
-/// Keeps the folder's photos in `folders`, and gives it back to send.
-fn keep(folders: &mut BTreeMap<PathBuf, Vec<Photo>>, folder: Folder) -> Folder {
-    folders.insert(folder.path().to_path_buf(), folder.photos().to_vec());
-    folder
 }
 
 /// The files of a folder that make up its photos now. A new file that may be only half there is left
@@ -651,10 +734,12 @@ fn taken_in(
         let is_old = old.remove(path.as_path());
         file_type(path).is_some() && (is_old || whole.has(path) || !files.holds(path))
     });
-    let missing = old
-        .into_iter()
-        .filter(|path| files.held.contains_key(*path));
-    listed.extend(missing.map(Path::to_path_buf));
+    for path in old.into_iter().filter(|path| !whole.has(path)) {
+        // It may have gone too lately to be heard of.
+        let new = || Unsettled::new(path, false, true);
+        files.held.entry(path.to_path_buf()).or_insert_with(new);
+        listed.push(path.to_path_buf());
+    }
     listed
 }
 
@@ -663,10 +748,9 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread;
-    use std::time::SystemTime;
 
     use super::*;
     use crate::stream::{Scan, Scanned};
@@ -860,7 +944,10 @@ mod tests {
         assert!(is_unsettled(scan.scanned(), "new"));
         assert!(!is_unsettled(scan.scanned(), "old"));
         until(&mut scan, |s| !is_unsettled(s, "new"));
-        assert_eq!(scan.take_changes(), [], "nothing wrote it since");
+        // macOS also tells what happened a moment before.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(scan.take_changes(), [], "nothing wrote it since");
+        }
     }
 
     #[test]
@@ -901,11 +988,8 @@ mod tests {
     fn unwatched(root: &Path, test: impl FnOnce(&mut Follower, &Receiver<Update>)) {
         let (tx, sent) = mpsc::channel();
         let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
-        let watching = Watching {
-            root: root.to_path_buf(),
-            watcher: None,
-            failed: Some("no more".to_owned()),
-        };
+        let failed = Some("no more".to_owned());
+        let watching = Watching::with(root.to_path_buf(), None, failed);
         let mut follower = Follower::new(root, &out, watching);
         assert!(follower.scan());
         test(&mut follower, &sent);
@@ -935,25 +1019,145 @@ mod tests {
         });
     }
 
+    /// The photos that the updates sent so far say changed, by their base names.
+    fn changed(sent: &Receiver<Update>) -> Vec<String> {
+        let changes = sent.try_iter().filter_map(|update| match update {
+            Update::Changed(changes) => Some(changes),
+            _ => None,
+        });
+        let changes = changes.flatten().inspect(|change| assert!(change.files));
+        let name = |change: Change| change.photo.base().to_string_lossy().into_owned();
+        changes.map(name).collect()
+    }
+
     #[test]
-    fn when_the_system_loses_count_everything_is_looked_at_again() {
-        let tmp = shoot(&["a.jpg", "sub/b.raf", "sub/b.xmp"]);
+    fn when_the_system_loses_count_what_changed_is_still_found() {
+        let tmp = shoot(&["a.jpg", "sub/b.raf", "sub/b.xmp", "sub/d.jpg"]);
         let root = tmp.path();
+        // File systems keep this time in whole seconds here.
+        thread::sleep(Duration::from_millis(1100));
         unwatched(root, |follower, sent| {
+            follower.began = SystemTime::now();
             add(root, "sub/c.jpg");
+            fs::write(root.join("sub/b.raf"), b"other").unwrap();
+            fs::remove_file(root.join("sub/d.jpg")).unwrap();
             follower.hear(Message::Lost);
             assert!(follower.pass());
-            assert_eq!(follower.folders[&root.join("sub")].len(), 2);
+            let sub = root.join("sub");
+            assert_eq!(follower.folders[&sub].len(), 3, "d may be written again");
             thread::sleep(SETTLE);
             assert!(follower.pass());
-            let changes = sent.try_iter().filter_map(|update| match update {
-                Update::Changed(changes) => Some(changes),
-                _ => None,
-            });
-            let changes: Vec<_> = changes.flatten().collect();
-            assert_eq!(changes.len(), 2);
-            assert!(changes.iter().all(|change| change.files));
+            assert_eq!(follower.folders[&sub].len(), 2);
+            assert_eq!(changed(sent), ["c", "b"], "a didn't change");
         });
+    }
+
+    #[test]
+    fn a_folder_made_again_while_the_system_lost_count_is_watched() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let (tx, _sent) = mpsc::channel();
+        let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
+        let (send, heard) = mpsc::channel();
+        let mut follower = Follower::new(root, &out, Watching::new(root, send));
+        assert!(follower.scan());
+        fs::remove_dir_all(root.join("sub")).unwrap();
+        add(root, "sub/b.jpg");
+        // What was said about it is lost.
+        while heard.recv_timeout(SETTLE).is_ok() {}
+        follower.hear(Message::Lost);
+        assert!(follower.pass());
+        add(root, "sub/c.jpg");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let is_c = |message| matches!(message, Message::Seen { path, .. } if path == root.join("sub/c.jpg"));
+        while !is_c(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {
+            assert!(Instant::now() < deadline);
+        }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_another_is_read_and_watched_to_its_depth() {
+        let tmp = shoot(&["a.jpg", "sub/x/e.jpg", ".other/x/e.jpg"]);
+        let root = tmp.path();
+        let photo = File::open(root.join(".other/x/e.jpg")).unwrap();
+        photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let mut scan = watch(root);
+        let x = root.join("sub/x");
+        let time = |s: &Scanned| s.time(s.view(&x).unwrap().entries()[0].photo());
+        let old = time(scan.scanned());
+        fs::rename(root.join("sub"), root.join(".old")).unwrap();
+        fs::rename(root.join(".other"), root.join("sub")).unwrap();
+        assert!(change(&mut scan, "e").files);
+        assert_ne!(time(scan.scanned()), old);
+        add(root, "sub/x/f.jpg");
+        until(&mut scan, |s| photos(s, &x).len() == 2);
+        // Away and straight back.
+        fs::rename(root.join("sub"), root.join(".sub")).unwrap();
+        fs::rename(root.join(".sub"), root.join("sub")).unwrap();
+        thread::sleep(3 * GATHER);
+        add(root, "sub/x/g.jpg");
+        until(&mut scan, |s| photos(s, &x).len() == 3);
+    }
+
+    #[test]
+    fn a_photo_read_again_under_the_name_of_one_that_left_is_new() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, sent| {
+            let again = || Message::ReadAgain(vec![root.to_path_buf()]);
+            fs::rename(root.join("a.jpg"), root.join(".a.jpg")).unwrap();
+            follower.hear(again());
+            assert!(follower.pass());
+            assert_eq!(changed(sent), [""; 0]);
+            fs::rename(root.join(".a.jpg"), root.join("a.jpg")).unwrap();
+            follower.hear(again());
+            assert!(follower.pass());
+            let updates: Vec<Update> = sent.try_iter().collect();
+            let has = |is: fn(&Update) -> bool| updates.iter().any(is);
+            assert!(has(
+                |u| matches!(u, Update::Times(times) if times.len() == 1)
+            ));
+            assert!(has(
+                |u| matches!(u, Update::Changed(changes) if changes.len() == 1)
+            ));
+        });
+    }
+
+    #[test]
+    fn reading_a_folder_again_leaves_half_written_files_under_it_out() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, _| {
+            for name in ["c.jpg", "sub/d.jpg"] {
+                fs::write(root.join(name), b"half").unwrap();
+                let path = root.join(name);
+                follower.hear(Message::Seen { path, whole: false });
+            }
+            follower.hear(Message::ReadAgain(vec![root.to_path_buf()]));
+            assert!(follower.pass());
+            assert_eq!(follower.folders[root].len(), 2);
+            assert_eq!(follower.folders[&root.join("sub")].len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops_reading_a_new_folder() {
+        let tmp = shoot(&["a.jpg", ".new/b.jpg", ".new/x/c.jpg"]);
+        let root = tmp.path();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, _sent) = mpsc::channel();
+        let out = Out::new(tx, || {}, cancel.clone());
+        let watching = Watching::with(root.to_path_buf(), None, None);
+        let mut follower = Follower::new(root, &out, watching);
+        assert!(follower.scan());
+        let whole = Whole {
+            settled: HashMap::new(),
+            folders: HashSet::new(),
+        };
+        cancel.store(true, Ordering::Relaxed);
+        let mut added = Vec::new();
+        follower.add(&root.join(".new"), &whole, &mut added);
+        assert_eq!(added.len(), 1);
     }
 
     #[test]
@@ -975,6 +1179,8 @@ mod tests {
         assert_eq!(seen(name(RenameMode::Both), &both), []);
         let to = seen(name(RenameMode::To), &both[..1]);
         assert_eq!(to, [("/.top/s/a.jpg".to_owned(), true)]);
+        let to = seen(name(RenameMode::Any), &both[..1]);
+        assert_eq!(to, [("/.top/s/a.jpg".to_owned(), false)], "from macOS");
         let any = seen(EventKind::Any, &["/.top/s"]);
         assert_eq!(any, [("/.top/s".to_owned(), false)]);
         let lost = messages(Path::new("/s"), Err(notify::Error::generic("no")));

@@ -83,6 +83,51 @@ impl Stamp {
     }
 }
 
+/// Tells a file or folder from any other on this computer, by its drive's number and its own there.
+/// Another one put at the same path has another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Id {
+    pub(crate) drive: u64,
+    number: u64,
+}
+
+impl Id {
+    /// None when nothing is at `path`, or the system has no such numbers.
+    pub(crate) fn of(path: &Path) -> Option<Id> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(path).ok()?;
+            Some(Id {
+                drive: meta.dev(),
+                number: meta.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
+}
+
+/// Whether the file at `path` was written, renamed or put there at `time` or later. An app can set the
+/// time a file was saved, but not this one. True where the system doesn't keep it.
+pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let since = time.duration_since(SystemTime::UNIX_EPOCH);
+        let since = since.unwrap_or_default().as_secs() as i64;
+        fs::metadata(path).is_ok_and(|meta| meta.ctime() >= since)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = time;
+        exists(path).unwrap_or(false)
+    }
+}
+
 /// Whether anything is at `path`, a link to nothing included.
 pub(crate) fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
