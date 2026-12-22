@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
@@ -121,6 +121,36 @@ impl Settings {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         Settings::update(path, self, |settings| settings.clone_from(self))?;
         Ok(())
+    }
+
+    /// Why target `i`, counted from 0, can't be used. None when it can, and when it isn't in use.
+    /// A target needs no name.
+    pub fn target_problem(&self, i: usize) -> Option<TargetProblem> {
+        let target = &self.targets[i];
+        if target.is_empty() {
+            return None;
+        }
+        let folder = target.folder.as_str();
+        if folder.trim().is_empty() {
+            return Some(TargetProblem::NoFolder);
+        }
+        if let Some(inside) = folder.strip_prefix("./") {
+            let mut parts = Path::new(inside).components();
+            let names = parts
+                .clone()
+                .any(|part| matches!(part, Component::Normal(_)));
+            if !names || parts.any(|part| part == Component::ParentDir) {
+                return Some(TargetProblem::NotInside);
+            }
+        } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
+            return Some(TargetProblem::NotFull);
+        }
+        // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
+        // paths, since "./picks/" is "./picks" too.
+        let same = |other: &MoveTarget| Path::new(&other.folder) == Path::new(folder);
+        let mut others = (0..TARGETS).filter(|other| *other != i);
+        let other = others.find(|other| same(&self.targets[*other]))?;
+        Some(TargetProblem::SameAs(other))
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
@@ -421,7 +451,8 @@ fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MoveTarget {
     pub name: String,
-    /// The folder as written: inside the shoot, such as `./picks`, or a full path (D-41).
+    /// The folder as written: inside the shoot, such as `./picks`, or a full path, which
+    /// may start with `~/` (D-41).
     pub folder: String,
 }
 
@@ -430,6 +461,19 @@ impl MoveTarget {
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.folder.is_empty()
     }
+}
+
+/// Why a move target can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetProblem {
+    /// It has a name, and no folder.
+    NoFolder,
+    /// The folder starts with `./`, and isn't one inside the shoot.
+    NotInside,
+    /// The folder starts with none of `./`, `~/` and `/`.
+    NotFull,
+    /// This other target has the same folder. Counted from 0.
+    SameAs(usize),
 }
 
 /// A shot detail the overlay can show, in the order they're listed.
@@ -794,6 +838,45 @@ limit_mb = 2000
             fs::read(path.with_file_name("settings.toml.bak")).unwrap(),
             b"not toml"
         );
+    }
+
+    #[test]
+    fn a_target_that_cant_be_used_says_why() {
+        use TargetProblem::*;
+        for (name, folder, problem) in [
+            ("", "", None),
+            ("Picks", "./picks", None),
+            ("", "./picks", None),
+            ("Best", "./2026/best of", None),
+            ("Prints", "/photos/été/prints", None),
+            ("Prints", "~/Pictures/Prints", None),
+            ("Hidden", "./.picks", None),
+            ("Picks", "", Some(NoFolder)),
+            ("Picks", " ", Some(NoFolder)),
+            ("Shoot", "./", Some(NotInside)),
+            ("Shoot", "././", Some(NotInside)),
+            ("Beside", "./../other", Some(NotInside)),
+            ("Shoot", "./picks/..", Some(NotInside)),
+            ("Picks", "picks", Some(NotFull)),
+            ("Picks", ".", Some(NotFull)),
+            ("Beside", "../picks", Some(NotFull)),
+            ("Home", "~", Some(NotFull)),
+            ("Someone", "~someone/picks", Some(NotFull)),
+        ] {
+            let mut settings = Settings::default();
+            settings.targets[1] = target(name, folder);
+            assert_eq!(settings.target_problem(1), problem, "{name:?} {folder:?}");
+            assert_eq!(settings.target_problem(0), None);
+        }
+    }
+
+    #[test]
+    fn two_targets_with_one_folder_name_each_other() {
+        let mut settings = all_changed();
+        settings.targets[4] = target("Again", "./picks/");
+        assert_eq!(settings.target_problem(0), Some(TargetProblem::SameAs(4)));
+        assert_eq!(settings.target_problem(4), Some(TargetProblem::SameAs(0)));
+        assert_eq!(settings.target_problem(8), None);
     }
 
     #[test]
