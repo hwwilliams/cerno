@@ -1,10 +1,14 @@
-//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117).
+//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), and
+//! whether developed raws are sharpened (D-108).
 
 use cerno_core::Detail;
 use eframe::egui;
 
 use super::Open;
 use crate::look;
+
+/// The switch for sharpening.
+const SHARPEN: &str = "Sharpen developed raws";
 
 /// What the section calls `detail`.
 fn name(detail: Detail) -> &'static str {
@@ -37,6 +41,12 @@ impl Open {
                 }
             }
         }
+
+        ui.add_space(16.0);
+        ui.label(look::bold_text("Raws"));
+        ui.weak("Sharpens the picture Cerno makes from a raw. Camera JPEGs stay as they are.");
+        ui.add_space(8.0);
+        look::checkbox(ui, &mut self.draft.sharpen_raws, SHARPEN);
     }
 }
 
@@ -53,13 +63,17 @@ mod tests {
     use super::super::{Section, SettingsDialog};
     use super::*;
 
+    fn is_ticked(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
+        let checkbox = harness.get_by_label(label);
+        checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+
     /// The details ticked.
     fn ticked(harness: &Harness<'_, SettingsDialog>) -> BTreeSet<Detail> {
-        let is_ticked = |detail: &Detail| {
-            let checkbox = harness.get_by_label(name(*detail));
-            checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-        };
-        Detail::ALL.into_iter().filter(is_ticked).collect()
+        let details = Detail::ALL.into_iter();
+        details
+            .filter(|detail| is_ticked(harness, name(*detail)))
+            .collect()
     }
 
     #[test]
@@ -83,6 +97,20 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_can_be_turned_off_and_on() {
+        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
+        assert!(is_ticked(&harness, SHARPEN), "it's on by default");
+        for expected in [false, true] {
+            click(&mut harness, SHARPEN);
+            click_save(&mut harness);
+            assert_eq!(Settings::load(&file).unwrap().sharpen_raws, expected);
+            harness.state_mut().open();
+            harness.run();
+            assert_eq!(is_ticked(&harness, SHARPEN), expected);
+        }
+    }
+
+    #[test]
     fn a_detail_changed_by_hand_while_the_dialog_is_open_stays() {
         let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
         fs::write(&file, "[viewing.overlay]\nlens = true\n").unwrap();
@@ -93,12 +121,13 @@ mod tests {
     }
 
     #[test]
-    fn with_no_home_folder_no_detail_can_be_changed() {
+    fn with_no_home_folder_nothing_can_be_changed() {
         let mut dialog = dialog(None, None, "/none".into());
         dialog.section = Section::Viewing;
         let harness = shown(dialog);
         for detail in Detail::ALL {
             assert!(is_off(&harness, name(detail)), "{detail:?}");
         }
+        assert!(is_off(&harness, SHARPEN));
     }
 }
