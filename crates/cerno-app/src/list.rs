@@ -1,9 +1,10 @@
 //! What the window shows for the selected folder, as plain text: the photo list's rows, the
 //! title bar and the status bar. Kept apart from egui so it can be tested.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Kind, Mark, MoveTarget, Photo, Scanned};
+use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
@@ -153,8 +154,39 @@ pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// What the status bar says about the current photo after its name and kind, which are there for
-/// every photo, and before its mark.
+/// The shutter speed, the aperture and the ISO, such as "1/250", "f/2.8" and "ISO 400".
+pub fn exposure(details: &ShotDetails) -> [Option<String>; 3] {
+    [
+        details.shutter_text(),
+        details.aperture_text(),
+        details.iso_text(),
+    ]
+}
+
+/// The texts the overlay shows for the details `picked` in Settings, in their order (D-117). A detail
+/// the photo doesn't have, or that hasn't loaded, is left out.
+pub fn overlay(
+    row: &Row,
+    details: Option<&ShotDetails>,
+    picked: &BTreeSet<Detail>,
+) -> Vec<(Detail, String)> {
+    let unknown = ShotDetails::default();
+    let details = details.unwrap_or(&unknown);
+    let texts = |detail| match detail {
+        Detail::FileName => vec![Some(row.name.clone())],
+        Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
+        Detail::Exposure => exposure(details).to_vec(),
+        Detail::FocalLength => vec![details.focal_length_text()],
+        Detail::Lens => vec![details.lens.clone()],
+        Detail::FilmSimulation => vec![details.film_simulation.clone()],
+        Detail::CaptureTime => vec![details.taken_text()],
+    };
+    let known = |&detail| (texts(detail).into_iter().flatten()).map(move |text| (detail, text));
+    picked.iter().flat_map(known).collect()
+}
+
+/// What the status bar says about the current photo after its name, kind and exposure, which have
+/// slots for every photo, and before its mark.
 pub fn status_notes(row: &Row) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(sub) = &row.subfolder {
@@ -233,6 +265,36 @@ mod tests {
                 (r.name.clone(), kind_label(r.kind), sub, r.duplicate)
             })
             .collect()
+    }
+
+    #[test]
+    fn the_overlay_lists_the_picked_details_in_order_and_leaves_out_what_isnt_known() {
+        let (tmp, scan) = scanned(&["a.jpg", "a.raf"]);
+        let row = &rows(scan.scanned(), tmp.path())[0];
+        let mut details = ShotDetails {
+            shutter: Some(0.004),
+            aperture: Some(2.8),
+            iso: Some(400),
+            focal_length: Some(23.0),
+            lens: Some("XF23mmF2".into()),
+            film_simulation: Some("Acros".into()),
+            taken: None,
+        };
+        let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
+            let texts = overlay(row, details, &picked.iter().copied().collect());
+            let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
+            texts.join(", ")
+        };
+        assert_eq!(
+            texts(Some(&details), &Detail::ALL),
+            "a, RAF+JPG, 1/250, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
+        );
+        details.aperture = None;
+        let picked = [Detail::Lens, Detail::Exposure];
+        assert_eq!(texts(Some(&details), &picked), "1/250, ISO 400, XF23mmF2");
+        // Not loaded yet.
+        assert_eq!(texts(None, &Detail::ALL), "a, RAF+JPG");
+        assert_eq!(texts(Some(&details), &[]), "");
     }
 
     #[test]

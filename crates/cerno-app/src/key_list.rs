@@ -53,6 +53,7 @@ const GROUPS: &[Group] = &[
                 },
             ),
             keys(&["Drag", "Middle drag"], "Pan when zoomed in"),
+            keys(&["I"], "Show or hide the shot details"),
             keys(&["Esc"], "Leave zoom, then full view"),
         ],
     },

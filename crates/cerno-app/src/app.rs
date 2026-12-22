@@ -4,16 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::details::Details;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
 use crate::other_apps::OtherApps;
+use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
@@ -66,6 +68,10 @@ const GRID_CELL_WIDTH: f32 = 150.0;
 /// The widest slot that the file names in the status bar share. A longer name gets its own.
 const NAME_SLOT_MAX: f32 = 220.0;
 
+/// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
+/// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
+const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
+
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
@@ -84,6 +90,8 @@ enum Act {
     Fit,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
+    /// I: the shot details over the picture, or none.
+    Details,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -129,6 +137,8 @@ pub struct App {
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
+    /// The shot details show over the picture. It stays as photos change.
+    show_details: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -154,6 +164,7 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    details: Details,
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
@@ -184,6 +195,7 @@ impl App {
             zoom: Zoom::default(),
             zoom_key: false,
             show_clipped: false,
+            show_details: true,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
@@ -197,6 +209,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            details: Details::new(ctx, cache.clone()),
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
@@ -237,6 +250,7 @@ impl App {
         self.thumbs.clear();
         self.picture.clear();
         self.marks.clear();
+        self.details.clear();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -360,8 +374,9 @@ impl App {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 match self.current_row() {
                     Some(row) => {
-                        let mark = self.marks.get(&row.key);
-                        let text = photo_status(ui, row, mark, name_slot, &bold);
+                        let (mark, details) =
+                            (self.marks.get(&row.key), self.details.get(&row.key));
+                        let text = photo_status(ui, row, mark, details, name_slot, &bold);
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -512,6 +527,33 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, rect, &label),
         }
+        self.overlay(ui, rect);
+    }
+
+    /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
+    /// has turned them off.
+    fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
+        let Some(row) = self.current_row().filter(|_| self.show_details) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
+        let tag =
+            self.marks
+                .get(&row.key)
+                .map(|mark| match list::tag_texts(mark, &settings.targets) {
+                    Some(texts) => Tag {
+                        texts,
+                        fill: look::MOVE,
+                        ink: look::ON_MOVE,
+                    },
+                    None => Tag {
+                        texts: Box::new(std::iter::once("Delete".to_owned())),
+                        fill: look::DELETE,
+                        ink: look::ON_DELETE,
+                    },
+                });
+        overlay::show(ui, space, &texts, tag);
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
@@ -635,6 +677,7 @@ impl App {
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
+        self.overlay(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
@@ -930,6 +973,7 @@ impl App {
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
+                    egui::Key::I => once(Act::Details),
                     egui::Key::Comma => once(Act::Open(Dialog::Settings)),
                     // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                     // the next ? for a repeat.
@@ -963,7 +1007,10 @@ impl App {
                 }
                 let consumed = act.is_some()
                     || held
-                    || matches!(key, egui::Key::G | egui::Key::Enter | egui::Key::H);
+                    || matches!(
+                        key,
+                        egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
+                    );
                 steps.extend(act);
                 !consumed
             });
@@ -974,8 +1021,9 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so does H, which changes only the picture.
-        self.reveal |= (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped));
+        // leaves the view as it is, and so do H and I, which change only the picture.
+        self.reveal |=
+            (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped | Act::Details));
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -999,6 +1047,7 @@ impl App {
                     self.zoom_key = false;
                 }
                 Act::Clipped => self.show_clipped = !self.show_clipped,
+                Act::Details => self.show_details = !self.show_details,
                 Act::Open(Dialog::Settings) => self.settings.open(),
                 Act::Open(Dialog::KeyList) => self.key_list.open(),
                 Act::Move(step) => {
@@ -1015,10 +1064,12 @@ impl App {
     }
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open. A cache that
-    /// starts empty fills again with the thumbnails on screen, and has no last photos (D-104).
+    /// starts empty fills again with the thumbnails on screen and the details of the photos near the
+    /// current one, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
+            self.details.clear();
             self.last_photos.clear();
             self.current.forget_last();
             ctx.request_repaint();
@@ -1060,6 +1111,10 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.picture.poll();
         self.marks.poll();
+        self.details.poll();
+        let near = self.current.near(self.rows.len());
+        let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
+        self.details.want(near);
         // Write a newly opened top folder at once, so a crash doesn't lose it.
         if self.opened_root().is_some()
             && self.saved_root != self.root
@@ -1124,12 +1179,14 @@ impl eframe::App for App {
     }
 }
 
-/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, and
-/// then what only some photos have. The slots keep the text still while stepping (D-110).
+/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, its
+/// exposure, and then what only some photos have. The slots keep the text still while stepping
+/// (D-110). Details that haven't loaded, or that the photo doesn't have, leave their slots empty.
 fn photo_status(
     ui: &egui::Ui,
     row: &Row,
     mark: Option<&Mark>,
+    details: Option<&ShotDetails>,
     name_slot: f32,
     bold: &egui::FontId,
 ) -> egui::text::LayoutJob {
@@ -1144,6 +1201,17 @@ fn photo_status(
     line.slot(&row.name, own_slot.max(name_slot), bold, text);
     line.text(" · ", &font, weak);
     line.slot(list::kind_label(row.kind), kind_slot, &font, weak);
+    let exposure = details.map(list::exposure).unwrap_or_default();
+    for (detail, widest) in exposure.iter().zip(EXPOSURE_SLOTS) {
+        let slot = slots::fit(ui, widest, &font);
+        match detail {
+            Some(detail) => {
+                line.text(" · ", &font, weak);
+                line.slot(detail, slot, &font, text);
+            }
+            None => line.gap(slots::fit(ui, " · ", &font) + slot),
+        }
+    }
     for note in list::status_notes(row) {
         line.text(" · ", &font, weak);
         line.text(&note, &font, weak);
@@ -1302,15 +1370,8 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
         return;
     };
     let room = line.right() - left - 2.0 * TAG_PADDING;
-    let lay_out = |text: String| {
-        let text = egui::RichText::new(text).family(look::bold());
-        let truncate = Some(egui::TextWrapMode::Truncate);
-        egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
-    };
-    // With no room for any of them, the tag has no text. A single character is never `elided`.
-    let text = tag
-        .map(lay_out)
-        .find(|text| !text.elided && text.size().x <= room);
+    // With no room for any of them, the tag has no text.
+    let text = look::first_that_fits(ui, tag, room, &egui::TextStyle::Small);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     let painter = ui.painter_at(line);
@@ -2162,6 +2223,21 @@ mod tests {
             let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
             assert_eq!(picked(&asked), expected);
             assert_eq!(harness.state().full_view, full_view);
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_the_shot_details_opens_the_photos_menu() {
+        for full_view in [false, true] {
+            let (_tmp, mut harness, _asked) = with_menu(&["a.jpg"], full_view);
+            let details = harness.get_by_label_contains("Shot details: ").rect();
+            click_with(
+                &mut harness,
+                details.center(),
+                egui::PointerButton::Secondary,
+            );
+            harness.run();
+            assert!(harness.state().menu.is_open(), "full view: {full_view}");
         }
     }
 
