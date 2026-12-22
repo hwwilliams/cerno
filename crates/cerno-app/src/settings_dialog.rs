@@ -335,10 +335,7 @@ impl Open {
 
 /// Says that the settings file can't be used, and what a save does with it (D-114).
 fn cant_read(e: &io::Error) -> String {
-    // The lines after the first quote the file.
-    let why = e.to_string();
-    let why = why.lines().next().unwrap_or_default();
-    let mut text = format!("Can't use the settings file, so these are the defaults: {why}.");
+    let mut text = format!("Can't use the settings file, so these are the defaults: {e}.");
     if e.kind() == io::ErrorKind::InvalidData {
         text.push_str(" Save keeps a copy of the old file.");
     }
@@ -552,7 +549,7 @@ mod tests {
     #[test]
     fn a_damaged_file_says_so_and_is_kept_on_save() {
         let (_tmp, file, mut harness) = open("not toml");
-        harness.get_by_label_contains("Can't use the settings file");
+        harness.get_by_label_contains("these are the defaults: line 1: ");
         harness.get_by_label_contains("Save keeps a copy");
         click_save(&mut harness);
         assert!(!harness.state().is_open());
