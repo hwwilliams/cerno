@@ -43,25 +43,8 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-  # One file for both builds, so it is written once (#24).
-  notices:
-    needs: version
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: packaging/notices/build-notices.sh
-      - run: mv target/notices/notices.txt "Cerno-$VERSION-notices.txt"
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: notices
-          path: Cerno-*-notices.txt
-          if-no-files-found: error
-
   linux:
-    needs: [version, notices]
+    needs: version
     # The oldest Ubuntu runner, so the AppImage runs on systems with glibc 2.35 or later.
     runs-on: ubuntu-22.04
     steps:
@@ -76,21 +59,19 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
-      - uses: actions/download-artifact@v8
-        with:
-          name: notices
       - run: packaging/linux/build-appimage.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
-          CERNO_NOTICES: Cerno-${{ needs.version.outputs.version }}-notices.txt
       - uses: actions/upload-artifact@v7
         with:
           name: linux
-          path: target/dist/*.AppImage
+          path: |
+            target/dist/*.AppImage
+            target/dist/*-notices.txt
           if-no-files-found: error
 
   macos:
-    needs: [version, notices]
+    needs: version
     # Apple Silicon (D-15).
     runs-on: macos-15
     steps:
@@ -101,13 +82,9 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
-      - uses: actions/download-artifact@v8
-        with:
-          name: notices
       - run: packaging/macos/build-dmg.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
-          CERNO_NOTICES: Cerno-${{ needs.version.outputs.version }}-notices.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -116,7 +93,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, notices, linux, macos]
+    needs: [version, linux, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

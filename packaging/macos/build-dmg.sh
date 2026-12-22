@@ -6,7 +6,6 @@
 # Developer ID and isn't notarized, so macOS still blocks the first launch (D-80).
 #
 # CERNO_VERSION, when set, names the version in place of the one in Cargo.toml.
-# CERNO_NOTICES, when set, is a notices file made earlier. Otherwise this script makes it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -24,7 +23,7 @@ out=target/dist/Cerno-$version-arm64.dmg
 work=target/macos
 app=$work/Cerno.app
 
-notices=${CERNO_NOTICES:-$(packaging/notices/build-notices.sh)}
+notices=$(packaging/notices/build-notices.sh)
 cargo build --release --locked -p cerno-app
 if [[ $(lipo -archs "$binary") != arm64 ]]; then
     echo "$binary isn't an arm64 binary" >&2

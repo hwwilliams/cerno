@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds Cerno's AppImage for x86_64 Linux (D-79) as target/dist/Cerno-<version>-x86_64.AppImage.
+# The licence notices go beside it as Cerno-<version>-notices.txt, for the release (#24).
 #
 # The binary links only to glibc and libgcc. eframe opens the display and OpenGL libraries while
 # it runs, and those come from the user's system, so the AppImage holds just the binary, its
-# desktop entry, its icon and the licence notices (#24). Build on the oldest glibc the AppImage
+# desktop entry, its icon and the licence notices. Build on the oldest glibc the AppImage
 # should run on.
 #
 # CERNO_VERSION, when set, names the version in place of the one in Cargo.toml.
-# CERNO_NOTICES, when set, is a notices file made earlier. Otherwise this script makes it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,7 +49,7 @@ fetch "$tool_url" "$tool_sha" "$tools/appimagetool"
 fetch "$runtime_url" "$runtime_sha" "$tools/runtime-x86_64"
 chmod +x "$tools/appimagetool"
 
-notices=${CERNO_NOTICES:-$(packaging/notices/build-notices.sh)}
+notices=$(packaging/notices/build-notices.sh)
 cargo build --release --locked -p cerno-app
 
 rm -rf "$appdir"
@@ -69,6 +69,7 @@ ln -s usr/share/icons/hicolor/512x512/apps/cerno.png "$appdir/cerno.png"
 ln -s usr/bin/cerno "$appdir/AppRun"
 
 mkdir -p target/dist
+cp "$notices" "target/dist/Cerno-$version-notices.txt"
 # Unpacking appimagetool instead of mounting it means the build needs no FUSE.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
     --runtime-file "$tools/runtime-x86_64" "$appdir" "$out"

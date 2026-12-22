@@ -80,7 +80,7 @@ To build a file on your own machine, run `packaging/linux/build-appimage.sh` on 
 
 ## Licence notices
 
-`packaging/notices/build-notices.sh` writes the notices to `target/notices/notices.txt`. It runs on every pull request, and stops when something needs a person to look at it:
+`packaging/notices/build-notices.sh` writes the notices to `target/notices/notices.txt`. It runs on every pull request that changes a dependency or the notices, and stops when something needs a person to look at it:
 
 - **A licence that isn't accepted:** check that it can be combined with GPL-3.0, then add it to `packaging/notices/about.toml`. If it can't, use another dependency.
 - **A crate without a licence text of its own:** find the text in the crate's repository. Then add a file to `packaging/notices/extra/`.
