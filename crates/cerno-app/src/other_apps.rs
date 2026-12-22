@@ -1,13 +1,19 @@
 //! Opens a photo's file in the app the system uses for it, and shows it in the file manager
 //! (D-102). Its name goes to the system as it is, never through a shell.
 //!
-//! Paths are absolute. Both calls wait for the system's answer, so they belong on a thread of
-//! their own.
+//! Paths are absolute. Both calls wait for the system's answer, which may come only when the other
+//! app closes. So each belongs on a thread that nothing waits for, unlike a `Task`'s.
 
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+/// The system's command that opens a file or a folder in its default app.
+#[cfg(target_os = "macos")]
+const OPENER: &str = "/usr/bin/open";
+#[cfg(not(target_os = "macos"))]
+const OPENER: &str = "xdg-open";
 
 /// Opens `file` in the default app for its type. On some Linux desktops this waits until that app
 /// closes.
@@ -37,24 +43,16 @@ pub fn show_in_folder(file: &Path) -> io::Result<()> {
     run(&mut opener(folder), "no app could open its folder")
 }
 
-#[cfg(target_os = "macos")]
 fn opener(path: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = Command::new(OPENER);
     command.arg(path);
     command
 }
 
 #[cfg(target_os = "macos")]
 fn finder(file: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = Command::new(OPENER);
     command.arg("-R").arg(file);
-    command
-}
-
-#[cfg(not(target_os = "macos"))]
-fn opener(path: &Path) -> Command {
-    let mut command = Command::new("xdg-open");
-    command.arg(path);
     command
 }
 
