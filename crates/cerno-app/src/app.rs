@@ -12,6 +12,7 @@ use crate::list::{self, Row};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
+use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 
@@ -41,6 +42,9 @@ const OUTLINE_GAP: f32 = 1.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
+/// The widest slot that the file names in the status bar share. A longer name gets its own.
+const NAME_SLOT_MAX: f32 = 220.0;
+
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
@@ -68,6 +72,8 @@ pub struct App {
     selected: Option<PathBuf>,
     /// The photos in view, in order.
     rows: Vec<Row>,
+    /// The width of the file name's slot in the status bar, once it's drawn for these rows.
+    name_slot: Option<f32>,
     current: Current,
     layout: Layout,
     /// How many cells fit across the grid, as last drawn. ↑ and ↓ move this many photos.
@@ -119,6 +125,7 @@ impl App {
             root: None,
             selected: None,
             rows: Vec::new(),
+            name_slot: None,
             current: Current::default(),
             layout: Layout::default(),
             columns: 1,
@@ -184,6 +191,7 @@ impl App {
         }
         if let Some(selected) = &self.selected {
             self.rows = list::rows(scan.scanned(), selected);
+            self.name_slot = None;
         }
         self.current.find(&self.rows);
         if self.rows.is_empty() {
@@ -242,26 +250,39 @@ impl App {
         });
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
+        let name_slot = *self.name_slot.get_or_insert_with(|| {
+            let names = self.rows.iter().map(|row| row.name.as_str());
+            slots::widest(ui, names, &bold, NAME_SLOT_MAX)
+        });
+        let progress = self.scan.as_ref().and_then(|s| {
+            let scanned = s.scanned();
+            list::progress(scanned.is_listed(), scanned.is_done())
+        });
+        let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
+        let line = |ui: &mut egui::Ui| {
+            if !counts.is_empty() {
+                ui.label(count_status(ui, &counts));
+            }
+            if let Some(text) = progress {
+                ui.spinner();
+                ui.weak(text);
+            }
+            // The photo's text gets the rest of the line, and is cut short to fit.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                match self.current_row() {
+                    Some(row) => {
+                        let mark = self.marks.get(&row.key);
+                        let text = photo_status(ui, row, mark, name_slot, &bold);
+                        ui.add(egui::Label::new(text).truncate())
+                    }
+                    None => ui.weak("No photo selected"),
+                };
+            });
+        };
         ui.horizontal(|ui| {
-            match self.current_row() {
-                Some(row) => ui.label(list::status(row, self.marks.get(&row.key))),
-                None => ui.weak("No photo selected"),
-            };
-            let progress = self.scan.as_ref().and_then(|s| {
-                let scanned = s.scanned();
-                list::progress(scanned.is_listed(), scanned.is_done())
-            });
-            let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(counts) = counts {
-                    ui.label(counts);
-                }
-                if let Some(text) = progress {
-                    ui.spinner();
-                    ui.weak(text);
-                }
-            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), line);
         });
     }
 
@@ -918,6 +939,52 @@ impl eframe::App for App {
     }
 }
 
+/// The status bar's text for `row`: its name in a slot at least `name_slot` wide, its kind, and
+/// then what only some photos have. The slots keep the text still while stepping (D-110).
+fn photo_status(
+    ui: &egui::Ui,
+    row: &Row,
+    mark: Option<&Mark>,
+    name_slot: f32,
+    bold: &egui::FontId,
+) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let kind_slot = (list::KINDS.iter())
+        .map(|&kind| slots::fit(ui, list::kind_label(kind), &font))
+        .fold(0.0, f32::max);
+    let mut line = Slots::new(ui);
+    // A name too long for the others' slot still gets one that fits it whatever its digits.
+    let own_slot = slots::fit(ui, &row.name, bold);
+    line.slot(&row.name, own_slot.max(name_slot), bold, text);
+    line.text(" · ", &font, weak);
+    line.slot(list::kind_label(row.kind), kind_slot, &font, weak);
+    for note in list::status_notes(row) {
+        line.text(" · ", &font, weak);
+        line.text(&note, &font, weak);
+    }
+    if let Some(mark) = mark {
+        line.text(" · ", &font, weak);
+        line.text(&list::mark_label(mark), &font, text);
+    }
+    line.finish()
+}
+
+/// The status bar's mark counts, such as "3 to delete · 5 to move".
+fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (colour, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    let mut line = Slots::new(ui);
+    for (i, &(n, what)) in counts.iter().enumerate() {
+        if i > 0 {
+            line.text(" · ", &font, weak);
+        }
+        line.number(n, &font, colour);
+        line.text(&format!(" {what}"), &font, colour);
+    }
+    line.finish()
+}
+
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and in the
 /// grid its name under it. Its label names the photo, its kind and its subfolder, for screen
 /// readers.
@@ -1135,7 +1202,11 @@ fn folder_row(
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
                     // The whole row is lit instead.
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                    ui.selectable_label(on, display_name(folder.path()))
+                    let mut name = egui::RichText::new(display_name(folder.path()));
+                    if on {
+                        name = name.family(look::bold());
+                    }
+                    ui.selectable_label(on, name)
                 })
                 .inner;
             if name.clicked() {
@@ -1398,6 +1469,12 @@ mod tests {
         wait(&mut app, [None, fit, fit, whole, whole, whole]);
     }
 
+    /// `app` for a harness, which draws it with a context of its own. That needs the look too.
+    fn styled(cc: &eframe::CreationContext<'_>, app: App) -> App {
+        look::apply(&cc.egui_ctx);
+        app
+    }
+
     /// Holds → for one frame, for `repeats` more presses, and gives the current photo after it.
     /// egui counts the first press since the key was let go as a press, and the rest as repeats.
     fn hold(harness: &mut Harness<'_, App>, repeats: usize) -> usize {
@@ -1424,7 +1501,7 @@ mod tests {
             let (_tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             app.picture = Picture::with_workers(&app.ctx, Vec::new());
@@ -1462,7 +1539,7 @@ mod tests {
             let (tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             let first = app.rows[0].key.clone();
@@ -1497,7 +1574,7 @@ mod tests {
             }
             let mut harness = Harness::builder()
                 .with_size([600.0, 400.0])
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.full_view = full_view;
             app.picture = Picture::new(&app.ctx);
@@ -1520,7 +1597,7 @@ mod tests {
             let (_tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
                 .with_size(size)
-                .build_eframe(move |_| app);
+                .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
             app.layout = layout;
             app.full_view = full_view;
