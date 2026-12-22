@@ -75,48 +75,54 @@ pub fn kind_badge(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// The least of a name that a tag shows, in characters. Fewer don't tell two names apart.
-const TAG_LEAST: usize = 3;
-
-/// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
-/// first that fits. None for a mark that isn't a move.
-///
-/// They hold the key and name of the first of `targets` with the mark's folder (D-111), such as
-/// "2 Family", and end with the key alone. When no target has it, they hold the folder as it was
-/// saved (D-121).
-pub fn tag_texts(mark: &Mark, targets: &[MoveTarget]) -> Option<Vec<String>> {
-    let Mark::Move(folder) = mark else {
-        return None;
-    };
-    // An empty folder is a target that isn't in use.
-    let target = targets
-        .iter()
-        .position(|target| !folder.is_empty() && target.folder == *folder);
-    Some(match target {
-        Some(i) => target_texts(i + 1, &targets[i]),
-        None => folder_texts(folder),
-    })
+/// The target with `folder`, and its key. The first one, when two have it.
+pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize, &'a MoveTarget)> {
+    // A target with no folder can't be moved to.
+    (1..)
+        .zip(targets)
+        .find(|(_, target)| !folder.is_empty() && target.folder == folder)
 }
 
 /// What the target for `key` is called: its name, or "Target 2" for one with no name.
-pub fn target_name(key: usize, target: &MoveTarget) -> String {
+fn target_name(key: usize, target: &MoveTarget) -> String {
     match target.name.as_str() {
         "" => format!("Target {key}"),
         name => name.to_owned(),
     }
 }
 
+/// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
+/// first that fits. None for a mark that isn't a move.
+///
+/// They hold the key and name of the target with the mark's folder (D-111), such as "2 Family", and
+/// end with the key alone. When no target has it, they hold the folder as it was saved (D-121).
+pub fn tag_texts(mark: &Mark, targets: &[MoveTarget]) -> Option<Vec<String>> {
+    let Mark::Move(folder) = mark else {
+        return None;
+    };
+    Some(match target_for(targets, folder) {
+        Some((key, target)) => target_texts(key, &target_name(key, target)),
+        None => folder_texts(folder),
+    })
+}
+
+/// Whether a part of a name is long enough for a tag to show. A shorter one doesn't tell two names
+/// apart.
+fn says_enough(part: &str) -> bool {
+    part.graphemes(true).count() >= 3
+}
+
 /// A target's key and name, then less and less of the name's start, then the key.
-fn target_texts(key: usize, target: &MoveTarget) -> Vec<String> {
-    let name = target_name(key, target);
-    let starts = name.grapheme_indices(true).skip(TAG_LEAST);
-    let mut texts: Vec<_> = starts
-        .map(|(end, _)| format!("{key} {}…", &name[..end]))
-        .collect();
-    texts.push(format!("{key} {name}"));
-    texts.reverse();
-    texts.push(key.to_string());
-    texts
+fn target_texts(key: usize, name: &str) -> Vec<String> {
+    let starts = name.grapheme_indices(true).rev().map(|(at, _)| &name[..at]);
+    std::iter::once(format!("{key} {name}"))
+        .chain(
+            starts
+                .take_while(|start| says_enough(start))
+                .map(|start| format!("{key} {start}…")),
+        )
+        .chain([key.to_string()])
+        .collect()
 }
 
 /// All of a folder's path, then its own name, such as "…/picks", then less and less of that name's
@@ -125,13 +131,14 @@ fn folder_texts(folder: &str) -> Vec<String> {
     let trimmed = folder.trim_end_matches('/');
     let (before, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
     let own_name = (!before.is_empty()).then(|| format!("…/{name}"));
-    let starts: Vec<_> = name.grapheme_indices(true).map(|(at, _)| at).collect();
-    let ends = starts
-        .iter()
-        .take((starts.len() + 1).saturating_sub(TAG_LEAST));
+    let ends = name.grapheme_indices(true).skip(1);
     std::iter::once(folder.to_owned())
         .chain(own_name)
-        .chain(ends.skip(1).map(|&at| format!("…{}", &name[at..])))
+        .chain(
+            ends.map(|(at, _)| &name[at..])
+                .take_while(|end| says_enough(end))
+                .map(|end| format!("…{end}")),
+        )
         .collect()
 }
 

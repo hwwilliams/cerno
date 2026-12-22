@@ -980,26 +980,23 @@ fn tags(
     change(&mut harness);
     [false, true].map(|grid| {
         if grid {
-            harness.key_press(egui::Key::G);
-            harness.run();
+            press(&mut harness, egui::Key::G);
         }
         let line = line_under(&harness, &label);
-        let image = harness.render().unwrap();
-        (line.top() as u32..line.bottom() as u32)
-            .flat_map(|y| (line.left() as u32..line.right() as u32).map(move |x| (x, y)))
-            .map(|(x, y)| image.get_pixel(x, y).0)
-            .collect()
+        pixels(&mut harness, line)
     })
+}
+
+/// Whether two tags look the same. Letters drawn from another place in the font's texture may round
+/// differently.
+fn same(a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]) -> bool {
+    let (a, b) = (a.iter().flatten().flatten(), b.iter().flatten().flatten());
+    a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
 }
 
 #[test]
 fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     let none = cerno_core::Settings::default;
-    // Letters drawn from another place in the font's texture may round differently.
-    let same = |a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]| {
-        let (a, b) = (a.iter().flatten().flatten(), b.iter().flatten().flatten());
-        a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
-    };
     // With no targets, a tag shows the folder, whatever it says.
     let family = tags("2 Family", none(), None, |_| {});
     let folder = tags("./f", none(), None, |_| {});
@@ -1015,9 +1012,8 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     assert!(same(&from_start, &family), "the tag isn't the target's");
 
     // The file got the target after Cerno started. Saving puts it to use.
-    let saved = tags("./f", none(), Some(file.clone()), |harness| {
-        harness.key_press(egui::Key::Comma);
-        harness.run();
+    let saved = tags("./f", none(), Some(file), |harness| {
+        press(harness, egui::Key::Comma);
         harness.get_by_label("Save").click();
         let deadline = Instant::now() + Duration::from_secs(10);
         while harness.query_by_label("Save").is_some() {
@@ -1033,38 +1029,29 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
 #[test]
 fn a_tag_shows_the_end_of_a_long_folder_name() {
     // The same photo in the same place, so only the folder's end can make the tags differ.
-    let tags = ["one", "two"].map(|end| {
-        let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    let [one, two] = ["one", "two"].map(|end| {
         let folder = format!("/mnt/the same long folder name {end}");
-        mark(
-            &tmp.path().join("0000.jpg"),
-            cerno_core::Mark::Move(folder.clone()),
-        );
-        let mut harness = open(tmp.path());
-        let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
-        wait_for_label(&mut harness, &label);
-        let line = line_under(&harness, &label);
-        let image = harness.render().unwrap();
-        // The tag starts after the name's end and the badge.
-        (line.top() as u32..line.bottom() as u32)
-            .flat_map(|y| (line.left() as u32 + 70..line.right() as u32).map(move |x| (x, y)))
-            .map(|(x, y)| image.get_pixel(x, y).0)
-            .collect::<Vec<_>>()
+        tags(&folder, cerno_core::Settings::default(), None, |_| {})
     });
-    assert!(tags[0] != tags[1], "both tags read the same");
+    assert!(!same(&one, &two), "both tags read the same");
 }
 
 /// How many of the pixels in `rect` have `colour`, about.
 fn count_pixels(harness: &mut Harness<'_, App>, rect: egui::Rect, colour: [u8; 3]) -> usize {
+    pixels(harness, rect)
+        .iter()
+        .filter(|px| (0..3).all(|i| px[i].abs_diff(colour[i]) < 30))
+        .count()
+}
+
+/// The pixels in `rect`, line by line.
+fn pixels(harness: &mut Harness<'_, App>, rect: egui::Rect) -> Vec<[u8; 4]> {
     let image = harness.render().unwrap();
     let (xs, ys) = (rect.x_range(), rect.y_range());
     (ys.min as u32..ys.max as u32)
         .flat_map(|y| (xs.min as u32..xs.max as u32).map(move |x| (x, y)))
-        .filter(|&(x, y)| {
-            let px = image.get_pixel(x, y).0;
-            (0..3).all(|i| px[i].abs_diff(colour[i]) < 30)
-        })
-        .count()
+        .map(|(x, y)| image.get_pixel(x, y).0)
+        .collect()
 }
 
 #[test]
