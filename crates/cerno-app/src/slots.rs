@@ -11,8 +11,25 @@ use eframe::egui::{
 /// The typeface's widest digit.
 const WIDEST_DIGIT: char = '0';
 
-/// The slot that fits each of `texts` in `font`, whatever their digits. A text wider than `most`
-/// is left out, and takes its own width when it's shown.
+/// The slot that fits `text` in `font`, whatever its digits.
+pub fn fit(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+    let widest: String = text.chars().map(with_widest_digit).collect();
+    width(ui, widest, font)
+}
+
+fn with_widest_digit(c: char) -> char {
+    if c.is_ascii_digit() { WIDEST_DIGIT } else { c }
+}
+
+fn width(ui: &egui::Ui, text: String, font: &FontId) -> f32 {
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER))
+        .size()
+        .x
+}
+
+/// The widest slot that one of `texts` needs, up to `most`. It takes thousands of texts quickly, by
+/// adding up their characters' widths. The typeface sets some pairs of characters closer or wider
+/// apart, so it can be a fraction of a point off.
 pub fn widest<'t>(
     ui: &egui::Ui,
     texts: impl Iterator<Item = &'t str>,
@@ -25,7 +42,7 @@ pub fn widest<'t>(
         texts
             .map(|text| {
                 text.chars()
-                    .map(|c| if c.is_ascii_digit() { WIDEST_DIGIT } else { c })
+                    .map(with_widest_digit)
                     .map(|c| {
                         *widths
                             .entry(c)
@@ -71,8 +88,7 @@ impl<'a> Slots<'a> {
     /// Adds the number `n` at the right of a slot that fits any number with as many digits.
     pub fn number(&mut self, n: usize, font: &FontId, colour: Color32) {
         let text = n.to_string();
-        let slot = widest(self.ui, [text.as_str()].into_iter(), font, f32::INFINITY);
-        self.before += self.spare(&text, slot, font);
+        self.before += self.spare(&text, fit(self.ui, &text, font), font);
         self.text(&text, font, colour);
     }
 
@@ -83,10 +99,7 @@ impl<'a> Slots<'a> {
 
     /// What `text` leaves of a slot `slot` wide.
     fn spare(&self, text: &str, slot: f32, font: &FontId) -> f32 {
-        let galley = self.ui.fonts_mut(|fonts| {
-            fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
-        });
-        (slot - galley.size().x).max(0.0)
+        (slot - width(self.ui, text.to_owned(), font)).max(0.0)
     }
 }
 
@@ -133,7 +146,7 @@ mod tests {
     fn text_after_a_slot_stays_put_whatever_the_digits() {
         in_a_window(|ui| {
             for font in fonts() {
-                let slot = widest(ui, ["DSCF1111", "a"].into_iter(), &font, 200.0);
+                let slot = fit(ui, "DSCF1111", &font);
                 let end = |name: &str| {
                     end(ui, &font, |slots| {
                         slots.slot(name, slot, &font, Color32::WHITE);

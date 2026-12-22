@@ -67,8 +67,8 @@ pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
 }
 
 /// What the status bar says about the current photo after its name and kind, which are there for
-/// every photo.
-pub fn status_notes(row: &Row, mark: Option<&Mark>) -> Vec<String> {
+/// every photo, and before its mark.
+pub fn status_notes(row: &Row) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(sub) = &row.subfolder {
         notes.push(format!("in {}", sub.display()));
@@ -76,7 +76,6 @@ pub fn status_notes(row: &Row, mark: Option<&Mark>) -> Vec<String> {
     if row.duplicate {
         notes.push("duplicate name, not paired".to_string());
     }
-    notes.extend(mark.map(mark_label));
     notes
 }
 
@@ -217,33 +216,22 @@ mod tests {
             duplicate: false,
             photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
         };
-        assert!(status_notes(&row, None).is_empty());
+        assert!(status_notes(&row).is_empty());
         row.subfolder = Some("card2/late".into());
         row.kind = Kind::Jpg;
         row.duplicate = true;
         assert_eq!(
-            status_notes(&row, None),
+            status_notes(&row),
             ["in card2/late", "duplicate name, not paired"]
         );
     }
 
     #[test]
-    fn the_status_names_the_mark() {
-        let row = Row {
-            key: "/s/DSCF0001.JPG".into(),
-            name: "DSCF0001".into(),
-            kind: Kind::RafJpg,
-            subfolder: None,
-            duplicate: false,
-            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
-        };
+    fn marks_are_named_in_words() {
+        assert_eq!(mark_label(&Mark::Delete), "marked for delete");
         assert_eq!(
-            status_notes(&row, Some(&Mark::Delete)),
-            ["marked for delete"]
-        );
-        assert_eq!(
-            status_notes(&row, Some(&Mark::Move("./picks".into()))),
-            ["marked to move to ./picks"]
+            mark_label(&Mark::Move("./picks".into())),
+            "marked to move to ./picks"
         );
     }
 
