@@ -41,7 +41,7 @@ fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<Pa
 }
 
 /// The cache's layout. A database with any other number is emptied and laid out again.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 2;
 
 /// When the cache passes its limit, it drops photos until it's this share of the limit, so it
 /// doesn't drop one photo for each new one.
@@ -468,11 +468,11 @@ impl Inner {
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
-        // photos or the shot details. Adding a table leaves SCHEMA as it is, so that Cerno can still
-        // use the cache. To keep other details, or read them another way, name a new table and drop
+        // photos, the shot details or the turns. Adding a table or a column leaves SCHEMA as it is, so
+        // that Cerno can still use the cache. To keep other details, or read them another way, name a new table and drop
         // this one.
         //
-        // The JPEG comes last, so the other columns are read without it. Views have a table of
+        // The JPEG comes after the columns that are read without it. Views have a table of
         // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
         // the details is tiny, so it doesn't count towards the size limit. Details have a row for each
         // file, and `photo` is the path of their photo's thumbnail, which may be of its other file.
@@ -481,11 +481,11 @@ impl Inner {
                  path BLOB PRIMARY KEY,
                  size INTEGER NOT NULL,
                  modified INTEGER NOT NULL,
-                 turned INTEGER,
                  width INTEGER NOT NULL,
                  height INTEGER NOT NULL,
                  bytes INTEGER NOT NULL,
-                 jpeg BLOB NOT NULL
+                 jpeg BLOB NOT NULL,
+                 turned INTEGER
              );
              CREATE TABLE IF NOT EXISTS views (
                  path BLOB PRIMARY KEY,
@@ -510,6 +510,11 @@ impl Inner {
                  taken INTEGER
              ) WITHOUT ROWID;",
         )?;
+        // Thumbnails from before Cerno read the turn have none, which is right for most of them. The
+        // others are made again.
+        if tx.prepare("SELECT turned FROM thumbs").is_err() {
+            tx.execute("ALTER TABLE thumbs ADD COLUMN turned INTEGER", [])?;
+        }
         tx.commit()?;
         // A database made by something else may not have given space back. Emptied, it is
         // quick to rebuild.
@@ -1064,6 +1069,30 @@ mod tests {
         fs::remove_file(tmp.path().join("a.xmp")).unwrap();
         assert_eq!(cache.get(&p).unwrap(), None);
         assert_eq!(cache.thumbnail(&p).unwrap(), old);
+    }
+
+    #[test]
+    fn a_cache_from_before_the_turns_keeps_its_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [p, turned] = ["a", "b"].map(|name| {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            photo(&dir, &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))])
+        });
+        let made = {
+            let cache = open(tmp.path());
+            let made = cache.thumbnail(&p).unwrap();
+            cache.thumbnail(&turned).unwrap();
+            let old = "ALTER TABLE thumbs DROP COLUMN turned";
+            with(&cache, |i| i.db.execute(old, [])).unwrap();
+            made
+        };
+        crate::turn_photo(&turned, Turn::Left).unwrap();
+        let cache = open(tmp.path());
+        assert_eq!(cache.get(&p).unwrap(), Some(made));
+        assert_eq!(cache.get(&turned).unwrap(), None);
+        assert_eq!(cache.thumbnail(&turned).unwrap().width, 48);
+        assert_eq!(rows(&cache), 2);
     }
 
     /// The paths and shutter speeds of the details kept.
