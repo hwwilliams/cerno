@@ -85,14 +85,14 @@ struct Slot {
 impl Thumbs {
     /// Starts a worker on each core. Thumbnails are shrunk to `long` points on the long side,
     /// the size they're drawn at. Without a cache, every thumbnail is made from its file.
-    pub fn new(ctx: &egui::Context, cache: Option<Cache>, long: f32) -> Thumbs {
+    pub fn new(ctx: &egui::Context, cache: Option<Arc<Cache>>, long: f32) -> Thumbs {
         let workers = thread::available_parallelism().map_or(4, |n| n.get());
         Thumbs::with_workers(ctx, cache, long, workers)
     }
 
     fn with_workers(
         ctx: &egui::Context,
-        cache: Option<Cache>,
+        cache: Option<Arc<Cache>>,
         long: f32,
         workers: usize,
     ) -> Thumbs {
@@ -100,7 +100,6 @@ impl Thumbs {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
         });
-        let cache = Arc::new(cache);
         let (send, done) = mpsc::channel();
         let workers = (0..workers)
             .map(|i| {
@@ -108,7 +107,7 @@ impl Thumbs {
                     (shared.clone(), cache.clone(), send.clone(), ctx.clone());
                 thread::Builder::new()
                     .name(format!("thumbnails {i}"))
-                    .spawn(move || work(&shared, cache.as_ref().as_ref(), &send, &ctx))
+                    .spawn(move || work(&shared, cache.as_deref(), &send, &ctx))
                     .expect("a thread for thumbnails")
             })
             .collect();
@@ -511,7 +510,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), "a", &jpeg(30, 20));
         let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
-        let mut thumbs = Thumbs::with_workers(&egui::Context::default(), Some(cache), 72.0, 1);
+        let mut thumbs =
+            Thumbs::with_workers(&egui::Context::default(), Some(Arc::new(cache)), 72.0, 1);
         load(&mut thumbs, &[&p]);
         drop(thumbs);
         let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
