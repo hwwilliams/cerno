@@ -648,6 +648,7 @@ dependencies = [
  "cerno-core",
  "eframe",
  "egui_kittest",
+ "kamadak-exif",
  "muda",
  "rfd",
  "tempfile",
