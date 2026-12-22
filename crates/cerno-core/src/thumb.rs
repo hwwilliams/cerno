@@ -243,6 +243,40 @@ pub(crate) fn orient(
     (out_w as u32, out_h as u32, out)
 }
 
+/// Which way to turn a photo by 90° (D-105).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Left,
+    Right,
+}
+
+/// The EXIF orientation, from 1 to 8, that shows a photo turned by `turn` from how `orientation`
+/// shows it.
+pub(crate) fn turned(orientation: u16, turn: Turn) -> u16 {
+    // What each orientation becomes, from 1 to 8. A mirrored photo stays mirrored.
+    let next: [u16; 8] = match turn {
+        Turn::Left => [8, 5, 6, 7, 4, 1, 2, 3],
+        Turn::Right => [6, 7, 8, 5, 2, 3, 4, 1],
+    };
+    next[usize::from(orientation) - 1]
+}
+
+/// Turns a point of a photo upright by an EXIF orientation from 1 to 8, as the photo's pixels are
+/// turned. The point is given as parts of the photo's width and height, from (0, 0) at its top left
+/// to (1, 1) at its bottom right.
+pub fn orient_point([x, y]: [f64; 2], orientation: u16) -> [f64; 2] {
+    match orientation {
+        2 => [1.0 - x, y],
+        3 => [1.0 - x, 1.0 - y],
+        4 => [x, 1.0 - y],
+        5 => [y, x],
+        6 => [1.0 - y, x],
+        7 => [1.0 - y, 1.0 - x],
+        8 => [y, 1.0 - x],
+        _ => [x, y],
+    }
+}
+
 fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::Error> {
     let mut c = Compressor::new()?;
     c.set_quality(QUALITY)?;
@@ -526,6 +560,36 @@ mod tests {
         assert_eq!(upright(6), (2, 3, vec![4, 1, 5, 2, 6, 3]));
         assert_eq!(upright(7), (2, 3, vec![6, 3, 5, 2, 4, 1]));
         assert_eq!(upright(8), (2, 3, vec![3, 6, 2, 5, 1, 4]));
+    }
+
+    #[test]
+    fn a_turned_orientation_shows_the_upright_picture_turned() {
+        let px: Vec<u8> = (1..=6).flat_map(|v| [v; 3]).collect();
+        for o in 1..=8 {
+            let (w, h, upright) = orient(3, 2, px.clone(), o);
+            // 6 turns a picture 90° to the right, and 8 to the left.
+            for (turn, by) in [(Turn::Right, 6), (Turn::Left, 8)] {
+                let expected = orient(w, h, upright.clone(), by);
+                assert_eq!(orient(3, 2, px.clone(), turned(o, turn)), expected, "{o}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_turns_with_the_pixel_its_on() {
+        // A 4 × 2 picture, black but for the pixel at (3, 0), its top right.
+        let mut px = vec![0; 4 * 2 * 3];
+        px[3 * 3] = 255;
+        for o in 0..=9 {
+            let (w, h, out) = orient(4, 2, px.clone(), o);
+            let i = out.iter().position(|&v| v == 255).unwrap() / 3;
+            let (x, y) = (i % w as usize, i / w as usize);
+            let middle = [
+                (x as f64 + 0.5) / f64::from(w),
+                (y as f64 + 0.5) / f64::from(h),
+            ];
+            assert_eq!(orient_point([3.5 / 4.0, 0.5 / 2.0], o), middle, "{o}");
+        }
     }
 
     #[test]
