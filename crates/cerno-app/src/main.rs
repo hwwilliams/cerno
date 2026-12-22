@@ -41,9 +41,10 @@ fn main() -> eframe::Result {
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
             let file = settings::default_path();
-            let cache = open_cache(&load_settings(file.as_deref())).map(Arc::new);
+            let settings = load_settings(file.as_deref());
+            let cache = open_cache(&settings).map(Arc::new);
             let app = App::new(&cc.egui_ctx, given.or(last), cache);
-            Ok(Box::new(app.with_settings(file, cc.storage)))
+            Ok(Box::new(app.with_settings(file, settings, cc.storage)))
         }),
     )
 }
