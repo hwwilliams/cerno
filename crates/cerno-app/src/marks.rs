@@ -272,6 +272,7 @@ impl Marks {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(&write.key)
                         && held.write == write.number
+                        && held.mark != holds
                     {
                         held.mark = holds;
                         self.version += 1;
@@ -585,11 +586,11 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One empty JPEG per name under `root`, as rows.
-    fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
+    pub fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
         names
             .iter()
             .map(|n| {
@@ -766,7 +767,7 @@ mod tests {
         assert!(changed(&marks));
         write_next(&marks, &mut writer, false);
         marks.poll();
-        assert!(changed(&marks));
+        assert!(!changed(&marks), "the sidecar holds what already shows");
         // The mark still shows in a folder opened again, but its sidecar may have changed since.
         marks.clear();
         assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
@@ -882,7 +883,7 @@ mod tests {
         Some(Mark::Delete)
     }
 
-    fn move_to(folder: &str) -> Option<Mark> {
+    pub fn move_to(folder: &str) -> Option<Mark> {
         Some(Mark::Move(folder.into()))
     }
 

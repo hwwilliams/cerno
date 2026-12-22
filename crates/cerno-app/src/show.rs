@@ -19,25 +19,29 @@ pub enum Filter {
     All,
     Unmarked,
     Delete,
-    /// Marked for the move target with this folder.
-    Target(String),
+    /// Marked for the move target with this folder. As a path, so that "./picks/" is "./picks" too.
+    Target(PathBuf),
 }
 
 impl Filter {
-    /// Whether a photo with `mark`, or with none, gets through.
-    fn takes(&self, mark: Option<&Mark>) -> bool {
-        match (self, mark) {
-            (Filter::All, _) | (Filter::Unmarked, None) => true,
-            (Filter::Delete, Some(mark)) => *mark == Mark::Delete,
-            (Filter::Target(folder), Some(Mark::Move(to))) => list::same_folder(folder, to),
-            _ => false,
+    /// Whether a photo gets through, by what's known of its mark. None when that takes a mark that
+    /// isn't known yet.
+    fn takes(&self, known: Option<Option<&Mark>>) -> Option<bool> {
+        if *self == Filter::All {
+            return Some(true);
         }
+        known.map(|mark| match (self, mark) {
+            (Filter::Unmarked, None) | (Filter::Delete, Some(Mark::Delete)) => true,
+            (Filter::Target(folder), Some(Mark::Move(to))) => folder == Path::new(to),
+            _ => false,
+        })
     }
 
-    /// Whether it can still be picked with these `targets`.
+    /// Whether it can be picked with these `targets`.
     pub fn is_offered(&self, targets: &[MoveTarget]) -> bool {
         match self {
-            Filter::Target(folder) => list::target_for(targets, folder).is_some(),
+            Filter::Target(folder) => (targets.iter())
+                .any(|target| !target.folder.is_empty() && *folder == Path::new(&target.folder)),
             _ => true,
         }
     }
@@ -57,7 +61,7 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
         list::target_for(targets, &target.folder).is_some_and(|(first, _)| first == *key)
     };
     let targets = (1..).zip(targets).filter(is_first);
-    let targets = targets.map(|(_, target)| Filter::Target(target.folder.clone()));
+    let targets = targets.map(|(_, target)| Filter::Target(target.folder.clone().into()));
     [Filter::All, Filter::Unmarked, Filter::Delete]
         .into_iter()
         .chain(targets)
@@ -71,8 +75,8 @@ pub struct Show {
     filter: Filter,
     /// Every photo of the folder and its subfolders, in order.
     photos: Vec<Row>,
-    /// Whether each photo gets through the filter, by its row's key. A photo whose mark isn't known
-    /// yet isn't here, and doesn't show.
+    /// Whether each photo gets through the filter, by its row's key. One that isn't here waits for
+    /// its mark, and doesn't show yet.
     settled: HashMap<PathBuf, bool>,
     choices: Vec<Choice>,
     /// How many photos' marks aren't known yet.
@@ -136,35 +140,24 @@ impl Show {
             return None;
         }
         self.version = marks.version();
-        if self.targets != targets || self.choices.is_empty() {
-            self.targets = targets.to_vec();
-            self.choices = choices(targets);
-        }
-        for choice in &mut self.choices {
-            choice.count = 0;
-        }
+        self.targets = targets.to_vec();
+        self.choices = choices(targets);
         self.unread = 0;
         for Row { key, .. } in &self.photos {
-            let Some(mark) = marks.known(key) else {
-                self.unread += 1;
-                continue;
-            };
-            // A mark for a folder that no target has is in none of them.
-            let mut groups = self.choices.iter_mut().skip(1);
-            if let Some(group) = groups.find(|group| group.filter.takes(mark)) {
-                group.count += 1;
+            let known = marks.known(key);
+            self.unread += usize::from(known.is_none());
+            for choice in &mut self.choices {
+                choice.count += usize::from(choice.filter.takes(known) == Some(true));
             }
-            if self.filter != Filter::All && !self.settled.contains_key(key) {
-                let shows = self.filter.takes(mark);
+            if !self.settled.contains_key(key)
+                && let Some(shows) = self.filter.takes(known)
+            {
                 self.settled.insert(key.clone(), shows);
                 stale |= shows;
             }
         }
-        self.choices[0].count = self.photos.len();
         stale.then(|| {
-            let shows = |row: &&Row| {
-                self.filter == Filter::All || self.settled.get(&row.key) == Some(&true)
-            };
+            let shows = |row: &&Row| self.settled.get(&row.key) == Some(&true);
             self.photos.iter().filter(shows).cloned().collect()
         })
     }
@@ -173,6 +166,7 @@ impl Show {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marks::tests::{move_to, rows};
 
     /// A folder's photos, named by letters from a on.
     struct Folder {
@@ -183,34 +177,15 @@ mod tests {
         show: Show,
     }
 
-    fn move_to(folder: &str) -> Option<Mark> {
-        Some(Mark::Move(folder.into()))
-    }
-
     /// A folder of photos with these marks, and targets with these folders. None of the marks has
     /// been read.
     fn folder(marks: &[Option<Mark>], targets: &[&str]) -> Folder {
         let tmp = tempfile::tempdir().unwrap();
-        let rows: Vec<Row> = (b'a'..)
-            .zip(marks)
-            .map(|(letter, mark)| {
-                let name = char::from(letter).to_string();
-                let key = tmp.path().join(format!("{name}.jpg"));
-                std::fs::write(&key, b"").unwrap();
-                let photo = cerno_core::pair([key.clone()]).remove(0);
-                if mark.is_some() {
-                    cerno_core::write_mark(&photo, mark.as_ref()).unwrap();
-                }
-                Row {
-                    key,
-                    name,
-                    kind: photo.kind(),
-                    subfolder: None,
-                    duplicate: false,
-                    photo,
-                }
-            })
-            .collect();
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let rows = rows(tmp.path(), &names[..marks.len()]);
+        for (row, mark) in rows.iter().zip(marks).filter(|(_, mark)| mark.is_some()) {
+            cerno_core::write_mark(&row.photo, mark.as_ref()).unwrap();
+        }
         let targets = targets.iter().map(|folder| MoveTarget {
             name: String::new(),
             folder: (*folder).to_owned(),
@@ -348,7 +323,9 @@ mod tests {
         folder.read_all();
         folder.update();
         assert_eq!(folder.counts(), [1, 0, 0, 1]);
+        // Typed another way, it's the same choice.
         let picks = Filter::Target("./picks/".into());
+        assert_eq!(folder.show.choices()[3].filter, picks);
         assert!(picks.is_offered(&folder.targets));
         folder.targets[0].folder = "./other".into();
         assert_eq!(folder.update(), None);

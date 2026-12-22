@@ -332,8 +332,6 @@ impl App {
         self.in_view = true;
         self.picks += 1;
         self.update_rows();
-        // The new scroll area starts at its first photo.
-        self.jump = true;
     }
 
     /// Whether a scan is still running.
@@ -1776,26 +1774,35 @@ mod tests {
             let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
             cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
         }
-        let mut settings = Settings::default();
-        settings.targets[0].folder = "./picks".into();
-        let folder = Some(tmp.path().to_path_buf());
-        let mut app = App::new(&egui::Context::default(), folder, None);
-        app = app.with_settings(None, settings, None);
-        settle(&mut app);
+        let mut app = with_picks(tmp.path());
         app.pick_filter(Filter::Delete);
         read_marks(&mut app);
         (tmp, app)
     }
 
-    /// Takes in marks, as frames would, until they've all been read.
-    fn read_marks(app: &mut App) {
+    /// The window's app on `folder`, with `./picks` as target 1.
+    fn with_picks(folder: &Path) -> App {
+        let mut settings = Settings::default();
+        settings.targets[0].folder = "./picks".into();
+        let app = App::new(&egui::Context::default(), Some(folder.to_path_buf()), None);
+        let mut app = app.with_settings(None, settings, None);
+        settle(&mut app);
+        app
+    }
+
+    /// Takes in marks, as frames would, until `done`.
+    fn poll_marks_until(app: &mut App, done: impl Fn(&App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while app.show.is_reading() {
+        while !done(app) {
             assert!(Instant::now() < deadline, "the marks never came");
             std::thread::sleep(Duration::from_millis(1));
             app.poll_marks();
             app.update_rows();
         }
+    }
+
+    fn read_marks(app: &mut App) {
+        poll_marks_until(app, |app| !app.show.is_reading());
     }
 
     /// The names of the photos shown, with the current one's in capitals.
@@ -1840,13 +1847,7 @@ mod tests {
         }
         let wait_for_no_mark = |app: &mut App, name: &str| {
             let key = tmp.path().join(name);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while app.marks.known(&key) != Some(None) {
-                assert!(Instant::now() < deadline, "the write never failed");
-                std::thread::sleep(Duration::from_millis(1));
-                app.poll_marks();
-                app.update_rows();
-            }
+            poll_marks_until(app, |app| app.marks.known(&key) == Some(None));
         };
         app.mark(MarkKey::Delete);
         app.update_rows();
@@ -1865,12 +1866,7 @@ mod tests {
     #[test]
     fn a_filter_stays_on_in_another_folder_and_goes_with_its_target() {
         let tmp = shoot(&["a.jpg", "x/b.jpg", "x/c.jpg"]);
-        let mut settings = Settings::default();
-        settings.targets[0].folder = "./picks".into();
-        let folder = Some(tmp.path().to_path_buf());
-        let app = App::new(&egui::Context::default(), folder, None);
-        let mut app = app.with_settings(None, settings, None);
-        settle(&mut app);
+        let mut app = with_picks(tmp.path());
         read_marks(&mut app);
         app.mark(MarkKey::Target(0));
         app.current.pick(&app.rows, 2);
