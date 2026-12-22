@@ -5,6 +5,7 @@ pub mod capture;
 mod develop;
 mod file;
 mod folders;
+mod maker_notes;
 pub mod pairing;
 pub mod picture;
 mod preview;
