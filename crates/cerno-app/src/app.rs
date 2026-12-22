@@ -1586,7 +1586,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_cache_fills_with_the_thumbnails_on_screen() {
+    fn a_moved_or_emptied_cache_fills_with_the_thumbnails_on_screen() {
         let tmp = tempfile::tempdir().unwrap();
         let (shoot, new) = (tmp.path().join("shoot"), tmp.path().join("new"));
         fs::create_dir(&shoot).unwrap();
@@ -1619,6 +1619,22 @@ mod tests {
         harness.get_by_label("Save").click();
         wait(&mut harness, &|app| !app.settings.is_open());
         assert!(new.join("cerno-cache.db").exists());
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+
+        // One more thumbnail, not on screen, so it stays gone once the cache is emptied.
+        let other = tmp.path().join("other.jpg");
+        fs::write(&other, crate::thumbs::tests::jpeg(64, 48)).unwrap();
+        let other = cerno_core::pair([other]).remove(0);
+        cache.thumbnail(&other).unwrap();
+        harness.key_press(egui::Key::Comma);
+        wait(&mut harness, &|app| app.settings.is_open());
+        // The button is off until the first count ends.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.get(&other).unwrap().is_some() {
+            assert!(Instant::now() < deadline, "the cache was never emptied");
+            harness.get_by_label("Empty the cache").click();
+            harness.run_ok();
+        }
         wait(&mut harness, &|_| cache.size().unwrap() > 0);
     }
 
