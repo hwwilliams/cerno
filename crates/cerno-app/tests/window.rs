@@ -674,32 +674,32 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
 
 #[test]
 fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
-    // The typeface's 1 is much narrower than its 0. The longer names are too wide for a shared
-    // slot.
-    for before in ["DSCF", "20261222_Smith-Wedding_DSCF"] {
-        let name = |digits: &str, kind: &str| format!("x/{before}{digits}.{kind}");
+    let long = "20261222_Smith-Wedding_DSCF";
+    // The typeface's 1 is much narrower than its 0. The long names are too wide for a shared
+    // slot, and the last ones differ in length.
+    for names in [
+        ["DSCF0000", "DSCF1111", "DSCF7171"].map(str::to_owned),
+        ["0000", "1111", "7171"].map(|digits| format!("{long}{digits}")),
+        ["1", "DSCF0000", "DSCF1111-edited"].map(str::to_owned),
+    ] {
+        let file = |i: usize, kind: &str| format!("x/{}.{kind}", names[i]);
         let tmp = shoot(&[
-            (&name("0000", "jpg"), 1),
-            (&name("1111", "raf"), 2),
-            (&name("7171", "jpg"), 3),
-            (&name("7171", "raf"), 3),
+            (&file(0, "jpg"), 1),
+            (&file(1, "raf"), 2),
+            (&file(2, "jpg"), 3),
+            (&file(2, "raf"), 3),
         ]);
         let mut harness = open(tmp.path());
         // The line ends with the subfolder, which is the same for all of them.
-        let ends = [
-            ("0000", "JPG only"),
-            ("1111", "RAF only"),
-            ("7171", "RAF+JPG"),
-        ]
-        .map(|(digits, kind)| {
-            let text = format!("{before}{digits} · {kind} · in x");
+        let ends = [(0, "JPG only"), (1, "RAF only"), (2, "RAF+JPG")].map(|(i, kind)| {
+            let text = format!("{} · {kind} · in x", names[i]);
             let end = harness.get_by_label(&text).rect().right();
             harness.key_press(egui::Key::D);
             harness.run();
             end
         });
-        assert!((ends[0] - ends[1]).abs() < 0.1, "{before}: {ends:?}");
-        assert!((ends[0] - ends[2]).abs() < 0.1, "{before}: {ends:?}");
+        assert!((ends[0] - ends[1]).abs() < 0.1, "{names:?}: {ends:?}");
+        assert!((ends[0] - ends[2]).abs() < 0.1, "{names:?}: {ends:?}");
     }
 }
 
