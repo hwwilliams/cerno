@@ -692,6 +692,535 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     harness.get_by_label("p0001 · JPG only");
 }
 
+/// Settings with these folders as move targets, for the keys from 1 on.
+fn with_targets(folders: &[&str]) -> cerno_core::Settings {
+    let mut settings = cerno_core::Settings::default();
+    for (target, folder) in settings.targets.iter_mut().zip(folders) {
+        target.folder = (*folder).into();
+    }
+    settings
+}
+
+/// The window on `folder` with `settings` in use.
+fn open_to_mark(folder: &Path, settings: cerno_core::Settings) -> Harness<'static, App> {
+    open_with(folder, move |app| app.with_settings(None, settings, None))
+}
+
+/// Waits until the sidecar of the photo whose file is `path` holds `mark`.
+fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
+    let photo = cerno_core::pair([path.to_path_buf()]).remove(0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cerno_core::read_mark(&photo).unwrap() != mark {
+        assert!(Instant::now() < deadline, "{mark:?} was never written");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn move_to(folder: &str) -> Option<cerno_core::Mark> {
+    Some(cerno_core::Mark::Move(folder.into()))
+}
+
+/// The names of the sidecars in `folder`.
+fn sidecars(folder: &Path) -> Vec<String> {
+    let files = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = files
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".xmp"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_mark_key_marks_the_photo_and_goes_on_to_the_next() {
+    for full_view in [false, true] {
+        let tmp = numbered(4);
+        // A pair, marked through one sidecar.
+        fs::write(tmp.path().join("p0000.raf"), b"").unwrap();
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks", "~/family"]));
+        let file = |i: usize| tmp.path().join(format!("p000{i}.jpg"));
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        press(&mut harness, egui::Key::X);
+        press(&mut harness, egui::Key::Num2);
+        press(&mut harness, egui::Key::Num1);
+        wait_for_mark(&file(0), Some(cerno_core::Mark::Delete));
+        wait_for_mark(&file(1), move_to("~/family"));
+        wait_for_mark(&file(2), move_to("./picks"));
+        assert_eq!(
+            sidecars(tmp.path()),
+            ["p0000.xmp", "p0001.xmp", "p0002.xmp"]
+        );
+        // There's no photo after the last one.
+        press(&mut harness, egui::Key::X);
+        wait_for_mark(&file(3), Some(cerno_core::Mark::Delete));
+        if full_view {
+            press(&mut harness, egui::Key::Escape);
+        }
+        harness.get_by_label("p0000  ·  RAF+JPG  ·  marked for delete");
+        harness.get_by_label("p0001  ·  JPG only  ·  marked to move to ~/family");
+        harness.get_by_label("p0003 · JPG only · marked for delete");
+        harness.get_by_label("2 to delete · 2 to move");
+    }
+}
+
+#[test]
+fn the_same_key_again_or_0_clears_the_mark_and_stays_on_the_photo() {
+    let tmp = numbered(3);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks", "~/family"]));
+    let first = tmp.path().join("p0000.jpg");
+    let delete = Some(cerno_core::Mark::Delete);
+    for (marks, clears, mark) in [
+        (egui::Key::X, egui::Key::X, delete),
+        (egui::Key::Num2, egui::Key::Num2, move_to("~/family")),
+        (egui::Key::Num1, egui::Key::Num0, move_to("./picks")),
+    ] {
+        press(&mut harness, marks);
+        harness.get_by_label("p0001 · JPG only");
+        // Written first, or the wait for no mark would end before the mark is there.
+        wait_for_mark(&first, mark);
+        press(&mut harness, egui::Key::Home);
+        press(&mut harness, clears);
+        harness.get_by_label("p0000 · JPG only");
+        wait_for_mark(&first, None);
+        assert!(sidecars(tmp.path()).is_empty());
+    }
+    // Another key's mark takes the place of the one it has.
+    press(&mut harness, egui::Key::X);
+    press(&mut harness, egui::Key::Home);
+    press(&mut harness, egui::Key::Num1);
+    harness.get_by_label("p0001 · JPG only");
+    wait_for_mark(&first, move_to("./picks"));
+}
+
+#[test]
+fn a_mark_stays_on_the_photo_when_settings_say_so() {
+    let tmp = numbered(3);
+    let settings = cerno_core::Settings {
+        go_to_next: false,
+        ..Default::default()
+    };
+    let mut harness = open_to_mark(tmp.path(), settings);
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("p0000 · JPG only · marked for delete");
+}
+
+#[test]
+fn a_mark_key_held_down_or_with_a_modifier_marks_no_more_photos() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    // egui counts a second press without a release as a repeat.
+    for _ in 0..3 {
+        harness.event(key(egui::Key::X, true, egui::Modifiers::NONE));
+        harness.run();
+    }
+    harness.event(key(egui::Key::X, false, egui::Modifiers::NONE));
+    for modifiers in [
+        egui::Modifiers::SHIFT,
+        egui::Modifiers::ALT,
+        egui::Modifiers::COMMAND,
+    ] {
+        harness.key_press_modifiers(modifiers, egui::Key::X);
+        harness.run();
+    }
+    harness.get_by_label("p0001 · JPG only");
+    harness.get_by_label("1 to delete");
+}
+
+#[test]
+fn a_key_whose_target_cant_be_used_says_so_and_marks_nothing() {
+    let tmp = numbered(2);
+    let settings = with_targets(&["./picks", "picks", "./same", "./same"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    for (key, message) in [
+        (
+            egui::Key::Num5,
+            "Move target 5 isn't set. Press , to open Settings.",
+        ),
+        (
+            egui::Key::Num2,
+            "Move target 2 can't be used. Press , to correct it.",
+        ),
+        (
+            egui::Key::Num4,
+            "Move target 4 can't be used. Press , to correct it.",
+        ),
+    ] {
+        press(&mut harness, key);
+        harness.get_by_label(message);
+        harness.get_by_label("p0000 · JPG only");
+    }
+    assert!(sidecars(tmp.path()).is_empty());
+}
+
+#[test]
+fn a_duplicate_says_why_it_cant_be_marked() {
+    let tmp = shoot(&[("a.jpeg", 1), ("a.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    // The first by name is the photo, so the .jpg is the duplicate.
+    harness.get_by_label("a · JPG only · duplicate name, not paired");
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label_contains("a.jpg can't be marked.");
+    harness.get_by_label("a · JPG only · duplicate name, not paired");
+    assert!(sidecars(tmp.path()).is_empty());
+}
+
+#[test]
+fn a_mark_that_cant_be_written_says_why_and_goes_away() {
+    let tmp = numbered(2);
+    // Not a sidecar that Cerno can edit.
+    fs::write(tmp.path().join("p0000.xmp"), b"\xff\xfe").unwrap();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::X);
+    wait_for_label(
+        &mut harness,
+        "Can't change the mark of p0000: the sidecar isn't UTF-8 text",
+    );
+    harness.get_by_label("p0000  ·  JPG only");
+    assert_eq!(fs::read(tmp.path().join("p0000.xmp")).unwrap(), b"\xff\xfe");
+}
+
+#[test]
+fn a_mark_shows_over_the_picture_for_a_moment() {
+    let photos = ["0.jpg", "1.jpg"].map(|name| (name, jpeg(300, 200, BLUE)));
+    for full_view in [false, true] {
+        let tmp = in_order(&photos);
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        wait_for_label(&mut harness, "Picture of 0");
+        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        // Near the pill's left end, clear of the text in it.
+        let left = |by: f32| (picture.center().x - by, picture.center().y);
+        let middle = left(32.0);
+        wait_for_pixels(&mut harness, &[(middle, BLUE)], |_| true);
+        for (key, colour, at, text) in [
+            (egui::Key::X, look::DELETE, middle, "Delete"),
+            (egui::Key::Num1, look::MOVE, middle, "1 Target 1"),
+            (egui::Key::Num0, look::CLEARED, left(62.0), "Mark cleared"),
+        ] {
+            harness.key_press(key);
+            harness.step();
+            // For a screen reader, which says it at once.
+            let live = harness.get_by_label(text).accesskit_node().live();
+            assert_eq!(live, egui::accesskit::Live::Polite, "{key:?}");
+            let image = harness.render().unwrap();
+            let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
+            assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
+            wait_for_pixels(&mut harness, &[(at, BLUE)], |_| true);
+        }
+        // The mark goes from the picture as it's taken back.
+        press_in_one_frame(&mut harness, &[X, UNDO]);
+        harness.step();
+        let image = harness.render().unwrap();
+        let shown = image.get_pixel(middle.0 as u32, middle.1 as u32).0;
+        assert_eq!(shown[..3], BLUE, "undone, full view: {full_view}");
+    }
+}
+
+/// A key, and what's held down with it.
+type Pressed = (egui::Key, egui::Modifiers);
+const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
+const D: Pressed = (egui::Key::D, egui::Modifiers::NONE);
+const UNDO: Pressed = (egui::Key::Z, egui::Modifiers::COMMAND);
+
+/// Presses the keys and lets them go, all in the next frame. The harness gives each event sent the
+/// other way a frame of its own.
+fn press_in_one_frame(harness: &mut Harness<'_, App>, keys: &[Pressed]) {
+    for (pressed, modifiers) in keys {
+        for down in [true, false] {
+            let event = key(*pressed, down, *modifiers);
+            harness.input_mut().events.push(event);
+        }
+    }
+}
+
+fn press_undo(harness: &mut Harness<'_, App>) {
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+}
+
+#[test]
+fn undo_takes_back_the_last_marks_and_goes_back_to_their_photos() {
+    for full_view in [false, true] {
+        let tmp = numbered(4);
+        mark(&tmp.path().join("p0001.jpg"), cerno_core::Mark::Delete);
+        let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+        if full_view {
+            enter_full_view(&mut harness);
+        }
+        for key in [egui::Key::X, egui::Key::Num1, egui::Key::X, egui::Key::Home] {
+            press(&mut harness, key);
+        }
+        // Written first, or a wait for no mark would end before the mark is there.
+        let delete = Some(cerno_core::Mark::Delete);
+        for (i, mark) in [(0, delete.clone()), (1, move_to("./picks")), (2, delete)] {
+            wait_for_mark(&tmp.path().join(format!("p000{i}.jpg")), mark);
+        }
+        for (i, before) in [(2, None), (1, Some(cerno_core::Mark::Delete)), (0, None)] {
+            press_undo(&mut harness);
+            harness.get_by_label("Mark undone.");
+            if !full_view {
+                harness.get_by_label_contains(&format!("p000{i} · JPG only"));
+            }
+            let picture = harness.get_by_role(egui::accesskit::Role::Image);
+            let picture = picture.accesskit_node().label().unwrap();
+            assert!(picture.ends_with(&format!("p000{i}")), "{picture}");
+            wait_for_mark(&tmp.path().join(format!("p000{i}.jpg")), before);
+        }
+        press_undo(&mut harness);
+        harness.get_by_label("Nothing to undo.");
+        assert_eq!(sidecars(tmp.path()), ["p0001.xmp"]);
+    }
+}
+
+#[test]
+fn undo_goes_to_the_photos_folder_when_its_not_in_view() {
+    let tmp = shoot(&[("x/a.jpg", 1), ("x/b.jpg", 2), ("y/c.jpg", 3)]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    harness.get_by_label("c · JPG only");
+    let marked = tmp.path().join("x/b.jpg");
+    wait_for_mark(&marked, Some(cerno_core::Mark::Delete));
+    press_undo(&mut harness);
+    harness.get_by_label("b · JPG only");
+    harness.get_by_label("a  ·  JPG only");
+    assert!(harness.query_by_label("c  ·  JPG only").is_none());
+    wait_for_mark(&marked, None);
+}
+
+#[test]
+fn undo_brings_the_photo_and_its_folder_into_view() {
+    let names: Vec<_> = (0..200).map(|i| format!("a/deep/p{i:03}.jpg")).collect();
+    let mut files: Vec<_> = (names.iter().zip(1..))
+        .map(|(n, i)| (n.as_str(), i))
+        .collect();
+    let others: Vec<_> = (0..60).map(|i| format!("z{i:02}/q.jpg")).collect();
+    files.extend(others.iter().map(|name| (name.as_str(), 0)));
+    for grid in [false, true] {
+        let tmp = shoot(&files);
+        let mut harness = open(tmp.path());
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        press(&mut harness, egui::Key::End);
+        press(&mut harness, egui::Key::X);
+        assert!(
+            harness.query_by_label("deep").is_none(),
+            "its parent is closed"
+        );
+        harness.get_by_label("z00").click();
+        harness.run();
+        harness.get_by_label("q · JPG only");
+        press_undo(&mut harness);
+        harness.run();
+        harness.get_by_label("p199 · JPG only");
+        // Only the cells in view have a label.
+        harness.get_by_label("p199  ·  JPG only");
+        assert!(harness.query_by_label("p000  ·  JPG only").is_none());
+        harness.get_by_label("deep");
+    }
+}
+
+#[test]
+fn keys_right_after_an_undo_act_on_the_folder_it_went_to() {
+    let tmp = shoot(&[
+        ("x/a.jpg", 1),
+        ("x/b.jpg", 2),
+        ("y/c.jpg", 3),
+        ("y/d.jpg", 4),
+    ]);
+    let mut harness = open(tmp.path());
+    // Marks c, then a, and shows y again.
+    press(&mut harness, egui::Key::End);
+    press(&mut harness, egui::Key::A);
+    press(&mut harness, egui::Key::X);
+    press(&mut harness, egui::Key::Home);
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    harness.get_by_label("c · JPG only · marked for delete");
+    press_in_one_frame(&mut harness, &[UNDO, D]);
+    harness.run();
+    harness.get_by_label("b · JPG only");
+    press_undo(&mut harness);
+    harness.get_by_label("c · JPG only");
+    harness.get_by_label("d  ·  JPG only");
+
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("x").click();
+    harness.run();
+    press(&mut harness, egui::Key::X);
+    harness.get_by_label("y").click();
+    harness.run();
+    press_in_one_frame(&mut harness, &[UNDO, UNDO]);
+    harness.run();
+    harness.get_by_label("c · JPG only");
+    harness.get_by_label("d  ·  JPG only");
+}
+
+#[test]
+fn opening_another_folder_leaves_nothing_to_undo() {
+    let (first, second) = (numbered(2), numbered(2));
+    let mut harness = open(first.path());
+    press(&mut harness, egui::Key::X);
+    harness.state_mut().open(second.path().to_path_buf());
+    wait_for_label(&mut harness, "p0000 · JPG only");
+    press_undo(&mut harness);
+    harness.get_by_label("Nothing to undo.");
+    wait_for_mark(
+        &first.path().join("p0000.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
+}
+
+#[test]
+fn clearing_a_mark_that_cant_be_read_says_why() {
+    let tmp = numbered(2);
+    fs::write(tmp.path().join("p0000.xmp"), b"\xff\xfe").unwrap();
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::Num0);
+    harness.get_by_label("Can't read the mark of p0000: the sidecar isn't UTF-8 text");
+    // Nothing to say about a photo with no mark.
+    press(&mut harness, egui::Key::D);
+    press(&mut harness, egui::Key::Num0);
+    assert!(
+        harness
+            .query_by_label_contains("the mark of p0001")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_target_typed_another_way_still_clears_its_marks() {
+    let tmp = numbered(2);
+    let first = tmp.path().join("p0000.jpg");
+    mark(&first, cerno_core::Mark::Move("./picks".into()));
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks/"]));
+    press(&mut harness, egui::Key::Num1);
+    harness.get_by_label("p0000 · JPG only");
+    wait_for_mark(&first, None);
+}
+
+/// A key as a keyboard sends it: what it types, and where it sits on a US keyboard.
+fn typed(types: egui::Key, sits: egui::Key, pressed: bool, shift: bool) -> egui::Event {
+    egui::Event::Key {
+        key: types,
+        physical_key: Some(sits),
+        pressed,
+        repeat: false,
+        modifiers: if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        },
+    }
+}
+
+#[test]
+fn a_digit_let_go_with_shift_down_works_the_next_time() {
+    use egui::Key::{Exclamationmark, Num1, Num4, Quote};
+    // On a US keyboard, and on a French one, where 4 types a ' without Shift.
+    for (sits, plain, shifted) in [(Num1, Num1, Exclamationmark), (Num4, Quote, Num4)] {
+        let tmp = numbered(4);
+        let targets = with_targets(&["./1", "./2", "./3", "./4"]);
+        let mut harness = open_to_mark(tmp.path(), targets);
+        for next in ["p0001 · JPG only", "p0002 · JPG only"] {
+            harness.event(typed(plain, sits, true, false));
+            harness.run();
+            harness.get_by_label(next);
+            // Held down, it marks no more.
+            harness.event(typed(plain, sits, true, false));
+            harness.run();
+            harness.get_by_label(next);
+            harness.event(typed(shifted, sits, false, true));
+            harness.run();
+        }
+    }
+}
+
+#[test]
+fn letting_go_of_a_digit_leaves_another_one_held() {
+    use egui::Key::{Num1, Num4, Quote};
+    let tmp = numbered(5);
+    let targets = with_targets(&["./1", "./2", "./3", "./4"]);
+    let mut harness = open_to_mark(tmp.path(), targets);
+    // On a French keyboard, where 4 types a ' without Shift.
+    for (types, sits, pressed) in [
+        (Quote, Num4, true),
+        (Num1, Num1, true),
+        (Num1, Num1, false),
+        // The 4 repeats.
+        (Quote, Num4, true),
+        (Quote, Num4, true),
+    ] {
+        harness.event(typed(types, sits, pressed, false));
+        harness.run();
+    }
+    harness.get_by_label("p0002 · JPG only");
+    harness.get_by_label("2 to move");
+}
+
+#[test]
+fn the_number_pad_without_num_lock_marks_nothing() {
+    let tmp = numbered(3);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    harness.event(typed(egui::Key::End, egui::Key::Num1, true, false));
+    harness.run();
+    harness.get_by_label("p0002 · JPG only");
+    assert!(harness.query_by_label_contains("to move").is_none());
+}
+
+#[test]
+fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
+    let tmp = numbered(2);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    for (opens, label) in DIALOGS {
+        press(&mut harness, opens);
+        harness.get_by_label(label);
+        for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
+            press(&mut harness, key);
+        }
+        press_undo(&mut harness);
+        assert!(harness.query_by_label("Nothing to undo.").is_none());
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label(label).is_none());
+        harness.get_by_label("p0000 · JPG only");
+    }
+    assert!(sidecars(tmp.path()).is_empty());
+}
+
+#[test]
+fn the_mark_keys_do_nothing_while_a_photos_menu_is_open() {
+    let tmp = numbered(2);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    harness
+        .get_by_role(egui::accesskit::Role::Image)
+        .click_secondary();
+    harness.run();
+    for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
+        press(&mut harness, key);
+        harness.get_by_label("Show in folder: p0000.jpg");
+    }
+    press_undo(&mut harness);
+    assert!(harness.query_by_label("Nothing to undo.").is_none());
+    press(&mut harness, egui::Key::Escape);
+    harness.get_by_label("p0000 · JPG only");
+    assert!(sidecars(tmp.path()).is_empty());
+    // With the menu closed, they mark again.
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(
+        &tmp.path().join("p0000.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
+}
+
 #[test]
 fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
     let long = "20261222_Smith-Wedding_DSCF";

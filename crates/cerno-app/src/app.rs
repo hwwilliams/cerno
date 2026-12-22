@@ -9,11 +9,12 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::details::Details;
+use crate::flash::Flash;
 use crate::key_list::KeyList;
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{self, Failed, HeldDigits, MarkKey, Marks};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
@@ -81,6 +82,10 @@ const HIDE_AFTER: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Move(Move),
+    /// X, 1–9 and 0.
+    Mark(MarkKey),
+    /// Ctrl+Z, or Cmd+Z on a Mac.
+    Undo,
     /// G: the strip or the grid.
     Layout,
     /// Enter: into or out of full view.
@@ -159,6 +164,9 @@ pub struct App {
     /// open scrolled to where it was left.
     opens: u64,
     picks: u64,
+    /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
+    /// parents are closed.
+    reveal_folder: bool,
     thumbs: Thumbs,
     picture: Picture,
     /// The photo whose picture has been on screen, or that has none to show. A held key waits for
@@ -169,10 +177,12 @@ pub struct App {
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
+    notice: Notice,
+    flash: Flash,
+    digits: HeldDigits,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
-    notice: Notice,
 }
 
 impl App {
@@ -207,6 +217,7 @@ impl App {
             saved_root: None,
             opens: 0,
             picks: 0,
+            reveal_folder: false,
             thumbs: Thumbs::new(ctx, cache.clone(), THUMB_LONG),
             picture: Picture::new(ctx),
             drawn: None,
@@ -215,9 +226,11 @@ impl App {
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            notice: Notice::default(),
+            flash: Flash::default(),
+            digits: HeldDigits::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
-            notice: Notice::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -314,6 +327,7 @@ impl App {
         self.drawn = None;
         self.picked_folder = true;
         self.picks += 1;
+        self.reveal_folder = false;
     }
 
     /// Keeps the photo picked in this frame as the last one viewed in its folder (D-104).
@@ -430,7 +444,8 @@ impl App {
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                folder_row(ui, tree, true, self.selected.as_deref(), &mut picked);
+                let show = &mut self.reveal_folder;
+                folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
             });
         if let Some(folder) = picked {
             self.select_folder(folder);
@@ -531,6 +546,7 @@ impl App {
             Shown::Failed => look::warn_in(ui, rect, &label),
         }
         self.overlay(ui, rect);
+        self.flash.show(ui, rect);
     }
 
     /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
@@ -681,6 +697,7 @@ impl App {
             Shown::Failed => look::warn_in(ui, space, &label),
         }
         self.overlay(ui, space);
+        self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
@@ -931,13 +948,16 @@ impl App {
     }
 
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
-    /// current photo (D-24), G, which switches the layout (D-13), and those that change how the
-    /// picture shows. A move's key, held down, acts once for each repeat. In the strip and in full
-    /// view, a repeat steps only once the current photo's picture has been on screen, so a held key
-    /// goes as fast as the pictures load (D-107). Only keys pressed without Shift, Alt, Ctrl or Cmd
-    /// count, so those stay free for other commands. The exception is ?, which counts with Shift
-    /// too. None acts while a dialog is open. Gives whether any key acted.
+    /// current photo (D-24), the marks (D-28), G, which switches the layout (D-13), and those that
+    /// change how the picture shows. A move's key, held down, acts once for each repeat. In the
+    /// strip and in full view, a repeat steps only once the current photo's picture has been on
+    /// screen, so a held key goes as fast as the pictures load (D-107). Only keys pressed without
+    /// Shift, Alt, Ctrl or Cmd count, so those stay free for other commands. The exceptions are ?,
+    /// which counts with Shift too, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives
+    /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
+        // Even when the keys go elsewhere, or a digit let go of then would stay down.
+        ctx.input_mut(|input| self.digits.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
@@ -953,10 +973,10 @@ impl App {
             input.events.retain(|event| {
                 let egui::Event::Key {
                     key,
+                    physical_key,
                     pressed: true,
                     repeat,
                     modifiers,
-                    ..
                 } = event
                 else {
                     return true;
@@ -964,15 +984,20 @@ impl App {
                 // Many keyboards need Shift to type a ?.
                 let plain = modifiers.is_none()
                     || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT;
+                let undo =
+                    *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
                 // A key pressed after the one that opens a dialog is for the dialog.
-                if dialog || !plain {
+                if dialog || !plain && !undo {
                     return true;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
                 let once = |act| (!*repeat).then_some(act);
                 // Full view's keys, held down, are still full view's, though they act once.
                 let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
+                let mark = MarkKey::for_key(*key, *physical_key);
                 let act = match key {
+                    _ if undo => once(Act::Undo),
+                    _ if let Some(mark) = mark => once(Act::Mark(mark)),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
@@ -1006,10 +1031,13 @@ impl App {
                     Some(Act::Zoom) => zoomed = !zoomed,
                     Some(Act::Fit) => zoomed = false,
                     Some(Act::Open(_)) => dialog = true,
+                    // It may go on to a photo that hasn't been on screen.
+                    Some(Act::Mark(_) | Act::Undo) => drawn = false,
                     _ => {}
                 }
                 let consumed = act.is_some()
                     || held
+                    || mark.is_some()
                     || matches!(
                         key,
                         egui::Key::G | egui::Key::Enter | egui::Key::H | egui::Key::I
@@ -1044,6 +1072,8 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
+                Act::Mark(key) => self.mark(key),
+                Act::Undo => self.undo(),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
                     self.zoom.fit();
@@ -1064,6 +1094,95 @@ impl App {
             }
         }
         true
+    }
+
+    /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
+    /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
+    /// The picture shows the mark for a moment.
+    fn mark(&mut self, key: MarkKey) {
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let settings = &self.settings.in_use;
+        let mark = match key {
+            MarkKey::Clear => None,
+            MarkKey::Delete => Some(Mark::Delete),
+            MarkKey::Target(i) if settings.targets[i].is_empty() => {
+                let text = format!("Move target {} isn't set. Press , to open Settings.", i + 1);
+                return self.notice.say(text);
+            }
+            // One typed into the settings file by hand.
+            MarkKey::Target(i) if settings.target_problem(i).is_some() => {
+                let n = i + 1;
+                let text = format!("Move target {n} can't be used. Press , to correct it.");
+                return self.notice.warn(text);
+            }
+            MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
+        };
+        if row.duplicate && mark.is_some() {
+            let name = display_name(&row.key);
+            let text = "Another file here has the same name, and they would share a sidecar.";
+            return self.notice.warn(format!("{name} can't be marked. {text}"));
+        }
+        let now = self.marks.read_now(row);
+        let same = match (&now, &mark) {
+            (Some(Mark::Move(now)), Some(Mark::Move(mark))) => list::same_folder(now, mark),
+            _ => now == mark,
+        };
+        let mark = mark.filter(|_| !same);
+        if mark == now {
+            // There's no mark to clear, or there's one that can't be read.
+            if let Err(error) = marks::try_read(&row.photo) {
+                let name = row.photo.base().to_string_lossy();
+                let text = format!("Can't read the mark of {name}: {error}");
+                self.notice.warn(text);
+            }
+            return;
+        }
+        let time = self.ctx.input(|i| i.time);
+        self.flash.set(mark.as_ref(), &settings.targets, time);
+        let marked = mark.is_some();
+        self.marks.set(row, mark);
+        if marked && settings.go_to_next {
+            self.current.go(&self.rows, Move::Next, 1);
+        } else {
+            // It stays current, even as a scan brings in photos before it.
+            self.current.pick(&self.rows, index);
+        }
+    }
+
+    /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
+    /// picked in the tree.
+    fn undo(&mut self) {
+        let Some(row) = self.marks.undo() else {
+            return self.notice.say("Nothing to undo.");
+        };
+        if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
+            self.current.pick(&self.rows, i);
+        } else if let Some(folder) = row.key.parent() {
+            // One picked earlier in this frame is still the last viewed in the folder it leaves.
+            self.keep_viewed();
+            self.select_folder(folder.to_path_buf());
+            self.current.start_at(Some(row.key));
+            self.reveal_folder = true;
+            // Takes in the folder's photos now, for the next key and for scrolling to this one.
+            self.picked_folder = true;
+            self.refresh();
+        }
+        self.flash.clear();
+        self.notice.say("Mark undone.");
+    }
+
+    /// Takes in the marks read, and says which ones couldn't be written.
+    fn poll_marks(&mut self) {
+        for Failed { photo, error } in self.marks.poll() {
+            let name = photo.base().to_string_lossy();
+            let text = format!("Can't change the mark of {name}: {error}");
+            self.notice.warn(text);
+        }
     }
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
@@ -1112,7 +1231,7 @@ impl eframe::App for App {
         self.refresh();
         self.thumbs.poll();
         self.picture.poll();
-        self.marks.poll();
+        self.poll_marks();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -1449,12 +1568,14 @@ fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
 /// subfolders under it. The top folder starts open. The selected folder's row is lit, with a
-/// blue bar on its left (D-119).
+/// blue bar on its left (D-119). `show` opens the folders it's in and scrolls to it, until the whole
+/// row is in view.
 fn folder_row(
     ui: &mut egui::Ui,
     folder: &Folder,
     top: bool,
     selected: Option<&Path>,
+    show: &mut bool,
     picked: &mut Option<PathBuf>,
 ) {
     let on = selected == Some(folder.path());
@@ -1509,13 +1630,15 @@ fn folder_row(
         })
     } else {
         let id = ui.make_persistent_id(folder.path());
-        let (arrow, header, _) = CollapsingState::load_with_default_open(ui.ctx(), id, top)
-            .show_header(ui, |ui| row(ui, picked))
-            .body(|ui| {
-                for child in folder.children() {
-                    folder_row(ui, child, false, selected, picked);
-                }
-            });
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, top);
+        if *show && !on && selected.is_some_and(|s| s.starts_with(folder.path())) {
+            state.set_open(true);
+        }
+        let (arrow, header, _) = state.show_header(ui, |ui| row(ui, picked)).body(|ui| {
+            for child in folder.children() {
+                folder_row(ui, child, false, selected, show, picked);
+            }
+        });
         // egui's own arrow looks the same with keyboard focus as without.
         if arrow.has_focus() {
             let outline = egui::Stroke::new(2.0, look::HERE);
@@ -1534,6 +1657,14 @@ fn folder_row(
             egui::Shape::rect_filled(bar, 0.0, look::HERE),
         ];
         ui.painter().set(under, light);
+        if *show {
+            // While a folder it's in opens, the row is cut off, or isn't in its place yet.
+            let (row, seen) = (shown.response.rect.y_range(), ui.clip_rect().y_range());
+            *show = !(seen.contains(row.min) && seen.contains(row.max));
+            if *show {
+                shown.response.scroll_to_me(None);
+            }
+        }
     }
 }
 
@@ -1595,6 +1726,30 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
+    }
+
+    #[test]
+    fn a_photo_marked_or_cleared_stays_current_as_the_scan_goes_on() {
+        for key in [MarkKey::Delete, MarkKey::Clear] {
+            let tmp = shoot(&["b.jpg"]);
+            let folder = Some(tmp.path().to_path_buf());
+            let settings = Settings {
+                go_to_next: false,
+                ..Settings::default()
+            };
+            let mut app = App::new(&egui::Context::default(), folder, None)
+                .with_settings(None, settings, None);
+            settle(&mut app);
+            if key == MarkKey::Clear {
+                app.marks.set(&app.rows[0], Some(Mark::Delete));
+            }
+            app.mark(key);
+            let mut first = app.rows[0].clone();
+            first.key = tmp.path().join("a.jpg");
+            app.rows.insert(0, first);
+            app.current.find(&app.rows);
+            assert_eq!(app.current.index(), Some(1), "{key:?}");
+        }
     }
 
     #[test]
