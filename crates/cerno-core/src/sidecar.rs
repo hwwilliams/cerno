@@ -212,7 +212,7 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
 /// The photo's sidecar as its folder holds it now, by the rules a scan finds it by. Only names are
 /// compared, since this runs each time a photo marked or turned since the scan is loaded.
 fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
-    let mut found: Option<PathBuf> = None;
+    let mut found = Vec::new();
     for entry in fs::read_dir(folder_of(&new_path(photo)))? {
         let entry = entry?;
         let name = PathBuf::from(entry.file_name());
@@ -220,12 +220,11 @@ fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
             && (name.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"));
         // `fs::metadata` follows a link, so a link to a file counts.
         if is_sidecar && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
-            let path = entry.path();
-            // Of two spellings, the first in byte order.
-            found = Some(found.map_or(path.clone(), |other| other.min(path)));
+            found.push(entry.path());
         }
     }
-    Ok(found)
+    // Of two spellings, the first in byte order.
+    Ok(found.into_iter().min())
 }
 
 /// A sidecar as Cerno read it.
@@ -521,6 +520,17 @@ pub(crate) mod tests {
         let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(tmp.path().join("a.xmp")).unwrap(), b"\xff\xfe");
+    }
+
+    #[test]
+    fn a_huge_sidecar_is_an_error() {
+        let tmp = folder(&[("a.jpg", ""), ("a.xmp", "")]);
+        // All holes, so it takes no space on the disk.
+        let file = fs::File::create(tmp.path().join("a.xmp")).unwrap();
+        file.set_len((64 << 20) + 1).unwrap();
+        let err = read_orientation(&photo(tmp.path(), "a")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("too big"), "{err}");
     }
 
     #[cfg(unix)]
