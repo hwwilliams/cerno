@@ -2,6 +2,7 @@
 //! the start of each file is read.
 
 use std::io;
+use std::path::Path;
 
 use chrono::NaiveDateTime;
 use exif::{Exif, In, Tag, Value};
@@ -33,21 +34,38 @@ pub struct ShotDetails {
     pub taken: Option<NaiveDateTime>,
 }
 
-/// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG has
-/// no EXIF, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no details, and
-/// one whose files can't be read gives an error.
+/// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
+/// none, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no details. When a
+/// file can't be read and no other gives any, it's an error.
 pub fn shot_details(photo: &Photo) -> io::Result<ShotDetails> {
-    let jpeg = photo.jpg().map_or(Ok(None), jpeg_exif);
-    let exif = match (jpeg, photo.raf()) {
-        (Ok(None), Some(raf)) => raf_exif(raf)?,
-        // The RAF may still be readable.
-        (Err(e), Some(raf)) => Some(raf_exif(raf).ok().flatten().ok_or(e)?),
-        (jpeg, _) => jpeg?,
-    };
-    Ok(exif
-        .as_ref()
-        .map(ShotDetails::from_exif)
-        .unwrap_or_default())
+    details_with(photo, |_, read| read())
+}
+
+/// The photo's shot details, asking `get` for those of one file at a time. `get` is given the file
+/// and what reads them from it, for a cache to put its own in between.
+pub(crate) fn details_with(
+    photo: &Photo,
+    mut get: impl FnMut(&Path, &dyn Fn() -> io::Result<ShotDetails>) -> io::Result<ShotDetails>,
+) -> io::Result<ShotDetails> {
+    type ReadExif = fn(&Path) -> io::Result<Option<Exif>>;
+    let files = [
+        (photo.jpg(), jpeg_exif as ReadExif),
+        (photo.raf(), raf_exif),
+    ];
+    let mut none = Ok(ShotDetails::default());
+    for (file, read_exif) in files {
+        let Some(file) = file else { continue };
+        let read = || {
+            let exif = read_exif(file)?;
+            Ok((exif.as_ref().map(ShotDetails::from_exif)).unwrap_or_default())
+        };
+        match get(file, &read) {
+            Ok(details) if details == ShotDetails::default() => {}
+            Ok(details) => return Ok(details),
+            Err(e) => none = none.and(Err(e)),
+        }
+    }
+    none
 }
 
 impl ShotDetails {
@@ -55,10 +73,7 @@ impl ShotDetails {
         ShotDetails {
             shutter: ratio(exif, Tag::ExposureTime),
             aperture: ratio(exif, Tag::FNumber),
-            iso: exif
-                .get_field(Tag::PhotographicSensitivity, In::PRIMARY)
-                .and_then(|f| f.value.get_uint(0))
-                .filter(|&iso| iso > 0),
+            iso: iso(exif),
             focal_length: ratio(exif, Tag::FocalLength),
             lens: text(exif, Tag::LensModel),
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
@@ -116,6 +131,20 @@ fn ratio(exif: &Exif, tag: Tag) -> Option<f64> {
         return None;
     };
     Some(ratios.first()?.to_f64()).filter(|n| n.is_finite() && *n > 0.0)
+}
+
+fn iso(exif: &Exif) -> Option<u32> {
+    let get = |tag| {
+        let iso = exif.get_field(tag, In::PRIMARY)?.value.get_uint(0)?;
+        (iso > 0).then_some(iso)
+    };
+    match get(Tag::PhotographicSensitivity)? {
+        // The most this field holds. A higher ISO is in one of the others.
+        65535 => get(Tag::StandardOutputSensitivity)
+            .or(get(Tag::RecommendedExposureIndex))
+            .or(get(Tag::ISOSpeed)),
+        iso => Some(iso),
+    }
 }
 
 /// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
@@ -284,6 +313,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_iso_too_high_for_its_field_comes_from_another() {
+        let iso = |extra: &[(Tag, Value)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut fields = vec![(Tag::PhotographicSensitivity, Value::Short(vec![65535]))];
+            fields.extend_from_slice(extra);
+            let jpeg = jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields);
+            let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+            shot_details(&p).unwrap().iso
+        };
+        let high = Value::Long(vec![102_400]);
+        let speed = (Tag::RecommendedExposureIndex, high);
+        assert_eq!(iso(&[speed]), Some(102_400));
+        assert_eq!(iso(&[]), None);
+    }
+
+    #[test]
     fn numbers_read_as_a_camera_shows_them() {
         let shutter = |seconds| {
             let details = ShotDetails {
@@ -330,7 +375,7 @@ pub(crate) mod tests {
     #[ignore]
     fn the_sample_files_match_exiftool() {
         let dir = std::env::var_os("CERNO_SAMPLES").map_or_else(
-            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
             Into::into,
         );
         let photos = crate::scan_folder(&dir).unwrap();
@@ -350,9 +395,10 @@ pub(crate) mod tests {
             let theirs: Vec<&str> = line.trim_end().split('\t').collect();
             // Each file on its own, so the RAF's EXIF is compared too.
             let ours = shot_details(&crate::pair([file.to_path_buf()])[0]).unwrap();
+            // A 0 stands for a detail the camera doesn't know.
             let near = |ours: Option<f64>, theirs: &str| match theirs.parse::<f64>() {
-                Ok(n) => ours.is_some_and(|ours| (ours - n).abs() < n * 1e-6),
-                Err(_) => ours.is_none(),
+                Ok(n) if n > 0.0 => ours.is_some_and(|ours| (ours - n).abs() < n * 1e-6),
+                _ => ours.is_none(),
             };
             let name = file.display();
             assert!(near(ours.shutter, theirs[0]), "{name}: {ours:?} {line}");
