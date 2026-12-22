@@ -91,17 +91,22 @@ impl Warning {
 
     /// Draws the triangle, for text with its top left corner at `at`.
     fn paint_triangle(&self, painter: &egui::Painter, at: egui::Pos2) {
-        let sign = egui::Rect::from_min_size(at, egui::Vec2::splat(self.line)).shrink(1.0);
-        // Half a turn points it up.
-        let half_turn = std::f32::consts::PI;
-        painter.add(egui::Shape::rotated_triangle(sign, half_turn, WARNING));
-        // The exclamation mark in it.
-        let height = sign.height();
-        let y = |part: f32| sign.top() + part * height;
-        let ink = Stroke::new(height * 0.13, ON_WARNING);
-        painter.vline(sign.center().x, y(0.36)..=y(0.68), ink);
-        painter.vline(sign.center().x, y(0.77)..=y(0.90), ink);
+        let line = egui::Rect::from_min_size(at, egui::Vec2::splat(self.line));
+        warning_sign(painter, line.shrink(1.0));
     }
+}
+
+/// Draws the warning triangle, as big as `rect`.
+pub fn warning_sign(painter: &egui::Painter, rect: egui::Rect) {
+    // Half a turn points it up.
+    let half_turn = std::f32::consts::PI;
+    painter.add(egui::Shape::rotated_triangle(rect, half_turn, WARNING));
+    // The exclamation mark in it.
+    let height = rect.height();
+    let y = |part: f32| rect.top() + part * height;
+    let ink = Stroke::new(height * 0.13, ON_WARNING);
+    painter.vline(rect.center().x, y(0.36)..=y(0.68), ink);
+    painter.vline(rect.center().x, y(0.77)..=y(0.90), ink);
 }
 
 /// Draws `text` as a warning in the middle of `rect`, cut off at its edges.

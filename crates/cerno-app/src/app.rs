@@ -32,6 +32,9 @@ const STRIP_BOX: egui::Vec2 = egui::vec2(138.0, 92.0);
 /// The space around a thumbnail.
 const CELL_MARGIN: f32 = 4.0;
 
+/// The size of the warning sign in place of a thumbnail that can't be made.
+const FAILED_SIGN: f32 = 28.0;
+
 /// The space between a photo and the outline around it.
 const OUTLINE_GAP: f32 = 1.0;
 
@@ -969,6 +972,9 @@ fn photo_cell(
                 egui::Stroke::new(1.0, look::EDGE),
                 egui::StrokeKind::Inside,
             );
+            let side = frame.size().min_elem().min(FAILED_SIGN);
+            let sign = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(side));
+            look::warning_sign(ui.painter(), sign);
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
