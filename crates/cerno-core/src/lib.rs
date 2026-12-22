@@ -21,7 +21,7 @@ pub use capture::{capture_time, sort_time};
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
-pub use settings::{Detail, MoveTarget, Settings};
+pub use settings::{Detail, MoveTarget, Settings, TargetProblem};
 pub use sidecar::{read_mark, sidecar_path, write_mark};
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, make_thumbnail};

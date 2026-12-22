@@ -456,13 +456,17 @@ fn check_target(target: &str) -> io::Result<()> {
     if target.trim().is_empty() {
         return refuse("a move target can't be empty");
     }
-    let xml_char = |c: char| {
-        matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
-    };
-    if !target.chars().all(xml_char) {
+    if !can_hold(target) {
         return refuse("a move target can't hold a control character");
     }
     Ok(())
+}
+
+/// Whether XML 1.0 can hold every character in `text`. It can't hold a control character.
+pub(crate) fn can_hold(text: &str) -> bool {
+    text.chars().all(|c| {
+        matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+    })
 }
 
 /// The sidecar Cerno writes when a photo has none, before its fields go in.
