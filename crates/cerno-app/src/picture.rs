@@ -17,6 +17,7 @@ use cerno_core::{MOST_PIXELS, Photo, Size, develop_picture, load_picture};
 use eframe::egui;
 
 use crate::clipped::{self, SeeThrough};
+use crate::generations::Generations;
 
 /// The most memory the pictures take, though the current photo's is always kept (D-107). A photo
 /// from the X100VI takes 159 MB at 100%.
@@ -38,8 +39,8 @@ pub struct Picture {
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
-    /// Goes up each time the window starts over, so pictures asked for before are left out.
-    generation: u64,
+    /// Leaves out the pictures asked for before the window started over or their photo turned.
+    generations: Generations,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -153,6 +154,8 @@ struct Loaded {
     /// A picture of another size failed, so this one serves any size until the window starts
     /// over, instead of the other being tried again each frame.
     settled: bool,
+    /// The photo has turned since. It shows until the new one comes.
+    old: bool,
 }
 
 impl Loaded {
@@ -213,7 +216,7 @@ impl Picture {
             wanted: Vec::new(),
             loaded: HashMap::new(),
             undevelopable: HashSet::new(),
-            generation: 0,
+            generations: Generations::default(),
             workers,
         }
     }
@@ -234,8 +237,8 @@ impl Picture {
         }
         drop(slot);
         for Done { asked, image } in done {
-            // Asked for before the window started over.
-            if asked.generation != self.generation {
+            // Asked for before the window started over or the photo turned.
+            if asked.generation != self.generations.of(&asked.key) {
                 continue;
             }
             let Asked {
@@ -250,7 +253,8 @@ impl Picture {
             let Some(wanted) = self.wanted.iter().find(|w| w.0 == key).map(|w| w.1) else {
                 continue;
             };
-            let shown = self.loaded.get_mut(&key).filter(|l| l.texture.is_some());
+            let shown = self.loaded.get_mut(&key);
+            let shown = shown.filter(|l| l.texture.is_some() && !l.old);
             let Some(image) = image else {
                 match shown {
                     // A picture of another size that failed leaves the one shown, now as good
@@ -263,6 +267,7 @@ impl Picture {
                             full: (0, 0),
                             preview: None,
                             settled: false,
+                            old: false,
                         };
                         self.loaded.insert(key, failed);
                     }
@@ -302,6 +307,7 @@ impl Picture {
                 full: image.full,
                 preview: image.preview,
                 settled: false,
+                old: false,
             };
             self.loaded.insert(key, loaded);
         }
@@ -340,7 +346,7 @@ impl Picture {
         slot.load.clear();
         slot.develop = None;
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
-            let Some(loaded) = self.loaded.get(key) else {
+            let Some(loaded) = self.current(key) else {
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -400,15 +406,21 @@ impl Picture {
         pixels.saturating_mul(4)
     }
 
+    /// The photo's picture, unless the photo has turned since. What's known of that one's shape is out
+    /// of date too.
+    fn current(&self, key: &Path) -> Option<&Loaded> {
+        self.loaded.get(key).filter(|loaded| !loaded.old)
+    }
+
     /// The job for a picture, unless one that will do is on its way.
     fn job(&self, slot: &Slot, key: &Path, photo: &Photo, size: Size, kind: Kind) -> Option<Job> {
         let asked = Asked {
             key: key.to_path_buf(),
             size,
             kind,
-            generation: self.generation,
+            generation: self.generations.of(key),
         };
-        let loaded = self.loaded.get(key);
+        let loaded = self.current(key);
         let making = slot.making.iter().any(|a| a.covers(&asked, loaded));
         (!making).then(|| Job {
             asked,
@@ -443,10 +455,19 @@ impl Picture {
         self.wanted.clear();
         self.loaded.clear();
         self.undevelopable.clear();
-        self.generation += 1;
+        self.generations.start_over();
         let mut slot = lock(&self.shared);
         slot.load.clear();
         slot.develop = None;
+    }
+
+    /// Loads the picture of a photo that has turned again, once it's asked for. The one from before
+    /// shows until then.
+    pub fn renew(&mut self, key: &Path) {
+        if let Some(loaded) = self.loaded.get_mut(key) {
+            loaded.old = true;
+        }
+        self.generations.change(key);
     }
 }
 
@@ -1144,6 +1165,51 @@ mod tests {
         assert!(matches!(picture.get(&a), Shown::Loading));
         finish(&mut picture, after, Some([100, 50]));
         assert_eq!(size(&picture, &a), Some([100, 50]));
+    }
+
+    #[test]
+    fn a_turned_photo_shows_as_it_was_until_its_new_picture_comes() {
+        let photos = ["a", "b"].map(fake);
+        let a = &photos[0].0;
+        let mut picture = idle();
+        want_all(&mut picture, &photos, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 75]));
+        // Bigger ones on their way as a turns.
+        want_all(&mut picture, &photos, 1000);
+        let before = take(&picture);
+        let neighbour = take(&picture);
+        picture.renew(a);
+        want_all(&mut picture, &photos, 1000);
+        let after = take(&picture);
+        assert_eq!(after.key, *a);
+        assert!(!waiting(&picture), "the neighbour's is still on its way");
+        // The one from before the turn is left out.
+        finish(&mut picture, before, Some([1000, 750]));
+        assert_eq!(size(&picture, a), Some([100, 75]));
+        finish(&mut picture, neighbour, Some([1000, 750]));
+        assert_eq!(size(&picture, &photos[1].0), Some([1000, 750]));
+        want_all(&mut picture, &photos, 1000);
+        assert!(!waiting(&picture), "it's asked for once");
+        // It comes with a size of its own, which the old one's doesn't stand in the way of.
+        finish(&mut picture, after, Some([90, 60]));
+        assert_eq!(size(&picture, a), Some([90, 60]));
+    }
+
+    #[test]
+    fn a_turned_photo_that_wont_load_again_fails_once() {
+        let (a, pa) = fake("a");
+        let mut picture = idle();
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, Some([100, 75]));
+        picture.renew(&a);
+        want(&mut picture, &a, &pa, 100);
+        let asked = take(&picture);
+        finish(&mut picture, asked, None);
+        assert!(matches!(picture.get(&a), Shown::Failed));
+        want(&mut picture, &a, &pa, 100);
+        assert!(!waiting(&picture));
     }
 
     #[test]
