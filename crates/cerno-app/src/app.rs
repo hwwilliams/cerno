@@ -9,6 +9,7 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::key_list::KeyList;
+use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
@@ -109,6 +110,12 @@ pub struct App {
     columns: usize,
     /// A key moved the current photo, or switched the layout, so the view scrolls to show it.
     reveal: bool,
+    /// The rows were rebuilt with the current photo in another place, so the view goes straight
+    /// to it.
+    jump: bool,
+    /// The current photo was on screen in the strip or the grid as last drawn, or its folder was
+    /// picked since.
+    in_view: bool,
     /// Full view shows the current photo alone, filling the window.
     full_view: bool,
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
@@ -141,6 +148,7 @@ pub struct App {
     /// it to be the current one.
     drawn: Option<PathBuf>,
     marks: Marks,
+    last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
 }
@@ -161,6 +169,8 @@ impl App {
             layout: Layout::default(),
             columns: 1,
             reveal: false,
+            jump: false,
+            in_view: true,
             full_view: false,
             zoom: Zoom::default(),
             zoom_key: false,
@@ -177,6 +187,7 @@ impl App {
             picture: Picture::new(ctx),
             drawn: None,
             marks: Marks::new(ctx),
+            last_photos: LastPhotos::new(cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
         };
@@ -206,16 +217,11 @@ impl App {
     pub fn open(&mut self, folder: PathBuf) {
         let wake = self.ctx.clone();
         self.scan = Some(Scan::start(folder.clone(), move || wake.request_repaint()));
-        self.selected = Some(folder.clone());
+        self.show_folder(folder.clone());
         self.root = Some(folder);
-        self.rows.clear();
-        self.current.clear();
-        self.drawn = None;
         self.stale = false;
-        self.picked_folder = true;
         self.built_at = None;
         self.opens += 1;
-        self.picks += 1;
         self.thumbs.clear();
         self.picture.clear();
         self.marks.clear();
@@ -242,7 +248,11 @@ impl App {
             self.rows = list::rows(scan.scanned(), selected);
             self.name_slot = None;
         }
+        let before = self.current.index();
         self.current.find(&self.rows);
+        // The photo may have come into the rows only now, or moved as the scan sorts them. The view
+        // stays with it, unless it was scrolled away.
+        self.jump |= self.in_view && self.current.index() != before;
         if self.rows.is_empty() {
             // Nothing shows a picture, so nothing else lets go of the last folder's.
             self.picture.want(&[]);
@@ -260,11 +270,27 @@ impl App {
 
     fn select_folder(&mut self, folder: PathBuf) {
         if self.selected.as_ref() != Some(&folder) {
-            self.selected = Some(folder);
-            self.current.clear();
-            self.drawn = None;
-            self.picked_folder = true;
-            self.picks += 1;
+            self.show_folder(folder);
+        }
+    }
+
+    /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built.
+    fn show_folder(&mut self, folder: PathBuf) {
+        // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
+        self.rows.clear();
+        let last = self.last_photos.get(&folder).map(Path::to_path_buf);
+        self.current.start_at(last);
+        self.selected = Some(folder);
+        self.in_view = true;
+        self.drawn = None;
+        self.picked_folder = true;
+        self.picks += 1;
+    }
+
+    /// Keeps the photo picked in this frame as the last one viewed in its folder (D-104).
+    fn keep_viewed(&mut self) {
+        if let (Some(photo), Some(folder)) = (self.current.take_viewed(), &self.selected) {
+            self.last_photos.set(folder, photo);
         }
     }
 
@@ -699,47 +725,58 @@ impl App {
             cell_height(ui, STRIP_BOX.y),
         );
         let reveal = std::mem::take(&mut self.reveal);
+        let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
+        let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
+        let mut area = egui::ScrollArea::horizontal()
             .id_salt(("strip", self.picks))
-            .auto_shrink(false)
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_width(cell.x * rows.len() as f32);
-                ui.set_height(cell.y);
-                let origin = ui.max_rect().min;
-                let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
-                if reveal && let Some(i) = current {
-                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
-                }
-                // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
-                // is loading before it scrolls into view.
-                let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
-                let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
-                let shown = &rows[first..end];
-                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
-                ui.skip_ahead_auto_ids(first);
-                for (row, i) in shown.iter().zip(first..) {
-                    let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
-                        ui,
-                        rect,
-                        row,
-                        marks.get(&row.key),
-                        targets,
-                        current == Some(i),
-                        thumbs,
-                    )
-                    .clicked()
-                    {
-                        picked = Some(i);
-                    }
-                }
+            .auto_shrink(false);
+        if jump && let Some(i) = current {
+            let whole = cell.x * rows.len() as f32;
+            let offset = centred(i as f32 * cell.x, cell.x, ui.available_width(), whole);
+            area = area.horizontal_scroll_offset(offset);
+        }
+        area.show_viewport(ui, |ui, viewport| {
+            ui.set_width(cell.x * rows.len() as f32);
+            ui.set_height(cell.y);
+            let origin = ui.max_rect().min;
+            let at = |i: usize| origin + egui::vec2(i as f32 * cell.x, 0.0);
+            if reveal && let Some(i) = current {
+                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+            }
+            *in_view = current.is_some_and(|i| {
+                let left = i as f32 * cell.x;
+                left < viewport.max.x && left + cell.x > viewport.min.x
             });
+            // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
+            // is loading before it scrolls into view.
+            let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
+            let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
+            let shown = &rows[first..end];
+            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            ui.skip_ahead_auto_ids(first);
+            for (row, i) in shown.iter().zip(first..) {
+                let rect = egui::Rect::from_min_size(at(i), cell);
+                if photo_cell(
+                    ui,
+                    rect,
+                    row,
+                    marks.get(&row.key),
+                    targets,
+                    current == Some(i),
+                    thumbs,
+                )
+                .clicked()
+                {
+                    picked = Some(i);
+                }
+            }
+        });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
@@ -760,48 +797,59 @@ impl App {
         let thumb_height = ((cell_width - 2.0 * CELL_MARGIN).max(0.0) * 2.0 / 3.0).round();
         let cell = egui::vec2(cell_width, cell_height(ui, thumb_height));
         let reveal = std::mem::take(&mut self.reveal);
+        let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
         let targets = &self.settings.in_use.targets;
         let current = self.current.index();
+        let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(("grid", self.picks))
-            .auto_shrink(false)
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_height(cell.y * lines as f32);
-                let origin = ui.max_rect().min;
-                let at = |i: usize| {
-                    let (line, column) = (i / columns, i % columns);
-                    origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
-                };
-                if reveal && let Some(i) = current {
-                    ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
-                }
-                let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
-                let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
-                let first = (first_line * columns).min(rows.len());
-                let end = (end_line * columns).min(rows.len());
-                let shown = &rows[first..end];
-                thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
-                ui.skip_ahead_auto_ids(first);
-                for (row, i) in shown.iter().zip(first..) {
-                    let rect = egui::Rect::from_min_size(at(i), cell);
-                    if photo_cell(
-                        ui,
-                        rect,
-                        row,
-                        marks.get(&row.key),
-                        targets,
-                        current == Some(i),
-                        thumbs,
-                    )
-                    .clicked()
-                    {
-                        picked = Some(i);
-                    }
-                }
+            .auto_shrink(false);
+        if jump && let Some(i) = current {
+            let (top, whole) = ((i / columns) as f32 * cell.y, lines as f32 * cell.y);
+            let offset = centred(top, cell.y, ui.available_height(), whole);
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_viewport(ui, |ui, viewport| {
+            ui.set_height(cell.y * lines as f32);
+            let origin = ui.max_rect().min;
+            let at = |i: usize| {
+                let (line, column) = (i / columns, i % columns);
+                origin + egui::vec2(column as f32 * cell.x, line as f32 * cell.y)
+            };
+            if reveal && let Some(i) = current {
+                ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
+            }
+            *in_view = current.is_some_and(|i| {
+                let top = (i / columns) as f32 * cell.y;
+                top < viewport.max.y && top + cell.y > viewport.min.y
             });
+            let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
+            let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
+            let first = (first_line * columns).min(rows.len());
+            let end = (end_line * columns).min(rows.len());
+            let shown = &rows[first..end];
+            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            ui.skip_ahead_auto_ids(first);
+            for (row, i) in shown.iter().zip(first..) {
+                let rect = egui::Rect::from_min_size(at(i), cell);
+                if photo_cell(
+                    ui,
+                    rect,
+                    row,
+                    marks.get(&row.key),
+                    targets,
+                    current == Some(i),
+                    thumbs,
+                )
+                .clicked()
+                {
+                    picked = Some(i);
+                }
+            }
+        });
         if let Some(i) = picked {
             self.current.pick(&self.rows, i);
         }
@@ -939,10 +987,11 @@ impl App {
     }
 
     /// Draws Settings or the key list over the window when it's open. A cache that starts empty
-    /// fills again with the thumbnails on screen.
+    /// fills again with the thumbnails on screen, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
+            self.last_photos.clear();
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
@@ -996,6 +1045,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
+            self.keep_viewed();
             self.show_dialogs(&ctx);
             return;
         }
@@ -1011,6 +1061,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
+        self.keep_viewed();
         self.show_dialogs(&ctx);
     }
 
@@ -1080,6 +1131,12 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
 fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
     let line = ui.text_style_height(&egui::TextStyle::Small);
     CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
+}
+
+/// How far to scroll a view `room` long, for the cell that starts at `start` to be in its middle, or
+/// as near as the ends of the `whole` content let it.
+fn centred(start: f32, cell: f32, room: f32, whole: f32) -> f32 {
+    (start - (room - cell) / 2.0).min(whole - room).max(0.0)
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
@@ -1428,6 +1485,22 @@ mod tests {
     }
 
     #[test]
+    fn a_key_pressed_as_a_folder_is_picked_keeps_no_photo_of_the_last_folder() {
+        let tmp = shoot(&["a.jpg", "x/b.jpg", "x/c.jpg"]);
+        let top = tmp.path().to_path_buf();
+        let mut app = App::new(&egui::Context::default(), Some(top.clone()), None);
+        settle(&mut app);
+        let x = top.join("x");
+        app.last_photos.set(&x, &x.join("c.jpg"));
+        app.select_folder(x);
+        // The new folder's rows come in the next pass.
+        app.current.go(&app.rows, Move::Next, 1);
+        app.keep_viewed();
+        app.refresh();
+        assert_eq!(app.current_row().unwrap().name, "c");
+    }
+
+    #[test]
     fn the_picked_photo_stays_picked_when_the_list_is_rebuilt() {
         let tmp = shoot(&["a.jpg", "x/b.jpg"]);
         let mut app = App::new(
@@ -1706,6 +1779,44 @@ mod tests {
             harness.step();
             for at in 1..6 {
                 assert_eq!(hold(&mut harness, 1), at, "{layout:?}, {size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_stays_with_the_current_photo_as_rows_move_unless_scrolled_away() {
+        for layout in [Layout::Strip, Layout::Grid] {
+            let files: Vec<_> = (0..200).map(|i| format!("{i:03}.jpg")).collect();
+            let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+            let folder = Some(tmp.path().to_path_buf());
+            let mut app = App::new(&egui::Context::default(), folder, None);
+            settle(&mut app);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(|cc| styled(cc, app));
+            harness.state_mut().layout = layout;
+            for scrolled_away in [false, true] {
+                // The rows in another order, as before the scan has read the times.
+                let app = harness.state_mut();
+                app.rows.reverse();
+                app.current.pick(&app.rows, 20);
+                app.reveal = true;
+                harness.run_steps(30);
+                assert!(harness.state().in_view, "{layout:?}");
+                if scrolled_away {
+                    let app = harness.state_mut();
+                    app.current.pick(&app.rows, 199);
+                    harness.step();
+                    assert!(!harness.state().in_view);
+                }
+                let app = harness.state_mut();
+                let (before, name) = (app.current.index(), app.current_row().unwrap().name.clone());
+                app.stale = true;
+                harness.step();
+                let app = harness.state();
+                assert_ne!(app.current.index(), before);
+                assert_eq!(app.current_row().unwrap().name, name);
+                assert_eq!(app.in_view, !scrolled_away, "{layout:?}");
             }
         }
     }
