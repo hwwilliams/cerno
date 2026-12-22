@@ -670,6 +670,7 @@ dependencies = [
  "rawler",
  "rayon",
  "rusqlite",
+ "rustix 1.1.6",
  "tempfile",
  "toml_edit 0.25.22+spec-1.1.0",
  "turbojpeg",
