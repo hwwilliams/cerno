@@ -17,6 +17,7 @@ pub mod sidecar;
 pub mod stream;
 pub mod thumb;
 pub mod view;
+pub mod watch;
 pub mod xmp;
 
 pub use cache::{Cache, DEFAULT_LIMIT};
@@ -30,4 +31,5 @@ pub use sidecar::{read_mark, read_orientation, sidecar_path, turn_photo, write_m
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
 pub use view::{Entry, View};
+pub use watch::{Change, Unwatched};
 pub use xmp::Mark;

@@ -60,7 +60,7 @@ impl Photo {
 }
 
 #[derive(Clone, Copy)]
-enum FileType {
+pub(crate) enum FileType {
     Raf,
     Jpg,
     Xmp,
@@ -69,7 +69,7 @@ enum FileType {
 /// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70). Names that start with a
 /// dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
 /// are left out (D-73).
-fn file_type(path: &Path) -> Option<FileType> {
+pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     if path.file_name()?.as_encoded_bytes().starts_with(b".") {
         return None;
     }

@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// The folder that holds `path`. A bare file name is in the current folder.
 pub(crate) fn folder_of(path: &Path) -> &Path {
@@ -47,6 +48,34 @@ pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::P
     match read() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         other => other.map(Some),
+    }
+}
+
+/// What tells a file that changed from one that didn't, without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    size: u64,
+    pub(crate) modified: Option<SystemTime>,
+    /// Another file with the same name has another number.
+    #[cfg(unix)]
+    number: u64,
+}
+
+impl Stamp {
+    /// The stamp of the file at `path`, or of the one it links to. None when there's no file.
+    pub(crate) fn of(path: &Path) -> Option<Stamp> {
+        fs::metadata(path).ok().map(|meta| Stamp::from(&meta))
+    }
+}
+
+impl From<&fs::Metadata> for Stamp {
+    fn from(meta: &fs::Metadata) -> Stamp {
+        Stamp {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            number: std::os::unix::fs::MetadataExt::ino(meta),
+        }
     }
 }
 

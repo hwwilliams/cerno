@@ -1,6 +1,7 @@
-//! Scans a folder tree on a background thread, so the list fills in while the scan runs (D-33).
+//! Scans a folder tree on a background thread, so the list fills in while the scan runs (D-33). A
+//! scan that watches the tree goes on after that, and sends what other apps change (D-103).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -15,14 +16,16 @@ use crate::capture::sort_time;
 use crate::pairing::Photo;
 use crate::scan::{Folder, walk};
 use crate::view::View;
+use crate::watch::{self, Change, Message, Unwatched};
 
 /// Sort times go out in batches of this many, so the receiver isn't woken for every photo.
 const BATCH: usize = 64;
 
 /// What the scan's threads send, in this order: the folders, `Listed`, the photos' sort times,
-/// then `Done`.
+/// then `Done`. A scan that watches the tree then sends any of them but `Listed` and `Done`, as things
+/// change.
 #[derive(Debug)]
-enum Update {
+pub(crate) enum Update {
     /// A folder was read, with its own photos and no subfolders. The top folder comes first, and
     /// every folder comes before its subfolders.
     Folder(Folder),
@@ -35,6 +38,16 @@ enum Update {
     Failed(io::Error),
     /// Everything has been sent.
     Done,
+    /// A folder sent before was read again: its own photos now, or why it can't be read any more.
+    Reread(Folder),
+    /// A folder sent before is gone, with every folder under it.
+    Gone(PathBuf),
+    /// These photos' files or sidecars changed.
+    Changed(Vec<Change>),
+    /// The files that may still be being written, in place of those sent before.
+    Unsettled(HashSet<PathBuf>),
+    /// Not every change can be seen. Sent once at most.
+    Unwatched(Unwatched),
 }
 
 /// A scan running on a background thread, and what it has found so far. Dropping it cancels the
@@ -42,6 +55,8 @@ enum Update {
 pub struct Scan {
     updates: Receiver<Update>,
     cancel: Arc<AtomicBool>,
+    /// Talks to the thread that watches the tree.
+    watching: Option<Sender<Message>>,
     scanned: Scanned,
 }
 
@@ -50,20 +65,35 @@ impl Scan {
     /// each update they send, and once more when they end, so a UI can redraw and call
     /// [`Scan::poll`].
     pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Scan {
+        Scan::spawn(wake, None, move |out| run(&root, out))
+    }
+
+    /// Scans as `start` does, and then keeps sending what other apps change in the tree (D-103).
+    /// [`Scan::poll`] takes that in too, until the scan is dropped or cancelled.
+    pub fn watch(root: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Scan {
+        let (watching, heard) = mpsc::channel();
+        let send = watching.clone();
+        Scan::spawn(wake, Some(watching), move |out| {
+            watch::run(&root, out, send, &heard);
+        })
+    }
+
+    fn spawn(
+        wake: impl Fn() + Send + Sync + 'static,
+        watching: Option<Sender<Message>>,
+        work: impl FnOnce(&Out) + Send + 'static,
+    ) -> Scan {
         let (tx, updates) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = Out {
-            tx,
-            wake: Wake(Box::new(wake)),
-            cancel: cancel.clone(),
-        };
+        let out = Out::new(tx, wake, cancel.clone());
         thread::Builder::new()
             .name("scan".into())
-            .spawn(move || run(&root, &out))
+            .spawn(move || work(&out))
             .expect("the scan thread starts");
         Scan {
             updates,
             cancel,
+            watching,
             scanned: Scanned::default(),
         }
     }
@@ -89,9 +119,32 @@ impl Scan {
         }
     }
 
-    /// Waits for the scan's next update and takes it in. Returns false once the scan has ended
-    /// and nothing more will come.
+    /// The photos whose files or sidecars another app changed, as far as `poll` has taken that in.
+    /// Each change is given once.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.scanned.changes)
+    }
+
+    /// Asks a scan that watches the tree to read these folders again now, as after Cerno itself moved
+    /// photos between them. It works for a folder that can't be watched too, and one that is new to
+    /// the tree joins it. The files are taken as they are, so only call it once they're whole.
+    pub fn read_again(&self, folders: Vec<PathBuf>) {
+        if let Some(watching) = &self.watching {
+            let _ = watching.send(Message::ReadAgain(folders));
+        }
+    }
+
+    /// Why not every change can be seen, once.
+    pub fn take_unwatched(&mut self) -> Option<Unwatched> {
+        self.scanned.unwatched.take()
+    }
+
+    /// Waits for the scan's next update and takes it in. Returns false once the tree has been read,
+    /// or the scan was cancelled.
     pub fn wait(&mut self) -> bool {
+        if self.scanned.is_done() {
+            return false;
+        }
         match self.updates.recv() {
             Ok(update) => {
                 self.scanned.apply(update);
@@ -108,6 +161,9 @@ impl Scan {
     /// reading times, and then wakes the UI one last time.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        if let Some(watching) = &self.watching {
+            let _ = watching.send(Message::Stop);
+        }
     }
 }
 
@@ -118,7 +174,7 @@ impl Drop for Scan {
 }
 
 /// The sending end, shared by the scan's threads.
-struct Out {
+pub(crate) struct Out {
     tx: Sender<Update>,
     // Fields drop in order, so the last wake comes after `tx` is gone and `poll` sees the end.
     wake: Wake,
@@ -135,12 +191,21 @@ impl Drop for Wake {
 }
 
 impl Out {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn new(
+        tx: Sender<Update>,
+        wake: impl Fn() + Send + Sync + 'static,
+        cancel: Arc<AtomicBool>,
+    ) -> Out {
+        let wake = Wake(Box::new(wake));
+        Out { tx, wake, cancel }
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
     /// Sends an update unless the scan was cancelled. Returns whether the scan should go on.
-    fn send(&self, update: Update) -> bool {
+    pub(crate) fn send(&self, update: Update) -> bool {
         if self.cancelled() || self.tx.send(update).is_err() {
             return false;
         }
@@ -171,11 +236,16 @@ fn run(root: &Path, out: &Out) {
         return;
     }
     // A tree with no subfolders keeps base-name order (D-32), so it needs no times.
-    let threads = thread::available_parallelism().map_or(4, |n| n.get());
-    if folders > 1 && !read_times(&photos, out, threads, sort_time) {
+    if folders > 1 && !send_times(&photos, out) {
         return;
     }
     out.send(Update::Done);
+}
+
+/// Reads the photos' sort times and sends them. Returns false when the scan was cancelled.
+pub(crate) fn send_times(photos: &[Photo], out: &Out) -> bool {
+    let threads = thread::available_parallelism().map_or(4, |n| n.get());
+    read_times(photos, out, threads, sort_time)
 }
 
 /// Reads the photos' sort times with `time` on up to `threads` threads, since most of the time
@@ -213,7 +283,7 @@ fn read_times(
 }
 
 /// The path a photo's sort time is filed under: its JPEG, or its RAF when it has no JPEG.
-fn key(photo: &Photo) -> Option<&Path> {
+pub(crate) fn key(photo: &Photo) -> Option<&Path> {
     photo.jpg().or(photo.raf())
 }
 
@@ -225,6 +295,9 @@ pub struct Scanned {
     times: HashMap<PathBuf, DateTime<Utc>>,
     error: Option<io::Error>,
     done: bool,
+    unsettled: HashSet<PathBuf>,
+    changes: Vec<Change>,
+    unwatched: Option<Unwatched>,
 }
 
 impl Scanned {
@@ -244,6 +317,19 @@ impl Scanned {
                 self.done = true;
             }
             Update::Done => self.done = true,
+            Update::Reread(folder) => {
+                if let Some(tree) = &mut self.tree {
+                    tree.update(folder);
+                }
+            }
+            Update::Gone(path) => {
+                if let Some(tree) = &mut self.tree {
+                    tree.remove(&path);
+                }
+            }
+            Update::Changed(changes) => self.changes.extend(changes),
+            Update::Unsettled(files) => self.unsettled = files,
+            Update::Unwatched(why) => self.unwatched = Some(why),
         }
     }
 
@@ -262,6 +348,15 @@ impl Scanned {
     /// Whether every folder has been read, so the tree and its counts are final.
     pub fn is_listed(&self) -> bool {
         self.listed
+    }
+
+    /// Whether another app may still be writing one of the photo's files, so it may be only half there.
+    pub fn is_unsettled(&self, photo: &Photo) -> bool {
+        !self.unsettled.is_empty()
+            && [photo.jpg(), photo.raf()]
+                .into_iter()
+                .flatten()
+                .any(|file| self.unsettled.contains(file))
     }
 
     /// Why the top folder couldn't be read.
@@ -326,11 +421,7 @@ mod tests {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> (Out, Receiver<Update>) {
         let (tx, rx) = mpsc::channel();
-        let out = Out {
-            tx,
-            wake: Wake(Box::new(wake)),
-            cancel: cancel.clone(),
-        };
+        let out = Out::new(tx, wake, cancel.clone());
         (out, rx)
     }
 
