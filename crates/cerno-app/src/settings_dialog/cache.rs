@@ -260,12 +260,13 @@ mod tests {
 
     use cerno_core::Settings;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     use super::super::tests::{
-        click, click_outside, click_save, dialog, limit, open, settle, shown, type_limit,
+        click, click_outside, click_save, dialog, is_off, limit, open, open_at, settle, shown,
+        type_limit,
     };
-    use super::super::{Save, Saved};
+    use super::super::{Save, Saved, Section};
     use super::*;
     use crate::thumbs::tests::{jpeg, photo};
 
@@ -308,15 +309,14 @@ mod tests {
         for text in ["99", "1.5", "lots", "-200", "9223372036854775808"] {
             type_limit(&mut harness, text);
             harness.get_by_label_contains("Type a whole number of MB");
-            let save = harness.get_by_label("Save");
-            assert!(save.accesskit_node().is_disabled(), "with {text}");
+            assert!(is_off(&harness, "Save"), "with {text}");
         }
         // Save is off, so the dialog doesn't ask for it.
         click_outside(&mut harness);
         harness.get_by_label_contains("Correct them, or Cancel.");
         type_limit(&mut harness, "100");
         assert!(harness.query_by_label_contains("Type a whole").is_none());
-        assert!(!harness.get_by_label("Save").accesskit_node().is_disabled());
+        assert!(!is_off(&harness, "Save"));
     }
 
     #[test]
@@ -436,6 +436,20 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_is_counted_once_its_section_opens() {
+        let (_tmp, _file, mut harness) = open_at(Section::Marking, "");
+        let counts = |harness: &Harness<'_, SettingsDialog>| {
+            let held = harness.state().held.as_ref().unwrap();
+            held.task.is_some() || held.size.is_some()
+        };
+        assert!(!counts(&harness));
+        click(&mut harness, "Cache");
+        assert!(counts(&harness));
+        settle(&mut harness);
+        harness.get_by_label("In use: 0 MB");
+    }
+
+    #[test]
     fn a_folder_changed_by_hand_is_moved_to_on_save() {
         let (tmp, file, mut harness) = open("");
         let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
@@ -541,10 +555,7 @@ mod tests {
         let cache = Cache::new(&folder, 1_000_000_000);
         let mut harness = shown(dialog(None, Some(cache), folder));
         settle(&mut harness);
-        let off = |label| {
-            let node = harness.get_by_label(label);
-            node.accesskit_node().is_disabled()
-        };
+        let off = |label| is_off(&harness, label);
         assert!(off("Browse…") && off("Save") && !off("Empty the cache"));
     }
 
