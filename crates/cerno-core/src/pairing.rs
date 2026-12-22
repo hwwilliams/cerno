@@ -42,6 +42,13 @@ impl Photo {
         self.sidecar.as_deref()
     }
 
+    /// Every file the photo has: its JPEG, its RAF and its sidecar.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        [self.jpg(), self.raf(), self.sidecar()]
+            .into_iter()
+            .flatten()
+    }
+
     /// True for a file that shares its base name with another file of the same kind in its
     /// folder, such as `x.JPG` next to `x.jpg`. The first in byte order pairs. The others are
     /// photos of their own, without the sidecar, and the UI warns about them (D-72).
