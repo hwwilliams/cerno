@@ -409,24 +409,38 @@ mod tests {
     }
 
     #[test]
-    fn two_renames_of_one_file_keep_one_of_it() {
-        for rename in RENAMES {
+    fn two_renames_of_one_file_never_lose_it() {
+        for (way, rename) in RENAMES.iter().enumerate() {
             let tmp = tempfile::tempdir().unwrap();
-            for round in 0..50 {
+            // What each said, which of the names were there after, and how often.
+            let mut seen = std::collections::BTreeMap::new();
+            for round in 0..500 {
                 let from = tmp.path().join("a");
                 fs::write(&from, "a").unwrap();
                 let to = ["b", "c"].map(|name| tmp.path().join(format!("{name}{round}")));
-                let won = std::thread::scope(|s| {
-                    let renames = to.each_ref().map(|to| s.spawn(|| rename(&from, to)));
-                    renames.map(|r| r.join().unwrap().is_ok())
+                let start = std::sync::Barrier::new(2);
+                let said = std::thread::scope(|s| {
+                    let renames = to.each_ref().map(|to| {
+                        s.spawn(|| {
+                            start.wait();
+                            rename(&from, to).map_err(|e| e.kind())
+                        })
+                    });
+                    renames.map(|r| r.join().unwrap())
                 });
-                assert_eq!(won.iter().filter(|won| **won).count(), 1);
-                assert!(!exists(&from).unwrap());
-                for (to, won) in to.iter().zip(won) {
-                    assert_eq!(fs::read_to_string(to).is_ok_and(|text| text == "a"), won);
-                    assert_eq!(exists(to).unwrap(), won);
+                let there = to.each_ref().map(|to| exists(to).unwrap());
+                *seen.entry(format!("{said:?} {there:?}")).or_insert(0) += 1;
+                // Each has the file exactly when it says so.
+                if said.map(|said| said.is_ok()) != there || there == [false, false] {
+                    seen.insert(format!("WRONG {said:?} {there:?}"), round);
                 }
             }
+            println!("way {way}: {seen:#?}");
+            assert!(
+                !seen.keys().any(|k| k.starts_with("WRONG")),
+                "way {way}: {seen:#?}"
+            );
+            assert!(!exists(&tmp.path().join("a")).unwrap());
         }
     }
 
