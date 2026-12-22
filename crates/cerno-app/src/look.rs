@@ -59,6 +59,9 @@ const ON_FINISH: Color32 = Color32::from_gray(0x14);
 /// A message at the bottom of the window. What's drawn on it is `ON_NOTICE`.
 pub const NOTICE: Color32 = TEXT;
 pub const ON_NOTICE: Color32 = ON_FINISH;
+/// Says that a mark was cleared, over the picture. What's drawn on it is `ON_CLEARED`.
+pub const CLEARED: Color32 = PANEL;
+pub const ON_CLEARED: Color32 = TEXT;
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
@@ -362,6 +365,7 @@ mod tests {
             (ON_WARNING, WARNING),
             (ON_FINISH, FINISH),
             (ON_NOTICE, NOTICE),
+            (ON_CLEARED, CLEARED),
         ];
         for behind in [PANEL, VIEW, FILM, ROW] {
             pairs.extend([
