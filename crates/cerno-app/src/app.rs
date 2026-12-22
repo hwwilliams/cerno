@@ -936,7 +936,7 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
-                Act::Mark(key) => self.mark(key, ctx.input(|i| i.time)),
+                Act::Mark(key) => self.mark(key),
                 Act::Undo => self.undo(),
                 Act::Zoom => self.zoom_key = !self.zoom_key,
                 Act::Fit => {
@@ -960,8 +960,8 @@ impl App {
 
     /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
     /// say so (D-18). The key for the mark the photo has clears it, and stays on the photo (D-28).
-    /// The picture shows the mark for a moment from `time` on.
-    fn mark(&mut self, key: MarkKey, time: f64) {
+    /// The picture shows the mark for a moment.
+    fn mark(&mut self, key: MarkKey) {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
@@ -991,6 +991,7 @@ impl App {
         if mark == now {
             return;
         }
+        let time = self.ctx.input(|i| i.time);
         self.flash.set(mark.as_ref(), &settings.targets, time);
         let marked = mark.is_some();
         self.marks.set(row, mark);
