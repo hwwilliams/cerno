@@ -145,6 +145,7 @@ impl App {
         self.root = Some(folder);
         self.rows.clear();
         self.current.clear();
+        self.drawn = None;
         self.stale = false;
         self.picked_folder = true;
         self.built_at = None;
@@ -195,6 +196,7 @@ impl App {
         if self.selected.as_ref() != Some(&folder) {
             self.selected = Some(folder);
             self.current.clear();
+            self.drawn = None;
             self.picked_folder = true;
             self.picks += 1;
         }
@@ -306,7 +308,11 @@ impl App {
         // Read here, once this frame's width is known, so a ↓ pressed while the window resizes
         // moves by the new row. The panels drawn before this are drawn again to match.
         if self.keys(&ui.ctx().clone()) {
-            ui.ctx().request_discard("a key moved the photo");
+            ui.ctx().request_discard("a key acted");
+        }
+        // Enter opened full view, which draws in the frame's next pass.
+        if self.full_view {
+            return;
         }
         let Some(scan) = &self.scan else {
             ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
@@ -351,7 +357,7 @@ impl App {
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Too small to show anything, as in a window squeezed short or narrow.
         if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
-            self.set_drawn();
+            self.set_drawn(true);
             return;
         }
         self.want_near(rect, ui.ctx().pixels_per_point());
@@ -359,9 +365,7 @@ impl App {
             return;
         };
         let shown = self.picture.get(&row.key);
-        if !matches!(shown, Shown::Loading) {
-            self.drawn = Some(row.key.clone());
-        }
+        self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
             Shown::Loading => format!("Loading the picture of {}", row.name),
@@ -476,14 +480,11 @@ impl App {
         }
         let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
         // Too small to show anything, as in a window squeezed short or narrow.
-        if rect.size().max_elem() * ppp >= 1.0 {
+        let room = space.size().min_elem().min(rect.size().max_elem()) * ppp >= 1.0;
+        if room {
             self.want_near(space, ppp);
-            if !matches!(self.picture.get(&key), Shown::Loading) {
-                self.set_drawn();
-            }
-        } else {
-            self.set_drawn();
         }
+        self.set_drawn(!room || !matches!(self.picture.get(&key), Shown::Loading));
         let label = match self.picture.get(&key) {
             Shown::Ready(_) => format!("Picture of {name}"),
             Shown::Loading => format!("Loading the picture of {name}"),
@@ -517,9 +518,10 @@ impl App {
         }
     }
 
-    /// The current photo's picture is on screen, or there's no room to show it.
-    fn set_drawn(&mut self) {
-        self.drawn = self.current.key().map(Path::to_path_buf);
+    /// Whether the current photo's picture is on screen, or has nothing to wait for: it failed, or
+    /// there's no room to show it.
+    fn set_drawn(&mut self, drawn: bool) {
+        self.drawn = self.current.key().filter(|_| drawn).map(Path::to_path_buf);
     }
 
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
@@ -1397,10 +1399,65 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_waits_for_a_photo_whose_picture_was_let_go() {
+        for full_view in [false, true] {
+            let (tmp, app) = open_jpegs(9);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            let first = app.rows[0].key.clone();
+            // Its picture was on screen, and is gone when the photo comes back.
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            app.drawn = Some(first.clone());
+            assert_eq!(hold(&mut harness, 1), 1);
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 0);
+            assert_eq!(hold(&mut harness, 1), 0);
+            // Gone too when its folder is opened again.
+            let app = harness.state_mut();
+            app.drawn = Some(first.clone());
+            app.open(tmp.path().to_path_buf());
+            settle(app);
+            assert_eq!(hold(&mut harness, 1), 0);
+            // Or picked again in the tree.
+            let app = harness.state_mut();
+            app.selected = Some(tmp.path().join("other"));
+            app.drawn = Some(first);
+            app.select_folder(tmp.path().to_path_buf());
+            assert_eq!(hold(&mut harness, 1), 0);
+        }
+    }
+
+    #[test]
+    fn a_held_key_goes_past_a_photo_that_wont_load() {
+        for full_view in [false, true] {
+            let (tmp, app) = open_jpegs(5);
+            for file in ["1.jpg", "2.jpg"] {
+                fs::write(tmp.path().join(file), b"not a jpeg").unwrap();
+            }
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(move |_| app);
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::new(&app.ctx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while hold(&mut harness, 1) < 4 {
+                assert!(Instant::now() < deadline, "stuck");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
     fn a_held_key_doesnt_wait_in_the_grid_or_with_no_room_for_a_picture() {
-        for (layout, size) in [
-            (Layout::Grid, egui::vec2(600.0, 400.0)),
-            (Layout::Strip, egui::vec2(600.0, 60.0)),
+        for (layout, full_view, size) in [
+            (Layout::Grid, false, egui::vec2(600.0, 400.0)),
+            (Layout::Strip, false, egui::vec2(600.0, 60.0)),
+            (Layout::Strip, true, egui::vec2(600.0, 0.5)),
+            (Layout::Strip, true, egui::vec2(0.5, 400.0)),
         ] {
             let (_tmp, app) = open_jpegs(9);
             let mut harness = Harness::builder()
@@ -1408,10 +1465,11 @@ mod tests {
                 .build_eframe(move |_| app);
             let app = harness.state_mut();
             app.layout = layout;
+            app.full_view = full_view;
             app.picture = Picture::with_workers(&app.ctx, Vec::new());
             harness.step();
             for at in 1..6 {
-                assert_eq!(hold(&mut harness, 1), at, "{layout:?}");
+                assert_eq!(hold(&mut harness, 1), at, "{layout:?}, {size:?}");
             }
         }
     }

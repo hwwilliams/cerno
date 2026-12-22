@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
-use cerno_core::{Kind, scan_folder};
+use cerno_core::{Kind, Size, load_picture, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -26,13 +26,12 @@ const PHOTOS: usize = 3000;
 const FPS: u32 = 60;
 const FRAMES_PER_PRESS: u32 = FPS / 4;
 const PRESS_INTERVAL: Duration = Duration::from_millis(250);
-/// The long side of the samples at 100%.
-const FULL: usize = 7728;
 /// The pictures' limit of 800 MB (D-107), with room for the thumbnails and for a picture that
 /// is on its way out.
 const MOST_TEXTURE_BYTES: usize = 1_000_000_000;
 
-fn shoot() -> Option<tempfile::TempDir> {
+/// The linked photos, and the long side at 100% of each sample they link to, in turn.
+fn shoot() -> Option<(tempfile::TempDir, Vec<usize>)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let samples =
         std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
@@ -68,7 +67,11 @@ fn shoot() -> Option<tempfile::TempDir> {
         .unwrap();
     }
     println!("{PHOTOS} photos linked from {} sample pairs", pairs.len());
-    Some(folder)
+    let long_side = |pair| {
+        let (width, height) = load_picture(pair, Size::long_side(100)).unwrap().full;
+        width.max(height) as usize
+    };
+    Some((folder, pairs.iter().map(long_side).collect()))
 }
 
 fn key(key: egui::Key, pressed: bool) -> egui::Event {
@@ -93,8 +96,9 @@ struct Picture {
     shown: bool,
 }
 
-/// The photo in full view. It counts as shown once its picture is `least` px on its long side.
-fn picture(harness: &Harness<'_, App>, least: usize) -> Picture {
+/// The photo in full view. It counts as shown once its picture is as many px on its long side as
+/// `least` says, which holds a number for each photo and then starts over.
+fn picture(harness: &Harness<'_, App>, least: &[usize]) -> Picture {
     let image = harness.get_by_role(egui::accesskit::Role::Image);
     let node = image.accesskit_node();
     let label = node.label().expect("the full-view picture has a label");
@@ -105,6 +109,10 @@ fn picture(harness: &Harness<'_, App>, least: usize) -> Picture {
     } else {
         panic!("unexpected full-view picture: {label}");
     };
+    let number: usize = index
+        .parse()
+        .expect("the photo name ends in a frame number");
+    let least = least[number % least.len()];
     let textures = harness.ctx.tex_manager();
     let textures = textures.read();
     let big_enough = || {
@@ -116,13 +124,11 @@ fn picture(harness: &Harness<'_, App>, least: usize) -> Picture {
     };
     Picture {
         shown: shown && big_enough(),
-        index: index
-            .parse()
-            .expect("the photo name ends in a frame number"),
+        index: number,
     }
 }
 
-fn wait_for_picture(harness: &mut Harness<'_, App>, index: usize, least: usize) -> Picture {
+fn wait_for_picture(harness: &mut Harness<'_, App>, index: usize, least: &[usize]) -> Picture {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let current = picture(harness, least);
@@ -145,7 +151,7 @@ fn steady_pace(
     harness: &mut Harness<'_, App>,
     name: &str,
     steps: u32,
-    least: usize,
+    least: &[usize],
 ) -> (usize, Duration) {
     let start = Instant::now();
     for frame in 0..FRAMES_PER_PRESS {
@@ -213,7 +219,7 @@ fn hold_right(harness: &mut Harness<'_, App>, mut current: Picture, seconds: u32
         let press = key(egui::Key::ArrowRight, true);
         harness.input_mut().events.extend([press.clone(), press]);
         harness.step();
-        let next = picture(harness, 1);
+        let next = picture(harness, &[1]);
         if next.index != current.index {
             assert_eq!(
                 next.index,
@@ -252,7 +258,7 @@ fn peak_rss() -> Option<u64> {
 #[test]
 #[ignore]
 fn stepping_through_3000_photos_keeps_up() {
-    let Some(tmp) = shoot() else { return };
+    let Some((tmp, full)) = shoot() else { return };
     let folder = tmp.path().to_path_buf();
     let most_textures = Arc::new(AtomicUsize::new(0));
     let count = most_textures.clone();
@@ -283,10 +289,10 @@ fn stepping_through_3000_photos_keeps_up() {
     harness.get_by_label_contains(" · 3000 photos");
     tap(&mut harness, egui::Key::Enter);
     harness.step();
-    wait_for_picture(&mut harness, 0, 1);
+    wait_for_picture(&mut harness, 0, &[1]);
 
-    let (instant, worst) = steady_pace(&mut harness, "Fit", 200, 1);
-    let current = wait_for_picture(&mut harness, 200, 1);
+    let (instant, worst) = steady_pace(&mut harness, "Fit", 200, &[1]);
+    let current = wait_for_picture(&mut harness, 200, &[1]);
     let current = hold_right(&mut harness, current, 10);
     let shown = current.index - 200 - usize::from(!current.shown);
     println!(
@@ -321,11 +327,11 @@ fn stepping_through_3000_photos_keeps_up() {
         .events
         .push(key(egui::Key::ArrowRight, false));
     harness.step();
-    wait_for_picture(&mut harness, current.index, 1);
+    wait_for_picture(&mut harness, current.index, &[1]);
 
     tap(&mut harness, egui::Key::Home);
     harness.step();
-    wait_for_picture(&mut harness, 0, 1);
+    wait_for_picture(&mut harness, 0, &[1]);
     tap(&mut harness, egui::Key::Z);
     harness.step();
     assert!(
@@ -336,8 +342,8 @@ fn stepping_through_3000_photos_keeps_up() {
         }),
         "Z did not zoom the picture beyond the window"
     );
-    wait_for_picture(&mut harness, 0, FULL);
-    steady_pace(&mut harness, "100% zoom", 40, FULL);
+    wait_for_picture(&mut harness, 0, &full);
+    let (instant_zoomed, worst_zoomed) = steady_pace(&mut harness, "100% zoom", 40, &full);
     if let Some(peak) = peak_rss() {
         println!("Peak resident memory at 100%: {:.1} MiB", mib(peak));
     }
@@ -345,6 +351,14 @@ fn stepping_through_3000_photos_keeps_up() {
 
     assert!(instant >= 190, "only {instant}/200 showed at once");
     assert!(worst < PRESS_INTERVAL, "worst picture wait was {worst:?}");
+    assert!(
+        instant_zoomed >= 36,
+        "only {instant_zoomed}/40 showed at once at 100%"
+    );
+    assert!(
+        worst_zoomed < PRESS_INTERVAL,
+        "worst picture wait at 100% was {worst_zoomed:?}"
+    );
     let most = most_textures.load(Ordering::Relaxed);
     assert!(
         most <= MOST_TEXTURE_BYTES,

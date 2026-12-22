@@ -132,11 +132,16 @@ impl Current {
     }
 
     /// The current photo and its neighbours in rows `count` long, by how soon each is needed:
-    /// the next in the direction last stepped, the one behind, then two more ahead (D-107). Gives
-    /// where each one sits, and how many steps away it is.
+    /// the next in the direction last stepped, the one behind, then two more ahead (D-107). At
+    /// either end, the only way left to step is ahead. Gives where each one sits, and how many
+    /// steps away it is.
     pub fn near(&self, count: usize) -> impl Iterator<Item = (usize, usize)> {
         let current = self.index.filter(|&i| i < count);
-        let backwards = self.backwards;
+        let backwards = match current {
+            Some(0) => false,
+            Some(i) if i + 1 == count => true,
+            _ => self.backwards,
+        };
         [0, 1, -1, 2, 3]
             .into_iter()
             .filter_map(move |ahead: isize| {
@@ -337,12 +342,12 @@ mod tests {
         assert_eq!(near(&current), [3, 2, 4, 1, 0]);
         let steps: Vec<_> = current.near(rows.len()).map(|(_, steps)| steps).collect();
         assert_eq!(steps, [0, 1, 1, 2, 3]);
-        // A step that stays at the end keeps leaning the same way.
+        // At either end, all three lie the only way left to go.
         current.go(&rows, Move::First, 1);
         current.go(&rows, Move::Previous, 1);
-        assert_eq!(near(&current), [0, 1]);
+        assert_eq!(near(&current), [0, 1, 2, 3]);
         current.go(&rows, Move::Last, 1);
-        assert_eq!(near(&current), [7, 6]);
+        assert_eq!(near(&current), [7, 6, 5, 4]);
         assert_eq!(current.near(5).count(), 0, "the rows were cut short");
     }
 
