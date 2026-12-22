@@ -1256,17 +1256,22 @@ impl App {
     }
 
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
-    /// picked in the tree.
+    /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
         let Some(row) = self.marks.undo() else {
             return self.notice.say("Nothing to undo.");
         };
-        if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
-            self.current.pick(&self.rows, i);
+        if self.show.photos().iter().any(|r| r.key == row.key) {
+            self.show.keep(&row.key);
+            self.update_rows();
+            if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
+                self.current.pick(&self.rows, i);
+            }
         } else if let Some(folder) = row.key.parent() {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
             self.select_folder(folder.to_path_buf());
+            self.show.keep(&row.key);
             self.current.start_at(Some(row.key));
             self.reveal_folder = true;
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
@@ -1954,6 +1959,46 @@ mod tests {
         let app = harness.state();
         assert_eq!(app.show.filter(), &Filter::All);
         assert_eq!(shown(app), "bC");
+    }
+
+    #[test]
+    fn undo_shows_a_photo_the_filter_hides_until_another_filter_is_picked() {
+        let (_tmp, mut app) = deletes_shown();
+        app.pick_filter(Filter::All);
+        app.current.pick(&app.rows, 3);
+        app.mark(MarkKey::Target(0));
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "bcE");
+        app.undo();
+        assert_eq!(shown(&app), "bcDe");
+        app.update_rows();
+        assert_eq!(shown(&app), "bcDe");
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "aDf");
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "Bce");
+    }
+
+    #[test]
+    fn undo_in_another_folder_shows_its_photo_with_a_filter_on() {
+        let tmp = shoot(&["x/a.jpg", "x/b.jpg", "x/c.jpg", "y/d.jpg"]);
+        for name in ["x/a", "y/d"] {
+            let photo = cerno_core::pair([tmp.path().join(format!("{name}.jpg"))]).remove(0);
+            cerno_core::write_mark(&photo, Some(&Mark::Delete)).unwrap();
+        }
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Target(0));
+        app.pick_filter(Filter::Delete);
+        app.select_folder(tmp.path().join("y"));
+        app.refresh();
+        assert_eq!(shown(&app), "D");
+        app.undo();
+        read_marks(&mut app);
+        assert_eq!(app.selected, Some(tmp.path().join("x")));
+        assert_eq!(app.show.filter(), &Filter::Delete);
+        assert_eq!(shown(&app), "aB");
     }
 
     #[test]
