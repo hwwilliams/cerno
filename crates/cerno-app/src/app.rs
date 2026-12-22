@@ -113,8 +113,8 @@ pub struct App {
     /// The rows were rebuilt with the current photo in another place, so the view goes straight
     /// to it.
     jump: bool,
-    /// The current photo was on screen in the strip or the grid as last drawn, or its folder was
-    /// picked since.
+    /// The strip or the grid shows the current photo, or is on its way to it. False once it was
+    /// scrolled away.
     in_view: bool,
     /// Full view shows the current photo alone, filling the window.
     full_view: bool,
@@ -733,10 +733,12 @@ impl App {
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
+        let salt = ("strip", self.picks);
         let mut area = egui::ScrollArea::horizontal()
-            .id_salt(("strip", self.picks))
+            .id_salt(salt)
             .auto_shrink(false);
         if jump && let Some(i) = current {
+            forget_scroll(ui, salt);
             let whole = cell.x * rows.len() as f32;
             let offset = centred(i as f32 * cell.x, cell.x, ui.available_width(), whole);
             area = area.horizontal_scroll_offset(offset);
@@ -749,8 +751,9 @@ impl App {
             if reveal && let Some(i) = current {
                 ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
             }
-            *in_view =
+            let shown =
                 current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
+            *in_view = still_in_view(ui, *in_view || reveal, shown);
             // One cell past the right edge too, as egui's `show_rows` does, so its thumbnail
             // is loading before it scrolls into view.
             let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
@@ -802,10 +805,12 @@ impl App {
         let current = self.current.index();
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
+        let salt = ("grid", self.picks);
         let mut area = egui::ScrollArea::vertical()
-            .id_salt(("grid", self.picks))
+            .id_salt(salt)
             .auto_shrink(false);
         if jump && let Some(i) = current {
+            forget_scroll(ui, salt);
             let (top, whole) = ((i / columns) as f32 * cell.y, lines as f32 * cell.y);
             let offset = centred(top, cell.y, ui.available_height(), whole);
             area = area.vertical_scroll_offset(offset);
@@ -820,8 +825,9 @@ impl App {
             if reveal && let Some(i) = current {
                 ui.scroll_to_rect(egui::Rect::from_min_size(at(i), cell), None);
             }
-            *in_view =
+            let shown =
                 current.is_some_and(|i| ui.is_rect_visible(egui::Rect::from_min_size(at(i), cell)));
+            *in_view = still_in_view(ui, *in_view || reveal, shown);
             let first_line = (viewport.min.y / cell.y).floor().max(0.0) as usize;
             let end_line = (viewport.max.y / cell.y).ceil().max(0.0) as usize + 1;
             let first = (first_line * columns).min(rows.len());
@@ -957,6 +963,12 @@ impl App {
                 Act::Layout => self.layout = self.layout.toggled(),
                 Act::FullView => {
                     self.full_view = !self.full_view;
+                    // Opened on this photo, so the scan can't put another in its place.
+                    if self.full_view
+                        && let Some(i) = self.current.index()
+                    {
+                        self.current.pick(&self.rows, i);
+                    }
                     self.zoom.fit();
                     self.zoom_key = false;
                     // The way out shows at first.
@@ -988,6 +1000,7 @@ impl App {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             self.last_photos.clear();
+            self.current.forget_last();
             ctx.request_repaint();
         }
         self.key_list.show(ctx);
@@ -1127,6 +1140,22 @@ fn count_status(ui: &egui::Ui, counts: &[(usize, &str)]) -> egui::text::LayoutJo
 fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
     let line = ui.text_style_height(&egui::TextStyle::Small);
     CELL_MARGIN + thumb_height + LINE_ABOVE + line + LINE_BELOW
+}
+
+/// Drops what egui keeps about the scroll area with `salt`, so that it stays at the offset it's
+/// given next. Otherwise a scroll that's still on its way carries on, and an offset past the end of
+/// the last frame's content springs back.
+fn forget_scroll(ui: &egui::Ui, salt: impl egui::AsIdSalt) {
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    egui::scroll_area::State::default().store(ui.ctx(), id);
+}
+
+/// Whether the view still shows the current photo, or is on its way to it. `was` is the answer for
+/// the last frame, and `shown` says that the photo is on screen in this one.
+fn still_in_view(ui: &egui::Ui, was: bool, shown: bool) -> bool {
+    // A scroll that a key started has none of these.
+    let scrolling = ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down());
+    shown || was && !scrolling
 }
 
 /// How far to scroll a view `room` long, for the cell that starts at `start` to be in its middle, or
@@ -1656,8 +1685,16 @@ mod tests {
     }
 
     fn right(pressed: bool) -> egui::Event {
+        key_event(egui::Key::ArrowRight, pressed)
+    }
+
+    fn key_down(key: egui::Key) -> egui::Event {
+        key_event(key, true)
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
         egui::Event::Key {
-            key: egui::Key::ArrowRight,
+            key,
             physical_key: None,
             pressed,
             repeat: false,
@@ -1779,41 +1816,109 @@ mod tests {
         }
     }
 
+    /// A folder of 200 empty photos in the window, in each layout. The rows are cut to the first
+    /// `found`, as when the scan has found only some.
+    fn found(found: usize) -> impl Iterator<Item = (tempfile::TempDir, Harness<'static, App>)> {
+        [Layout::Strip, Layout::Grid]
+            .into_iter()
+            .map(move |layout| {
+                let files: Vec<_> = (0..200).map(|i| format!("{i:03}.jpg")).collect();
+                let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+                let folder = Some(tmp.path().to_path_buf());
+                let mut app = App::new(&egui::Context::default(), folder, None);
+                settle(&mut app);
+                app.layout = layout;
+                app.rows.truncate(found);
+                let harness = Harness::builder()
+                    .with_size([600.0, 400.0])
+                    .build_eframe(|cc| styled(cc, app));
+                (tmp, harness)
+            })
+    }
+
+    /// Whether the current photo's thumbnail is on screen, once every scroll has ended.
+    fn on_screen(harness: &mut Harness<'_, App>) -> bool {
+        harness.run_steps(60);
+        let name = harness.state().current_row().unwrap().name.clone();
+        let window = harness.ctx.content_rect();
+        harness
+            .query_by_label_contains(&format!("{name}  ·"))
+            .is_some_and(|cell| window.contains_rect(cell.rect()))
+    }
+
     #[test]
     fn the_view_stays_with_the_current_photo_as_rows_move_unless_scrolled_away() {
-        for layout in [Layout::Strip, Layout::Grid] {
-            let files: Vec<_> = (0..200).map(|i| format!("{i:03}.jpg")).collect();
-            let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
-            let folder = Some(tmp.path().to_path_buf());
-            let mut app = App::new(&egui::Context::default(), folder, None);
-            settle(&mut app);
-            let mut harness = Harness::builder()
-                .with_size([600.0, 400.0])
-                .build_eframe(|cc| styled(cc, app));
-            harness.state_mut().layout = layout;
-            for scrolled_away in [false, true] {
+        for scrolled_away in [false, true] {
+            for (_tmp, mut harness) in found(200) {
                 // The rows in another order, as before the scan has read the times.
                 let app = harness.state_mut();
                 app.rows.reverse();
-                app.current.pick(&app.rows, 20);
+                app.current.pick(&app.rows, 40);
                 app.reveal = true;
-                harness.run_steps(30);
-                assert!(harness.state().in_view, "{layout:?}");
+                assert!(on_screen(&mut harness));
                 if scrolled_away {
-                    let app = harness.state_mut();
-                    app.current.pick(&app.rows, 199);
-                    harness.step();
-                    assert!(!harness.state().in_view);
+                    let at = harness.ctx.content_rect().right_bottom() - egui::vec2(100.0, 80.0);
+                    harness.hover_at(at);
+                    harness.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 1.0e7),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    assert!(!on_screen(&mut harness));
                 }
-                let app = harness.state_mut();
-                let (before, name) = (app.current.index(), app.current_row().unwrap().name.clone());
-                app.stale = true;
-                harness.step();
-                let app = harness.state();
-                assert_ne!(app.current.index(), before);
-                assert_eq!(app.current_row().unwrap().name, name);
-                assert_eq!(app.in_view, !scrolled_away, "{layout:?}");
+                harness.state_mut().stale = true;
+                assert_eq!(on_screen(&mut harness), !scrolled_away);
+                assert_eq!(harness.state().current.index(), Some(159));
             }
+        }
+    }
+
+    #[test]
+    fn the_view_stays_at_a_last_photo_far_past_the_rows_found_before_it() {
+        for (tmp, mut harness) in found(30) {
+            let app = harness.state_mut();
+            app.current.start_at(Some(tmp.path().join("180.jpg")));
+            app.current.find(&app.rows);
+            assert!(on_screen(&mut harness));
+            harness.state_mut().stale = true;
+            assert!(on_screen(&mut harness));
+            assert_eq!(harness.state().current.index(), Some(180));
+        }
+    }
+
+    #[test]
+    fn the_view_follows_a_photo_that_moves_while_it_scrolls_there() {
+        // After one frame the scroll has hardly begun. After five the photo may be partly in view.
+        for frames in [1, 5] {
+            for (_tmp, mut harness) in found(200) {
+                let app = harness.state_mut();
+                app.rows.reverse();
+                app.current.pick(&app.rows, 0);
+                assert!(on_screen(&mut harness));
+                harness.input_mut().events.push(key_down(egui::Key::End));
+                harness.run_steps(frames);
+                harness.state_mut().stale = true;
+                assert!(on_screen(&mut harness), "after {frames}");
+                assert_eq!(harness.state().current.index(), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_photo_opened_in_full_view_stays_when_the_scan_finds_the_last_one() {
+        for (tmp, mut harness) in found(30) {
+            let app = harness.state_mut();
+            app.current.start_at(Some(tmp.path().join("180.jpg")));
+            app.current.find(&app.rows);
+            harness.input_mut().events.push(key_down(egui::Key::Enter));
+            harness.step();
+            harness.state_mut().stale = true;
+            harness.step();
+            let app = harness.state();
+            assert!(app.full_view && app.rows.len() == 200);
+            assert_eq!(app.current.index(), Some(0));
         }
     }
 
