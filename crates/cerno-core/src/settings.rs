@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::cache::DEFAULT_LIMIT;
-use crate::file::{self, exists, folder_of};
+use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
@@ -209,13 +209,13 @@ fn keep_copy(path: &Path, bytes: &[u8], permissions: Option<&fs::Permissions>) -
             copy.push(n.to_string());
         }
         let copy = Path::new(&copy);
-        // An earlier try may have made the copy already.
-        if let Ok(Some((kept, _))) = file::read(copy, "the copy")
-            && kept == bytes
-        {
-            return Ok(());
+        match file::write_new(copy, permissions, bytes) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            result => return result,
         }
-        if !exists(copy)? && file::replace(copy, permissions, bytes, || Ok(!exists(copy)?))? {
+        // An earlier try may have made the copy already. A link doesn't count: it may lead to
+        // the settings file itself.
+        if fs::symlink_metadata(copy)?.is_file() && fs::read(copy)? == bytes {
             return Ok(());
         }
         n += 1;
@@ -563,6 +563,21 @@ limit_mb = 2000
     }
 
     #[test]
+    fn settings_survive_in_any_shape_of_table() {
+        for text in [
+            "marking = {}\nviewing = {}\ncache = {}\n",
+            "marking = { targets = {} }\nviewing = { overlay = {} }\n",
+            "marking.go_to_next = true\nviewing.overlay.lens = false\n",
+            "[marking.targets.9]\nname = \"Prints\"\n[viewing]\n",
+        ] {
+            let (_tmp, path) = file(text);
+            all_changed().save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), all_changed(), "{saved}");
+        }
+    }
+
+    #[test]
     fn a_damaged_file_is_an_error_and_is_kept_when_saved_over() {
         for damaged in [
             &b"[marking"[..],
@@ -611,6 +626,18 @@ limit_mb = 2000
         assert_eq!(read("settings.toml.bak2"), "[first");
         assert_eq!(read("settings.toml.bak3"), "[second");
         assert_eq!(names(tmp.path()).len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_is_a_link_to_the_settings_isnt_taken_for_a_copy() {
+        let (tmp, path) = file("[marking");
+        let link = tmp.path().join("settings.toml.bak");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        Settings::default().save(&path).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let copy = tmp.path().join("settings.toml.bak2");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "[marking");
     }
 
     #[cfg(unix)]
