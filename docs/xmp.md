@@ -16,7 +16,7 @@ A photo with only a RAF or only a JPEG gets a sidecar with the same naming. A du
 
 ## What it holds
 
-A photo has at most one mark: delete, or one move target. It can also have a crop and a border. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).
+A photo has at most one mark: delete, or one move target. It can also have a crop, a border and a turn. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).
 
 | What | Field | Value |
 |---|---|---|
@@ -27,6 +27,7 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
 | Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
+| Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
 
@@ -50,12 +51,12 @@ A photo marked for target 1 with a crop:
 
 ## When Cerno writes it
 
-- **On every change.** Cerno writes the sidecar as soon as a mark, crop or border changes, so closing the app or a crash loses nothing.
+- **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes, so closing the app or a crash loses nothing.
 - **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
-- **Only when needed.** A photo that never gets a mark, crop or border never gets a sidecar.
+- **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84).
-- **When the last mark, crop or border is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
+- **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked (D-92).
@@ -76,4 +77,5 @@ Which apps can read Cerno's sidecars is expected behavior, still to be confirmed
 - **digiKam** reads ratings from XMP sidecars, and has a setting for sidecars named like Adobe's.
 - **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16).
 - **Crops** are read only by Adobe apps, through the `crs:` fields.
+- **Turns** use the standard `tiff:Orientation` field, which Adobe apps are expected to read.
 - **Move marks** are Cerno's own, and no other app reads them.
