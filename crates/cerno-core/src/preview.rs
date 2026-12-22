@@ -52,9 +52,13 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
     if let Some(Ok(Some(orientation))) = jpg {
         return Ok(orientation);
     }
-    let raf = photo.raf().map(raf_preview);
+    let raf = photo.raf().map(|raf| {
+        // Only the preview's header is read.
+        let headers = Headers::read(&mut BufReader::new(open_raf_preview(raf)?), false)?;
+        Ok(headers.orientation())
+    });
     match (raf, jpg) {
-        (Some(Ok(preview)), _) => Ok(preview.orientation),
+        (Some(Ok(orientation)), _) => Ok(orientation),
         (_, Some(Ok(_))) => Ok(1),
         (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
@@ -172,9 +176,9 @@ pub(crate) fn raf_raw_size(path: &Path) -> io::Result<Option<(u32, u32)>> {
     Ok(None)
 }
 
-/// A RAF starts with `FUJIFILMCCD-RAW`. Its built-in JPEG's offset and length sit at bytes 84
-/// and 88, big-endian.
-pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
+/// The RAF's built-in JPEG, ready to read, up to its end. A RAF starts with `FUJIFILMCCD-RAW`. The
+/// JPEG's offset and length sit at bytes 84 and 88, big-endian.
+fn open_raf_preview(path: &Path) -> io::Result<io::Take<File>> {
     let mut file = File::open(path)?;
     let mut head = [0u8; 92];
     file.read_exact(&mut head)?;
@@ -188,9 +192,16 @@ pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
         return Err(invalid("the RAF's preview isn't where its header says"));
     }
     file.seek(SeekFrom::Start(offset.into()))?;
+    Ok(file.take(len.into()))
+}
+
+/// The JPEG built into the RAF at `path`.
+pub(crate) fn raf_preview(path: &Path) -> io::Result<Preview> {
+    let mut file = open_raf_preview(path)?;
+    let len = file.limit();
     let mut jpeg = Vec::new();
-    file.take(len.into()).read_to_end(&mut jpeg)?;
-    if jpeg.len() != len as usize {
+    file.read_to_end(&mut jpeg)?;
+    if jpeg.len() as u64 != len {
         return Err(invalid("the RAF's preview runs past the end of the file"));
     }
     let orientation = Headers::read(&mut io::Cursor::new(&jpeg), false)?.orientation();

@@ -75,8 +75,9 @@ pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<()> {
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
 /// change. A duplicate can't be turned, for the reason it can't be marked (`write_mark`).
 pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
+    refuse_duplicate(photo)?;
+    let camera = camera_orientation(photo)?;
     write(photo, |old| {
-        let camera = camera_orientation(photo)?;
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
         xmp::with_orientation(old, (new != camera).then_some(new))
@@ -89,12 +90,7 @@ fn write(
     photo: &Photo,
     edit: impl Fn(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
-    if photo.is_duplicate() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a duplicate has no sidecar of its own, so it can't be marked or turned",
-        ));
-    }
+    refuse_duplicate(photo)?;
     // A write that panicked leaves the sidecar whole.
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
@@ -106,6 +102,18 @@ fn write(
     Err(io::Error::other(
         "the sidecar kept changing while Cerno wrote it",
     ))
+}
+
+/// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
+/// (D-86).
+fn refuse_duplicate(photo: &Photo) -> io::Result<()> {
+    if photo.is_duplicate() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a duplicate has no sidecar of its own, so it can't be marked or turned",
+        ));
+    }
+    Ok(())
 }
 
 /// One try at a write. `false` means the sidecar changed after Cerno read it, so nothing was
@@ -361,8 +369,11 @@ pub(crate) mod tests {
     fn a_turn_starts_from_the_orientation_another_app_wrote() {
         let tmp = folder(&[]);
         let a = turnable(tmp.path(), Some(1));
-        let theirs = xmp::with_orientation(Some(OTHER_APP), Some(3)).unwrap();
-        fs::write(tmp.path().join("a.xmp"), theirs.unwrap()).unwrap();
+        let theirs = OTHER_APP.replace(
+            r#"xmp:Rating="RATING""#,
+            r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="3""#,
+        );
+        fs::write(tmp.path().join("a.xmp"), theirs).unwrap();
         turn_photo(&a, Turn::Right).unwrap();
         assert_eq!(read_orientation(&a).unwrap(), Some(8));
         turn_photo(&a, Turn::Right).unwrap();
