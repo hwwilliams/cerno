@@ -207,7 +207,7 @@ fn film_simulation(note: &[u8]) -> Option<&'static str> {
 pub(crate) mod tests {
     use super::*;
     use crate::maker_notes::tests::{maker_notes as notes, maker_notes_of};
-    use crate::preview::tests::{jpeg_with, photo, raf_with, solid_jpeg};
+    use crate::preview::tests::{jpeg_with, jpeg_with_maker_notes, photo, raf_with, solid_jpeg};
     use exif::Rational;
 
     fn rational(num: u32, denom: u32) -> Value {
@@ -425,10 +425,7 @@ pub(crate) mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let notes = maker_notes_of(&[(FOCUS_PIXEL, &[10, 10])]);
-        let jpeg = jpeg_with(
-            &solid_jpeg(64, 48, [0; 3]),
-            &[(Tag::MakerNote, Value::Undefined(notes, 0))],
-        );
+        let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes);
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
         assert_eq!(shot_details(&p).unwrap().focus, None, "no size to go by");
     }
