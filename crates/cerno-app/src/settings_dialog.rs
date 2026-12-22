@@ -13,6 +13,7 @@ use crate::look;
 use crate::task::Task;
 
 mod cache;
+mod marking;
 
 /// The dialog's size, in a window with room for it.
 const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
@@ -30,14 +31,16 @@ const LIST_WIDTH: f32 = 160.0;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
+    Marking,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 1] = [Section::Cache];
+    const ALL: [Section; 2] = [Section::Marking, Section::Cache];
 
     fn name(self) -> &'static str {
         match self {
+            Section::Marking => "Marking",
             Section::Cache => "Cache",
         }
     }
@@ -45,6 +48,7 @@ impl Section {
     /// What the section is called where the window keeps the one used last.
     pub fn key(self) -> &'static str {
         match self {
+            Section::Marking => "marking",
             Section::Cache => "cache",
         }
     }
@@ -83,6 +87,8 @@ struct Open {
     draft: Settings,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
+    /// How many move targets the Marking section lists, from the first.
+    targets_listed: usize,
     /// What went wrong: with reading the file, and then with the last save.
     problem: Option<String>,
     /// A click outside found changes, so the dialog asks to save or cancel (D-39).
@@ -146,6 +152,7 @@ impl SettingsDialog {
         self.open = Some(Open {
             draft: saved.clone(),
             limit: saved.cache_limit_mb.to_string(),
+            targets_listed: 0,
             saved,
             problem,
             ask: false,
@@ -242,6 +249,7 @@ impl SettingsDialog {
                 }
             }
             Some(Button::Cancel) => self.close(),
+            Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
             None => {}
         }
@@ -254,6 +262,7 @@ impl SettingsDialog {
 enum Button {
     Save,
     Cancel,
+    Marking(marking::Click),
     Cache(cache::Click),
 }
 
@@ -282,17 +291,33 @@ impl Open {
         false
     }
 
-    /// The settings as the dialog has them, or None when one of them isn't valid.
+    /// The settings as the dialog has them. A size limit that isn't valid is left as it was.
+    fn edited(&self) -> Settings {
+        let mut edited = self.draft.clone();
+        marking::trim_typed(&mut edited.targets, &self.saved.targets);
+        if let Some(limit) = self.limit_mb() {
+            edited.cache_limit_mb = limit;
+        }
+        edited
+    }
+
+    /// The settings to save, or None when something in them has to be corrected first.
     fn settings(&self) -> Option<Settings> {
-        Some(Settings {
-            cache_limit_mb: self.limit_mb()?,
-            ..self.draft.clone()
-        })
+        let correct = Section::ALL.into_iter().all(|s| !self.has_problem(s));
+        correct.then(|| self.edited())
+    }
+
+    /// Whether something in `section` has to be corrected before a save.
+    fn has_problem(&self, section: Section) -> bool {
+        match section {
+            Section::Marking => marking::has_problem(&self.edited()),
+            Section::Cache => self.limit_mb().is_none(),
+        }
     }
 
     /// Whether something in the dialog differs from the file.
     fn is_changed(&self) -> bool {
-        self.settings().as_ref() != Some(&self.saved)
+        self.limit_mb().is_none() || self.edited() != self.saved
     }
 
     /// Draws what's in the dialog, `size` big. Gives the button clicked.
@@ -350,6 +375,11 @@ impl Open {
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
+                        Section::Marking => {
+                            ui.add_enabled_ui(can_save, |ui| {
+                                clicked = self.marking_section(ui).map(Button::Marking);
+                            });
+                        }
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
@@ -366,9 +396,20 @@ impl Open {
     /// The list of sections, with `shown` lit.
     fn list(&mut self, ui: &mut egui::Ui, shown: &mut Section) {
         for section in Section::ALL {
-            let row = egui::Button::selectable(*shown == section, section.name())
+            let name = match *shown == section {
+                true => look::bold_text(section.name()),
+                false => egui::RichText::new(section.name()),
+            };
+            let row = egui::Button::selectable(*shown == section, name)
                 .min_size(egui::vec2(ui.available_width(), 0.0));
             let row = ui.add(row);
+            if self.has_problem(section) {
+                let side = row.rect.height();
+                let corner = row.rect.right_bottom() - egui::Vec2::splat(side);
+                let sign = egui::Rect::from_min_size(corner, egui::Vec2::splat(side));
+                look::warning_sign(ui.painter(), sign.shrink(4.0));
+                look::name_for_readers(&row, format!("{}, to be corrected", section.name()));
+            }
             if row.clicked() {
                 *shown = section;
             }
@@ -532,7 +573,7 @@ mod tests {
         (tmp, file, shown(dialog))
     }
 
-    /// The dialog, with a default folder for the cache that isn't the user's own.
+    /// The dialog, to open on the Cache section. The cache's default folder isn't the user's own.
     pub(super) fn dialog(
         file: Option<PathBuf>,
         cache: Option<Cache>,
@@ -541,6 +582,7 @@ mod tests {
         let mut dialog = SettingsDialog::new(cache.map(Arc::new));
         dialog.file = file;
         dialog.default_folder = Some(default_folder);
+        dialog.section = Section::Cache;
         dialog
     }
 
