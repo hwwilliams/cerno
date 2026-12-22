@@ -87,6 +87,8 @@ struct Open {
     draft: Settings,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
+    /// The fields typed in, of the move targets' names and folders.
+    typed: egui::IdSet,
     /// How many move targets the Marking section lists, from the first.
     targets_listed: usize,
     /// What went wrong: with reading the file, and then with the last save.
@@ -154,6 +156,7 @@ impl SettingsDialog {
         self.open = Some(Open {
             draft: saved.clone(),
             limit: saved.cache_limit_mb.to_string(),
+            typed: egui::IdSet::default(),
             targets_listed: 0,
             saved,
             problem,
@@ -285,6 +288,7 @@ impl Open {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
                 self.draft.clone_from(&settings);
+                self.typed.clear();
                 self.saved = *settings;
                 self.problem = Some(why);
                 return true;
@@ -299,6 +303,7 @@ impl Open {
     /// The settings as the dialog has them. A size limit that isn't valid is left as it was.
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
+        self.trim_typed(&mut edited.targets);
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
@@ -398,13 +403,14 @@ impl Open {
     /// The list of sections, with `shown` lit.
     fn list(&mut self, ui: &mut egui::Ui, shown: &mut Section) {
         for section in Section::ALL {
-            let name = match *shown == section {
-                true => look::bold_text(section.name()),
-                false => egui::RichText::new(section.name()),
+            let row = if *shown == section {
+                // egui's own grey for it is too close to the warning sign's colour.
+                let name = look::bold_text(section.name());
+                egui::Button::selectable(true, name).fill(look::ROW)
+            } else {
+                egui::Button::selectable(false, section.name())
             };
-            let row = egui::Button::selectable(*shown == section, name)
-                .min_size(egui::vec2(ui.available_width(), 0.0));
-            let row = ui.add(row);
+            let row = ui.add(row.min_size(egui::vec2(ui.available_width(), 0.0)));
             if self.has_problem(section) {
                 let sign = row.rect.with_min_x(row.rect.right() - row.rect.height());
                 look::warning_sign(ui.painter(), sign.shrink(4.0));
@@ -536,6 +542,11 @@ impl Save {
         if cache.is_some() && now.cache_folder != settings.cache_folder {
             let why = "The settings are saved, but the file names another folder for the cache now. \
                        Save again to move it there.";
+            problems.push(why.to_owned());
+        }
+        if marking::has_problem(&now) {
+            let why = "The settings are saved, but a move target can't be used, after one was \
+                       changed by hand.";
             problems.push(why.to_owned());
         }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
