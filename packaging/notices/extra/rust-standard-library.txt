@@ -7,6 +7,8 @@ Copyright 1991-2024 Unicode, Inc (library/core/src/unicode)
 Copyright 2003-2019 University of Illinois at Urbana-Champaign (parts from LLVM's compiler-rt)
 Copyright 2005-2020 Rich Felker, et al. (parts from musl)
 
+These notices were read from Rust 1.100.
+
 The library is used under the Apache License 2.0. The Unicode data is under the Unicode License v3.
 Both have their own sections above. The parts from compiler-rt are under the Apache License 2.0 with
 the LLVM exception, which is below. The parts from musl are under the MIT License, also below.

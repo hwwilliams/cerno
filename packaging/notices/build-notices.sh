@@ -5,10 +5,16 @@
 # cargo-about lists the crates and their licences. It stops when a crate's licence isn't accepted
 # in about.toml. notices.jq checks the list and turns it into text.
 #
-# Anything cargo-about can't see, such as a font or a C library, has a file in extra/. The first
-# line is its name. A "Crate: <name> <version>" line follows for each crate it belongs to, if any,
-# so a new version of the crate stops the script until someone has read the notice again. Then come
-# a blank line and the notice.
+# Anything cargo-about can't see, such as a font or a C library, has a file in extra/:
+#
+#   <name>
+#   Crate: <name> <version>
+#
+#   <notice>
+#
+# A Crate line names a crate the thing is inside, and there can be none or several. A new version of
+# the crate then stops the script until someone has read the notice again. A Replaces line does the
+# same for a crate that has no licence text of its own, and the notice stands in for it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

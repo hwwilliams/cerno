@@ -1,5 +1,5 @@
 dispatch
-Crate: dispatch 0.2.0
+Replaces: dispatch 0.2.0
 
 This crate has no licence file. It names Steven Sheldon as its author and MIT as its licence.
 Its repository is https://github.com/SSheldon/rust-dispatch.

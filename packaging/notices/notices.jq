@@ -13,20 +13,23 @@ def none($message): if length > 0 then error("\($message):\n\(bullets)") else em
 def blank:
   (.source_path == null and (.id | IN("Apache-2.0", "GPL-3.0-or-later", "LGPL-2.1") | not))
   or (.text | contains("<copyright holders>"));
-# Reads a file from extra/: a name, a "Crate: <name> <version>" line for each crate it is about, a
-# blank line, and then the notice.
+# Reads a file from extra/, whose shape build-notices.sh describes.
 def entry:
   .file as $file
   | (.text | gsub("\r"; "") | split("\n\n")) as $parts
   | ($parts[0] | split("\n")) as $head
+  | ($head[1:] | map(
+      capture("^(?<kind>Crate|Replaces): (?<id>.+)$")
+      // error("\($file): \"\(.)\" isn't a Crate or Replaces line, and a blank line comes before the notice")
+    )) as $crates
   | {
-      name: $head[0],
-      crates: ($head[1:] | map(
-        if startswith("Crate: ") then ltrimstr("Crate: ")
-        else error("\($file): \"\(.)\" isn't a Crate line, and a blank line comes before the notice") end)),
+      name: ($head[0] // ""),
+      crates: ($crates | map(.id)),
+      replaces: ($crates | map(select(.kind == "Replaces").id)),
       text: ($parts[1:] | join("\n\n"))
     }
-  | if .text | test("\\S") then . else error("\($file) has no notice after its first blank line") end;
+  | if (.name | test("\\S")) and (.text | test("\\S")) then .
+    else error("\($file) needs a name on its first line, a blank line and then the notice") end;
 # Writes out one notice, from {name, crates, text}.
 def section:
   (.name | heading),
@@ -36,16 +39,15 @@ def section:
   "";
 
 ($extra | map(entry)) as $entries
-| [$entries[].crates[]] as $covered
 | ($tree | split("\n") | map(select(. != ""))) as $wanted
 | [.licenses[].used_by[].crate | id] as $listed
 | ($wanted - $listed | none("cargo-about left out crates that go into Cerno")),
   ($listed - $wanted | unique | none("cargo-about lists crates that cargo tree doesn't")),
 
-  ($covered - $listed
+  ([$entries[].crates[]] - $listed
     | none("Files in extra/ name crates that aren't in Cerno. Read the crate's licence again, then correct the file")),
-  ([.licenses[] | select(blank) | .used_by[].crate | id] - $covered
-    | none("These crates have no copyright line in their licence text. Add a file to extra/ for them")),
+  ([.licenses[] | select(blank) | .used_by[].crate | id] - [$entries[].replaces[]]
+    | none("These crates have no licence text of their own. Add a file to extra/ with a Replaces line for each")),
 
   "Licence notices for Cerno",
   "",
