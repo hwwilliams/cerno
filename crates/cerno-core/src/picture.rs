@@ -10,7 +10,9 @@ use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::develop::{cut_to_shape, develop_raw};
 use crate::pairing::Photo;
-use crate::preview::{Preview, jpeg_header, raf_preview, raf_raw_size, whole_jpeg};
+use crate::preview::{
+    Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
+};
 use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
 
@@ -90,7 +92,11 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let read = raf_preview(raf).and_then(|p| Ok((size(&p).map_err(invalid)?, p)));
     let ((w, h), preview) = match (read, photo.jpg()) {
         (Ok(read), _) => read,
-        (Err(_), Some(jpg)) => return whole(jpg, turned, wanted),
+        (Err(_), Some(jpg)) => {
+            // The RAF may still say which way up it is, for a JPEG that doesn't.
+            let turned = turned.or_else(|| camera_orientation(photo).ok());
+            return whole(jpg, turned, wanted);
+        }
         (Err(e), None) => return Err(e),
     };
     // A JPEG whose header can't be read leaves the RAF's preview as it is.
@@ -349,6 +355,13 @@ mod tests {
         );
         let picture = load_picture(&p, px(60)).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (40, 60));
+
+        // It doesn't even say its size.
+        damaged[sof + 1] = 0xFE;
+        std::fs::write(p.raf().unwrap(), raf_with(&damaged)).unwrap();
+        let picture = load_picture(&p, px(60)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (40, 60));
+        assert_eq!(crate::make_thumbnail(&p).unwrap().width, 40);
     }
 
     #[test]
