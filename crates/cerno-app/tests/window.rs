@@ -933,6 +933,11 @@ fn undo_takes_back_the_last_marks_and_goes_back_to_their_photos() {
         for key in [egui::Key::X, egui::Key::Num1, egui::Key::X, egui::Key::Home] {
             press(&mut harness, key);
         }
+        // Written first, or a wait for no mark would end before the mark is there.
+        let delete = Some(cerno_core::Mark::Delete);
+        for (i, mark) in [(0, delete.clone()), (1, move_to("./picks")), (2, delete)] {
+            wait_for_mark(&tmp.path().join(format!("p000{i}.jpg")), mark);
+        }
         for (i, before) in [(2, None), (1, Some(cerno_core::Mark::Delete)), (0, None)] {
             press_undo(&mut harness);
             harness.get_by_label("Mark undone.");
@@ -959,11 +964,13 @@ fn undo_goes_to_the_photos_folder_when_its_not_in_view() {
     harness.get_by_label("y").click();
     harness.run();
     harness.get_by_label("c · JPG only");
+    let marked = tmp.path().join("x/b.jpg");
+    wait_for_mark(&marked, Some(cerno_core::Mark::Delete));
     press_undo(&mut harness);
     harness.get_by_label("b · JPG only");
     harness.get_by_label("a  ·  JPG only");
     assert!(harness.query_by_label("c  ·  JPG only").is_none());
-    wait_for_mark(&tmp.path().join("x/b.jpg"), None);
+    wait_for_mark(&marked, None);
 }
 
 #[test]
