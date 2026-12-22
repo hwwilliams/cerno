@@ -199,6 +199,14 @@ impl Current {
         self.key = index.map(|i| rows[i].key.clone());
     }
 
+    /// Starts over in the same folder, for rows with other photos in them. The current photo stays
+    /// current once it's in them. Until then, and when it isn't, the first photo is. One that wasn't
+    /// in the last rows either is current again, unless another was picked since.
+    pub fn start_over(&mut self) {
+        let last = self.last.take().or(self.key.take());
+        self.start_at(last);
+    }
+
     /// Starts over in another folder, at `last`, the photo last viewed in it.
     pub fn start_at(&mut self, last: Option<PathBuf>) {
         *self = Current {
@@ -424,6 +432,38 @@ mod tests {
         assert_eq!(current.index(), None);
         current.find(&a);
         assert_eq!(name(&current, &a), Some("a"));
+    }
+
+    #[test]
+    fn rows_with_other_photos_keep_the_current_one_or_start_at_the_first() {
+        let mut current = Current::default();
+        let all = rows(&["a", "b", "c"]);
+        current.pick(&all, 2);
+        // None of the photos has come in yet, and then only one that comes before it.
+        current.start_over();
+        current.find(&[]);
+        current.find(&rows(&["b"]));
+        assert_eq!(current.index(), Some(0));
+        let some = rows(&["b", "c"]);
+        current.find(&some);
+        assert_eq!(name(&current, &some), Some("c"));
+        // It's back after rows without it, and after none.
+        for others in [rows(&["a", "b"]), Vec::new()] {
+            current.start_over();
+            current.find(&others);
+            assert_eq!(current.index(), (!others.is_empty()).then_some(0));
+            current.start_over();
+            current.find(&all);
+            assert_eq!(name(&current, &all), Some("c"));
+        }
+        // Unless another was picked meanwhile.
+        current.start_over();
+        let others = rows(&["a", "b"]);
+        current.find(&others);
+        current.go(&others, Move::Next, 1);
+        current.start_over();
+        current.find(&all);
+        assert_eq!(name(&current, &all), Some("b"));
     }
 
     /// A folder's photo that was last viewed.
