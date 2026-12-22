@@ -170,7 +170,8 @@ impl Cache {
                 return Ok(details);
             }
             let details = read()?;
-            let _ = self.with_db(|inner, _| inner.put_details(&stamp, &details));
+            let photo = key(thumbnail_file(photo)?)?;
+            let _ = self.with_db(|inner, _| inner.put_details(&stamp, &photo, &details));
             Ok(details)
         })
     }
@@ -468,7 +469,8 @@ impl Inner {
         //
         // The JPEG comes last, so the other columns are read without it. Views have a table of
         // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
-        // the details is tiny, so it doesn't count towards the size limit.
+        // the details is tiny, so it doesn't count towards the size limit. Details have a row for each
+        // file, and `photo` is the path of their photo's thumbnail, which may be of its other file.
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS thumbs (
                  path BLOB PRIMARY KEY,
@@ -490,6 +492,7 @@ impl Inner {
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS details (
                  path BLOB PRIMARY KEY,
+                 photo BLOB NOT NULL,
                  size INTEGER NOT NULL,
                  modified INTEGER NOT NULL,
                  shutter REAL,
@@ -615,15 +618,22 @@ impl Inner {
             .optional()
     }
 
-    fn put_details(&mut self, stamp: &Stamp, details: &ShotDetails) -> rusqlite::Result<()> {
+    /// Keeps the details of the file in `stamp`. `photo` is the path its photo's thumbnail has here.
+    fn put_details(
+        &mut self,
+        stamp: &Stamp,
+        photo: &[u8],
+        details: &ShotDetails,
+    ) -> rusqlite::Result<()> {
         self.db
             .prepare_cached(
-                "INSERT OR REPLACE INTO details (path, size, modified, shutter, aperture, iso,
-                     focal_length, lens, film_simulation, taken)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT OR REPLACE INTO details (path, photo, size, modified, shutter, aperture,
+                     iso, focal_length, lens, film_simulation, taken)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?
             .execute(params![
                 stamp.path,
+                photo,
                 stamp.size,
                 stamp.modified,
                 details.shutter,
@@ -698,7 +708,7 @@ impl Inner {
         )?;
         tx.execute_batch(
             "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs);
-             DELETE FROM details WHERE path NOT IN (SELECT path FROM thumbs);",
+             DELETE FROM details WHERE photo NOT IN (SELECT path FROM thumbs);",
         )?;
         tx.commit()?;
         self.views.clear();
@@ -780,14 +790,9 @@ fn save_views(tx: &rusqlite::Transaction, views: &[(Vec<u8>, i64)]) -> rusqlite:
 }
 
 impl Stamp {
-    /// The stamp of the file the photo's thumbnail is made from: its JPEG, or its RAF if it has
-    /// no JPEG.
+    /// The stamp of the file the photo's thumbnail is made from.
     fn of(photo: &Photo) -> io::Result<Stamp> {
-        let path = photo
-            .jpg()
-            .or(photo.raf())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))?;
-        Stamp::of_file(path)
+        Stamp::of_file(thumbnail_file(photo)?)
     }
 
     fn of_file(path: &Path) -> io::Result<Stamp> {
@@ -798,6 +803,12 @@ impl Stamp {
             modified: nanos(meta.modified()?),
         })
     }
+}
+
+/// The file the photo's thumbnail is made from: its JPEG, or its RAF if it has no JPEG.
+fn thumbnail_file(photo: &Photo) -> io::Result<&Path> {
+    (photo.jpg().or(photo.raf()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))
 }
 
 /// The key for a file or a folder: its full path, so a path relative to one folder never matches
@@ -1102,6 +1113,23 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].0, key(photos[2].jpg().unwrap()).unwrap());
         cache.empty().unwrap();
+        assert!(kept_details(&cache).is_empty());
+    }
+
+    #[test]
+    fn the_details_of_a_pairs_raf_stay_while_its_jpegs_thumbnail_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(&tmp.path().join("cache"));
+        let raf = crate::preview::tests::raf_with(&detailed_jpeg((1, 60)));
+        let no_exif = solid_jpeg(64, 48, [200, 0, 0]);
+        let p = photo(tmp.path(), &[("a.jpg", no_exif), ("a.raf", raf)]);
+        cache.thumbnail(&p).unwrap();
+        cache.details(&p).unwrap();
+        let limit = with(&cache, |i| i.total);
+        with(&cache, |i| i.prune(limit)).unwrap();
+        // One row for each file.
+        assert_eq!(kept_details(&cache).len(), 2);
+        with(&cache, |i| i.prune(0)).unwrap();
         assert!(kept_details(&cache).is_empty());
     }
 
