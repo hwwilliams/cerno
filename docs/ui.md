@@ -100,7 +100,7 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 - 0 on a photo whose sidecar can't be read says why.
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
 
-A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer. A later message doesn't replace it, and up to three warnings show at once.
+A message like these shows near the bottom of the window and goes away by itself. A warning has the warning triangle and stays longer. A later message doesn't replace it, and up to three warnings show at once. When the window has no room for them all, the older ones wait until there is.
 
 ### Right-click menu
 
