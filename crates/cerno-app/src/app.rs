@@ -854,6 +854,15 @@ impl App {
         true
     }
 
+    /// Draws Settings over the window when it's open. A cache that starts empty fills again with the
+    /// thumbnails on screen.
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        if self.settings.show(ctx) {
+            self.thumbs.clear();
+            ctx.request_repaint();
+        }
+    }
+
     /// The OS window title: the selected folder's name.
     fn update_window_title(&mut self, ctx: &egui::Context) {
         let title = match &self.selected {
@@ -902,7 +911,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
-            self.settings.show(&ctx);
+            self.show_settings(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -917,7 +926,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
-        self.settings.show(&ctx);
+        self.show_settings(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1213,6 +1222,7 @@ mod tests {
     use super::*;
     use eframe::Storage;
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use std::fs::{self, File};
     use std::time::{Duration, Instant};
 
@@ -1573,6 +1583,43 @@ mod tests {
         app.refresh();
         assert!(app.rows.is_empty());
         assert!(matches!(app.picture.get(&key), Shown::Loading));
+    }
+
+    #[test]
+    fn a_moved_cache_fills_with_the_thumbnails_on_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shoot, new) = (tmp.path().join("shoot"), tmp.path().join("new"));
+        fs::create_dir(&shoot).unwrap();
+        fs::write(shoot.join("a.jpg"), crate::thumbs::tests::jpeg(64, 48)).unwrap();
+        let cache = Arc::new(Cache::new(&tmp.path().join("cache"), 1_000_000_000));
+        let file = tmp.path().join("settings.toml");
+        let mut harness = {
+            let (cache, new) = (cache.clone(), new.clone());
+            Harness::builder().build_eframe(move |cc| {
+                let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
+                let mut app = app.with_settings(Some(file), None);
+                app.settings.default_folder = None;
+                app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
+                app
+            })
+        };
+        let wait = |harness: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(harness.state()) {
+                assert!(Instant::now() < deadline, "it never happened");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Browse…").click();
+        harness.run_ok();
+        harness.get_by_label("Save").click();
+        wait(&mut harness, &|app| !app.settings.is_open());
+        assert!(new.join("cerno-cache.db").exists());
+        wait(&mut harness, &|_| cache.size().unwrap() > 0);
     }
 
     #[test]

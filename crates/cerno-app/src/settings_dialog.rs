@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cerno_core::{Cache, Settings};
+use cerno_core::{Cache, Settings, cache};
 use eframe::egui;
 
 use crate::look;
@@ -64,15 +64,23 @@ pub struct SettingsDialog {
     /// The settings file. None when there's no home folder to hold it.
     pub file: Option<PathBuf>,
     cache: Option<Arc<Cache>>,
+    /// The folder the cache is in when none is picked. None when there's no home folder.
+    pub(crate) default_folder: Option<PathBuf>,
+    /// Asks for a folder, starting at the one given. A field, so that a test can answer.
+    pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
     pub section: Section,
     open: Option<Open>,
 }
 
+pub(crate) type PickFolder = Box<dyn Fn(Option<&Path>) -> Option<PathBuf>>;
+
 /// What the dialog holds while it's open.
 struct Open {
     /// The settings as they are in the file.
     saved: Settings,
+    /// The folder picked for the cache. None for the default one.
+    folder: Option<PathBuf>,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
     /// What went wrong: with reading the file, and then with the last save.
@@ -90,9 +98,9 @@ struct Open {
 #[derive(Debug)]
 enum Saved {
     Done,
-    /// The file has these settings now, but they couldn't take effect.
-    NotInUse(Box<Settings>, String),
-    /// Nothing changed.
+    /// The file has these settings now, but something else went wrong.
+    But(Box<Settings>, String),
+    /// The settings stay as they were.
     Failed(String),
 }
 
@@ -101,6 +109,15 @@ impl SettingsDialog {
         SettingsDialog {
             file,
             cache,
+            default_folder: cache::default_folder(),
+            pick_folder: Box::new(|from| {
+                let dialog = rfd::FileDialog::new();
+                match from {
+                    Some(from) => dialog.set_directory(from),
+                    None => dialog,
+                }
+                .pick_folder()
+            }),
             section: Section::default(),
             open: None,
         }
@@ -127,6 +144,7 @@ impl SettingsDialog {
             },
         };
         self.open = Some(Open {
+            folder: saved.cache_folder.clone(),
             limit: saved.cache_limit_mb.to_string(),
             saved,
             problem,
@@ -138,14 +156,22 @@ impl SettingsDialog {
     }
 
     /// Draws the dialog when it's open. Call it last in the frame, so it's over everything else.
-    pub fn show(&mut self, ctx: &egui::Context) {
+    /// Gives whether the cache starts empty now, so that every thumbnail is to be loaded again.
+    #[must_use]
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
         let Some(open) = &mut self.open else {
-            return;
+            return false;
         };
-        if open.take_in_save() {
-            self.open = None;
-            return;
-        }
+        let moved = match open.take_in_save() {
+            Some(end) => {
+                if end.close {
+                    self.open = None;
+                    return end.moved;
+                }
+                end.moved
+            }
+            None => false,
+        };
         let size = SIZE
             .min(ctx.content_rect().size() - egui::Vec2::splat(2.0 * (AROUND + f32::from(MARGIN))))
             .max(egui::Vec2::ZERO);
@@ -156,16 +182,19 @@ impl SettingsDialog {
         }
         let section = &mut self.section;
         let can_save = self.file.is_some();
+        let default_folder = self.default_folder.as_deref();
         let modal = egui::Modal::new(egui::Id::unique("settings"))
             .backdrop_color(look::BEHIND_DIALOG)
             .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN))
-            .show(ctx, |ui| open.contents(ui, size, section, can_save));
+            .show(ctx, |ui| {
+                open.contents(ui, size, section, can_save, default_folder)
+            });
         if !open.is_changed() {
             open.ask = false;
         }
         // A save that has started runs to its end, since it may fail and have to say so.
         if open.saving.is_some() {
-            return;
+            return moved;
         }
         let outside = modal.backdrop_response.clicked();
         let dismissed = modal.should_close() && !(outside && open.is_changed());
@@ -176,47 +205,73 @@ impl SettingsDialog {
         } else if modal.inner == Some(Button::Save)
             && let (Some(file), Some(settings)) = (self.file.clone(), open.settings())
         {
-            let (cache, shown) = (self.cache.clone(), open.saved.clone());
+            let save = Save {
+                file,
+                cache: self.cache.clone(),
+                default_folder: self.default_folder.clone(),
+                shown: open.saved.clone(),
+                settings,
+            };
             open.problem = None;
             open.ask = false;
-            open.saving = Some(Task::start(ctx, "settings", move || {
-                save(&file, cache.as_deref(), &shown, &settings)
-            }));
+            open.saving = Some(Task::start(ctx, "settings", move || save.run()));
+        } else if modal.inner == Some(Button::Browse) {
+            let from = open.folder.as_deref().or(default_folder);
+            if let Some(folder) = (self.pick_folder)(from) {
+                open.folder = Some(folder).filter(|f| Some(f.as_path()) != default_folder);
+            }
         }
+        moved
     }
 }
 
-/// The buttons that end the dialog.
+/// The buttons that need more than what the open dialog holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Button {
     Save,
     Cancel,
+    /// Picks another folder for the cache.
+    Browse,
+}
+
+/// What a save that has ended means for the window.
+struct End {
+    /// It went well, so the dialog closes.
+    close: bool,
+    /// The cache is in another folder, and empty.
+    moved: bool,
 }
 
 impl Open {
-    /// Takes in a save that has ended. Gives whether it went well, so the dialog can close.
-    fn take_in_save(&mut self) -> bool {
-        let Some(result) = self.saving.as_mut().and_then(Task::poll) else {
-            return false;
-        };
+    /// Takes in a save, once it has ended.
+    fn take_in_save(&mut self) -> Option<End> {
+        let result = self.saving.as_mut()?.poll()?;
         self.saving = None;
-        match result {
-            Ok(Saved::Done) => return true,
-            Ok(Saved::NotInUse(settings, why)) => {
+        let moved = self.folder != self.saved.cache_folder;
+        let failed = match result {
+            Ok(Saved::Done) => return Some(End { close: true, moved }),
+            Ok(Saved::But(settings, why)) => {
                 // Cancel can't take these back any more.
+                self.folder = settings.cache_folder.clone();
                 self.limit = settings.cache_limit_mb.to_string();
                 self.saved = *settings;
                 self.problem = Some(why);
+                return Some(End {
+                    close: false,
+                    moved,
+                });
             }
-            Ok(Saved::Failed(why)) => self.problem = Some(why),
-            Err(_) => self.problem = Some("Saving the settings stopped partway.".to_owned()),
-        }
-        false
+            Ok(Saved::Failed(why)) => why,
+            Err(_) => "Saving the settings stopped partway.".to_owned(),
+        };
+        self.problem = Some(failed);
+        None
     }
 
     /// The settings as the dialog has them, or None when one of them isn't valid.
     fn settings(&self) -> Option<Settings> {
         Some(Settings {
+            cache_folder: self.folder.clone(),
             cache_limit_mb: self.limit_mb()?,
             ..self.saved.clone()
         })
@@ -233,13 +288,14 @@ impl Open {
         self.settings().as_ref() != Some(&self.saved)
     }
 
-    /// Draws what's in the dialog, `size` big. Gives the button clicked at its foot.
+    /// Draws what's in the dialog, `size` big. Gives the button clicked.
     fn contents(
         &mut self,
         ui: &mut egui::Ui,
         size: egui::Vec2,
         section: &mut Section,
         can_save: bool,
+        default_folder: Option<&Path>,
     ) -> Option<Button> {
         let (_, space) = ui.allocate_space(size);
         // What's too wide for a small window is cut off, rather than making the dialog wider.
@@ -277,6 +333,7 @@ impl Open {
         ui.painter()
             .vline(list.right() + gap, middle.y_range(), line);
         let rest = middle.with_min_x((list.right() + 2.0 * gap).min(middle.right()));
+        let mut clicked = None;
         ui.scope_builder(part(rest), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(section.key())
@@ -284,12 +341,13 @@ impl Open {
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(can_save && self.saving.is_none(), |ui| match section {
-                        Section::Cache => self.cache_section(ui),
+                        Section::Cache => clicked = self.cache_section(ui, default_folder),
                     });
                 });
         });
         ui.scope_builder(part(foot), |ui| self.foot(ui, can_save))
             .inner
+            .or(clicked)
     }
 
     /// The list of sections, with `shown` lit.
@@ -339,10 +397,35 @@ impl Open {
         clicked
     }
 
-    /// The Cache section: its size limit (D-55).
-    fn cache_section(&mut self, ui: &mut egui::Ui) {
+    /// The Cache section: its folder (D-115) and its size limit (D-55).
+    fn cache_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        default_folder: Option<&Path>,
+    ) -> Option<Button> {
+        let mut clicked = None;
         ui.strong("Thumbnail cache");
         ui.weak("Holds a thumbnail of each photo, so folders open fast.");
+
+        ui.add_space(8.0);
+        ui.label("Folder");
+        match self.folder.as_deref().or(default_folder) {
+            Some(folder) => ui.weak(folder.display().to_string()),
+            None => ui.weak("There is no home folder to hold the default one."),
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Browse…").clicked() {
+                clicked = Some(Button::Browse);
+            }
+            let default = egui::Button::new("Use the default folder");
+            if ui.add_enabled(self.folder.is_some(), default).clicked() {
+                self.folder = None;
+            }
+        });
+        if self.folder != self.saved.cache_folder {
+            ui.weak("Save starts a new cache in this folder and deletes the old one.");
+        }
+
         ui.add_space(8.0);
         let label = ui.label("Size limit (MB)");
         let limit = egui::TextEdit::singleline(&mut self.limit).desired_width(90.0);
@@ -355,6 +438,7 @@ impl Open {
             "A 3,000-photo shoot takes about 100–150 MB. When the cache is full, the photos viewed \
              longest ago go first.",
         );
+        clicked
     }
 }
 
@@ -367,25 +451,73 @@ fn cant_read(e: &io::Error) -> String {
     text
 }
 
-/// Saves in `file` what `settings` changed from the ones `shown`, and puts it to use. The file is
-/// read again first, so a value changed there while the dialog was open stays. A smaller size
-/// limit drops thumbnails, which can take a while.
-fn save(file: &Path, cache: Option<&Cache>, shown: &Settings, settings: &Settings) -> Saved {
-    // A file that can't be used has nothing to keep, beyond the copy the save makes.
-    let mut now = Settings::load(file).unwrap_or_else(|_| shown.clone());
-    if settings.cache_limit_mb != shown.cache_limit_mb {
-        now.cache_limit_mb = settings.cache_limit_mb;
+/// A save, and what it needs.
+struct Save {
+    file: PathBuf,
+    cache: Option<Arc<Cache>>,
+    default_folder: Option<PathBuf>,
+    /// The settings as they were when the dialog showed them.
+    shown: Settings,
+    /// The settings as the dialog has them now.
+    settings: Settings,
+}
+
+impl Save {
+    /// Saves what was changed in the dialog, and puts it to use. The file is read again first, so
+    /// a value changed there while the dialog was open stays. This can take a while: a smaller
+    /// size limit drops thumbnails, and the new folder may be on a slow disk.
+    fn run(&self) -> Saved {
+        // A file that can't be used has nothing to keep, beyond the copy the save makes.
+        let mut now = Settings::load(&self.file).unwrap_or_else(|_| self.shown.clone());
+        if self.settings.cache_limit_mb != self.shown.cache_limit_mb {
+            now.cache_limit_mb = self.settings.cache_limit_mb;
+        }
+        let cache = self.cache.as_deref();
+        let moving = cache.filter(|_| self.settings.cache_folder != self.shown.cache_folder);
+        if self.settings.cache_folder != self.shown.cache_folder {
+            now.cache_folder = self.settings.cache_folder.clone();
+        }
+
+        // The cache moves first, so a folder that can't be used is never saved.
+        let mut left = None;
+        if let Some(cache) = moving {
+            let Some(folder) = self.folder(&now) else {
+                return Saved::Failed("There is no home folder to hold the cache.".to_owned());
+            };
+            match cache.move_to(folder) {
+                Ok(old) => left = old,
+                Err(e) => {
+                    let folder = folder.display();
+                    return Saved::Failed(format!("Can't keep the cache in {folder}: {e}"));
+                }
+            }
+        }
+        if let Err(e) = now.save(&self.file) {
+            // The next start goes by the file, so the cache goes back to where that says.
+            if let (Some(cache), Some(folder)) = (moving, self.folder(&self.shown)) {
+                let _ = cache.move_to(folder);
+            }
+            return Saved::Failed(format!("Can't save the settings: {e}"));
+        }
+        if let Some(cache) = cache
+            && let Err(e) = cache.set_limit(now.cache_limit())
+        {
+            let why = format!("The settings are saved, but Cerno can't use the cache: {e}");
+            return Saved::But(Box::new(now), why);
+        }
+        if let Some(old) = left {
+            let old = old.display();
+            let why = format!("The cache has moved, but Cerno can't delete the old one: {old}");
+            return Saved::But(Box::new(now), why);
+        }
+        Saved::Done
     }
-    if let Err(e) = now.save(file) {
-        return Saved::Failed(format!("Can't save the settings: {e}"));
+
+    /// The folder the cache goes in under `settings`.
+    fn folder<'a>(&'a self, settings: &'a Settings) -> Option<&'a Path> {
+        let picked = settings.cache_folder.as_deref();
+        picked.or(self.default_folder.as_deref())
     }
-    if let Some(cache) = cache
-        && let Err(e) = cache.set_limit(now.cache_limit())
-    {
-        let why = format!("The settings are saved, but Cerno can't use the cache: {e}");
-        return Saved::NotInUse(Box::new(now), why);
-    }
-    Saved::Done
 }
 
 #[cfg(test)]
@@ -405,8 +537,19 @@ mod tests {
         let file = tmp.path().join("settings.toml");
         fs::write(&file, text).unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
-        let dialog = SettingsDialog::new(Some(file.clone()), Some(Arc::new(cache)));
+        let dialog = dialog(Some(file.clone()), Some(cache), tmp.path().join("cache"));
         (tmp, file, shown(dialog))
+    }
+
+    /// The dialog, with a default folder for the cache that isn't the user's own.
+    fn dialog(
+        file: Option<PathBuf>,
+        cache: Option<Cache>,
+        default_folder: PathBuf,
+    ) -> SettingsDialog {
+        let mut dialog = SettingsDialog::new(file, cache.map(Arc::new));
+        dialog.default_folder = Some(default_folder);
+        dialog
     }
 
     fn shown(mut dialog: SettingsDialog) -> Harness<'static, SettingsDialog> {
@@ -415,7 +558,9 @@ mod tests {
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_ui_state(
-                |ui, dialog: &mut SettingsDialog| dialog.show(ui.ctx()),
+                |ui, dialog: &mut SettingsDialog| {
+                    let _ = dialog.show(ui.ctx());
+                },
                 dialog,
             );
         harness.run();
@@ -495,13 +640,18 @@ mod tests {
             .thumbnail(&cerno_core::pair([photo]).remove(0))
             .unwrap();
         assert!(cache.size().unwrap() > 0);
-        let settings = Settings {
-            cache_limit_mb: 0,
-            ..Settings::default()
+        let cache = Arc::new(cache);
+        let save = Save {
+            file: tmp.path().join("settings.toml"),
+            cache: Some(cache.clone()),
+            default_folder: None,
+            shown: Settings::default(),
+            settings: Settings {
+                cache_limit_mb: 0,
+                ..Settings::default()
+            },
         };
-        let file = tmp.path().join("settings.toml");
-        let saved = save(&file, Some(&cache), &Settings::default(), &settings);
-        assert!(matches!(saved, Saved::Done));
+        assert!(matches!(save.run(), Saved::Done));
         assert_eq!(cache.size().unwrap(), 0);
     }
 
@@ -598,6 +748,78 @@ mod tests {
         }
     }
 
+    /// Clicks Browse…, and picks `folder`.
+    fn browse(harness: &mut Harness<'_, SettingsDialog>, folder: &Path) {
+        let folder = folder.to_path_buf();
+        harness.state_mut().pick_folder = Box::new(move |_| Some(folder.clone()));
+        click(harness, "Browse…");
+    }
+
+    const DATABASE: &str = "cerno-cache.db";
+
+    #[test]
+    fn save_moves_the_cache_to_the_folder_picked_and_back_to_the_default() {
+        let (tmp, file, mut harness) = open("");
+        let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
+        harness.state().cache.as_ref().unwrap().open().unwrap();
+        fs::create_dir(&new).unwrap();
+        browse(&mut harness, &new);
+        harness.get_by_label(&new.display().to_string());
+        harness.get_by_label_contains("deletes the old one");
+        // Only Save moves it.
+        assert!(!new.join(DATABASE).exists());
+        click_save(&mut harness);
+        assert!(!harness.state().is_open());
+        assert_eq!(
+            Settings::load(&file).unwrap().cache_folder.as_ref(),
+            Some(&new)
+        );
+        assert!(new.join(DATABASE).exists() && !old.join(DATABASE).exists());
+
+        harness.state_mut().open();
+        harness.run();
+        click(&mut harness, "Use the default folder");
+        harness.get_by_label(&old.display().to_string());
+        click_save(&mut harness);
+        assert_eq!(Settings::load(&file).unwrap().cache_folder, None);
+        assert!(old.join(DATABASE).exists() && !new.join(DATABASE).exists());
+    }
+
+    #[test]
+    fn picking_the_default_folder_keeps_none_in_the_file() {
+        let (tmp, _file, mut harness) = open("");
+        browse(&mut harness, &tmp.path().join("cache"));
+        assert!(!harness.state().open.as_ref().unwrap().is_changed());
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_used_says_why_and_nothing_is_saved() {
+        let text = "[cache]\nlimit_mb = 500\n";
+        let (tmp, file, mut harness) = open(text);
+        harness.state().cache.as_ref().unwrap().open().unwrap();
+        let bad = tmp.path().join("a-file");
+        fs::write(&bad, "").unwrap();
+        browse(&mut harness, &bad);
+        click_save(&mut harness);
+        assert!(harness.state().is_open());
+        harness.get_by_label_contains(&format!("Can't keep the cache in {}", bad.display()));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(tmp.path().join("cache").join(DATABASE).exists());
+    }
+
+    #[test]
+    fn a_save_that_fails_puts_the_cache_back() {
+        let (tmp, file, mut harness) = open("");
+        let (old, new) = (tmp.path().join("cache"), tmp.path().join("new"));
+        harness.state().cache.as_ref().unwrap().open().unwrap();
+        browse(&mut harness, &new);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        click_save(&mut harness);
+        harness.get_by_label_contains("Can't save the settings");
+        assert!(old.join(DATABASE).exists() && !new.join(DATABASE).exists());
+    }
+
     #[test]
     fn nothing_closes_the_dialog_while_it_saves() {
         let (_tmp, _file, mut harness) = open("");
@@ -673,10 +895,8 @@ mod tests {
         // The cache's folder is a file, so the cache can't open.
         fs::write(tmp.path().join("cache"), "").unwrap();
         let cache = Cache::new(&tmp.path().join("cache"), 1_000_000_000);
-        let mut harness = shown(SettingsDialog::new(
-            Some(file.clone()),
-            Some(Arc::new(cache)),
-        ));
+        let folder = tmp.path().join("cache");
+        let mut harness = shown(dialog(Some(file.clone()), Some(cache), folder));
         type_limit(&mut harness, "250");
         click_save(&mut harness);
         harness.get_by_label_contains("The settings are saved, but Cerno can't use the cache");
@@ -686,7 +906,7 @@ mod tests {
 
     #[test]
     fn with_no_home_folder_save_is_off() {
-        let harness = shown(SettingsDialog::new(None, None));
+        let harness = shown(dialog(None, None, "/none".into()));
         harness.get_by_label_contains("no home folder");
         // With nothing to save, the limit can't be changed either.
         for label in ["Save", "Size limit (MB)"] {
@@ -714,9 +934,11 @@ mod tests {
     #[test]
     fn the_keyboard_alone_changes_the_limit() {
         let (_tmp, file, mut harness) = open("");
-        // From the section, where the focus starts, to the limit, and on to Save.
-        harness.key_press(egui::Key::Tab);
-        harness.run();
+        // From the section, where the focus starts, past Browse… to the limit, and on to Save.
+        for _ in 0..2 {
+            harness.key_press(egui::Key::Tab);
+            harness.run();
+        }
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.event(egui::Event::Text("300".into()));
         harness.run();
