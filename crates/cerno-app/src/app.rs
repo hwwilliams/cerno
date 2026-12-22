@@ -579,7 +579,10 @@ impl App {
             } else {
                 "Listing folders…".to_owned()
             };
-            ui.centered_and_justified(|ui| ui.weak(text));
+            // One that wraps is centred too, rather than stretched to both sides.
+            let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown)
+                .with_cross_justify(false);
+            ui.with_layout(middle, |ui| ui.weak(text));
             return;
         }
         if self.layout == Layout::Grid {
