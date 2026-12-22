@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use crate::file::{self, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
-use crate::scan::scan_folder;
 use crate::thumb::{Turn, turned};
 use crate::xmp::{self, Mark};
 
@@ -204,12 +203,23 @@ fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The photo's sidecar as its folder holds it now, found the way a scan finds it.
+/// The photo's sidecar as its folder holds it now, by the rules a scan finds it by. Only names are
+/// compared, since this runs each time a photo marked or turned since the scan is loaded.
 fn on_disk(photo: &Photo) -> io::Result<Option<PathBuf>> {
-    Ok(scan_folder(folder_of(&new_path(photo)))?
-        .into_iter()
-        .find(|p| p.base() == photo.base() && !p.is_duplicate())
-        .and_then(|p| p.sidecar().map(Path::to_owned)))
+    let mut found: Option<PathBuf> = None;
+    for entry in fs::read_dir(folder_of(&new_path(photo)))? {
+        let entry = entry?;
+        let name = PathBuf::from(entry.file_name());
+        let is_sidecar = name.file_stem() == Some(photo.base())
+            && (name.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"));
+        // `fs::metadata` follows a link, so a link to a file counts.
+        if is_sidecar && fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
+            let path = entry.path();
+            // Of two spellings, the first in byte order.
+            found = Some(found.map_or(path.clone(), |other| other.min(path)));
+        }
+    }
+    Ok(found)
 }
 
 /// A sidecar as Cerno read it.
@@ -635,6 +645,26 @@ pub(crate) mod tests {
             read_mark(&photo(tmp.path(), "a")).unwrap(),
             Some(Mark::Delete)
         );
+    }
+
+    // macOS disks usually ignore letter case, so these names would be one file there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sidecar_made_after_the_scan_is_the_one_a_scan_would_find() {
+        let tmp = folder(&[("a.jpg", ""), ("b.jpg", "")]);
+        let a = photo(tmp.path(), "a");
+        let turned = |o| xmp::with_orientation(None, Some(o)).unwrap().unwrap();
+        // A folder with the name isn't a sidecar, and nor is another photo's file.
+        fs::create_dir(tmp.path().join("a.XMP")).unwrap();
+        fs::write(tmp.path().join("b.xmp"), turned(8)).unwrap();
+        fs::write(tmp.path().join("a.b.xmp"), turned(8)).unwrap();
+        assert_eq!(read_orientation(&a).unwrap(), None);
+        for (name, o) in [("a.xmp", 3), ("a.Xmp", 6)] {
+            fs::write(tmp.path().join(name), turned(o)).unwrap();
+            let scanned = photo(tmp.path(), "a");
+            assert_eq!(on_disk(&a).unwrap().as_deref(), scanned.sidecar());
+            assert_eq!(read_orientation(&a).unwrap(), Some(o), "{name}");
+        }
     }
 
     #[test]
