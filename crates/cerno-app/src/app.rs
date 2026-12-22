@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, Scan, Size};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, Size};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
 use crate::key_list::KeyList;
-use crate::list::{self, Row};
+use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::marks::Marks;
 use crate::picture::{Picture, Shown, Wanted};
@@ -186,13 +186,16 @@ impl App {
         app
     }
 
-    /// Keeps the settings in `file`, and opens Settings on the section `storage` last held.
+    /// Uses `settings`, which came from `file`. Saves go there too. Settings opens on the section
+    /// `storage` last held.
     pub fn with_settings(
         mut self,
         file: Option<PathBuf>,
+        settings: Settings,
         storage: Option<&dyn eframe::Storage>,
     ) -> App {
         self.settings.file = file;
+        self.settings.in_use = settings;
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
         }
@@ -698,6 +701,7 @@ impl App {
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let targets = &self.settings.in_use.targets;
         let current = self.current.index();
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -726,6 +730,7 @@ impl App {
                         rect,
                         row,
                         marks.get(&row.key),
+                        targets,
                         current == Some(i),
                         thumbs,
                     )
@@ -757,6 +762,7 @@ impl App {
         let reveal = std::mem::take(&mut self.reveal);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let targets = &self.settings.in_use.targets;
         let current = self.current.index();
         let lines = rows.len().div_ceil(columns);
         egui::ScrollArea::vertical()
@@ -786,6 +792,7 @@ impl App {
                         rect,
                         row,
                         marks.get(&row.key),
+                        targets,
                         current == Some(i),
                         thumbs,
                     )
@@ -1082,6 +1089,7 @@ fn photo_cell(
     rect: egui::Rect,
     row: &Row,
     mark: Option<&Mark>,
+    targets: &[MoveTarget],
     on: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
@@ -1098,7 +1106,8 @@ fn photo_cell(
     let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
-    photo_line(ui, line, row, mark, on);
+    let tag = mark.and_then(|mark| list::tag_texts(mark, targets));
+    photo_line(ui, line, row, tag, on);
     // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
     let mut corner = frame;
     match thumbs.get(&row.key) {
@@ -1154,12 +1163,11 @@ fn photo_cell(
 }
 
 /// The line under a thumbnail (D-111): the end of the photo's name, its badge, and at the right the
-/// target of a move mark.
-fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, on: bool) {
-    let tag = mark.and_then(list::move_tag);
+/// first of the `tag` texts that fits.
+fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'_>>, on: bool) {
     // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
     // shows the mark even with no text.
-    let kept = tag.map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
+    let kept = tag.as_ref().map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
     let painter = ui.painter_at(line.with_max_x(line.right() - kept));
     let font = egui::TextStyle::Small.resolve(ui.style());
     let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
@@ -1182,11 +1190,10 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, mark: Option<&Mark>, o
         let truncate = Some(egui::TextWrapMode::Truncate);
         egui::WidgetText::from(text).into_galley(ui, truncate, room, egui::TextStyle::Small)
     };
-    // The end of a long path tells two folders apart better than its start. A cell with no room for a
-    // few letters gets a tag with no text.
-    let text = (room >= 2.0 * font.size)
-        .then(|| list::tag_texts(tag).map(lay_out).find(|text| !text.elided))
-        .flatten();
+    // With no room for any of them, the tag has no text. A single character is never `elided`.
+    let text = tag
+        .map(lay_out)
+        .find(|text| !text.elided && text.size().x <= room);
     let width = text.as_ref().map_or(0.0, |text| text.size().x) + 2.0 * TAG_PADDING;
     let fill = line.with_min_x(line.right() - width);
     let painter = ui.painter_at(line);
@@ -1741,7 +1748,7 @@ mod tests {
             let (cache, new) = (cache.clone(), new.clone());
             Harness::builder().build_eframe(move |cc| {
                 let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
-                let mut app = app.with_settings(Some(file), None);
+                let mut app = app.with_settings(Some(file), Settings::default(), None);
                 app.settings.default_folder = None;
                 app.settings.pick_folder = Box::new(move |_| Some(new.clone()));
                 app
@@ -1830,7 +1837,8 @@ mod tests {
     fn saves_the_settings_section_even_with_no_folder_open() {
         let ctx = egui::Context::default();
         let mut storage = Memory::default();
-        let mut app = App::new(&ctx, None, None).with_settings(None, Some(&storage));
+        let mut app =
+            App::new(&ctx, None, None).with_settings(None, Settings::default(), Some(&storage));
         assert_eq!(app.settings.section, Section::default());
         eframe::App::save(&mut app, &mut storage);
         let saved = storage.get_string(LAST_SECTION).unwrap();

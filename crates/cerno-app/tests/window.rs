@@ -2,7 +2,7 @@
 //! No real window or display is needed.
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
@@ -25,13 +25,18 @@ fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
 
 /// Opens the window on `folder` and draws frames until the scan has ended.
 fn open(folder: &Path) -> Harness<'static, App> {
+    open_with(folder, |app| app)
+}
+
+/// The window on `folder`, once its scan has ended. `set_up` changes the app before it's drawn.
+fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
     // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
     // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(30)
-        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));
+        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
         assert!(Instant::now() < deadline, "the scan never ended");
@@ -931,64 +936,147 @@ fn a_move_mark_shows_in_a_cell_with_no_room_for_its_text() {
         &tmp.path().join("0000.jpg"),
         cerno_core::Mark::Move("./picks".into()),
     );
-    let mut harness = open(tmp.path());
-    let label = "0000  ·  JPG only  ·  marked to move to ./picks";
-    wait_for_label(&mut harness, label);
-    harness.key_press(egui::Key::G);
-    harness.set_size(egui::vec2(300.0, 300.0));
-    harness.run();
-    let line = line_under(&harness, label);
-    assert!(line.width() < 90.0, "{line:?} has room for the text");
-    assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
-    // Narrower still, the name is cut off before it reaches the tag.
-    harness.set_size(egui::vec2(260.0, 300.0));
-    harness.run();
-    let line = line_under(&harness, label);
-    assert!(line.width() < 40.0, "{line:?} has room for the name");
-    let tag = line.with_min_x(line.right() - 10.0);
-    let gap = line
-        .with_min_x(tag.left() - 5.0)
-        .with_max_x(tag.left() - 1.0);
-    assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
-    let film = count_pixels(&mut harness, gap, rgb(look::FILM));
-    assert_eq!(film, 4 * 14, "the name runs into the tag");
+    let mut with_target = cerno_core::Settings::default();
+    with_target.targets[1].name = "Family".to_owned();
+    with_target.targets[1].folder = "./picks".to_owned();
+    for settings in [cerno_core::Settings::default(), with_target] {
+        let has_key = !settings.targets[1].is_empty();
+        let mut harness = open_with(tmp.path(), move |app| {
+            app.with_settings(None, settings, None)
+        });
+        let label = "0000  ·  JPG only  ·  marked to move to ./picks";
+        wait_for_label(&mut harness, label);
+        harness.key_press(egui::Key::G);
+        harness.set_size(egui::vec2(310.0, 300.0));
+        harness.run();
+        let line = line_under(&harness, label);
+        assert!(line.width() < 90.0, "{line:?} has room for the text");
+        assert!(count_pixels(&mut harness, line, rgb(look::MOVE)) > 50);
+        // A target's key still fits. This part is all yellow on a tag with no text, but for
+        // its round corners.
+        let inside = line
+            .with_min_x(line.right() - 9.0)
+            .with_max_x(line.right() - 6.0);
+        let yellow = count_pixels(&mut harness, inside, rgb(look::MOVE));
+        assert_eq!(yellow < 35, has_key, "{yellow} yellow pixels");
+        // Narrower still, the name is cut off before it reaches the tag.
+        harness.set_size(egui::vec2(260.0, 300.0));
+        harness.run();
+        let line = line_under(&harness, label);
+        assert!(line.width() < 40.0, "{line:?} has room for the name");
+        let tag = line.with_min_x(line.right() - 10.0);
+        let gap = line
+            .with_min_x(tag.left() - 5.0)
+            .with_max_x(tag.left() - 1.0);
+        assert!(count_pixels(&mut harness, tag, rgb(look::MOVE)) > 50);
+        let film = count_pixels(&mut harness, gap, rgb(look::FILM));
+        assert_eq!(film, 4 * 14, "the name runs into the tag");
+    }
+}
+
+/// The pixels of the line under a photo marked to move to `folder`, in the strip and then in the
+/// grid, with `settings` in use. `change` acts on the window first.
+fn tags(
+    folder: &str,
+    settings: cerno_core::Settings,
+    file: Option<PathBuf>,
+    change: impl FnOnce(&mut Harness<'_, App>),
+) -> [Vec<[u8; 4]>; 2] {
+    let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    mark(
+        &tmp.path().join("0000.jpg"),
+        cerno_core::Mark::Move(folder.into()),
+    );
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(file, settings, None)
+    });
+    let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
+    wait_for_label(&mut harness, &label);
+    change(&mut harness);
+    [false, true].map(|grid| {
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        let line = line_under(&harness, &label);
+        pixels(&mut harness, line)
+    })
+}
+
+/// Whether two tags look the same, in the strip and in the grid. Letters drawn from another place in
+/// the font's texture may round differently.
+fn same(a: &[Vec<[u8; 4]>; 2], b: &[Vec<[u8; 4]>; 2]) -> [bool; 2] {
+    [0, 1].map(|view| {
+        let (a, b) = (a[view].iter().flatten(), b[view].iter().flatten());
+        a.zip(b).all(|(a, b)| a.abs_diff(*b) < 8)
+    })
+}
+
+#[test]
+fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
+    let none = cerno_core::Settings::default;
+    // With no targets, a tag shows the folder, whatever it says.
+    let family = tags("2 Family", none(), None, |_| {});
+    let folder = tags("./f", none(), None, |_| {});
+    assert_eq!(same(&family, &folder), [false; 2]);
+
+    let mut settings = none();
+    settings.targets[1].name = "Family".to_owned();
+    settings.targets[1].folder = "./f".to_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("settings.toml");
+    settings.save(&file).unwrap();
+    let from_start = tags("./f", settings, None, |_| {});
+    assert_eq!(
+        same(&from_start, &family),
+        [true; 2],
+        "the tag isn't the target's"
+    );
+
+    // The file got the target after Cerno started. Saving puts it to use.
+    let saved = tags("./f", none(), Some(file), |harness| {
+        press(harness, egui::Key::Comma);
+        harness.get_by_label("Save").click();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while harness.query_by_label("Save").is_some() {
+            assert!(Instant::now() < deadline, "the save never ended");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        harness.run();
+    });
+    assert_eq!(
+        same(&saved, &family),
+        [true; 2],
+        "the save didn't reach the tag"
+    );
 }
 
 #[test]
 fn a_tag_shows_the_end_of_a_long_folder_name() {
     // The same photo in the same place, so only the folder's end can make the tags differ.
-    let tags = ["one", "two"].map(|end| {
-        let tmp = in_order(&[("0000.jpg", jpeg(300, 200, RED))]);
+    let [one, two] = ["one", "two"].map(|end| {
         let folder = format!("/mnt/the same long folder name {end}");
-        mark(
-            &tmp.path().join("0000.jpg"),
-            cerno_core::Mark::Move(folder.clone()),
-        );
-        let mut harness = open(tmp.path());
-        let label = format!("0000  ·  JPG only  ·  marked to move to {folder}");
-        wait_for_label(&mut harness, &label);
-        let line = line_under(&harness, &label);
-        let image = harness.render().unwrap();
-        // The tag starts after the name's end and the badge.
-        (line.top() as u32..line.bottom() as u32)
-            .flat_map(|y| (line.left() as u32 + 70..line.right() as u32).map(move |x| (x, y)))
-            .map(|(x, y)| image.get_pixel(x, y).0)
-            .collect::<Vec<_>>()
+        tags(&folder, cerno_core::Settings::default(), None, |_| {})
     });
-    assert!(tags[0] != tags[1], "both tags read the same");
+    assert_eq!(same(&one, &two), [false; 2], "both tags read the same");
 }
 
 /// How many of the pixels in `rect` have `colour`, about.
 fn count_pixels(harness: &mut Harness<'_, App>, rect: egui::Rect, colour: [u8; 3]) -> usize {
+    pixels(harness, rect)
+        .iter()
+        .filter(|px| (0..3).all(|i| px[i].abs_diff(colour[i]) < 30))
+        .count()
+}
+
+/// The pixels in `rect`, line by line.
+fn pixels(harness: &mut Harness<'_, App>, rect: egui::Rect) -> Vec<[u8; 4]> {
     let image = harness.render().unwrap();
     let (xs, ys) = (rect.x_range(), rect.y_range());
     (ys.min as u32..ys.max as u32)
         .flat_map(|y| (xs.min as u32..xs.max as u32).map(move |x| (x, y)))
-        .filter(|&(x, y)| {
-            let px = image.get_pixel(x, y).0;
-            (0..3).all(|i| px[i].abs_diff(colour[i]) < 30)
-        })
-        .count()
+        .map(|(x, y)| image.get_pixel(x, y).0)
+        .collect()
 }
 
 #[test]
