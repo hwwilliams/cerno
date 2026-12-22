@@ -35,6 +35,12 @@ impl<T: Send + 'static> Task<T> {
     pub fn poll(&mut self) -> Option<thread::Result<T>> {
         self.done.try_recv().ok()
     }
+
+    /// Waits for the work to end, and gives its result as `poll` does. None when `poll` has already
+    /// given it.
+    pub fn wait(&mut self) -> Option<thread::Result<T>> {
+        self.done.recv().ok()
+    }
 }
 
 impl<T> Drop for Task<T> {
