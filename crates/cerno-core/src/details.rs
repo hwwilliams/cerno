@@ -8,7 +8,7 @@ use chrono::NaiveDateTime;
 use exif::{Exif, In, Tag, Value};
 
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
-use crate::maker_notes::{maker_notes, number};
+use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
 
 /// The Fujifilm maker notes' tag for a colour film simulation.
@@ -16,6 +16,9 @@ const FILM_MODE: u16 = 0x1401;
 
 /// Their tag for the colour setting. A black and white film simulation is kept here instead.
 const SATURATION: u16 = 0x1003;
+
+/// Their tag for where the camera focused: `FocusPixel`, as exiftool calls it.
+const FOCUS_PIXEL: u16 = 0x1023;
 
 /// What a photo's EXIF says of the shot. Each detail is None when the EXIF doesn't give it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,6 +35,10 @@ pub struct ShotDetails {
     pub film_simulation: Option<String>,
     /// When the photo was taken, by the camera's own clock.
     pub taken: Option<NaiveDateTime>,
+    /// Where a Fujifilm camera focused, as parts of the width and height of the photo as it's stored:
+    /// from (0, 0) at its top left to (1, 1) at its bottom right. `orient_point` turns it as the
+    /// photo's picture is turned.
+    pub focus: Option<[f64; 2]>,
 }
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
@@ -78,6 +85,7 @@ impl ShotDetails {
             lens: text(exif, Tag::LensModel),
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
             taken: camera_time(exif),
+            focus: focus(exif),
         }
     }
 
@@ -147,6 +155,22 @@ fn iso(exif: &Exif) -> Option<u32> {
     }
 }
 
+/// Where the camera focused. The maker notes give a pixel of the image as it's stored, before it's
+/// turned upright. The image is the RAF's preview or the camera JPEG, whichever the EXIF is from,
+/// and the EXIF gives its size.
+fn focus(exif: &Exif) -> Option<[f64; 2]> {
+    let [x, y] = pair(maker_notes(exif)?, FOCUS_PIXEL)?;
+    let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
+    let (width, height) = (side(Tag::PixelXDimension)?, side(Tag::PixelYDimension)?);
+    // The corner pixel is taken for a point the camera doesn't know, as a 0 is for other details.
+    if [x, y] == [0, 0] || u32::from(x) >= width || u32::from(y) >= height {
+        return None;
+    }
+    // The middle of the pixel.
+    let part = |at: u16, side: u32| (f64::from(at) + 0.5) / f64::from(side);
+    Some([part(x, width), part(y, height)])
+}
+
 /// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
 /// exiftool's tables.
 fn film_simulation(note: &[u8]) -> Option<&'static str> {
@@ -180,8 +204,8 @@ fn film_simulation(note: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::maker_notes::tests::maker_notes as notes;
-    use crate::preview::tests::{jpeg_with, photo, raf_with, solid_jpeg};
+    use crate::maker_notes::tests::{maker_notes as notes, maker_notes_of};
+    use crate::preview::tests::{jpeg_with, jpeg_with_maker_notes, photo, raf_with, solid_jpeg};
     use exif::Rational;
 
     fn rational(num: u32, denom: u32) -> Value {
@@ -204,8 +228,13 @@ pub(crate) mod tests {
                 (Tag::FocalLength, rational(185, 10)),
                 (
                     Tag::MakerNote,
-                    Value::Undefined(notes(&[(FILM_MODE, 0x600)]), 0),
+                    Value::Undefined(
+                        maker_notes_of(&[(FOCUS_PIXEL, &[1899, 1778]), (FILM_MODE, &[0x600])]),
+                        0,
+                    ),
                 ),
+                (Tag::PixelXDimension, Value::Long(vec![4416])),
+                (Tag::PixelYDimension, Value::Long(vec![2944])),
                 (Tag::LensModel, ascii("XF18-55mmF2.8-4 R LM OIS ")),
             ],
         )
@@ -356,6 +385,35 @@ pub(crate) mod tests {
         assert_eq!(aperture(16.0), "f/16");
     }
 
+    /// The focus point of a JPEG whose EXIF gives this pixel, and says the image is 400 × 300.
+    fn focus_of(pixel: &[u16]) -> Option<[f64; 2]> {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = maker_notes_of(&[(FOCUS_PIXEL, pixel)]);
+        let fields = [
+            (Tag::PixelXDimension, Value::Short(vec![400])),
+            (Tag::PixelYDimension, Value::Short(vec![300])),
+            (Tag::MakerNote, Value::Undefined(notes, 0)),
+        ];
+        let jpeg = jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        shot_details(&p).unwrap().focus
+    }
+
+    #[test]
+    fn the_focus_point_is_a_part_of_the_photo_unless_it_isnt_on_it() {
+        let middle = [99.5 / 400.0, 209.5 / 300.0];
+        assert_eq!(focus_of(&[99, 209]), Some(middle));
+        assert!(focus_of(&[399, 299]).is_some());
+        for pixel in [&[400, 10][..], &[10, 300], &[0, 0], &[10]] {
+            assert_eq!(focus_of(pixel), None, "{pixel:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = maker_notes_of(&[(FOCUS_PIXEL, &[10, 10])]);
+        let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes);
+        let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+        assert_eq!(shot_details(&p).unwrap().focus, None, "no size to go by");
+    }
+
     #[test]
     fn a_black_and_white_film_simulation_is_kept_with_the_colour_setting() {
         assert_eq!(film_simulation(&notes(&[(FILM_MODE, 0)])), Some("Provia"));
@@ -387,7 +445,8 @@ pub(crate) mod tests {
             let output = std::process::Command::new("exiftool")
                 .args(["-T", "-n", "-ExposureTime", "-FNumber", "-ISO"])
                 .args(["-FocalLength", "-LensModel", "-DateTimeOriginal"])
-                .args(["-FilmMode#", "-Saturation#"])
+                .args(["-FilmMode#", "-Saturation#", "-FocusPixel"])
+                .args(["-ImageWidth", "-ImageHeight"])
                 .arg(file)
                 .output()
                 .expect("exiftool is installed");
@@ -416,6 +475,13 @@ pub(crate) mod tests {
             let film = film_simulation(&notes(&codes));
             assert_eq!(ours.film_simulation.as_deref(), film, "{name}");
             assert!(film.is_some(), "{name}");
+            let focus = (theirs[8].split_once(' ')).map(|(x, y)| {
+                let part = |at: &str, side: &str| {
+                    (at.parse::<f64>().unwrap() + 0.5) / side.parse::<f64>().unwrap()
+                };
+                [part(x, theirs[9]), part(y, theirs[10])]
+            });
+            assert_eq!(ours.focus, focus, "{name}");
         }
     }
 }

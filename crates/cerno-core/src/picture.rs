@@ -65,6 +65,9 @@ pub struct Picture {
     /// The long side of the RAF's preview, for a photo with only a RAF whose raw is bigger than
     /// that. More than this comes from `develop_picture`.
     pub preview: Option<u32>,
+    /// The EXIF orientation the picture was turned by, from 1 to 8, for turning a point on the photo
+    /// the same way (`orient_point`).
+    pub orientation: u16,
 }
 
 /// The photo's picture, upright, at the `wanted` size. A smaller picture stays its own size. A RAF+JPG pair shows the RAF's 4416 px preview, turned by the JPEG's
@@ -119,6 +122,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
         rgb,
         full,
         preview: raw_only.then_some(w.max(h)),
+        orientation: preview.orientation,
     })
 }
 
@@ -135,6 +139,7 @@ pub fn develop_picture(raf: &Path, wanted: Size, sharpened: bool) -> io::Result<
         rgb,
         full,
         preview: bigger.map(|_| w.max(h)),
+        orientation: preview.orientation,
     })
 }
 
@@ -150,6 +155,7 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
         rgb,
         full,
         preview: None,
+        orientation: jpeg.orientation,
     })
 }
 
@@ -321,8 +327,9 @@ mod tests {
                 ("a.jpg", jpg),
             ],
         );
-        let picture = load_picture(&p, px(600)).unwrap().rgb;
-        assert_eq!((picture.width, picture.height), (400, 600));
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (400, 600));
+        assert_eq!(picture.orientation, 8);
     }
 
     #[test]
@@ -336,8 +343,9 @@ mod tests {
                 ("a.jpg", solid_jpeg(60, 40, [0, 0, 200])),
             ],
         );
-        let picture = load_picture(&p, px(600)).unwrap().rgb;
-        assert_eq!((picture.width, picture.height), (400, 600));
+        let picture = load_picture(&p, px(600)).unwrap();
+        assert_eq!((picture.rgb.width, picture.rgb.height), (400, 600));
+        assert_eq!(picture.orientation, 8);
         // The JPEG is smaller than the preview, so 100% is the preview's size, turned.
         assert_eq!(load_picture(&p, px(600)).unwrap().full, (400, 600));
     }
@@ -444,6 +452,7 @@ mod tests {
         );
         let picture = load_picture(&p, px(300)).unwrap();
         assert_eq!((picture.rgb.width, picture.rgb.height), (200, 300));
+        assert_eq!(picture.orientation, 6);
         assert_eq!(picture.full, (400, 600));
         // The JPEG, shown at 100%, is turned as the preview was.
         let whole = load_picture(&p, px(600)).unwrap();
