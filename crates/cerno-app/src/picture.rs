@@ -93,15 +93,27 @@ struct Asked {
 
 impl Asked {
     /// Whether this picture will do for `other` too: the same one, at least as big, and not so
-    /// big that it wouldn't serve (`Loaded::serves`). That holds whatever the photo's shape.
-    fn covers(&self, other: &Asked) -> bool {
-        let (size, least) = (self.size, other.size);
+    /// big that it wouldn't serve (`Loaded::serves`). `loaded` is the photo's picture so far. With
+    /// one, the photo's shape is known, so the sizes compare by the pixels they come to. Without
+    /// one, they must do for any shape.
+    fn covers(&self, other: &Asked, loaded: Option<&Loaded>) -> bool {
         let near_enough = |a: u32, b: u32| a >= b && a <= b.saturating_mul(2);
+        let (size, least) = (self.size, other.size);
         self.key == other.key
             && self.kind == other.kind
             && self.generation == other.generation
-            && (size.within.into_iter().zip(least.within)).all(|(a, b)| near_enough(a, b))
-            && (least.scale..=2.0 * least.scale).contains(&size.scale)
+            && match loaded.filter(|l| l.texture.is_some()) {
+                Some(loaded) => {
+                    // A load gives no more than the RAF's preview.
+                    let preview = loaded.preview.filter(|_| self.kind == Kind::Load);
+                    let long = |size: Size| size.long(loaded.full).min(preview.unwrap_or(u32::MAX));
+                    near_enough(long(size), long(least))
+                }
+                None => {
+                    (size.within.into_iter().zip(least.within)).all(|(a, b)| near_enough(a, b))
+                        && (least.scale..=2.0 * least.scale).contains(&size.scale)
+                }
+            }
     }
 }
 
@@ -393,7 +405,8 @@ impl Picture {
             kind,
             generation: self.generation,
         };
-        let making = slot.making.iter().any(|a| a.covers(&asked));
+        let loaded = self.loaded.get(key);
+        let making = slot.making.iter().any(|a| a.covers(&asked, loaded));
         (!making).then(|| Job {
             asked,
             photo: photo.clone(),
@@ -1223,33 +1236,39 @@ mod tests {
         let sizes = [100, 190, 350, 400, 450, 600, 700, 1000, 1500, 3000];
         for round in 0..2000 {
             let mut picture = idle();
-            let (mut at, mut long) = (0, 100);
+            let (mut at, mut size) = (0, px(100));
             let mut on_their_way: Vec<Asked> = Vec::new();
-            let ask = |picture: &mut Picture, at: usize, long: u32| {
+            let ask = |picture: &mut Picture, at: usize, size: Size| {
                 let near = [at, (at + 1) % 4, (at + 3) % 4].map(|i| Wanted {
                     key: &photos[i].0,
                     photo: &photos[i].1,
-                    size: px(long),
+                    size,
                 });
                 picture.want(&near);
             };
             for _ in 0..random(100) {
-                match random(8) {
+                match random(9) {
                     0 => at = random(4),
-                    1 => long = sizes[random(sizes.len())],
-                    2..5 if !on_their_way.is_empty() => {
+                    1 => size = px(sizes[random(sizes.len())]),
+                    2 => {
+                        size = Size {
+                            within: [u32::MAX; 2],
+                            scale: [0.1, 0.25, 0.5, 1.0][random(4)],
+                        }
+                    }
+                    3..6 if !on_their_way.is_empty() => {
                         let next = on_their_way.swap_remove(random(on_their_way.len()));
                         make(&mut picture, next);
                     }
                     _ if waiting(&picture) => on_their_way.push(take(&picture)),
                     _ => {}
                 }
-                ask(&mut picture, at, long);
+                ask(&mut picture, at, size);
             }
             // At rest, a few pictures at most are still to come.
             let mut loads = 0;
             loop {
-                ask(&mut picture, at, long);
+                ask(&mut picture, at, size);
                 if waiting(&picture) {
                     on_their_way.push(take(&picture));
                     loads += 1;
@@ -1262,7 +1281,11 @@ mod tests {
             }
             let (full, preview, develops) = shape(&photos[at].0);
             let most = if develops { full } else { preview.unwrap() };
-            let got = size(&picture, &photos[at].0).expect("a picture")[0] as u32;
+            let long = size.long((full, 2));
+            let Shown::Ready(texture) = picture.get(&photos[at].0) else {
+                panic!("round {round}: no picture");
+            };
+            let got = texture.resolution()[0] as u32;
             assert!(
                 (long.min(most)..=2 * long).contains(&got),
                 "round {round}: {got} px shown for {long} px of {most}"
@@ -1313,13 +1336,44 @@ mod tests {
             generation: 0,
         };
         let coming = asked([1000, 800], 1.0);
-        assert!(coming.covers(&coming));
-        assert!(coming.covers(&asked([500, 400], 0.5)), "twice as big");
+        assert!(coming.covers(&coming, None));
+        assert!(coming.covers(&asked([500, 400], 0.5), None), "twice as big");
         // Too small one way, or far too big one way, which a photo of some shape would show.
-        assert!(!coming.covers(&asked([1100, 700], 1.0)));
-        assert!(!coming.covers(&asked([400, 800], 1.0)));
-        assert!(!coming.covers(&asked([1000, 800], 0.4)));
-        assert!(!asked([1000, 800], 0.5).covers(&coming));
+        assert!(!coming.covers(&asked([1100, 700], 1.0), None));
+        assert!(!coming.covers(&asked([400, 800], 1.0), None));
+        assert!(!coming.covers(&asked([1000, 800], 0.4), None));
+        assert!(!asked([1000, 800], 0.5).covers(&coming, None));
+    }
+
+    #[test]
+    fn stepping_to_a_zoomed_neighbour_doesnt_load_it_twice() {
+        let (a, pa) = fake("a");
+        // With a preview of 400 px, a load gives no more than that, however much is asked for.
+        for (scale, zoomed, preview) in [
+            (0.5, [2000, 1500], None),
+            (1.0, [2048, 1536], None),
+            (0.5, [400, 300], Some(400)),
+        ] {
+            let ask = |picture: &mut Picture, size| {
+                let (key, photo) = (&a, &pa);
+                picture.want(&[Wanted { key, photo, size }]);
+            };
+            let zoom = Size {
+                within: [u32::MAX; 2],
+                scale,
+            };
+            let mut picture = idle();
+            ask(&mut picture, zoom);
+            let whole = take(&picture);
+            // Now it's the current photo, which loads at fit first, and that comes first.
+            ask(&mut picture, px(100));
+            let fit = take(&picture);
+            finish_raf(&mut picture, fit, Some([100, 75]), preview);
+            ask(&mut picture, zoom);
+            assert!(lock(&picture.shared).load.is_empty(), "it's on its way");
+            finish_raf(&mut picture, whole, Some(zoomed), preview);
+            assert_eq!(size(&picture, &a), Some(zoomed));
+        }
     }
 
     #[test]
