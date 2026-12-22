@@ -5,6 +5,7 @@
 //! filter or folder is picked, so a photo whose mark changes stays where it is.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Mark, MoveTarget};
@@ -125,10 +126,13 @@ impl Show {
 
     /// Takes in the folder's photos, as the scan has them now. Gives the keys of those that are gone.
     pub fn set_photos(&mut self, photos: Vec<Row>) -> Vec<PathBuf> {
-        let there: HashSet<&Path> = photos.iter().map(|row| row.key.as_path()).collect();
+        // Whole strings hash faster than paths, which go part by part.
+        let there: HashSet<&OsStr> = photos.iter().map(|row| row.key.as_os_str()).collect();
         let before = std::mem::take(&mut self.photos).into_iter();
         let gone = before.map(|row| row.key);
-        let gone: Vec<PathBuf> = gone.filter(|key| !there.contains(key.as_path())).collect();
+        let gone: Vec<PathBuf> = gone
+            .filter(|key| !there.contains(key.as_os_str()))
+            .collect();
         // Another photo may come by the name of one of them.
         for key in &gone {
             self.settled.remove(key);
