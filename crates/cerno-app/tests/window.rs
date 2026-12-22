@@ -1193,6 +1193,31 @@ fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
 }
 
 #[test]
+fn the_mark_keys_do_nothing_while_a_photos_menu_is_open() {
+    let tmp = numbered(2);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    harness
+        .get_by_role(egui::accesskit::Role::Image)
+        .click_secondary();
+    harness.run();
+    for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
+        press(&mut harness, key);
+        harness.get_by_label("Show in folder: p0000.jpg");
+    }
+    press_undo(&mut harness);
+    assert!(harness.query_by_label("Nothing to undo.").is_none());
+    press(&mut harness, egui::Key::Escape);
+    harness.get_by_label("p0000 · JPG only");
+    assert!(sidecars(tmp.path()).is_empty());
+    // With the menu closed, they mark again.
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(
+        &tmp.path().join("p0000.jpg"),
+        Some(cerno_core::Mark::Delete),
+    );
+}
+
+#[test]
 fn stepping_leaves_the_text_after_the_name_and_the_kind_where_it_was() {
     let long = "20261222_Smith-Wedding_DSCF";
     // The typeface's 1 is much narrower than its 0. The long names are too wide for a shared
