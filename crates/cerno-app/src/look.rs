@@ -1,6 +1,8 @@
 //! Cerno's colours. Each one has one meaning, and the rest are greys with no tint (D-109).
 
-use eframe::egui::{self, Color32, RichText, Stroke, Theme, Visuals};
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, Stroke, Theme, Visuals};
 
 /// Where you are: the current photo, the current folder and the control with keyboard focus.
 pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
@@ -43,10 +45,77 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_visuals_of(Theme::Dark, visuals());
 }
 
-/// `text` as a warning, with a triangle before it, so it doesn't rely on its colour alone
-/// (D-109).
-pub fn warning(text: &str) -> RichText {
-    RichText::new(format!("⚠ {text}")).color(WARNING)
+/// A warning's text, with a triangle before it, so it doesn't rely on its colour alone (D-109).
+/// The triangle is drawn as a shape, since egui's fonts have no such sign.
+pub struct Warning {
+    galley: Arc<egui::Galley>,
+    /// The height of a line of text, which the triangle fits in.
+    line: f32,
+}
+
+impl Warning {
+    /// Lays out `text`, wrapped at `width`.
+    pub fn new(ui: &egui::Ui, text: &str, width: f32) -> Warning {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = width;
+        let format = egui::TextFormat::simple(font, WARNING);
+        // The first line leaves room for the triangle.
+        job.append(text, line * 1.25, format);
+        Warning {
+            galley: ui.painter().layout_job(job),
+            line,
+        }
+    }
+
+    pub fn size(&self) -> egui::Vec2 {
+        self.galley.size()
+    }
+
+    /// Draws it with its top left corner at `at`.
+    pub fn paint(&self, painter: &egui::Painter, at: egui::Pos2) {
+        painter.galley(at, self.galley.clone(), WARNING);
+        let sign = egui::Rect::from_min_size(at, egui::Vec2::splat(self.line)).shrink(1.0);
+        let (middle, height) = (sign.center().x, sign.height());
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(middle, sign.top()),
+                sign.right_bottom(),
+                sign.left_bottom(),
+            ],
+            WARNING,
+            Stroke::NONE,
+        ));
+        // The exclamation mark in it.
+        let y = |part: f32| sign.top() + part * height;
+        let ink = Stroke::new(height * 0.13, ON_MOVE);
+        painter.vline(middle, y(0.36)..=y(0.68), ink);
+        painter.vline(middle, y(0.77)..=y(0.90), ink);
+    }
+
+    /// Adds it to `ui`, read out as `text`.
+    pub fn show(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(self.size(), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        self.paint(ui.painter(), rect.min);
+        response
+    }
+}
+
+/// Draws `text` as a warning in the middle of `rect`, cut off at its edges.
+pub fn warn_in(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    let warning = Warning::new(ui, text, rect.width());
+    let at = rect.center() - warning.size() / 2.0;
+    warning.paint(&ui.painter().with_clip_rect(rect), at);
+}
+
+/// Fills the space left in `ui` with a warning, read out as `text`.
+pub fn warning_page(ui: &mut egui::Ui, text: &str) {
+    let rect = ui.available_rect_before_wrap();
+    let response = ui.allocate_rect(rect, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    warn_in(ui, rect, text);
 }
 
 fn visuals() -> Visuals {
