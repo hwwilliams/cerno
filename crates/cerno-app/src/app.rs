@@ -41,6 +41,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
+use cerno_core::instance::{Mailbox, Request};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
@@ -51,6 +52,10 @@ pub const LAST_SECTION: &str = "last_settings_section";
 /// While a scan streams in, or another app copies photos in, the list is rebuilt at most this often.
 /// In a big tree it's less often, so the window isn't kept busy rebuilding.
 const REBUILD_EVERY: Duration = Duration::from_millis(100);
+
+/// How long the window waits to get the focus after a later start asked it to come to the front. It then
+/// asks for attention.
+const FOCUS_WAIT: Duration = Duration::from_millis(200);
 
 /// The long side thumbnails are loaded at, in points. Every layout draws them this size or
 /// smaller, so they share one set.
@@ -277,6 +282,13 @@ pub struct App {
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
+    /// What later starts ask of this window (D-140).
+    requests: Mailbox,
+    /// A folder from a later start, which opens once nothing keeps it waiting (D-142).
+    waiting: Option<Waiting>,
+    /// When the window was asked to come to the front. It asks for attention if it doesn't have the
+    /// focus soon after. egui's own time stands still while the window is hidden.
+    asked_front: Option<Instant>,
     /// The last warning page logged, so one that shows for many frames is logged once.
     page_logged: RefCell<Option<String>>,
     /// Says in the log that Cerno closed. Last, so the lines that the fields above log as they go
@@ -293,6 +305,13 @@ impl Drop for Closing {
         log::info!("Closed");
         log::logger().flush();
     }
+}
+
+/// A folder from a later start, while something keeps it waiting.
+struct Waiting {
+    folder: PathBuf,
+    /// The message that said what it waits for, as last shown.
+    said: Option<String>,
 }
 
 impl App {
@@ -355,6 +374,9 @@ impl App {
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
+            requests: Mailbox::default(),
+            waiting: None,
+            asked_front: None,
             page_logged: RefCell::default(),
             _closing: Closing,
         };
@@ -384,6 +406,12 @@ impl App {
     /// photo can be deleted, so a test never fills the user's own trash.
     pub fn with_places(mut self, places: Places) -> App {
         self.apply.places = places;
+        self
+    }
+
+    /// Takes what later starts ask from `requests` (D-140).
+    pub fn with_requests(mut self, requests: Mailbox) -> App {
+        self.requests = requests;
         self
     }
 
@@ -680,7 +708,7 @@ impl App {
             if ui.button("Open folder").clicked()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
-                self.open(folder);
+                self.open_picked(folder);
             }
             let export = ui.add_enabled(self.scan.is_some(), egui::Button::new("Export"));
             if export.on_hover_text("E").clicked() {
@@ -2058,8 +2086,110 @@ impl App {
     }
 }
 
+impl App {
+    /// Opens a folder picked with Open folder. It takes the place of one from a later start (D-142).
+    fn open_picked(&mut self, folder: PathBuf) {
+        self.requests.take();
+        if let Some(said) = self.waiting.take().and_then(|waiting| waiting.said) {
+            self.notice.withdraw(&said);
+        }
+        self.open(folder);
+    }
+
+    /// Takes a request from a later start (D-140). The window comes to the front, and the folder opens
+    /// once nothing keeps it waiting (D-142). It runs while the window is hidden too.
+    fn take_requests(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if let Some(request) = self.requests.take() {
+            // The system leaves a window that's minimized where it is.
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.asked_front = Some(now);
+            if let Request::Open(folder) = request {
+                self.waiting = Some(Waiting { folder, said: None });
+            }
+        }
+        self.ask_for_attention(ctx, now);
+        let Some(waiting) = &self.waiting else {
+            return;
+        };
+        if let Some(until) = self.busy() {
+            // Said again when what it waits for changes.
+            let text = format!("{} opens once {until}.", display_name(&waiting.folder));
+            if waiting.said.as_deref() != Some(text.as_str()) {
+                self.notice.say(text.clone());
+                self.waiting = Some(Waiting {
+                    folder: waiting.folder.clone(),
+                    said: Some(text),
+                });
+            }
+            return;
+        }
+        let Some(Waiting { folder, said }) = self.waiting.take() else {
+            return;
+        };
+        if let Some(said) = said {
+            self.notice.withdraw(&said);
+        }
+        self.close_dialogs();
+        self.full_view = false;
+        self.fit();
+        self.open(folder);
+    }
+
+    /// Where the desktop doesn't let a window come to the front by itself, as on Wayland, the window asks
+    /// for attention instead, and the desktop marks it (O-19).
+    fn ask_for_attention(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(asked) = self.asked_front else {
+            return;
+        };
+        let waited = now.duration_since(asked);
+        if ctx.input(|i| i.focused) {
+            self.asked_front = None;
+        } else if waited >= FOCUS_WAIT {
+            let attention = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(attention));
+            self.asked_front = None;
+        } else {
+            ctx.request_repaint_after(FOCUS_WAIT - waited);
+        }
+    }
+
+    /// What a folder from a later start waits for, if anything (D-142).
+    fn busy(&self) -> Option<&'static str> {
+        if self.apply.is_running() {
+            Some("the marks are applied")
+        } else if self.export.is_running() {
+            Some("the export ends")
+        } else if self.settings.has_changes()
+            || self.settings.shows_problem()
+            || self.apply.has_changes()
+            || self.export.has_changes()
+        {
+            Some("this dialog closes")
+        } else {
+            None
+        }
+    }
+
+    /// Closes every dialog and the photo's menu, for a folder from a later start. None has unsaved
+    /// changes by then.
+    fn close_dialogs(&mut self) {
+        self.settings.close();
+        self.key_list.close();
+        self.apply.close();
+        self.clear.close();
+        self.export.close();
+        self.menu.close();
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
+        // A later start then waits for this Cerno to end, rather than hand it a folder no window opens.
+        self.requests.close();
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
@@ -2073,6 +2203,10 @@ impl Drop for App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_requests(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
@@ -3350,6 +3484,239 @@ mod tests {
             said.is_some()
         });
         step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
+    }
+
+    /// Whether the window sent `command` in its last frame.
+    fn sent(harness: &Harness<'_, App>, command: &egui::ViewportCommand) -> bool {
+        let viewports = harness.output().viewport_output.values();
+        viewports.flat_map(|v| &v.commands).any(|c| c == command)
+    }
+
+    /// `app` in a window that takes what later starts ask from the mailbox it gives.
+    fn taking_requests(app: App) -> (Mailbox, Harness<'static, App>) {
+        let mailbox = Mailbox::default();
+        let app = app.with_requests(mailbox.clone());
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        (mailbox, harness)
+    }
+
+    fn is_open_on(harness: &Harness<'_, App>, folder: &Path) -> bool {
+        harness.state().root.as_deref() == Some(folder)
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_opens_at_once_and_closes_a_dialog_without_changes() {
+        let (first, second) = (shoot(&["a.jpg"]), shoot(&["b.jpg", "c.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let (mailbox, mut harness) = taking_requests(app);
+        harness.state_mut().key_list.open();
+        harness.state_mut().full_view = true;
+        harness.run_steps(4);
+        mailbox.put(Request::Open(second.path().into()));
+        harness.step();
+        assert!(sent(&harness, &egui::ViewportCommand::Focus));
+        assert!(is_open_on(&harness, second.path()));
+        assert!(!harness.state().key_list.is_open());
+        assert!(!harness.state().full_view);
+        step_until(&mut harness, |h| names(h.state()) == ["b", "c"]);
+    }
+
+    /// Where the window doesn't get the focus, as on Wayland, it asks for attention (O-19).
+    #[test]
+    fn a_window_that_doesnt_come_to_the_front_asks_for_attention() {
+        let app = App::new(&egui::Context::default(), None, None);
+        let (mailbox, mut harness) = taking_requests(app);
+        let attention =
+            egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational);
+        let asked = |harness: &mut Harness<'_, App>| {
+            mailbox.put(Request::Front);
+            harness.step();
+            assert!(sent(harness, &egui::ViewportCommand::Focus));
+            (0..60).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                harness.step();
+                sent(harness, &attention)
+            })
+        };
+        assert!(!asked(&mut harness));
+        harness.input_mut().focused = false;
+        assert!(asked(&mut harness));
+        assert!(harness.state().root.is_none());
+    }
+
+    /// The plan for deleting b, c and e, open in a window that takes what later starts ask from the
+    /// mailbox it gives.
+    fn plan_taking_requests() -> (tempfile::TempDir, Mailbox, Harness<'static, App>) {
+        let (tmp, app) = deletes_shown();
+        let app = app.with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        let mailbox = Mailbox::default();
+        let harness = plan_open(app.with_requests(mailbox.clone()), "Apply 3 marks");
+        (tmp, mailbox, harness)
+    }
+
+    /// Sends a request to open `folder`, and checks that it waits with the message that ends `until`.
+    fn opens_later(harness: &mut Harness<'_, App>, mailbox: &Mailbox, folder: &Path, until: &str) {
+        let before = harness.state().root.clone();
+        mailbox.put(Request::Open(folder.into()));
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().root, before);
+        let name = display_name(folder);
+        harness.get_by_label(&format!("{name} opens once {until}."));
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_the_marks_to_be_applied() {
+        let (_tmp, mailbox, mut harness) = plan_taking_requests();
+        let second = shoot(&["z.jpg"]);
+        let (tell, written) = mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
+        harness.step();
+        opens_later(
+            &mut harness,
+            &mailbox,
+            second.path(),
+            "the marks are applied",
+        );
+        assert!(harness.state().apply.is_open());
+        tell.send(()).unwrap();
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+        assert!(!harness.state().apply.is_open());
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_a_dialog_with_changes_to_close() {
+        let (tmp, mailbox, mut harness) = plan_taking_requests();
+        let second = shoot(&["z.jpg"]);
+        harness.get_by_label("c").click();
+        harness.run();
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        assert!(harness.state().apply.is_open());
+        harness.get_by_label("Back").click();
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+        // Nothing was applied.
+        assert!(tmp.path().join("b.jpg").exists());
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_settings_with_changes_or_a_problem() {
+        let (first, second) = (shoot(&["a.jpg"]), shoot(&["z.jpg"]));
+        let file = first.path().join("settings.toml");
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let app = app.with_settings(Some(file), Settings::default(), None);
+        let (mailbox, mut harness) = taking_requests(app);
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        // Unchanged, it closes.
+        mailbox.put(Request::Open(second.path().into()));
+        harness.step();
+        assert!(is_open_on(&harness, second.path()));
+        assert!(!harness.state().settings.is_open());
+
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        harness.get_by_label("A red cross over the photo").click();
+        harness.run_steps(4);
+        opens_later(&mut harness, &mailbox, first.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, first.path()));
+
+        // A problem the dialog shows keeps it open too, here that there's no file to save to.
+        harness.state_mut().settings.file = None;
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_export_choices_and_the_last_one_opens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jpeg = crate::thumbs::tests::jpeg(48, 32);
+        fs::write(tmp.path().join("a.jpg"), jpeg).unwrap();
+        let (second, third) = (shoot(&["y.jpg"]), shoot(&["z.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut app = app.with_settings(None, Settings::default(), None);
+        settle(&mut app);
+        let (mailbox, mut harness) = taking_requests(app);
+        harness.key_press(egui::Key::E);
+        step_until(&mut harness, |h| {
+            h.query_by_label_contains("Custom").is_some()
+        });
+        harness.run();
+        harness.get_by_label_contains("Custom").click();
+        harness.run_steps(4);
+        assert!(harness.state().export.has_changes());
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        // A newer folder takes its place, and says so.
+        opens_later(&mut harness, &mailbox, third.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, third.path()));
+        // The message went with the wait.
+        assert!(harness.query_by_label_contains("opens once").is_none());
+    }
+
+    /// The process may take a while to end after the window, and a later start waits for it (D-141).
+    #[test]
+    fn a_closed_window_takes_no_more_requests() {
+        let mailbox = Mailbox::default();
+        let app = App::new(&egui::Context::default(), None, None).with_requests(mailbox.clone());
+        drop(app);
+        assert!(!mailbox.put(Request::Front));
+    }
+
+    /// A folder picked with Open folder comes after the one that waits, so it stays.
+    #[test]
+    fn a_folder_picked_while_one_from_a_later_start_waits_takes_its_place() {
+        let (_tmp, mailbox, mut harness) = plan_taking_requests();
+        let (second, picked) = (shoot(&["y.jpg"]), shoot(&["z.jpg"]));
+        harness.get_by_label("c").click();
+        harness.run();
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        harness.get_by_label("Back").click();
+        harness.state_mut().open_picked(picked.path().into());
+        harness.run_steps(4);
+        assert!(is_open_on(&harness, picked.path()));
+        assert!(harness.query_by_label_contains("opens once").is_none());
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_the_export_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            let jpeg = crate::thumbs::tests::jpeg(48, 32);
+            fs::write(tmp.path().join(format!("{name}.jpg")), jpeg).unwrap();
+        }
+        let second = shoot(&["z.jpg"]);
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut app = app.with_settings(None, Settings::default(), None);
+        settle(&mut app);
+        select_all(&mut app);
+        let (mailbox, mut harness) = taking_requests(app);
+        // After the window, so that it's dropped first and a failed test lets the export end.
+        let (word, gate) = mpsc::sync_channel(0);
+        harness.state_mut().export.gate = Some(gate);
+        harness.key_press(egui::Key::E);
+        step_until(&mut harness, |h| {
+            h.query_by_label("Export 2 photos").is_some()
+        });
+        harness.run();
+        harness.get_by_label("Export 2 photos").click();
+        step_until(&mut harness, |h| h.state().export.is_running());
+        opens_later(&mut harness, &mailbox, second.path(), "the export ends");
+        // Each photo goes past the gate once it's closed.
+        drop(word);
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+        let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
+        assert_eq!(exported, 2);
     }
 
     #[test]

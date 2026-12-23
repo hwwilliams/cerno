@@ -41,6 +41,10 @@ impl PhotoMenu {
         self.open.is_some()
     }
 
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
     /// Opens it for `photo` when `response`, where the photo shows, was right-clicked.
     pub fn open_on(&mut self, response: &egui::Response, photo: &Photo) {
         let Some(at) = self.right_click(response) else {

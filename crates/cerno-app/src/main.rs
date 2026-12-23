@@ -1,6 +1,8 @@
 //! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else the folder open
-//! when Cerno last closed (D-77).
+//! when Cerno last closed (D-77). On Linux, a Cerno that's already open opens the folder instead, and
+//! `cerno --new-window [folder]` starts a window of its own (D-140).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,8 +15,55 @@ use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::{Cache, Settings, Trash, settings};
 use log::LevelFilter;
 
+/// What the command line asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    folder: Option<PathBuf>,
+    /// `--new-window`. The Mac has one Cerno.app at a time, so only Linux heeds it.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    new_window: bool,
+}
+
+impl Args {
+    /// Reads `--new-window` wherever it is, and takes the first other argument as the folder.
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
+        let mut parsed = Args::default();
+        for arg in args {
+            if arg == "--new-window" {
+                parsed.new_window = true;
+            } else if parsed.folder.is_none() && !arg.is_empty() {
+                parsed.folder = Some(full_path(PathBuf::from(arg)));
+            }
+        }
+        parsed
+    }
+}
+
+/// The full path, with `..` and links resolved, so the tree and the title show real names. A folder
+/// that doesn't exist keeps its path. A window of this start's own then says it can't open it, and a
+/// Cerno that's already open refuses it (D-141).
+fn full_path(given: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&given)
+        .or_else(|_| std::path::absolute(&given))
+        .unwrap_or(given)
+}
+
 fn main() -> eframe::Result {
-    // Read first, since they give the log's level. The log then says how the read went.
+    let args = Args::parse(std::env::args_os().skip(1));
+    #[cfg(target_os = "linux")]
+    let one_window = {
+        // Only here, so that no test reaches the user's own Cerno.
+        let runtime = cerno_core::instance::folder(std::env::var_os("XDG_RUNTIME_DIR"));
+        match one_window::begin(&args, runtime) {
+            one_window::Begin::Window(claimed) => one_window::OneWindow::serve(claimed),
+            one_window::Begin::Quit(code) => std::process::exit(code),
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let (requests, waker) = (one_window.mailbox(), one_window.waker());
+    #[cfg(not(target_os = "linux"))]
+    let requests = cerno_core::instance::Mailbox::default();
+    // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
     let settings = loaded
@@ -29,18 +78,7 @@ fn main() -> eframe::Result {
         std::env::consts::ARCH
     );
     report_settings(file.as_deref(), loaded.as_ref());
-
-    // The full path, with `..` and links resolved, so the tree and the title show real names.
-    // A folder that doesn't exist keeps its path, and the window says it can't open it.
-    let given = std::env::args_os()
-        .nth(1)
-        .filter(|a| !a.is_empty())
-        .map(PathBuf::from)
-        .map(|a| {
-            std::fs::canonicalize(&a)
-                .or_else(|_| std::path::absolute(&a))
-                .unwrap_or(a)
-        });
+    let given = args.folder;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
@@ -50,7 +88,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
-    let result = eframe::run_native(
+    let ended = eframe::run_native(
         "Cerno",
         options,
         Box::new(move |cc| {
@@ -67,7 +105,10 @@ fn main() -> eframe::Result {
                 None => log::info!("No folder to open"),
             }
             let app = App::new(&cc.egui_ctx, folder, cache);
+            #[cfg(target_os = "linux")]
+            let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
+            let app = app.with_requests(requests);
             let app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
@@ -75,12 +116,109 @@ fn main() -> eframe::Result {
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
-    if let Err(e) = &result {
+    if let Err(e) = &ended {
         log::error!("Can't open the window: {e}");
     }
+    // Later starts reach this Cerno until its window closes.
+    #[cfg(target_os = "linux")]
+    drop(one_window);
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
-    result
+    ended
+}
+
+/// Hands this start's folder to a Cerno that's already open, or listens for later starts (D-140).
+#[cfg(target_os = "linux")]
+mod one_window {
+    use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use cerno_core::instance::{self, Claimed, Mailbox, Request, Server, Start};
+    use eframe::egui;
+
+    use super::Args;
+
+    /// How long a later start waits for the open Cerno to take its folder.
+    const WAIT: Duration = Duration::from_secs(5);
+
+    /// What this start does.
+    #[derive(Debug)]
+    pub enum Begin {
+        /// It opens a window. It holds the lock and the socket when no other Cerno is open.
+        Window(Option<Claimed>),
+        /// The open Cerno took the folder, or refused it, and this start ends with the code.
+        Quit(i32),
+    }
+
+    /// Sends the folder in `args` to the Cerno that's open, using the lock and the socket in `runtime`.
+    /// Without `runtime`, or with `--new-window`, it opens a window of its own.
+    pub fn begin(args: &Args, runtime: Option<PathBuf>) -> Begin {
+        let Some(runtime) = runtime.filter(|_| !args.new_window) else {
+            return Begin::Window(None);
+        };
+        let request = match &args.folder {
+            Some(folder) => Request::Open(folder.clone()),
+            None => Request::Front,
+        };
+        match instance::start(&runtime, &request, WAIT) {
+            Ok(Start::First(claimed)) => Begin::Window(Some(claimed)),
+            Ok(Start::Sent(Ok(()))) => Begin::Quit(0),
+            Ok(Start::Sent(Err(why))) => {
+                match &args.folder {
+                    Some(folder) => {
+                        eprintln!(
+                            "cerno: the open Cerno can't open {}: {why}",
+                            folder.display()
+                        );
+                    }
+                    None => eprintln!("cerno: the open Cerno refused to come to the front: {why}"),
+                }
+                Begin::Quit(1)
+            }
+            Err(e) => {
+                eprintln!("cerno: can't reach the open Cerno, so this one opens a window: {e}");
+                Begin::Window(None)
+            }
+        }
+    }
+
+    /// The socket that later starts send their folders to, while this Cerno runs.
+    pub struct OneWindow {
+        server: Option<Server>,
+        /// The window's context, once it's there, which a request wakes.
+        ctx: Arc<OnceLock<egui::Context>>,
+    }
+
+    impl OneWindow {
+        pub fn serve(claimed: Option<Claimed>) -> OneWindow {
+            let ctx = Arc::new(OnceLock::<egui::Context>::new());
+            let wake = {
+                let ctx = ctx.clone();
+                move || ctx.get().iter().for_each(|ctx| ctx.request_repaint())
+            };
+            let server = claimed.and_then(|claimed| {
+                (claimed.serve(wake))
+                    .inspect_err(|e| eprintln!("cerno: can't listen for later starts: {e}"))
+                    .ok()
+            });
+            OneWindow { server, ctx }
+        }
+
+        /// Where the requests come. Nothing comes when this Cerno doesn't listen.
+        pub fn mailbox(&self) -> Mailbox {
+            self.server
+                .as_ref()
+                .map_or_else(Mailbox::default, Server::mailbox)
+        }
+
+        /// Where the window puts its context, which a request then wakes. A request that comes before the
+        /// window has put it there waits in the mailbox for the first frame. The window takes this rather than the socket, which has to
+        /// stay open until `main` ends.
+        pub fn waker(&self) -> Arc<OnceLock<egui::Context>> {
+            self.ctx.clone()
+        }
+    }
 }
 
 /// Starts writing the log, in the system's folder for logs (D-147), and gives that folder. With no
@@ -155,6 +293,81 @@ fn window_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(args: &[&str]) -> Args {
+        Args::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn new_window_counts_wherever_it_is_and_the_first_other_argument_is_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_str().unwrap();
+        assert_eq!(parse(&[]), Args::default());
+        assert_eq!(parse(&[""]), Args::default());
+        let args = parse(&["--new-window", folder, "other"]);
+        // The Mac's temp folder is under /var, a link to /private/var, and links are resolved.
+        let real = std::fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(args.folder, Some(real));
+        assert!(args.new_window);
+        assert_eq!(parse(&[folder, "--new-window"]), args);
+        // A folder that isn't there keeps its full path.
+        let gone = parse(&["gone"]).folder.unwrap();
+        assert_eq!(gone, std::env::current_dir().unwrap().join("gone"));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod one_window {
+        use super::super::one_window::{Begin, OneWindow, begin};
+        use super::*;
+        use cerno_core::instance::Request;
+
+        /// A runtime folder of the test's own, never the user's.
+        fn runtime(tmp: &tempfile::TempDir) -> Option<PathBuf> {
+            Some(tmp.path().join("cerno"))
+        }
+
+        #[test]
+        fn the_first_start_listens_and_a_later_one_hands_over_its_folder_and_quits() {
+            let tmp = tempfile::tempdir().unwrap();
+            let shoot = tmp.path().join("shoot");
+            std::fs::create_dir(&shoot).unwrap();
+            let Begin::Window(claimed @ Some(_)) = begin(&Args::default(), runtime(&tmp)) else {
+                panic!("the first start doesn't listen");
+            };
+            let open = OneWindow::serve(claimed);
+            let args = Args {
+                folder: Some(shoot.clone()),
+                new_window: false,
+            };
+            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
+            assert_eq!(open.mailbox().take(), Some(Request::Open(shoot)));
+            assert!(matches!(
+                begin(&Args::default(), runtime(&tmp)),
+                Begin::Quit(0)
+            ));
+            assert_eq!(open.mailbox().take(), Some(Request::Front));
+            // One that names no folder is refused.
+            let args = Args {
+                folder: Some(tmp.path().join("gone")),
+                new_window: false,
+            };
+            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(1)));
+        }
+
+        #[test]
+        fn new_window_or_no_runtime_folder_opens_a_window_without_the_socket() {
+            let tmp = tempfile::tempdir().unwrap();
+            let args = Args {
+                folder: None,
+                new_window: true,
+            };
+            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Window(None)));
+            assert!(!tmp.path().join("cerno").exists());
+            let started = begin(&Args::default(), None);
+            assert!(matches!(started, Begin::Window(None)));
+            assert_eq!(OneWindow::serve(None).mailbox().take(), None);
+        }
+    }
 
     #[test]
     fn the_cache_opens_where_the_settings_say() {
