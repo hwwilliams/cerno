@@ -25,7 +25,8 @@ const LEAST_NAME: f32 = 120.0;
 /// A preset as the dialog shows it, with its numbers as typed.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
-    /// Stays with the row when it moves, so that its fields keep the keyboard focus.
+    /// Stays with the row when it moves, so that its fields keep their state and whether they were
+    /// typed in.
     key: u64,
     name: String,
     long_side: String,
@@ -102,10 +103,10 @@ fn advice(problem: Problem) -> &'static str {
         Problem::MaxMb => "Type the most MB as a whole number, or leave it empty for no limit.",
         Problem::Preset(PresetProblem::NoName) => "Give the preset a name.",
         Problem::Preset(PresetProblem::Character('/')) => {
-            "File names hold the preset's name, so it can't hold /."
+            "File names hold the preset's name, so it can't hold /. Take it out."
         }
         Problem::Preset(PresetProblem::Character(_)) => {
-            "The name has a character a file name can't hold."
+            "The name has a character a file name can't hold. Take it out."
         }
         Problem::Preset(PresetProblem::Quality) => "Type a quality from 50 to 100.",
     }
@@ -173,67 +174,76 @@ impl Open {
         let count = self.rows.len();
         for (i, row) in self.rows.iter_mut().enumerate() {
             let n = i + 1;
-            let typed = &mut self.typed;
-            let mut field =
-                |ui: &mut egui::Ui, what: &str, text: &mut String, hint: &str, width| {
-                    let id = field_id(row.key, what);
-                    let name = format!("Preset {n} {what}");
-                    super::list_field(ui, typed, id, text, hint, width, name);
+            // The row's buttons keep their ids, and so the keyboard focus, when the row moves.
+            let scope =
+                egui::UiBuilder::new().scope_id(egui::Id::unique("preset row").with(row.key));
+            ui.scope_builder(scope, |ui| {
+                let typed = &mut self.typed;
+                let mut field =
+                    |ui: &mut egui::Ui, what: &str, text: &mut String, hint: &str, width| {
+                        let id = field_id(row.key, what);
+                        let name = format!("Preset {n} {what}");
+                        super::list_field(ui, typed, id, text, hint, width, name);
+                    };
+                let mut buttons = |ui: &mut egui::Ui| {
+                    let changes = [
+                        (i > 0, format!("Move preset {n} up"), Change::Up(i)),
+                        (n < count, format!("Move preset {n} down"), Change::Down(i)),
+                        (true, format!("Remove preset {n}"), Change::Remove(i)),
+                    ];
+                    for (text, (on, name, what)) in BUTTONS.into_iter().zip(changes) {
+                        let button = ui.add_enabled(on, egui::Button::new(text));
+                        look::name_for_readers(&button, name);
+                        if button.clicked() {
+                            change = Some(what);
+                        }
+                    }
                 };
-            let mut buttons = |ui: &mut egui::Ui| {
-                let changes = [
-                    (i > 0, format!("Move preset {n} up"), Change::Up(i)),
-                    (n < count, format!("Move preset {n} down"), Change::Down(i)),
-                    (true, format!("Remove preset {n}"), Change::Remove(i)),
+                let number_fields = [
+                    ("long side", &mut row.long_side, "0"),
+                    ("quality", &mut row.quality, "50–100"),
+                    ("maximum MB", &mut row.max_mb, "none"),
                 ];
-                for (text, (on, name, what)) in BUTTONS.into_iter().zip(changes) {
-                    let button = ui.add_enabled(on, egui::Button::new(text));
-                    look::name_for_readers(&button, name);
-                    if button.clicked() {
-                        change = Some(what);
+                if one_line {
+                    ui.horizontal(|ui| {
+                        field(ui, "name", &mut row.name, "Name", name_width);
+                        for ((what, text, hint), width) in number_fields.into_iter().zip(numbers) {
+                            field(ui, what, text, hint, width);
+                        }
+                        buttons(ui);
+                    });
+                } else {
+                    if i > 0 {
+                        ui.add_space(ui.spacing().item_spacing.y);
                     }
+                    field(ui, "name", &mut row.name, "Name", width);
+                    ui.horizontal_wrapped(|ui| {
+                        for ((what, text, hint), (_, title, least)) in
+                            number_fields.into_iter().zip(NUMBERS)
+                        {
+                            // A title moves to the next line with its field.
+                            let needs = look::text_width(ui, title, body.clone()) + gap + least;
+                            let size = egui::vec2(needs, ui.spacing().interact_size.y);
+                            let left = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.allocate_ui_with_layout(size, left, |ui| {
+                                ui.weak(title);
+                                field(ui, what, text, hint, least);
+                            });
+                        }
+                    });
+                    ui.horizontal(buttons);
                 }
-            };
-            let number_fields = [
-                ("long side", &mut row.long_side, "0"),
-                ("quality", &mut row.quality, "50–100"),
-                ("maximum MB", &mut row.max_mb, "none"),
-            ];
-            if one_line {
-                ui.horizontal(|ui| {
-                    field(ui, "name", &mut row.name, "Name", name_width);
-                    for ((what, text, hint), width) in number_fields.into_iter().zip(numbers) {
-                        field(ui, what, text, hint, width);
+                // The problems go in the order of the fields.
+                let problem = match presets[i].problem() {
+                    Some(name @ (PresetProblem::NoName | PresetProblem::Character(_))) => {
+                        Some(Problem::Preset(name))
                     }
-                    buttons(ui);
-                });
-            } else {
-                if i > 0 {
-                    ui.add_space(ui.spacing().item_spacing.y);
+                    other => row.number_problem().or(other.map(Problem::Preset)),
+                };
+                if let Some(problem) = problem {
+                    look::Warning::new(ui, advice(problem), ui.available_width()).show(ui);
                 }
-                field(ui, "name", &mut row.name, "Name", width);
-                ui.horizontal_wrapped(|ui| {
-                    for ((what, text, hint), (_, title, least)) in
-                        number_fields.into_iter().zip(NUMBERS)
-                    {
-                        // A title moves to the next line with its field.
-                        let needs = look::text_width(ui, title, body.clone()) + gap + least;
-                        let size = egui::vec2(needs, ui.spacing().interact_size.y);
-                        let left = egui::Layout::left_to_right(egui::Align::Center);
-                        ui.allocate_ui_with_layout(size, left, |ui| {
-                            ui.weak(title);
-                            field(ui, what, text, hint, least);
-                        });
-                    }
-                });
-                ui.horizontal(buttons);
-            }
-            let problem = row
-                .number_problem()
-                .or(presets[i].problem().map(Problem::Preset));
-            if let Some(problem) = problem {
-                look::Warning::new(ui, advice(problem), ui.available_width()).show(ui);
-            }
+            });
         }
         match change {
             Some(Change::Up(i)) => self.rows.swap(i - 1, i),
@@ -247,7 +257,6 @@ impl Open {
         if ui.button("Add a preset").clicked() {
             let row = self.new_row(&Preset::default());
             let row = Row {
-                long_side: "0".to_owned(),
                 quality: String::new(),
                 ..row
             };
@@ -311,6 +320,40 @@ mod tests {
             names(&presets),
             ["Full size", "24 MP", "4K", "Instagram", "Share"]
         );
+    }
+
+    #[test]
+    fn a_preset_moved_by_keyboard_keeps_the_focus() {
+        let (_tmp, file, mut harness) = open_at(Section::Export, "");
+        harness.get_by_label("Move preset 3 up").focus();
+        harness.run();
+        for _ in 0..2 {
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        click_save(&mut harness);
+        let presets = saved(&file);
+        assert_eq!(&names(&presets)[..3], ["Under 10 MB", "24 MP", "Full size"]);
+    }
+
+    #[test]
+    fn a_name_typed_is_trimmed_after_its_preset_moves() {
+        let (_tmp, file, mut harness) = open_at(Section::Export, TWO);
+        type_in(&mut harness, "Preset 1 name", " Web ");
+        click(&mut harness, "Move preset 1 down");
+        click_save(&mut harness);
+        assert_eq!(names(&saved(&file)), ["Small", "Web"]);
+    }
+
+    #[test]
+    fn a_new_preset_asks_for_its_name_first() {
+        let (_tmp, _file, mut harness) = open_at(Section::Export, TWO);
+        click(&mut harness, "Add a preset");
+        harness.get_by_label_contains("Give the preset a name.");
+        assert!(harness.query_by_label_contains("Type a quality").is_none());
+        harness.get_by_label("Preset 3 name").type_text("Web");
+        harness.run();
+        harness.get_by_label_contains("Type a quality from 50 to 100.");
     }
 
     #[test]
@@ -394,7 +437,7 @@ mod tests {
         fs::write(&file, TWO.replace("quality = 80", "quality = 30")).unwrap();
         type_in(&mut harness, "Output folder", "./out");
         click_save(&mut harness);
-        harness.get_by_label_contains("changed by hand");
+        harness.get_by_label_contains("but a size preset, the export folder");
         harness.get_by_label_contains("Type a quality from 50 to 100.");
         assert_eq!(saved(&file)[1].quality, 30);
     }
