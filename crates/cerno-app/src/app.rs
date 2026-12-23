@@ -387,10 +387,10 @@ impl App {
         self
     }
 
-    /// Shows `folder` when Show logs in Settings › About is clicked (D-140). Without it, the button
-    /// is off, as for a Cerno that runs without a log file.
-    pub fn with_log_folder(mut self, folder: PathBuf) -> App {
-        self.settings.log_folder = Some(folder);
+    /// Shows `folder` when Show logs in Settings › About is clicked (D-140). With none, the button
+    /// is off, since Cerno runs without a log file.
+    pub fn with_log_folder(mut self, folder: Option<PathBuf>) -> App {
+        self.settings.log_folder = folder;
         self
     }
 

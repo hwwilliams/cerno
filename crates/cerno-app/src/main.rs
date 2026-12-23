@@ -68,14 +68,11 @@ fn main() -> eframe::Result {
             }
             let app = App::new(&cc.egui_ctx, folder, cache);
             let app = app.with_settings(file, settings, cc.storage);
-            let mut app = app.with_places(Places {
+            let app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
             });
-            if let Some(folder) = log_folder {
-                app = app.with_log_folder(folder);
-            }
-            Ok(Box::new(app))
+            Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
     if let Err(e) = &result {

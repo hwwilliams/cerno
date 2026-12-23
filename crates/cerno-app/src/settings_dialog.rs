@@ -378,7 +378,7 @@ impl SettingsDialog {
             Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
-            Some(Button::ShowLogs) => self.logs_asked = true,
+            Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
             None => {}
         }
         emptied
@@ -393,7 +393,7 @@ enum Button {
     Marking(marking::Click),
     Export(export::Click),
     Cache(cache::Click),
-    ShowLogs,
+    About(about::Click),
 }
 
 impl Open {
@@ -543,10 +543,7 @@ impl Open {
                                 .cache_section(ui, can_save, default_folder, held)
                                 .map(Button::Cache);
                         }
-                        Section::About => {
-                            let asked = self.about_section(ui);
-                            clicked = asked.then_some(Button::ShowLogs);
-                        }
+                        Section::About => clicked = self.about_section(ui).map(Button::About),
                     });
                 });
         });
