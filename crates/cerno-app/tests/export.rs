@@ -158,3 +158,99 @@ fn the_title_bar_button_opens_it_and_cancel_or_esc_closes_it() {
     let folder: PathBuf = tmp.path().join("shoot").join("export");
     assert!(!folder.exists());
 }
+
+/// Types `text` in place of what the field called `label` holds.
+fn type_in(harness: &mut Harness<'_, App>, label: &str, text: &str) {
+    harness.get_by_label(label).focus();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.key_press(egui::Key::Backspace);
+    harness.get_by_label(label).type_text(text);
+    harness.run();
+}
+
+fn click_at(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+}
+
+#[test]
+fn enter_presses_export_once_it_is_on() {
+    let tmp = shoot(&[("a", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    harness.key_press(egui::Key::Enter);
+    let done = "Exported 1 photo to ./export.";
+    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    assert_eq!(exported(tmp.path()), ["a_24-mp.jpg"]);
+}
+
+#[test]
+fn a_click_outside_closes_the_dialog_only_when_nothing_was_changed() {
+    let tmp = shoot(&[("a", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    let outside = egui::pos2(4.0, 4.0);
+    harness.key_press(egui::Key::E);
+    harness.run();
+    click_at(&mut harness, outside);
+    assert!(!is_open(&harness));
+    harness.key_press(egui::Key::E);
+    harness.run();
+    harness.get_by_label("The RAF, converted").click();
+    harness.run();
+    click_at(&mut harness, outside);
+    assert!(is_open(&harness));
+    harness.get_by_label_contains("You changed the options. Export, or Cancel.");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!is_open(&harness));
+}
+
+#[test]
+fn enter_in_a_field_that_keeps_export_off_leaves_the_dialog_open() {
+    let tmp = shoot(&[("a", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    harness.key_press(egui::Key::E);
+    harness.run();
+    type_in(&mut harness, "File names", "{name");
+    harness.get_by_label_contains("Close {name with a }.");
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+    assert!(is_open(&harness));
+    assert!(!is_on(&mut harness, "Export 1 photo"));
+}
+
+#[test]
+fn in_a_short_window_export_and_cancel_stay_in_view_with_every_problem() {
+    let tmp = shoot(&[("a", None)]);
+    let mut settings = Settings {
+        artist: "x".repeat(1001),
+        ..Settings::default()
+    };
+    settings.presets[0].quality = 40;
+    let mut harness = open(tmp.path(), settings);
+    harness.set_size(egui::vec2(700.0, 460.0));
+    harness.run();
+    harness.key_press(egui::Key::E);
+    harness.run();
+    type_in(&mut harness, "Output folder", "export");
+    type_in(
+        &mut harness,
+        "File names",
+        &format!("{{name}}{}", "y".repeat(300)),
+    );
+    harness.run();
+    let window = harness.ctx.content_rect();
+    for button in ["Export 1 photo", "Cancel"] {
+        let rect = harness.get_by_label(button).rect();
+        assert!(
+            window.contains_rect(rect),
+            "{button} at {rect:?} is outside {window:?}"
+        );
+    }
+}
