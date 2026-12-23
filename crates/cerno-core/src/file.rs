@@ -481,9 +481,9 @@ fn finish(
     }
 }
 
+/// Not `AlreadyExists`, which says that nothing was done. Here, the new name may still hold a copy.
 fn new_name_taken() -> io::Error {
-    let why = "another app saved a file under its new name";
-    io::Error::new(io::ErrorKind::AlreadyExists, why)
+    io::Error::other("another app saved a file under its new name")
 }
 
 /// Deletes the name `path`, as long as it's still a name of `file`.
@@ -854,7 +854,7 @@ mod tests {
         let own = Id::of_meta(&fs::metadata(&from).unwrap());
         fs::write(&to, "theirs").unwrap();
         let error = finish(|| fs::remove_file(&from), &to, |path| own.is_at(path)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(error.kind(), io::ErrorKind::Other);
         assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&to).unwrap(), "theirs");
     }
