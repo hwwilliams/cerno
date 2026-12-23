@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn, orient_point,
+    Cache, DeleteMark, Folder, Mark, Scan, Settings, ShotDetails, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
@@ -565,6 +565,9 @@ impl App {
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                // The arrows are dimmer than the names, which take their own colour back.
+                let dim = ui.visuals().weak_text_color();
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
                 let show = &mut self.reveal_folder;
                 folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
             });
@@ -983,7 +986,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
@@ -1023,7 +1026,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -1057,7 +1060,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
@@ -1098,7 +1101,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -1677,7 +1680,7 @@ fn photo_cell(
     rect: egui::Rect,
     row: &Row,
     mark: Option<&Mark>,
-    targets: &[MoveTarget],
+    settings: &Settings,
     on: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
@@ -1694,10 +1697,12 @@ fn photo_cell(
     let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
-    let tag = mark.and_then(|mark| list::tag_texts(mark, targets));
+    let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
     photo_line(ui, line, row, tag, on);
-    // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
-    let mut corner = frame;
+    // The photo itself, which the outline and the delete mark go on. A portrait photo is narrower
+    // than the box.
+    let mut photo = frame;
+    let mut failed_sign = None;
     match thumbs.get(&row.key) {
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
@@ -1705,7 +1710,7 @@ fn photo_cell(
                 Some(Mark::Delete) => egui::Color32::from_gray(100),
                 _ => egui::Color32::WHITE,
             };
-            corner = paint_fitted(ui, texture, frame, tint);
+            photo = paint_fitted(ui, texture, frame, tint);
         }
         // A box squeezed to nothing.
         _ if !frame.is_positive() => {}
@@ -1721,8 +1726,8 @@ fn photo_cell(
                 egui::StrokeKind::Inside,
             );
             let side = frame.size().min_elem().min(FAILED_SIGN);
-            let sign = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(side));
-            look::warning_sign(ui.painter(), sign);
+            let side = egui::Vec2::splat(side);
+            failed_sign = Some(egui::Rect::from_center_size(frame.center(), side));
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
@@ -1735,17 +1740,24 @@ fn photo_cell(
         None
     };
     if let Some(stroke) = outline
-        && corner.is_positive()
+        && photo.is_positive()
     {
         ui.painter().rect_stroke(
-            corner.expand(OUTLINE_GAP),
+            photo.expand(OUTLINE_GAP),
             0.0,
             stroke,
             egui::StrokeKind::Outside,
         );
     }
-    if mark == Some(&Mark::Delete) {
-        delete_mark(ui, corner);
+    if mark == Some(&Mark::Delete) && photo.is_positive() {
+        match settings.delete_mark {
+            DeleteMark::Dot => delete_dot(ui, photo),
+            DeleteMark::Cross => delete_cross(ui, photo),
+        }
+    }
+    // Over the cross, which meets in the same place.
+    if let Some(sign) = failed_sign {
+        look::warning_sign(ui.painter(), sign);
     }
     response.on_hover_text(&row.name)
 }
@@ -1787,10 +1799,7 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
 
 /// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
 /// right corner of `photo` (D-111). Drawn as lines, since the fonts have no such sign.
-fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
-    if !photo.is_positive() {
-        return;
-    }
+fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
     // The dot and its inset are 22 points across. On a photo too thin for that, such as a
     // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
     let scale = (photo.size().min_elem() / 22.0).min(1.0);
@@ -1805,6 +1814,31 @@ fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
     let d = radius * 0.45;
     for arm in [egui::vec2(d, d), egui::vec2(d, -d)] {
         painter.line_segment([centre - arm, centre + arm], stroke);
+    }
+}
+
+/// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
+/// slightly bent strokes.
+fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
+    // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
+    const STROKES: [[(f32, f32); 3]; 2] = [
+        [(0.07, 0.09), (0.55, 0.47), (0.93, 0.93)],
+        [(0.93, 0.07), (0.44, 0.55), (0.06, 0.91)],
+    ];
+    // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
+    let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
+    let painter = ui.painter();
+    for stroke in STROKES {
+        let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
+        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+            points,
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width, look::DELETE_CROSS),
+        ));
+        for end in [points[0], points[2]] {
+            painter.circle_filled(end, width / 2.0, look::DELETE_CROSS);
+        }
     }
 }
 
@@ -1885,6 +1919,8 @@ fn folder_row(
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
                     // The whole row is lit instead.
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+                    let text = ui.visuals().text_color();
+                    ui.visuals_mut().widgets.inactive.fg_stroke.color = text;
                     let mut name = egui::RichText::new(display_name(folder.path()));
                     if on {
                         name = name.family(look::bold());

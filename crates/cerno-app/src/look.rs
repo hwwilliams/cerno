@@ -13,6 +13,9 @@ pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
 /// A photo marked for delete. What's drawn on it is `ON_DELETE`.
 pub const DELETE: Color32 = Color32::from_rgb(0xd2, 0x33, 0x28);
 pub const ON_DELETE: Color32 = Color32::WHITE;
+/// The cross over a photo marked for delete (D-111). It's a lighter red, which shows better in thin
+/// lines on a dimmed photo.
+pub const DELETE_CROSS: Color32 = Color32::from_rgb(0xf4, 0x64, 0x4c);
 
 /// A photo marked for a move. What's drawn on it is `ON_MOVE`.
 pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
@@ -249,12 +252,29 @@ pub fn text_box(ui: &mut egui::Ui, text: egui::TextEdit<'_>) -> egui::Response {
 
 /// Adds a checkbox to `ui`, with an outline that shows where it is, as a text box has (D-120).
 pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    outlined(ui, |ui| ui.checkbox(on, text))
+}
+
+/// Adds the choice of `this` for `value` to `ui`, with an outline as a checkbox has.
+pub fn radio<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    this: T,
+    text: &str,
+) -> egui::Response {
+    outlined(ui, |ui| ui.radio_value(value, this, text))
+}
+
+fn outlined(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [&mut widgets.inactive, &mut widgets.hovered] {
             widget.bg_stroke = Stroke::new(1.0, EDGE);
         }
-        ui.checkbox(on, text)
+        add(ui)
     })
     .inner
 }
@@ -424,6 +444,7 @@ mod tests {
             (HERE, FILM),
             (HERE, ROW),
             (DELETE, FILM),
+            (DELETE_CROSS, FILM),
             (MOVE, FILM),
         ] {
             let ratio = contrast(shape, behind);
