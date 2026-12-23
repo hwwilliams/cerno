@@ -496,7 +496,7 @@ mod tests {
     fn the_plan_waits_for_the_marks_it_needs() {
         let delete = Some(Mark::Delete);
         let mut shoot = shoot(&[delete.clone(), delete.clone(), delete], &[]);
-        shoot.marks.forget(&HashSet::from([shoot.key("b")]));
+        shoot.marks.let_go(&HashSet::from([shoot.key("b")]));
         shoot.update("ac", "ac");
         assert!(!shoot.plan.is_reading());
         assert!(shoot.plan.is_reading_others());
