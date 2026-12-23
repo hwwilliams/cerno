@@ -102,6 +102,9 @@ const NAME_SLOT_MAX: f32 = 220.0;
 /// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
 const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
 
+/// The width of the export's progress bar in the status bar.
+const EXPORT_BAR: f32 = 160.0;
+
 /// The space left of the mark keys in the status bar, besides the one between any two parts of it.
 const KEYS_LEFT: f32 = 8.0;
 
@@ -720,7 +723,9 @@ impl App {
             .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
         let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
+        let exporting = self.export.progress();
         let mut clicked = None;
+        let mut stop_export = false;
         let line = |ui: &mut egui::Ui| {
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
             let room = room_for_keys(ui, &slots, photos, parts);
@@ -742,14 +747,30 @@ impl App {
             if self.show.picked().is_some() && shown {
                 ui.weak("·");
             }
-            // It gives way in a narrow window, where the title bar still has it.
-            let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x;
+            // It gives way in a narrow window, where the title bar still has it. The export doesn't.
+            let export_room = exporting.map_or(0.0, |_| export_width(ui));
+            let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x - export_room;
             if let Some(filter) = self.filter_name(ui, room) {
                 ui.label(filter);
             }
             if let Some(text) = progress {
                 ui.spinner();
                 ui.weak(text);
+            }
+            if let Some((done, total, stopping)) = exporting {
+                // With an id of its own, so it never takes the keyboard focus from the window.
+                let stop = ui.push_id("stop export", |ui| {
+                    let text = if stopping { "Stopping…" } else { "Stop" };
+                    ui.add_enabled(!stopping, egui::Button::new(text))
+                });
+                stop_export |= stop.inner.clicked();
+                let part = done as f32 / total.max(1) as f32;
+                let text = format!("Exporting {done} of {total}");
+                ui.add(
+                    egui::ProgressBar::new(part)
+                        .text(text)
+                        .desired_width(EXPORT_BAR),
+                );
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -769,6 +790,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), line);
         });
+        if stop_export {
+            self.export.stop();
+        }
         if let Some(key) = clicked {
             self.mark(key);
             self.reveal = true;
@@ -2191,6 +2215,16 @@ fn photo_status(
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
 /// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
 /// such as the filter's name. So the keys stay as they are while stepping and marking.
+/// The width that the export's Stop button and progress bar take in the status bar, with the gaps
+/// after them.
+fn export_width(ui: &egui::Ui) -> f32 {
+    let style = ui.style();
+    let text = egui::WidgetText::from("Stopping…");
+    let galley = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
+    let button = galley.size().x + 2.0 * style.spacing.button_padding.x;
+    button + EXPORT_BAR + 2.0 * style.spacing.item_spacing.x
+}
+
 fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
     let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
@@ -3186,6 +3220,47 @@ mod tests {
         assert!(stopped_first.recv().unwrap());
         // The sidecars hold the marks.
         assert_eq!(files(), before);
+    }
+
+    /// The export runs behind the window, with its progress and a Stop button in the status bar.
+    #[test]
+    fn the_status_bar_shows_the_exports_progress_and_stop_finishes_the_photo_its_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            let jpeg = crate::thumbs::tests::jpeg(48, 32);
+            fs::write(tmp.path().join(format!("{name}.jpg")), jpeg).unwrap();
+        }
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut app = app.with_settings(None, Settings::default(), None);
+        settle(&mut app);
+        select_all(&mut app);
+        let (word, gate) = mpsc::sync_channel(0);
+        app.export.gate = Some(gate);
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .build_eframe(|cc| styled(cc, app));
+        harness.key_press(egui::Key::E);
+        step_until(&mut harness, |h| {
+            h.query_by_label("Export 3 photos").is_some()
+        });
+        // Once it has come to rest, as a click on a button that moves misses it.
+        harness.run();
+        harness.get_by_label("Export 3 photos").click();
+        step_until(&mut harness, |h| {
+            h.query_by_label("Exporting 0 of 3").is_some()
+        });
+        // The first photo has come to the gate, so it's past the point where Stop would keep it.
+        word.send(()).unwrap();
+        harness.get_by_label("Stop").click();
+        step_until(&mut harness, |h| h.query_by_label("Stopping…").is_some());
+        let stopping = harness.get_by_label("Stopping…");
+        assert!(stopping.accesskit_node().is_disabled());
+        word.send(()).unwrap();
+        let done = "Stopped. Exported 1 of 3 photos to ./export.";
+        step_until(&mut harness, |h| h.query_by_label(done).is_some());
+        assert!(harness.query_by_label_contains("Exporting").is_none());
+        let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
+        assert_eq!(exported, 1);
     }
 
     #[test]
