@@ -32,16 +32,23 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// The photo's mark, read from its sidecar. A photo with no sidecar has none, and neither has a
-/// duplicate (D-86).
-pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
-    find(photo)?.map_or(Ok(None), |(_, sidecar)| xmp::mark(&sidecar.text))
+/// The photo's mark, and its EXIF orientation from 1 to 8, read from its sidecar, whichever app wrote
+/// them. The photo shows turned by that orientation in place of its file's own (D-105). A photo with
+/// no sidecar has neither, and neither has a duplicate (D-86).
+pub fn read_sidecar(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
+    find(photo)?.map_or(Ok((None, None)), |(_, sidecar)| {
+        xmp::mark_and_orientation(&sidecar.text)
+    })
 }
 
-/// The photo's EXIF orientation in its sidecar, from 1 to 8, whichever app wrote it. The photo shows
-/// turned by it in place of its file's own (D-105). None when the sidecar has none.
+/// The mark that `read_sidecar` gives.
+pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
+    Ok(read_sidecar(photo)?.0)
+}
+
+/// The orientation that `read_sidecar` gives.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
-    find(photo)?.map_or(Ok(None), |(_, sidecar)| xmp::orientation(&sidecar.text))
+    Ok(read_sidecar(photo)?.1)
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -55,12 +62,15 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     if photo.is_duplicate() {
         return Ok(None);
     }
-    let path = match photo.sidecar() {
-        Some(path) => path.to_owned(),
-        None => match on_disk(photo)? {
-            Some(path) => path,
-            None => return Ok(None),
-        },
+    if let Some(path) = photo.sidecar()
+        && let Some(sidecar) = read(path)?
+    {
+        return Ok(Some((path.to_owned(), sidecar)));
+    }
+    // It has none, or the one the scan found is gone, and another may have come with the extension in
+    // another letter case.
+    let Some(path) = on_disk(photo)? else {
+        return Ok(None);
     };
     Ok(read(&path)?.map(|sidecar| (path, sidecar)))
 }
@@ -83,15 +93,19 @@ pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
-/// change. A duplicate can't be turned, for the reason it can't be marked (`write_mark`).
-pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<()> {
+/// change. Gives the orientation the sidecar has now. A duplicate can't be turned, for the reason it
+/// can't be marked (`write_mark`).
+pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
     refuse_duplicate(photo)?;
     let camera = camera_orientation(photo)?;
+    let mut has = None;
     write(photo, |old| {
         let now = old.map_or(Ok(None), xmp::orientation)?;
         let new = turned(now.unwrap_or(camera), turn);
-        xmp::with_orientation(old, (new != camera).then_some(new))
-    })
+        has = (new != camera).then_some(new);
+        xmp::with_orientation(old, has)
+    })?;
+    Ok(has)
 }
 
 /// Writes the photo's sidecar, unless it's a duplicate (D-86). `edit` gives its new text from its
@@ -223,14 +237,16 @@ pub(crate) fn spellings(folder: &Path, base: &OsStr, ext: &str) -> impl Iterator
     })
 }
 
-/// The sidecar a write goes to: the one the scan found, one that has appeared since with the
-/// photo's base name and any letter case of `.xmp`, or a new one with the usual name.
+/// The sidecar a write goes to: the one the scan found if it's still there, one that has appeared since
+/// with the photo's base name and any letter case of `.xmp`, or a new one with the usual name.
 ///
 /// Refuses when something Cerno can't use already has the usual name. On a disk that ignores
 /// letter case, `DSCF0001.xmp` is also `dscf0001.xmp`, so two photos whose base names differ
 /// only in case would share one sidecar. A link to nothing is refused too.
 fn sidecar_for_write(photo: &Photo) -> io::Result<PathBuf> {
-    if let Some(path) = photo.sidecar() {
+    if let Some(path) = photo.sidecar()
+        && exists(path)?
+    {
         return Ok(path.to_owned());
     }
     if let Some(path) = on_disk(photo)? {
@@ -442,6 +458,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sidecar_that_took_the_place_of_the_one_found_is_read_and_written() {
+        let tmp = folder(&[("a.jpg", ""), ("a.XMP", OTHER_APP)]);
+        let a = photo(tmp.path(), "a");
+        fs::remove_file(tmp.path().join("a.XMP")).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), None);
+        let theirs = OTHER_APP.replace("RATING", "-1");
+        fs::write(tmp.path().join("a.xmp"), theirs).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), Some(Mark::Delete));
+        write_mark(&a, Some(&moved("./picks"))).unwrap();
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+        assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
+    }
+
+    #[test]
+    fn a_mark_and_a_turn_are_read_together() {
+        let tmp = folder(&[]);
+        let a = turnable(tmp.path(), Some(1));
+        assert_eq!(read_sidecar(&a).unwrap(), (None, None));
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(6)));
+    }
+
+    #[test]
     fn four_turns_the_same_way_remove_the_field() {
         for orientation in [None, Some(1), Some(6), Some(2)] {
             for turn in [Turn::Left, Turn::Right] {
@@ -466,9 +506,9 @@ pub(crate) mod tests {
             r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="3""#,
         );
         fs::write(tmp.path().join("a.xmp"), theirs).unwrap();
-        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(turn_photo(&a, Turn::Right).unwrap(), Some(8));
         assert_eq!(read_orientation(&a).unwrap(), Some(8));
-        turn_photo(&a, Turn::Right).unwrap();
+        assert_eq!(turn_photo(&a, Turn::Right).unwrap(), None);
         assert_eq!(read_orientation(&a).unwrap(), None);
         let left = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
         assert!(left.contains("harbour"), "{left}");
@@ -503,7 +543,7 @@ pub(crate) mod tests {
         let tmp = folder(&[]);
         let a = turnable(tmp.path(), Some(1));
         std::thread::scope(|s| {
-            s.spawn(|| (0..41).for_each(|_| turn_photo(&a, Turn::Right).unwrap()));
+            s.spawn(|| (0..41).for_each(|_| _ = turn_photo(&a, Turn::Right).unwrap()));
             for i in 0..41 {
                 let picks = |on: bool| on.then(|| moved("./picks"));
                 let before = write_mark(&a, picks(i % 2 == 0).as_ref()).unwrap();
