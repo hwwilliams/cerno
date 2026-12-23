@@ -1367,7 +1367,7 @@ mod tests {
 
     #[test]
     fn a_jpeg_saved_while_the_raf_is_copied_keeps_the_photo() {
-        for new_file in [false, true] {
+        for (new_file, old_time) in [(false, false), (false, true), (true, true)] {
             let (tmp, a) = marked("./picks");
             let (to, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let (jpg, new) = (tmp.path().join("a.jpg"), other.path().join("new"));
@@ -1380,6 +1380,8 @@ mod tests {
                     let file = fs::File::options().write(true).open(&new).unwrap();
                     file.set_modified(saved).unwrap();
                     fs::rename(&new, &jpg).unwrap();
+                } else if old_time {
+                    save_with_the_old_time(&jpg, "other");
                 } else {
                     fs::write(&jpg, "changed since").unwrap();
                 }
@@ -1839,8 +1841,9 @@ mod tests {
             } else {
                 // One that copies can't tell whether the other took a file away or deleted it, so it
                 // keeps its copy. The photo may then be in both folders, or one of its files, which
-                // the error names.
-                assert!(whole >= 1 && held[0] % 2 == 0 && held[1] == 0, "{what}");
+                // the error names. The one that renames puts its RAF back when the other one deleted
+                // the JPEG, so the old folder can keep a RAF too.
+                assert!(whole >= 1 && held[1] == 0, "{what}");
                 for (won, held) in won.iter().zip(&held[2..]) {
                     assert!(held % 2 == 0 || !won, "{what}");
                 }

@@ -5,7 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, BufReader, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -256,7 +256,6 @@ fn create_new(path: &Path, private: bool) -> io::Result<File> {
 fn copy_permissions(file: &File, permissions: &fs::Permissions) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let _ = file.set_permissions(fs::Permissions::from_mode(permissions.mode() & 0o777));
     }
     #[cfg(not(unix))]
@@ -325,6 +324,7 @@ impl TempFile {
     pub(crate) fn place(&mut self, path: &Path) -> io::Result<Held> {
         let held = Held {
             version: Version::of(&self.path)?,
+            mode: self.file.metadata()?.mode(),
             file: self.file.try_clone()?,
             sum: self.sum,
             gone: false,
@@ -434,6 +434,8 @@ pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
 #[derive(Debug)]
 pub(crate) struct Held {
     pub(crate) version: Version,
+    /// Its permissions. A photo that was made private while it was copied would be less so as the copy.
+    mode: u32,
     file: File,
     /// The sum of its bytes.
     sum: u64,
@@ -457,6 +459,7 @@ impl Held {
     pub(crate) fn is_at(&self, path: &Path) -> io::Result<bool> {
         let there = fs::symlink_metadata(path)?;
         Ok(Id::of_meta(&there) == self.id()?
+            && there.mode() == self.mode
             && Version::from_meta(&there).is_ok_and(|now| now == self.version))
     }
 
@@ -476,6 +479,8 @@ impl Held {
 pub(crate) struct Before {
     version: Version,
     file: File,
+    /// When anything about it last changed, to the nanosecond. An app can't set this time back.
+    touched: (i64, i64),
 }
 
 impl Before {
@@ -483,14 +488,22 @@ impl Before {
     pub(crate) fn of(path: &Path) -> io::Result<Before> {
         let version = Version::of(path)?;
         let file = File::open(path)?;
-        Ok(Before { version, file })
+        let meta = file.metadata()?;
+        let touched = (meta.ctime(), meta.ctime_nsec());
+        Ok(Before {
+            version,
+            file,
+            touched,
+        })
     }
 
     /// Whether the file that was copied, the `original`, is this one, unchanged. Another file can have
     /// the same size and time.
     pub(crate) fn is(&self, original: &Held) -> io::Result<bool> {
-        let id = Id::of_meta(&self.file.metadata()?);
-        Ok(original.version == self.version && original.id()? == id)
+        let now = self.file.metadata()?;
+        // A file that went was touched by that too.
+        let untouched = original.gone || (now.ctime(), now.ctime_nsec()) == self.touched;
+        Ok(untouched && original.version == self.version && original.id()? == Id::of_meta(&now))
     }
 }
 
@@ -751,8 +764,10 @@ fn copy_then_remove(
     {
         return Err(undo(e));
     }
+    let made = file.metadata()?;
     let copy = Held {
-        version: Version::from_meta(&file.metadata()?)?,
+        version: Version::from_meta(&made)?,
+        mode: made.mode(),
         file,
         sum: original.sum,
         gone: false,
@@ -896,6 +911,7 @@ fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
     file.sync_all()?;
     let mut original = Held {
         version,
+        mode: permissions.mode(),
         file: original,
         sum,
         gone: false,
@@ -1272,6 +1288,7 @@ pub(crate) mod tests {
     fn hold(path: &Path) -> Held {
         Held {
             version: Version::of(path).unwrap(),
+            mode: fs::metadata(path).unwrap().mode(),
             file: File::open(path).unwrap(),
             sum: copy_summed(File::open(path).unwrap(), &mut io::sink())
                 .unwrap()
@@ -1318,6 +1335,27 @@ pub(crate) mod tests {
         copy_then_remove(&from, &to).unwrap_err();
         assert_eq!(fs::read_to_string(&from).unwrap(), "ours");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_made_private_while_its_copied_isnt_deleted() {
+        for before_the_check in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::write(&from, "mine").unwrap();
+            fs::set_permissions(&from, fs::Permissions::from_mode(0o644)).unwrap();
+            let file = from.clone();
+            let close = move |_: &Path| {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            };
+            match before_the_check {
+                true => hooks::on_read(close),
+                false => hooks::on_copy(close),
+            }
+            copy_then_remove(&from, &to).unwrap_err();
+            assert_eq!(fs::metadata(&from).unwrap().mode() & 0o777, 0o600);
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
@@ -1419,7 +1457,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_file_that_cant_be_deleted_is_named_in_the_error() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let to = tmp.path().join("b");
         fs::write(&to, "mine").unwrap();
