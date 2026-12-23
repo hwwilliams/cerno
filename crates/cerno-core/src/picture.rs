@@ -167,24 +167,24 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
 
 /// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
 /// the RAF's header doesn't say.
-fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
+pub(crate) fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
     let size = raf_raw_size(raf).ok().flatten()?;
     Some(cut_to_shape(size, preview))
 }
 
 /// Whether a picture this size has more to show than the `preview`, and is of a size a picture can
 /// have.
-fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
+pub(crate) fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
     width.max(height) > preview.0.max(preview.1)
         && (width as usize).saturating_mul(height as usize) <= MOST_PIXELS
 }
 
-fn invalid(e: Error) -> io::Error {
+pub(crate) fn invalid(e: Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
 /// A width and height as stored, turned by an EXIF orientation.
-fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
+pub(crate) fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
     if (5..=8).contains(&orientation) {
         (h, w)
     } else {
@@ -193,12 +193,14 @@ fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
 }
 
 /// A JPEG's width and height, as stored.
-fn size(preview: &Preview) -> Result<(u32, u32), Error> {
+pub(crate) fn size(preview: &Preview) -> Result<(u32, u32), Error> {
     let header = decompressor()?.read_header(&preview.jpeg)?;
     Ok((u32::try_from(header.width)?, u32::try_from(header.height)?))
 }
 
-fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
+/// The JPEG's picture, `long` px on its long side or its own size when smaller, turned upright by
+/// its orientation.
+pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     if header.width.saturating_mul(header.height) > MOST_JPEG_PIXELS {

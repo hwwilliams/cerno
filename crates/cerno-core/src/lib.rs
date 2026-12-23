@@ -6,6 +6,7 @@ pub mod cache;
 pub mod capture;
 pub mod details;
 mod develop;
+pub mod export;
 mod file;
 mod folders;
 mod maker_notes;
