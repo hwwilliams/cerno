@@ -4,6 +4,7 @@
 //! thumbnails need them all (D-99).
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,8 +27,9 @@ const MOST_IN_BATCH: usize = 500;
 pub struct Details {
     ctx: egui::Context,
     cache: Option<Arc<Cache>>,
-    /// By the photo's key. Those from before their photo changed show until the new ones come.
-    loaded: HashMap<PathBuf, Loaded>,
+    /// By the photo's key. Those from before their photo changed show until the new ones come. A whole
+    /// folder is looked up at once, and whole strings hash faster than paths.
+    loaded: HashMap<OsString, Loaded>,
     /// The keys of the current photo and those near it, as last asked for.
     near: Vec<PathBuf>,
     /// The other photos, by their keys. Those read since stay in it until they're at its front.
@@ -37,6 +39,7 @@ pub struct Details {
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
+    version: u64,
 }
 
 /// What reading a photo gave.
@@ -59,6 +62,7 @@ impl Details {
             rest: VecDeque::new(),
             loading: None,
             generations: Generations::default(),
+            version: 0,
         }
     }
 
@@ -71,9 +75,10 @@ impl Details {
         for (key, loaded) in read.unwrap_or_default() {
             if loaded.generation == self.generations.of(&key) {
                 self.generations.made(&key);
-                self.loaded.insert(key, loaded);
+                self.loaded.insert(key.into(), loaded);
             }
         }
+        self.version += 1;
     }
 
     /// Asks for the details of the current photo and the few near it, the one needed soonest first, and
@@ -83,8 +88,10 @@ impl Details {
         for (i, (key, photo)) in near.iter().enumerate() {
             let was = self.near.iter().position(|near| near == key);
             let comes_near = was.is_none() || i == 0 && was != Some(0);
-            if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
-                self.loaded.remove(*key);
+            if comes_near && (self.loaded.get(key.as_os_str())).is_some_and(|l| l.details.is_none())
+            {
+                self.loaded.remove(key.as_os_str());
+                self.version += 1;
                 // It may be left again before its turn comes.
                 if self.rest.iter().all(|(rest, _)| rest != key) {
                     self.rest.push_back((key.to_path_buf(), (*photo).clone()));
@@ -152,14 +159,21 @@ impl Details {
 
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
-        self.loaded.get(key)?.details.as_ref()
+        self.loaded.get(key.as_os_str())?.details.as_ref()
     }
 
     /// The photo's number in its burst or bracket, by its key, and 0 when it has none or its file can't
     /// be read. None until that's known.
     pub fn sequence(&self, key: &Path) -> Option<u32> {
-        let details = self.loaded.get(key)?.details.as_ref();
-        Some(details.and_then(|d| d.sequence).unwrap_or(0))
+        // One from before the photo changed may be of another photo.
+        let loaded = self.up_to_date(key)?;
+        Some(
+            loaded
+                .details
+                .as_ref()
+                .and_then(|d| d.sequence)
+                .unwrap_or(0),
+        )
     }
 
     /// Has the details of a photo that changed read again when they're next asked for. Those from
@@ -171,13 +185,26 @@ impl Details {
     /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
     /// `get` has all there is.
     pub fn is_done(&self, key: &Path) -> bool {
-        (self.loaded.get(key)).is_some_and(|l| l.generation == self.generations.of(key))
+        self.up_to_date(key).is_some()
+    }
+
+    fn up_to_date(&self, key: &Path) -> Option<&Loaded> {
+        let loaded = self.loaded.get(key.as_os_str())?;
+        (loaded.generation == self.generations.of(key)).then_some(loaded)
+    }
+
+    /// A number that goes up when what `get` and `sequence` give may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Puts a loaded photo's focus point here.
     #[cfg(test)]
     pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
-        let loaded = self.loaded.get_mut(key).and_then(|l| l.details.as_mut());
+        let loaded = self
+            .loaded
+            .get_mut(key.as_os_str())
+            .and_then(|l| l.details.as_mut());
         loaded.expect("loaded details").focus = Some(focus);
     }
 
@@ -187,6 +214,7 @@ impl Details {
         self.loaded.clear();
         self.rest.clear();
         self.generations.start_over();
+        self.version += 1;
     }
 }
 
@@ -310,8 +338,10 @@ mod tests {
         details.renew(key(&b));
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
-        // The old ones show until the new ones come.
+        // The old ones show until the new ones come. They don't say what burst it's in now.
+        assert_eq!(details.sequence(key(&a)), Some(0));
         details.renew(key(&a));
+        assert_eq!(details.sequence(key(&a)), None);
         assert!(want_a(&mut details));
         assert!(details.get(key(&a)).is_some());
         finish(&mut details);
