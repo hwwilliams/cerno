@@ -17,6 +17,26 @@ pub struct Folder {
 }
 
 impl Folder {
+    pub(crate) fn new(path: PathBuf, photos: Vec<Photo>) -> Folder {
+        Folder {
+            path,
+            photos,
+            children: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// The folder as reading it went: with its photos, or with why it can't be read.
+    pub(crate) fn read(path: PathBuf, photos: io::Result<Vec<Photo>>) -> Folder {
+        match photos {
+            Ok(photos) => Folder::new(path, photos),
+            Err(e) => Folder {
+                error: Some(e),
+                ..Folder::new(path, Vec::new())
+            },
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -47,6 +67,28 @@ impl Folder {
         Ok(())
     }
 
+    /// Adds `folder` as `insert` does. One the tree has already gets the photos of `folder` in place
+    /// of its own, and keeps its subfolders. Returns whether anything but sidecars differs from before.
+    pub(crate) fn put(&mut self, folder: Folder) -> Result<bool, Folder> {
+        let Some(old) = self.find_mut(&folder.path) else {
+            return self.insert(folder).map(|()| true);
+        };
+        let same = old.photos.len() == folder.photos.len()
+            && std::iter::zip(&old.photos, &folder.photos).all(|(a, b)| a.has_same_files(b))
+            && old.error.is_none()
+            && folder.error.is_none();
+        old.photos = folder.photos;
+        old.error = folder.error;
+        Ok(!same)
+    }
+
+    /// Takes the folder at `path` out of this tree, with every folder under it.
+    pub(crate) fn remove(&mut self, path: &Path) {
+        if let Some(parent) = path.parent().and_then(|p| self.find_mut(p)) {
+            parent.children.retain(|c| c.path != path);
+        }
+    }
+
     fn find_mut(&mut self, path: &Path) -> Option<&mut Folder> {
         if self.path == path {
             return Some(self);
@@ -59,19 +101,19 @@ impl Folder {
 }
 
 /// What a folder holds directly.
-struct Listing {
-    files: Vec<PathBuf>,
-    dirs: Vec<PathBuf>,
+pub(crate) struct Listing {
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) dirs: Vec<PathBuf>,
 }
 
-fn is_hidden(name: &OsStr) -> bool {
+pub(crate) fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 
 /// Lists a folder. Hidden folders (D-74) and links to folders (D-75) are left out. A link to a
 /// file counts as that file. An entry that can't be read, such as one that disappears during the
 /// listing or a link to nothing, is skipped. An error on the folder itself is returned.
-fn list(dir: &Path) -> io::Result<Listing> {
+pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     let entries = std::fs::read_dir(dir)?;
     // Listing a folder needs read permission, but opening anything in it needs search
     // permission. Looking up `.` inside it needs search permission too, so a folder that can be
@@ -133,32 +175,35 @@ pub fn scan_tree(root: &Path) -> io::Result<Folder> {
 /// An error on `root` is returned before anything is visited. A subfolder that can't be read is
 /// visited with its error. A subfolder removed during the walk is left out.
 pub fn walk(root: &Path, mut visit: impl FnMut(Folder) -> ControlFlow<()>) -> io::Result<()> {
+    walk_files(root, list, |dir, files| {
+        visit(Folder::read(dir, files.map(pair)))
+    })
+}
+
+/// Walks the tree as `walk` does, listing each folder with `list`, and hands `visit` the files each
+/// one holds.
+pub(crate) fn walk_files(
+    root: &Path,
+    mut list: impl FnMut(&Path) -> io::Result<Listing>,
+    mut visit: impl FnMut(PathBuf, io::Result<Vec<PathBuf>>) -> ControlFlow<()>,
+) -> io::Result<()> {
     let listing = list(root)?;
-    let _ = walk_from(root, listing, &mut visit);
+    let _ = walk_from(root, listing, &mut list, &mut visit);
     Ok(())
 }
 
 fn walk_from(
     dir: &Path,
     listing: Listing,
-    visit: &mut impl FnMut(Folder) -> ControlFlow<()>,
+    list: &mut impl FnMut(&Path) -> io::Result<Listing>,
+    visit: &mut impl FnMut(PathBuf, io::Result<Vec<PathBuf>>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    visit(Folder {
-        path: dir.to_path_buf(),
-        photos: pair(listing.files),
-        children: Vec::new(),
-        error: None,
-    })?;
+    visit(dir.to_path_buf(), Ok(listing.files))?;
     for sub in listing.dirs {
         match list(&sub) {
-            Ok(l) => walk_from(&sub, l, visit)?,
+            Ok(l) => walk_from(&sub, l, list, visit)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => visit(Folder {
-                path: sub,
-                photos: Vec::new(),
-                children: Vec::new(),
-                error: Some(e),
-            })?,
+            Err(e) => visit(sub, Err(e))?,
         }
     }
     ControlFlow::Continue(())
@@ -387,12 +432,7 @@ mod tests {
     #[test]
     fn insert_puts_a_folder_under_its_parent_in_name_order() {
         let tmp = tempfile::tempdir().unwrap();
-        let folder = |rel: &str| Folder {
-            path: tmp.path().join(rel),
-            photos: Vec::new(),
-            children: Vec::new(),
-            error: None,
-        };
+        let folder = |rel: &str| Folder::new(tmp.path().join(rel), Vec::new());
         let mut root = folder("");
         for rel in ["b", "a", "a/x"] {
             root.insert(folder(rel)).unwrap();
@@ -400,13 +440,23 @@ mod tests {
         assert_eq!(names(root.children()), ["a", "b"]);
         assert_eq!(names(root.children()[0].children()), ["x"]);
         assert!(root.insert(folder("missing/y")).is_err());
-        assert!(
-            root.insert(Folder {
-                path: "/elsewhere".into(),
-                ..folder("")
-            })
-            .is_err()
-        );
+        let elsewhere = Folder::new("/elsewhere".into(), Vec::new());
+        assert!(root.insert(elsewhere).is_err());
+    }
+
+    #[test]
+    fn a_folder_put_again_keeps_its_subfolders_and_one_removed_takes_them_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("a/x")).unwrap();
+        fs::create_dir(tmp.path().join("b")).unwrap();
+        let mut root = scan_tree(tmp.path()).unwrap();
+        let a = tmp.path().join("a");
+        root.put(Folder::new(a.clone(), pair([a.join("p.jpg")])))
+            .unwrap();
+        assert_eq!(root.children()[0].photos().len(), 1);
+        assert_eq!(names(root.children()[0].children()), ["x"]);
+        root.remove(&a);
+        assert_eq!(names(root.children()), ["b"]);
     }
 
     /// Whether the tests run as root, which can open any folder. A new file belongs to the
