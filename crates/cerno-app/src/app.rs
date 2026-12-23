@@ -1,5 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
@@ -288,6 +289,22 @@ pub struct App {
     /// When the window was asked to come to the front. It asks for attention if it doesn't have the
     /// focus soon after. egui's own time stands still while the window is hidden.
     asked_front: Option<Instant>,
+    /// The last warning page logged, so one that shows for many frames is logged once.
+    page_logged: RefCell<Option<String>>,
+    /// Says in the log that Cerno closed. Last, so the lines that the fields above log as they go
+    /// come before it.
+    _closing: Closing,
+}
+
+/// Writes the log's last line, and waits for it to reach the disk, when the window goes. On macOS
+/// Cmd+Q ends Cerno without returning to `main`, so this can't wait for that.
+struct Closing;
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        log::info!("Closed");
+        log::logger().flush();
+    }
 }
 
 /// A folder from a later start, while something keeps it waiting.
@@ -360,6 +377,8 @@ impl App {
             requests: Mailbox::default(),
             waiting: None,
             asked_front: None,
+            page_logged: RefCell::default(),
+            _closing: Closing,
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -976,14 +995,14 @@ impl App {
         let scanned = scan.scanned();
         if let Some(e) = scanned.error() {
             let path = self.root.as_deref().unwrap_or(Path::new(""));
-            look::warning_page(ui, &format!("Can't open {}: {e}", path.display()));
+            self.warning_page(ui, format!("Can't open {}: {e}", path.display()));
             return;
         }
         if let Some(e) = self.selected_folder().and_then(Folder::error)
             && !self.is_folder_gone()
         {
             let path = self.selected.as_deref().unwrap_or(Path::new(""));
-            look::warning_page(ui, &format!("Can't read {}: {e}", path.display()));
+            self.warning_page(ui, format!("Can't read {}: {e}", path.display()));
             return;
         }
         if self.rows.is_empty() {
@@ -1967,6 +1986,8 @@ impl App {
         match outcome {
             Ok((outcome, still_marked)) => {
                 if let Some(done) = outcome.done(still_marked) {
+                    // The problems are warnings, which the log keeps too (D-150).
+                    log::info!("{done}");
                     self.notice.say(done);
                 }
                 for problem in outcome.problems() {
@@ -1984,6 +2005,16 @@ impl App {
         }
     }
 
+    /// Shows `text` in place of the photos, and logs it the first time it shows (D-150).
+    fn warning_page(&self, ui: &mut egui::Ui, text: String) {
+        look::warning_page(ui, &text);
+        let mut logged = self.page_logged.borrow_mut();
+        if logged.as_deref() != Some(text.as_str()) {
+            log::warn!("{text}");
+            *logged = Some(text);
+        }
+    }
+
     /// What a dialog says while the scan may still find photos. None once it can't. It's also said while
     /// capture times come in, since they still sort the photos again.
     fn looking(&self, scanned: &Scanned) -> Option<&'static str> {
@@ -1997,6 +2028,7 @@ impl App {
         match self.export.poll() {
             Some(Ok(outcome)) => {
                 if let Some(done) = outcome.done() {
+                    log::info!("{done}");
                     self.notice.say(done);
                 }
                 for problem in outcome.problems() {

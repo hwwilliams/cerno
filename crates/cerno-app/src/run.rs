@@ -195,9 +195,13 @@ fn carry_out(
     act: impl Fn(&Job) -> io::Result<Option<String>>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
-    for job in jobs {
+    let total = jobs.len();
+    log::info!("Applying the marks of {}", count(total, "photo"));
+    for (i, job) in jobs.into_iter().enumerate() {
         if progress.stop.load(Ordering::Relaxed) {
             outcome.stopped = true;
+            let left = count(total - i, "photo");
+            log::info!("Stopped applying the marks. {left} kept their marks");
             break;
         }
         // Also when it fails, since its files may not all be back.
@@ -205,6 +209,7 @@ fn carry_out(
         // A panic keeps this photo from being applied, and the others go on.
         let went = catch_unwind(AssertUnwindSafe(|| act(&job)))
             .unwrap_or_else(|_| Err(io::Error::other("Cerno ran into a problem of its own")));
+        log_went(&job, &went);
         match went {
             Ok(left) => {
                 outcome.left.extend(left);
@@ -226,6 +231,30 @@ fn carry_out(
         wake();
     }
     outcome
+}
+
+/// Logs what became of the photo of `job` (D-150).
+fn log_went(job: &Job, went: &io::Result<Option<String>>) {
+    let photo = job.key.display();
+    // The folder it went to, or the mark's when that couldn't be worked out.
+    let to = match &job.mark {
+        Mark::Delete => None,
+        Mark::Move(folder) => Some(
+            job.folders
+                .get(1)
+                .map_or(folder.clone(), |to| to.display().to_string()),
+        ),
+    };
+    // A photo that stays is something the user asked for that failed (D-149).
+    match (to, went) {
+        (Some(to), Ok(_)) => log::info!("Moved {photo} to {to}"),
+        (None, Ok(_)) => log::info!("Put {photo} in the trash"),
+        (Some(to), Err(e)) => log::error!("Can't move {photo} to {to}: {e}"),
+        (None, Err(e)) => log::error!("Can't put {photo} in the trash: {e}"),
+    }
+    if let Ok(Some(left)) = went {
+        log::warn!("{photo} left files in its old folder: {left}");
+    }
 }
 
 /// "1 file", "2 files".
