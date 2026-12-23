@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use exif::experimental::Writer;
@@ -41,19 +41,19 @@ pub fn photo(dir: &str, files: &[(&str, &[u8])]) -> Photo {
 
 /// Makes a panic count as a crash unless rawler raised it. Cerno catches rawler's panics on
 /// purpose (`develop.rs`), and a raw that won't develop then shows its preview. libFuzzer's own
-/// hook would abort on those too. A panic in Cerno's code still aborts the run, even where Cerno
-/// catches it.
+/// hook reports and aborts on every panic, so it's passed only the others. A panic in Cerno's code
+/// still aborts the run, even where Cerno catches it. rawler's source sits in a folder named after
+/// its version, such as `rawler-0.8.0`.
 pub fn crash_on_panics_outside_rawler() {
-    static SET: OnceLock<()> = OnceLock::new();
-    SET.get_or_init(|| {
-        let default = std::panic::take_hook();
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let libfuzzer = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            default(info);
             let in_rawler = info
                 .location()
                 .is_some_and(|at| at.file().contains("/rawler-"));
             if !in_rawler {
-                std::process::abort();
+                libfuzzer(info);
             }
         }));
     });
@@ -66,17 +66,13 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("jpeg", "plain.jpg", solid_jpeg(24, 16, [180, 90, 40])),
         ("jpeg", "camera.jpg", camera_jpeg()),
         ("raf", "preview.raf", raf(&camera_jpeg(), None)),
-        (
-            "raf",
-            "claims-a-raw.raf",
-            raf(&camera_jpeg(), Some((400, 300))),
-        ),
+        ("raf", "claims-a-raw.raf", camera_raf()),
         ("develop", "x-t5.raf", developable_raf()),
     ]
 }
 
 /// A JPEG of `width` × `height` pixels, all one colour.
-pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
+fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     let pixels: Vec<u8> = rgb.into_iter().cycle().take(width * height * 3).collect();
     let mut c = Compressor::new().expect("turbojpeg starts");
     c.set_quality(90).expect("the quality is in range");
@@ -93,12 +89,23 @@ pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
 /// A JPEG as a Fujifilm camera writes one: EXIF with the shot details and maker notes first, then
 /// FlashPix blocks holding a smaller preview, then the picture.
 pub fn camera_jpeg() -> Vec<u8> {
-    let picture = solid_jpeg(48, 32, [40, 120, 200]);
-    let mut out = picture[..2].to_vec();
-    segment(&mut out, 0xE1, &exif_block(&camera_fields(48, 32, 6)));
-    flashpix(&mut out, &solid_jpeg(24, 16, [40, 120, 200]));
-    out.extend(&picture[2..]);
+    with_blocks(&solid_jpeg(48, 32, [40, 120, 200]), |out| {
+        segment(out, 0xE1, &exif_block(&camera_fields(48, 32, 6)));
+        flashpix(out, &solid_jpeg(24, 16, [40, 120, 200]));
+    })
+}
+
+/// `jpeg` with the blocks that `add` writes put in right after its start marker.
+fn with_blocks(jpeg: &[u8], add: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut out = jpeg[..2].to_vec();
+    add(&mut out);
+    out.extend(&jpeg[2..]);
     out
+}
+
+/// A RAF holding `camera_jpeg` as its preview, whose header directory says the raw is 400 × 300.
+pub fn camera_raf() -> Vec<u8> {
+    raf(&camera_jpeg(), Some((400, 300)))
 }
 
 /// A RAF holding `preview`. With `raw`, its header directory says the raw is that width and
@@ -121,13 +128,12 @@ const RAW_SIZE: (u16, u16) = (168, 60);
 
 /// A RAF from an X-T5 that rawler develops: a header directory with the raw's size and white
 /// balance, and 16-bit raw data that isn't compressed.
-pub fn developable_raf() -> Vec<u8> {
+fn developable_raf() -> Vec<u8> {
     let (width, height) = RAW_SIZE;
     // The EXIF has to come right after the start of the preview, where rawler looks for it.
-    let picture = solid_jpeg(36, 24, [120, 120, 120]);
-    let mut preview = picture[..2].to_vec();
-    segment(&mut preview, 0xE1, &exif_block(&camera_fields(36, 24, 1)));
-    preview.extend(&picture[2..]);
+    let preview = with_blocks(&solid_jpeg(36, 24, [120, 120, 120]), |out| {
+        segment(out, 0xE1, &exif_block(&camera_fields(36, 24, 1)));
+    });
     let mut raf = raf(&preview, None);
     let directory = raf_directory(&[
         (0x100, &[height, width]),
@@ -148,10 +154,10 @@ pub fn developable_raf() -> Vec<u8> {
 
 /// The EXIF fields of a photo `width` × `height` from an X-T5, turned by `orientation`, with the
 /// shot details Cerno shows and the maker notes it reads.
-fn camera_fields(width: u32, height: u32, orientation: u16) -> Vec<(Tag, Value)> {
+fn camera_fields(width: u32, height: u32, orientation: u16) -> Vec<Field> {
     let ascii = |text: &str| Value::Ascii(vec![text.as_bytes().to_vec()]);
     let rational = |num, denom| Value::Rational(vec![Rational { num, denom }]);
-    vec![
+    let fields = [
         (Tag::Make, ascii("FUJIFILM")),
         (Tag::Model, ascii("X-T5")),
         (Tag::Orientation, Value::Short(vec![orientation])),
@@ -165,13 +171,19 @@ fn camera_fields(width: u32, height: u32, orientation: u16) -> Vec<(Tag, Value)>
         (Tag::PixelXDimension, Value::Long(vec![width])),
         (Tag::PixelYDimension, Value::Long(vec![height])),
         (Tag::MakerNote, Value::Undefined(maker_notes(), 0)),
-    ]
+    ];
+    let field = |(tag, value)| Field {
+        tag,
+        ifd_num: In::PRIMARY,
+        value,
+    };
+    fields.into_iter().map(field).collect()
 }
 
 /// Fujifilm maker notes with the details Cerno reads from them: the film simulation, the focus
 /// point, the frame of a burst and the dynamic range.
 fn maker_notes() -> Vec<u8> {
-    let tags: [(u16, &[u16]); 7] = [
+    let tags: &[(u16, &[u16])] = &[
         // Saturation, then the film simulation: Classic Chrome.
         (0x1003, &[0]),
         (0x1401, &[0x600]),
@@ -187,7 +199,7 @@ fn maker_notes() -> Vec<u8> {
     let mut note = b"FUJIFILM".to_vec();
     note.extend(12u32.to_le_bytes());
     note.extend((tags.len() as u16).to_le_bytes());
-    for (tag, values) in tags {
+    for &(tag, values) in tags {
         note.extend(tag.to_le_bytes());
         note.extend(3u16.to_le_bytes());
         note.extend((values.len() as u32).to_le_bytes());
@@ -200,17 +212,9 @@ fn maker_notes() -> Vec<u8> {
 }
 
 /// An APP1 block's contents: the EXIF holding `fields`, big-endian as Fujifilm writes it.
-fn exif_block(fields: &[(Tag, Value)]) -> Vec<u8> {
-    let fields: Vec<Field> = fields
-        .iter()
-        .map(|(tag, value)| Field {
-            tag: *tag,
-            ifd_num: In::PRIMARY,
-            value: value.clone(),
-        })
-        .collect();
+fn exif_block(fields: &[Field]) -> Vec<u8> {
     let mut w = Writer::new();
-    for field in &fields {
+    for field in fields {
         w.push_field(field);
     }
     let mut tiff = Cursor::new(Vec::new());
@@ -296,7 +300,7 @@ mod tests {
 
     #[test]
     fn the_raf_shows_its_preview() {
-        let raf = raf(&camera_jpeg(), Some((400, 300)));
+        let raf = camera_raf();
         let photo = photo("seed-raf", &[("x.RAF", &raf)]);
         assert!(shot_details(&photo).unwrap().iso.is_some());
         make_thumbnail(&photo).unwrap();

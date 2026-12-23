@@ -4,10 +4,10 @@
 
 use std::sync::LazyLock;
 
-use cerno_fuzz::{camera_jpeg, crash_on_panics_outside_rawler, photo, raf, read};
+use cerno_fuzz::{camera_raf, crash_on_panics_outside_rawler, photo, read};
 use libfuzzer_sys::fuzz_target;
 
-static RAF: LazyLock<Vec<u8>> = LazyLock::new(|| raf(&camera_jpeg(), Some((400, 300))));
+static RAF: LazyLock<Vec<u8>> = LazyLock::new(camera_raf);
 
 fuzz_target!(|data: &[u8]| {
     crash_on_panics_outside_rawler();

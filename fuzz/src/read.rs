@@ -7,6 +7,9 @@ use cerno_core::{
     load_picture, make_thumbnail, shot_details, sort_time,
 };
 
+/// The long side of a picture at 100% in a big window.
+const ZOOMED: u32 = 3000;
+
 /// Reads the photo's capture time, shot details, thumbnail and picture, as the browser does.
 pub fn everything(photo: &Photo) {
     let _ = capture_time(photo);
@@ -27,7 +30,7 @@ pub fn everything(photo: &Photo) {
         }
     }
     // A picture for the browser's space, and one at 100% in a big window.
-    for long in [300, 3000] {
+    for long in [300, ZOOMED] {
         if let Ok(picture) = load_picture(photo, Size::long_side(long)) {
             check_picture(&picture, long);
         }
@@ -36,9 +39,8 @@ pub fn everything(photo: &Photo) {
 
 /// Develops the photo's raw, as a zoom past its preview does.
 pub fn develop(photo: &Photo) {
-    let long = 3000;
-    if let Ok(picture) = develop_picture(photo, Size::long_side(long), true) {
-        check_picture(&picture, long);
+    if let Ok(picture) = develop_picture(photo, Size::long_side(ZOOMED), true) {
+        check_picture(&picture, ZOOMED);
     }
 }
 
