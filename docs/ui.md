@@ -373,7 +373,13 @@ Settings opens on the section used last. A list on the left switches between sev
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
-| About | The version of Cerno in use. Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
+| About | The version of Cerno in use, with a Show logs button beside it that opens the log folder (D-147). Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
+
+The settings file also has keys that Settings has no control for. `log_level` sets which lines the log keeps: `"error"`, `"warn"`, `"info"` or `"debug"`, which is `"info"` by default (D-149). It goes at the top of the file, before the first section:
+
+```toml
+log_level = "debug"
+```
 
 A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Cerno makes a target's folder during a move when it isn't there (D-129). Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
 
