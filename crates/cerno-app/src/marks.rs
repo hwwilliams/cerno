@@ -212,6 +212,8 @@ enum Edit {
         photo: Photo,
         turn: Turn,
     },
+    /// Says when every edit queued before it is done.
+    Tell(mpsc::Sender<()>),
 }
 
 /// A mark to write to a photo's sidecar.
@@ -234,7 +236,7 @@ impl Write {
 
 /// The path of a row's photo without its extension, by the row's key. The key changes when the photo
 /// gets or loses its JPEG, and this stays, as its sidecar does.
-fn base(key: &Path) -> PathBuf {
+pub fn base(key: &Path) -> PathBuf {
     key.with_extension("")
 }
 
@@ -587,6 +589,25 @@ impl Marks {
         self.version
     }
 
+    /// Gives what to wait on, off the window's thread, until every mark and turn made so far has been
+    /// written, or has failed. `recv` gives an error when the window has closed, and they're done then
+    /// too.
+    pub fn when_written(&self) -> mpsc::Receiver<()> {
+        let (tell, written) = mpsc::channel();
+        self.queue(Edit::Tell(tell));
+        written
+    }
+
+    /// Forgets the photos with these rows' keys, which Cerno has moved or put in the trash. Undo skips
+    /// them too.
+    pub fn let_go(&mut self, keys: &HashSet<PathBuf>) {
+        // One may have been marked before it got its JPEG, and so another key.
+        let gone: HashSet<PathBuf> = keys.iter().map(|key| base(key)).collect();
+        self.changes
+            .retain(|change| !gone.contains(&base(&change.row.key)));
+        self.forget(keys);
+    }
+
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
     /// still waiting go first, so the marks made show until they're read back. Undo doesn't go back
     /// past this.
@@ -712,6 +733,10 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     send_marks(&mut marks, read_for);
                 }
                 let _ = send.send(match edit {
+                    Edit::Tell(tell) => {
+                        let _ = tell.send(());
+                        continue;
+                    }
                     Edit::Mark(write) => writer.write(write),
                     Edit::Turn { key, photo, turn } => {
                         let result = guarded("edit", || turn_photo(&photo, turn));
@@ -953,6 +978,76 @@ pub(crate) mod tests {
         marks.want(&rows);
         assert_eq!(lock(&marks.shared).generation, 2);
         assert_eq!(taken(&marks).len(), 2);
+    }
+
+    #[test]
+    fn the_marks_made_so_far_can_be_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        for row in &rows {
+            marks.set(row, Some(Mark::Delete));
+        }
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        for row in &rows {
+            assert_eq!(
+                cerno_core::read_mark(&row.photo).unwrap(),
+                Some(Mark::Delete)
+            );
+        }
+        // Closing the window finishes the writes, and the wait with them.
+        marks.set(&rows[0], None);
+        let written = marks.when_written();
+        drop(marks);
+        let _ = written.recv_timeout(Duration::from_secs(10));
+        assert_eq!(cerno_core::read_mark(&rows[0].photo).unwrap(), None);
+    }
+
+    #[test]
+    fn undo_skips_the_photos_that_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        let sidecar = rows[1].key.with_extension("xmp");
+        for file in [&rows[1].key, &sidecar] {
+            std::fs::remove_file(file).unwrap();
+        }
+        marks.let_go(&keys(&rows[1..]));
+        assert_eq!(marks.known(&rows[1].key), None);
+        assert_eq!(undo(&mut marks).unwrap().key, rows[0].key);
+        assert!(undo(&mut marks).is_none());
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(marks.poll().is_empty());
+        assert!(!sidecar.exists());
+
+        // Put back, it's read as if for the first time.
+        std::fs::write(&rows[1].key, b"").unwrap();
+        write_mark(&rows[1].photo, move_to("./picks").as_ref()).unwrap();
+        marks.want(&rows);
+        settle(&mut marks, &rows, 1);
+        assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
+    }
+
+    #[test]
+    fn undo_skips_a_photo_that_got_its_jpeg_before_it_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut rows = rows(tmp.path(), &["a", "b"]);
+        let raf = tmp.path().join("b.raf");
+        std::fs::rename(&rows[1].key, &raf).unwrap();
+        let jpg = std::mem::replace(&mut rows[1].key, raf.clone());
+        rows[1].photo = cerno_core::pair([raf]).remove(0);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        marks.let_go(&HashSet::from([jpg]));
+        assert_eq!(undo(&mut marks).unwrap().key, rows[0].key);
     }
 
     #[test]
@@ -1734,6 +1829,7 @@ pub(crate) mod tests {
         let mut next = || match queue.next().unwrap() {
             Job::Edit(Edit::Mark(write)) => (write.key, "write"),
             Job::Edit(Edit::Turn { key, .. }) => (key, "turn"),
+            Job::Edit(Edit::Tell(_)) => unreachable!("nothing waits"),
             Job::Read { key, .. } => (key, "read"),
         };
         assert_eq!(next(), (rows[1].key.clone(), "write"));

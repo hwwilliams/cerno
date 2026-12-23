@@ -254,7 +254,7 @@ A click outside a dialog closes it when nothing in it has changed (D-39). If you
 
 Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The plan groups photos by action: "Move to the trash", then one group per move target. Each group shows its photo and file counts and a thumbnail of every photo in it.
 
-- The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, each group names its folder (D-21).
+- The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, or holds photos that aren't in view, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
 - The Apply button counts the marks it will act on.
 
