@@ -98,14 +98,19 @@ pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool) -> Option<Pressed> {
     let space = ui.max_rect();
     let size = egui::vec2(space.width(), ui.spacing().interact_size.y);
     let line = egui::Rect::from_center_size(space.center(), size);
-    let clear_text = egui::WidgetText::from(CLEAR);
-    let clear_text = clear_text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-    let clear_width = clear_text.size().x + 2.0 * ui.spacing().button_padding.x;
+    let clear_width = width(ui, egui::RichText::new(CLEAR));
     let apply_line = line.with_max_x(line.right() - clear_width - ui.spacing().item_spacing.x);
     let clear_line = line.with_min_x(line.right() - clear_width);
+    // In a narrow panel the count matters more than the word after it.
+    let short = match marked {
+        n if n > 0 && width(ui, look::bold_text(&text)) > apply_line.width() => {
+            format!("Apply {n}")
+        }
+        _ => text.clone(),
+    };
     let (apply, clear) = ui
         .add_enabled_ui(on, |ui| {
-            let apply = ui.put(apply_line, look::finish_button(&text).truncate());
+            let apply = ui.put(apply_line, look::finish_button(&short).truncate());
             (apply, ui.put(clear_line, egui::Button::new(CLEAR)))
         })
         .inner;
@@ -116,6 +121,13 @@ pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool) -> Option<Pressed> {
     }
     let clear = clear.on_hover_text("Clears every mark in view, once you confirm");
     clear.clicked().then_some(Pressed::Clear)
+}
+
+/// The width of a button with `text` on it.
+fn width(ui: &egui::Ui, text: egui::RichText) -> f32 {
+    let text = egui::WidgetText::from(text);
+    let text = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
+    text.size().x + 2.0 * ui.spacing().button_padding.x
 }
 
 /// One filter: the key of its mark, its name and its count. The current one's row is lit, with a blue
