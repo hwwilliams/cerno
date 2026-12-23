@@ -93,8 +93,12 @@ pub struct Before {
     mark: Option<Mark>,
     /// The mark written in its place.
     written: Option<Mark>,
-    /// The sidecar's text, or `None` for no file. It's kept only when writing the old mark back
-    /// wouldn't give the same bytes, as when its fields would come back after a turn's.
+    /// Where the sidecar was, when there was one. Another app may have given it another name than
+    /// the usual one.
+    path: Option<PathBuf>,
+    /// The sidecar's text, or `None` for no file. It's kept when writing the old mark back wouldn't
+    /// give the same bytes, as when its fields would come back after a turn's. It's also kept when the
+    /// write deletes the sidecar, or leaves it empty through a link.
     text: Option<Option<String>>,
 }
 
@@ -107,15 +111,21 @@ impl Before {
 
 /// Does what `write_mark` does, and gives what the sidecar held before, for `put_back`.
 pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Before> {
+    let _writing = lock();
+    let path = sidecar_for_write(photo).ok();
+    let path = path.filter(|path| exists(path).unwrap_or(false));
     let mut before = None;
-    write(photo, |old| {
+    write_locked(photo, |old| {
         let had = old.map_or(Ok(None), xmp::mark)?;
         let new = xmp::with_mark(old, mark)?;
-        let back = xmp::with_mark(new.as_deref(), had.as_ref())?;
+        // A target that Cerno wouldn't write can't be written back, so its text is kept.
+        let back = xmp::with_mark(new.as_deref(), had.as_ref()).ok();
+        let keep = new.is_none() || back.as_ref().map(Option::as_deref) != Some(old);
         before = Some(Before {
-            text: (back.as_deref() != old).then(|| old.map(str::to_owned)),
+            text: keep.then(|| old.map(str::to_owned)),
             mark: had,
             written: mark.cloned(),
+            path: path.clone(),
         });
         Ok(new)
     })?;
@@ -126,11 +136,16 @@ pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Befo
 /// write left, every byte comes back, and a sidecar that the write deleted (D-42) comes back too. When
 /// another app has changed it since, only the old mark comes back, and the other app's change stays.
 pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
-    write(photo, |now| {
-        if let Some(text) = &before.text
-            && xmp::with_mark(text.as_deref(), before.written.as_ref())?.as_deref() == now
-        {
-            return Ok(text.clone());
+    let _writing = lock();
+    // One that the write deleted comes back under its own name.
+    let gone = (before.path.as_deref()).filter(|_| matches!(on_disk(photo), Ok(None)));
+    write_locked_to(photo, gone, |now| {
+        if let Some(text) = &before.text {
+            let left = xmp::with_mark(text.as_deref(), before.written.as_ref())?;
+            // Through a link, a sidecar that would go is left empty instead.
+            if left.as_deref() == now || left.is_none() && now == Some(xmp::NEW_SIDECAR) {
+                return Ok(text.clone());
+            }
         }
         xmp::with_mark(now, before.mark.as_ref())
     })
@@ -166,10 +181,23 @@ fn write(
 /// Does what `write` does, for a caller that holds the `lock`.
 pub(crate) fn write_locked(
     photo: &Photo,
+    edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
+) -> io::Result<()> {
+    write_locked_to(photo, None, edit)
+}
+
+/// Does what `write_locked` does, to the sidecar at `path` when one is given.
+fn write_locked_to(
+    photo: &Photo,
+    path: Option<&Path>,
     mut edit: impl FnMut(Option<&str>) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
     refuse_duplicate(photo)?;
-    let target = Target::of(&sidecar_for_write(photo)?, "the sidecar")?;
+    let path = match path {
+        Some(path) => path.to_owned(),
+        None => sidecar_for_write(photo)?,
+    };
+    let target = Target::of(&path, "the sidecar")?;
     for _ in 0..TRIES {
         if write_once(photo, &target, &mut edit)? {
             return Ok(());
@@ -741,6 +769,54 @@ pub(crate) mod tests {
         turn_photo(&a, Turn::Right).unwrap();
         put_back(&a, &before).unwrap();
         assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(3)));
+    }
+
+    #[test]
+    fn a_target_cerno_wouldnt_write_can_be_cleared_and_put_back() {
+        let tmp = folder(&[("a.jpg", "")]);
+        let path = tmp.path().join("a.xmp");
+        write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
+        let theirs = fs::read_to_string(&path)
+            .unwrap()
+            .replace("./picks", "&#1;picks");
+        fs::write(&path, &theirs).unwrap();
+        let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
+        assert_eq!(before.mark(), Some(&moved("\u{1}picks")));
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
+        put_back(&photo(tmp.path(), "a"), &before).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+    }
+
+    #[test]
+    fn a_sidecar_put_back_keeps_the_name_another_app_gave_it() {
+        let tmp = folder(&[("a.jpg", "")]);
+        write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
+        let path = tmp.path().join("a.XMP");
+        fs::rename(tmp.path().join("a.xmp"), &path).unwrap();
+        let was = fs::read(&path).unwrap();
+        let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
+        put_back(&photo(tmp.path(), "a"), &before).unwrap();
+        assert_eq!(names(tmp.path()), ["a.XMP", "a.jpg"]);
+        assert_eq!(fs::read(&path).unwrap(), was);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sidecar_left_empty_is_put_back_through_its_link() {
+        use std::os::unix::fs::symlink;
+        let elsewhere = folder(&[("b.jpg", "")]);
+        write_mark(&photo(elsewhere.path(), "b"), Some(&Mark::Delete)).unwrap();
+        let real = elsewhere.path().join("b.xmp");
+        let tmp = folder(&[("a.jpg", "")]);
+        let link = tmp.path().join("a.xmp");
+        symlink(&real, &link).unwrap();
+        let was = fs::read(&real).unwrap();
+        let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), xmp::NEW_SIDECAR);
+        put_back(&photo(tmp.path(), "a"), &before).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), was);
     }
 
     #[cfg(unix)]
