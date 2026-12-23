@@ -16,6 +16,9 @@ const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const BOM: char = '\u{feff}';
 
+/// The namespaces of Cerno's fields, which `is_cernos` lists.
+const CERNOS_NAMESPACES: [&str; 3] = [CERNO_NS, XMP_NS, TIFF_NS];
+
 /// Move targets to write, with characters an attribute has to escape and white space it would
 /// otherwise lose.
 const TARGETS: [&str; 4] = [
@@ -35,27 +38,7 @@ pub fn check(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(text) else {
         return;
     };
-    let mark = match pick % 6 {
-        0 | 1 => None,
-        2 => Some(Mark::Delete),
-        n => Some(Mark::Move(
-            TARGETS[usize::from(n - 2) % TARGETS.len()].to_owned(),
-        )),
-    };
-    let turn = match (pick / 6) % 9 {
-        0 => None,
-        n => Some(u16::from(n)),
-    };
-
-    // A new sidecar.
-    let new = with_mark(None, mark.as_ref()).expect("a new sidecar takes a mark");
-    let read = new.as_deref().map(|xml| mark_and_orientation(xml).unwrap());
-    assert_eq!(
-        read.unwrap_or_default(),
-        (mark.clone(), None),
-        "a new sidecar's mark reads back"
-    );
-
+    let (mark, turn) = picked(pick);
     let Ok((_, before_turn)) = mark_and_orientation(text) else {
         assert!(
             with_mark(Some(text), mark.as_ref()).is_err(),
@@ -64,7 +47,8 @@ pub fn check(data: &[u8]) {
         return;
     };
     let marked = with_mark(Some(text), mark.as_ref()).expect("a sidecar Cerno reads takes a mark");
-    let after = read_back(text, marked.as_deref());
+    let kept = without_cernos_fields(text);
+    let (after, kept) = read_back(kept.as_deref(), marked.as_deref());
     assert_eq!(
         after,
         (mark.clone(), before_turn),
@@ -73,7 +57,7 @@ pub fn check(data: &[u8]) {
 
     let Some(marked) = marked else { return };
     let turned = with_orientation(Some(&marked), turn).expect("a sidecar Cerno wrote takes a turn");
-    let after = read_back(&marked, turned.as_deref());
+    let (after, _) = read_back(kept.as_deref(), turned.as_deref());
     assert_eq!(
         after,
         (mark, turn),
@@ -81,21 +65,43 @@ pub fn check(data: &[u8]) {
     );
 }
 
-/// What the edited sidecar reads as, checking it against the text `before` the edit. None as the
-/// edit's result means Cerno deletes the sidecar.
-fn read_back(before: &str, after: Option<&str>) -> (Option<Mark>, Option<u16>) {
+/// The mark and the turn that the byte `pick` picks: no mark, a delete mark or a move to one of
+/// the targets, and no turn or an orientation from 1 to 8.
+fn picked(pick: u8) -> (Option<Mark>, Option<u16>) {
+    let mark = match usize::from(pick % 6) {
+        0 => None,
+        1 => Some(Mark::Delete),
+        n => Some(Mark::Move(TARGETS[n - 2].to_owned())),
+    };
+    let turn = match (pick / 6) % 9 {
+        0 => None,
+        n => Some(u16::from(n)),
+    };
+    (mark, turn)
+}
+
+/// What the edited sidecar reads as, and its text without Cerno's fields. `kept` is the text
+/// before the edit without Cerno's fields, when it was valid XML. None as the edit's result means
+/// Cerno deletes the sidecar.
+fn read_back(
+    kept: Option<&str>,
+    after: Option<&str>,
+) -> ((Option<Mark>, Option<u16>), Option<String>) {
     let Some(after) = after else {
-        return (None, None);
+        return ((None, None), None);
     };
     let read = mark_and_orientation(after).expect("Cerno reads the sidecar it wrote");
-    if let Some(kept) = without_cernos_fields(before) {
-        let left = without_cernos_fields(after).expect("a sidecar that was valid XML still is");
+    let left = without_cernos_fields(after);
+    if let Some(kept) = kept {
+        let left = left
+            .as_deref()
+            .expect("a sidecar that was valid XML still is");
         assert_eq!(
             left, kept,
             "every byte outside Cerno's fields stays as it was"
         );
     }
-    read
+    (read, left)
 }
 
 /// Whether `ns` and `local` name one of the fields Cerno writes.
@@ -145,7 +151,7 @@ pub fn without_cernos_fields(xml: &str) -> Option<String> {
         }
         for (range, prefix) in declarations(body, description.range().start) {
             let uri = description.lookup_namespace_uri(prefix);
-            if uri.is_some_and(|uri| [CERNO_NS, XMP_NS, TIFF_NS].contains(&uri)) {
+            if uri.is_some_and(|uri| CERNOS_NAMESPACES.contains(&uri)) {
                 cuts.push(range);
             }
         }
@@ -156,15 +162,21 @@ pub fn without_cernos_fields(xml: &str) -> Option<String> {
             }
         }
     }
-    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.start));
-    let mut out = body.to_owned();
+    cuts.sort_by_key(|cut| cut.start);
+    let mut out = String::with_capacity(body.len() + BOM.len_utf8());
+    if bom {
+        out.push(BOM);
+    }
+    let mut from = 0;
     for cut in cuts {
-        let start = out[..cut.start]
+        let start = body[..cut.start]
             .trim_end_matches([' ', '\t', '\r', '\n'])
             .len();
-        out.replace_range(start..cut.end, "");
+        out.push_str(&body[from..start.max(from)]);
+        from = cut.end;
     }
-    Some(if bom { format!("{BOM}{out}") } else { out })
+    out.push_str(&body[from..]);
+    Some(out)
 }
 
 /// The namespace declarations in the start tag at `start` of `xml`, each as its bytes and its
@@ -261,7 +273,7 @@ pub(crate) const CERNOS: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 /// The seeds, each with the byte that picks the mark and the turn: a delete mark, a move mark with a
 /// turn, and no mark.
 pub(crate) const SEEDS: [(&str, u8, &str); 3] = [
-    ("bridge.xmp", 2, BRIDGE),
+    ("bridge.xmp", 1, BRIDGE),
     ("digikam.xmp", 0x29, DIGIKAM),
     ("cernos.xmp", 0, CERNOS),
 ];
@@ -300,6 +312,18 @@ mod tests {
     #[test]
     #[should_panic(expected = "every byte outside Cerno's fields stays as it was")]
     fn a_changed_byte_elsewhere_fails() {
-        read_back(BRIDGE, Some(&BRIDGE.replace("Bridge", "Bridgf")));
+        let kept = without_cernos_fields(BRIDGE);
+        read_back(kept.as_deref(), Some(&BRIDGE.replace("Bridge", "Bridgf")));
+    }
+
+    /// The fuzz test starts from a sidecar that's there. Each mark goes in a new one here.
+    #[test]
+    fn each_mark_reads_back_from_a_new_sidecar() {
+        for pick in 0..6 {
+            let (mark, _) = picked(pick);
+            let new = with_mark(None, mark.as_ref()).unwrap();
+            let read = new.as_deref().map(|xml| mark_and_orientation(xml).unwrap());
+            assert_eq!(read.unwrap_or_default(), (mark, None));
+        }
     }
 }
