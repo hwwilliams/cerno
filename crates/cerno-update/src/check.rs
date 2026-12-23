@@ -107,11 +107,10 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_refuses_or_fails_is_unreachable() {
+    fn a_server_that_refuses_or_fails_gives_an_answer_that_cant_be_used() {
         for status in [403, 500, 503] {
-            assert_unreachable(check_from_0_1(&server_answering(Answer::status(
-                status, "no",
-            ))));
+            let checked = check_from_0_1(&server_answering(Answer::status(status, "no")));
+            assert!(matches!(checked, Err(Error::Answer(_))), "{checked:?}");
         }
     }
 
