@@ -2,7 +2,8 @@
 //! changed, so results that come late can be left out.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
 
 #[derive(Default)]
 pub struct Generations {
@@ -10,8 +11,9 @@ pub struct Generations {
     count: u64,
     /// The count when the window last started over.
     started: u64,
-    /// The photos that changed since then.
-    changed: HashMap<PathBuf, Changed>,
+    /// The photos that changed since then. A copy into the folder adds thousands at once, and whole
+    /// strings hash faster than paths, which go part by part.
+    changed: HashMap<OsString, Changed>,
 }
 
 struct Changed {
@@ -26,7 +28,7 @@ impl Generations {
     /// The generation of `key`'s photo. Work asked for in another one is out of date.
     pub fn of(&self, key: &Path) -> u64 {
         self.changed
-            .get(key)
+            .get(key.as_os_str())
             .map_or(self.started, |changed| changed.at)
     }
 
@@ -43,18 +45,25 @@ impl Generations {
 
     /// What was asked for `key`'s photo so far is out of date.
     pub fn change(&mut self, key: &Path) {
+        self.note(key, true);
+    }
+
+    /// As `change`, for work that's never cached. There's nothing to remember then once the window
+    /// starts over.
+    pub fn change_uncached(&mut self, key: &Path) {
+        self.note(key, false);
+    }
+
+    fn note(&mut self, key: &Path, unmade: bool) {
         self.count += 1;
-        let changed = Changed {
-            at: self.count,
-            unmade: true,
-        };
-        self.changed.insert(key.to_path_buf(), changed);
+        let at = self.count;
+        self.changed.insert(key.into(), Changed { at, unmade });
     }
 
     /// Whether `key`'s photo changed and hasn't been made since, so the cache can't be trusted. It's made
     /// from its file now, so the next call gives false.
     pub fn make(&mut self, key: &Path) -> bool {
-        let changed = self.changed.get_mut(key);
+        let changed = self.changed.get_mut(key.as_os_str());
         changed.is_some_and(|changed| std::mem::take(&mut changed.unmade))
     }
 }

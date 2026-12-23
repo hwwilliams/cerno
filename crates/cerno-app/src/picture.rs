@@ -543,9 +543,7 @@ impl Picture {
     /// from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
         self.undevelopable.remove(key);
-        self.generations.change(key);
-        // Pictures aren't cached, so there's nothing to remember it for once the window starts over.
-        self.generations.make(key);
+        self.generations.change_uncached(key);
     }
 }
 
