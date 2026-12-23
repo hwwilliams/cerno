@@ -165,9 +165,6 @@ fn app1(name: &[u8], body: &[u8]) -> Vec<u8> {
 /// neither is set. Many apps read these in place of the EXIF's, and XMP always holds UTF-8 text.
 /// The photo's own XMP is never copied.
 fn xmp_for(credits: &Credits) -> Option<String> {
-    if credits.artist.is_empty() && credits.copyright.is_empty() {
-        return None;
-    }
     let mut properties = String::new();
     if !credits.artist.is_empty() {
         let artist = escape(&credits.artist);
@@ -179,6 +176,9 @@ fn xmp_for(credits: &Credits) -> Option<String> {
         properties += &format!(
             "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">{copyright}</rdf:li></rdf:Alt></dc:rights>"
         );
+    }
+    if properties.is_empty() {
+        return None;
     }
     Some(format!(
         "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
@@ -848,11 +848,12 @@ mod tests {
     #[test]
     fn without_credits_the_header_has_no_xmp() {
         let header = header_with(&MetadataChoices::default());
-        assert_eq!(segments(&header).len(), 1);
         assert_eq!(xmp_of(&header), None);
+        let bodies = segments(&header);
+        assert_eq!(bodies.len(), 1);
         // The camera's own credits stay in the EXIF, and aren't put in XMP.
         let exif = Reader::new()
-            .read_raw(segments(&header)[0][6..].to_vec())
+            .read_raw(bodies[0].strip_prefix(b"Exif\0\0").unwrap().to_vec())
             .unwrap();
         assert_eq!(text(&exif, Tag::Artist).unwrap(), "The Camera's Owner");
     }
