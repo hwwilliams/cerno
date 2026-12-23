@@ -233,7 +233,7 @@ fn carry_out(
     outcome
 }
 
-/// Logs what became of the photo of `job` (D-143).
+/// Logs what became of the photo of `job` (D-150).
 fn log_went(job: &Job, went: &io::Result<Option<String>>) {
     let photo = job.key.display();
     // The folder it went to, or the mark's when that couldn't be worked out.
@@ -245,7 +245,7 @@ fn log_went(job: &Job, went: &io::Result<Option<String>>) {
                 .map_or(folder.clone(), |to| to.display().to_string()),
         ),
     };
-    // A photo that stays is something the user asked for that failed (D-142).
+    // A photo that stays is something the user asked for that failed (D-149).
     match (to, went) {
         (Some(to), Ok(_)) => log::info!("Moved {photo} to {to}"),
         (None, Ok(_)) => log::info!("Put {photo} in the trash"),
