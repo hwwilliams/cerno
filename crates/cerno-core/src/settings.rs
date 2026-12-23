@@ -575,10 +575,10 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from);
     }
-    if let Some(about) = get(doc.as_table(), "about", "a table", Item::as_table_like)? {
-        if let Some(on) = switch(about, "about.check_for_updates")? {
-            settings.check_for_updates = on;
-        }
+    if let Some(about) = get(doc.as_table(), "about", "a table", Item::as_table_like)?
+        && let Some(on) = switch(about, "about.check_for_updates")?
+    {
+        settings.check_for_updates = on;
     }
     Ok(settings)
 }
