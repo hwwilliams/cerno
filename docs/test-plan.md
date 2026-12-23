@@ -34,7 +34,9 @@ The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a m
 - moves, trashes, watches or writes files;
 - adds or updates a dependency.
 
-A pull request with the label has to pass on a Mac before it merges. Never take the label off to get past a wait.
+A pull request with the label has to pass on a Mac before it merges. Never take the label off the pull request that merges next to get past a wait.
+
+In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
 
 The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week.
 
