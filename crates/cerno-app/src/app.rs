@@ -363,12 +363,11 @@ impl App {
         if self.bursts_found == version {
             return;
         }
-        let mut bursts = std::mem::take(&mut self.bursts);
         if let Some(folder) = self.selected_folder() {
-            bursts.update(folder, &|key| self.details.sequence(key));
+            let number = |key: &Path| self.details.sequence(key);
+            self.bursts = Bursts::find(folder, &number, &self.bursts);
             self.bursts_found = version;
         }
-        self.bursts = bursts;
     }
 
     /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
@@ -1086,7 +1085,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
-                    burst: bursts.place(&row.key).zip(bursts.line(rows, i)),
+                    burst: bursts.shown(rows, i),
                     on: current == Some(i),
                 };
                 let response = photo_cell(ui, rect, photo, settings, thumbs);
@@ -1160,7 +1159,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
-                    burst: bursts.place(&row.key).zip(bursts.line(rows, i)),
+                    burst: bursts.shown(rows, i),
                     on: current == Some(i),
                 };
                 let response = photo_cell(ui, rect, photo, settings, thumbs);
