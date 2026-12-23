@@ -1,5 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ use crate::photo_menu::PhotoMenu;
 use crate::picture::{Picture, Shown, Wanted};
 use crate::run::Places;
 use crate::settings_dialog::{Section, SettingsDialog};
-use crate::show::{Filter, Show};
+use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
@@ -1410,8 +1411,9 @@ impl App {
             in_view: self.show.photos(),
             all: &|| list::rows(scanned, root),
             built_at: self.built_at,
-            is_looking: self.stale || !(scanned.is_listed() || scanned.is_done()),
-            is_filtered: *self.show.filter() != Filter::All,
+            // Also while capture times come in, since they still sort the photos again.
+            is_looking: self.stale || !scanned.is_done(),
+            filter: self.show.picked().map(Choice::label),
             root,
             marks: &mut self.marks,
             targets: &self.settings.in_use.targets,
@@ -1424,7 +1426,12 @@ impl App {
             Ok(outcome) => {
                 let all = list::rows(scanned, root);
                 let stayed = all.iter().filter(|row| !outcome.gone.contains(&row.key));
-                let marked = stayed.filter(|row| self.marks.get(&row.key).is_some());
+                let known = stayed.map(|row| self.marks.known(&row.key));
+                // Another folder's marks may not all be read yet. Then the message leaves the count out.
+                let marked: Option<Vec<bool>> = known
+                    .map(|known| Some(matches!(known?, Ok(Some(_)))))
+                    .collect();
+                let marked = marked.unwrap_or_default().into_iter().filter(|on| *on);
                 if let Some(done) = outcome.done(marked.count()) {
                     self.notice.say(done);
                 }
@@ -1432,21 +1439,35 @@ impl App {
                     self.notice.warn(problem);
                 }
                 self.marks.forget(&outcome.gone);
+                self.read_again(&outcome.gone);
             }
-            Err(_) => self.notice.warn("Applying the marks stopped partway."),
+            Err(_) => {
+                self.notice.warn("Applying the marks stopped partway.");
+                self.read_again(&HashSet::new());
+            }
         }
-        self.read_again();
     }
 
-    /// Scans the open folder again, and stays in the folder picked.
-    fn read_again(&mut self) {
-        let selected = self.selected.clone();
-        if let Some(root) = self.root.clone() {
-            self.open(root);
-        }
-        if let Some(selected) = selected {
-            self.show_folder(selected);
-        }
+    /// Scans the open folder again, now that the photos in `gone` have left it. The tree and what can be
+    /// undone stay as they are. When the current photo is gone, the next one that stayed is current.
+    fn read_again(&mut self, gone: &HashSet<PathBuf>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let at = self.current.index().unwrap_or(0).min(self.rows.len());
+        let (before, after) = self.rows.split_at(at);
+        let mut nearest = after.iter().chain(before.iter().rev());
+        let next = nearest.find(|row| !gone.contains(&row.key));
+        self.current.start_at(next.map(|row| row.key.clone()));
+        let wake = self.ctx.clone();
+        self.scan = Some(Scan::start(root, move || wake.request_repaint()));
+        self.stale = true;
+        self.built_at = None;
+        self.in_view = true;
+        // A photo may have come to the place of one that's gone.
+        self.thumbs.clear();
+        self.picture.clear();
+        self.details.clear();
     }
 
     /// The OS window title: the selected folder's name.
@@ -1464,6 +1485,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // First, since what's dropped before the dialog waits for its own threads, and photos would go
+        // on being moved meanwhile.
+        self.apply.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
         if self.settings.finish() {
@@ -2134,21 +2158,68 @@ mod tests {
         assert_eq!(shown(&app), "Adef");
     }
 
+    /// The window with the plan open, once its button says `apply`.
+    fn plan_open(app: App, apply: &str) -> Harness<'static, App> {
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(apply).is_some()
+        });
+        harness
+    }
+
+    fn step_until(harness: &mut Harness<'_, App>, done: impl Fn(&Harness<'_, App>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness) {
+            assert!(Instant::now() < deadline, "it never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn stop_keeps_the_photos_that_are_left_and_nothing_else_closes_the_dialog() {
+        let (tmp, app) = deletes_shown();
+        let app = app.with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        let mut harness = plan_open(app, "Apply 3 marks");
+        let (tell, written) = std::sync::mpsc::channel();
+        let ctx = harness.ctx.clone();
+        harness.state_mut().apply.start_once(&ctx, written);
+        harness.step();
+        harness.get_by_label("0 of 3");
+        // A second Enter doesn't press Stop.
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            harness.key_press(key);
+            harness.step();
+            harness.step();
+            assert!(harness.state().apply.is_open());
+        }
+        let is_on = |harness: &Harness<'_, App>| {
+            !(harness.get_by_label("Stop").accesskit_node()).is_disabled()
+        };
+        assert!(is_on(&harness));
+        harness.get_by_label("Stop").click();
+        harness.step();
+        harness.step();
+        assert!(!is_on(&harness));
+        tell.send(()).unwrap();
+        step_until(&mut harness, |harness| !harness.state().apply.is_open());
+        assert!(!tmp.path().join("Trash").exists());
+        step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
+    }
+
     #[test]
     fn with_a_filter_on_the_plan_covers_only_the_photos_shown() {
         let (_tmp, mut app) = deletes_shown();
         app.pick_filter(Filter::Unmarked);
         app.mark(MarkKey::Target(0));
         app.update_rows();
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
-        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.query_by_label("Apply 1 mark").is_none() {
-            assert!(Instant::now() < deadline, "the plan never came");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        harness.get_by_label("The filter is on, so the plan covers only the photos shown.");
+        let harness = plan_open(app, "Apply 1 mark");
+        harness
+            .get_by_label("The filter is on, so the plan covers only the photos shown (Unmarked).");
     }
 
     #[test]

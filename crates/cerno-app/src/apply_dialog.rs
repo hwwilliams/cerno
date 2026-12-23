@@ -2,6 +2,8 @@
 //! carries it out, and the dialog stays open until that's done.
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
@@ -47,8 +49,8 @@ struct Open {
     made_from: Option<(u64, bool)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
-    /// Apply has had the keyboard focus, so the keyboard starts in the dialog.
-    focused: bool,
+    /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
+    waiting: bool,
     run: Option<Run>,
 }
 
@@ -63,7 +65,8 @@ pub struct Window<'a> {
     pub built_at: Option<Instant>,
     /// The scan may still find photos.
     pub is_looking: bool,
-    pub is_filtered: bool,
+    /// The name of the filter, when one is on.
+    pub filter: Option<String>,
     /// The open folder.
     pub root: &'a Path,
     pub marks: &'a mut Marks,
@@ -89,6 +92,19 @@ impl ApplyDialog {
 
     pub fn open(&mut self) {
         self.open.get_or_insert_default();
+    }
+
+    /// Stops applying after the photo it's at.
+    pub fn stop(&self) {
+        let run = self.open.as_ref().and_then(|open| open.run.as_ref());
+        run.iter().for_each(|run| run.stop());
+    }
+
+    /// Does what a click on Apply does, for a test that says itself when the marks are written.
+    #[cfg(test)]
+    pub(crate) fn start_once(&mut self, ctx: &egui::Context, written: mpsc::Receiver<()>) {
+        let open = self.open.as_mut().unwrap();
+        open.run = Some(Run::start(ctx, &open.plan, self.places.clone(), written));
     }
 
     /// Draws the dialog when it's open. Call it after the window, so it's over that. Gives what became
@@ -130,7 +146,7 @@ impl ApplyDialog {
         let look = Look {
             root: window.root,
             is_looking: window.is_looking,
-            is_filtered: window.is_filtered,
+            filter: window.filter,
         };
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "apply marks", |ui| {
@@ -180,7 +196,7 @@ fn only_new_enters(ctx: &egui::Context) {
 struct Look<'a> {
     root: &'a Path,
     is_looking: bool,
-    is_filtered: bool,
+    filter: Option<String>,
 }
 
 impl Open {
@@ -204,10 +220,19 @@ impl Open {
             "Click a photo, or untick a group, to leave it out this time. Photos left out keep their \
              marks. Sidecar (.xmp) files go with their photos.",
         );
-        if look.is_filtered {
-            ui.label(look::bold_text(
-                "The filter is on, so the plan covers only the photos shown.",
-            ));
+        if let Some(filter) = &look.filter {
+            let others = match self.with_others {
+                true => ", and every mark in other folders",
+                false => "",
+            };
+            let text = format!(
+                "The filter is on, so the plan covers only the photos shown ({filter}){others}."
+            );
+            egui::Frame::NONE
+                .fill(look::RAISED)
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| ui.label(text));
         }
         let idle = self.run.is_none();
         let others = match self.plan.is_reading_others() {
@@ -252,14 +277,14 @@ impl Open {
         if self.plan.groups().is_empty() {
             // While it waits, the line at the foot says so.
             if !self.is_waiting(look) {
-                ui.weak(match look.is_filtered {
+                ui.weak(match look.filter.is_some() {
                     true => "None of the photos shown is marked.",
                     false => "Nothing is marked in this folder.",
                 });
             }
             return;
         }
-        // The thumbnails still to load, of the photos on screen.
+        // The photos on screen, whose thumbnails load unless they're here already.
         let mut wanted = Vec::new();
         for (i, group) in self.plan.groups().iter().enumerate() {
             if i > 0 {
@@ -330,6 +355,7 @@ impl Open {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(counts);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.shrink_clip_rect(ui.max_rect());
                     ui.add(egui::Label::new(look::bold_text(&what)).truncate());
                     if !about.is_empty() {
                         let about = egui::RichText::new(about).weak();
@@ -383,9 +409,7 @@ impl Open {
             }
             if ui.is_rect_visible(rect) {
                 thumbnail(ui, &response, thumbs.get(&photo.row.key), has);
-                if matches!(thumbs.get(&photo.row.key), Thumb::Loading) {
-                    wanted.push(&photo.row);
-                }
+                wanted.push(&photo.row);
             }
             let does = if has { "leave it out" } else { "include it" };
             response.on_hover_text(format!("{}: click to {does}", photo.row.name));
@@ -400,8 +424,12 @@ impl Open {
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
             if let Some(run) = &self.run {
-                let stop = egui::Button::new("Stop");
-                if ui.add_enabled(!run.is_stopping(), stop).clicked() {
+                // With an id of its own, or it would take over the keyboard focus from Apply, and a second
+                // Enter would stop the run.
+                let stop = ui.push_id("stop", |ui| {
+                    ui.add_enabled(!run.is_stopping(), egui::Button::new("Stop"))
+                });
+                if stop.inner.clicked() {
                     clicked = Some(Click::Stop);
                 }
                 let (done, total) = run.progress();
@@ -426,20 +454,14 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            // The keyboard starts in the dialog, not on what's behind it. It goes on to Apply once the
-            // plan is whole, unless it was moved in the meantime.
-            if !self.focused {
-                if ready {
-                    if !ui
-                        .ctx()
-                        .memory(|m| m.focused().is_some_and(|id| id != back.id))
-                    {
-                        apply.request_focus();
-                    }
-                    self.focused = true;
-                } else if ui.ctx().memory(|m| m.focused().is_none()) {
-                    back.request_focus();
-                }
+            // The keyboard is always in the dialog, not on what's behind it. It's on Apply once that is on,
+            // unless it was moved to something else.
+            let focus = ui.ctx().memory(egui::Memory::focused);
+            let was_waiting = std::mem::replace(&mut self.waiting, !ready);
+            if ready && (focus.is_none() || was_waiting && focus == Some(back.id)) {
+                apply.request_focus();
+            } else if !ready && focus.is_none_or(|id| id == apply.id) {
+                back.request_focus();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
@@ -469,14 +491,13 @@ impl Open {
 fn thumbnail(ui: &egui::Ui, response: &egui::Response, thumb: Thumb<'_>, has: bool) {
     let frame = response.rect.shrink(THUMB_MARGIN);
     let painter = ui.painter();
+    painter.rect_filled(frame, 0.0, look::FILM);
     match thumb {
         Thumb::Ready(texture) => {
             let tint = if has { 255 } else { 56 };
             paint_fitted(ui, texture, frame, egui::Color32::from_gray(tint));
         }
-        Thumb::Loading => {
-            painter.rect_filled(frame, 2.0, ui.visuals().faint_bg_color);
-        }
+        Thumb::Loading => {}
         Thumb::Failed => {
             let side = egui::Vec2::splat(frame.height() / 3.0);
             look::warning_sign(painter, egui::Rect::from_center_size(frame.center(), side));

@@ -36,7 +36,7 @@ pub const VIEW: Color32 = Color32::from_gray(0x26);
 /// Behind the thumbnails.
 pub const FILM: Color32 = Color32::from_gray(0x0c);
 /// A button.
-const RAISED: Color32 = Color32::from_gray(0x33);
+pub const RAISED: Color32 = Color32::from_gray(0x33);
 /// The row of the current folder and filter, and a control under the mouse.
 pub const ROW: Color32 = Color32::from_gray(0x3d);
 /// The width of the blue bar at the left of the current folder and filter (D-119).
