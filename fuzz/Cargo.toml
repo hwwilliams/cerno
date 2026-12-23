@@ -18,6 +18,8 @@ libfuzzer-sys = "0.4.10"
 # cerno-core's.
 kamadak-exif = "0.6.2"
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
+# A second XML reader, which Cerno doesn't use, to check the sidecars Cerno writes.
+roxmltree = "0.21.3"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -53,6 +55,20 @@ bench = false
 [[bin]]
 name = "develop"
 path = "fuzz_targets/develop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sidecar"
+path = "fuzz_targets/sidecar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
 test = false
 doc = false
 bench = false
