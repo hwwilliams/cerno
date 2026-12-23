@@ -19,7 +19,7 @@ pub enum Error {
     /// GitHub couldn't be reached, or stopped answering: no network, a time limit passed, or a
     /// certificate wasn't trusted.
     Unreachable(String),
-    /// GitHub answered with something Cerno can't use.
+    /// GitHub answered with something Cerno can't use, such as an error code.
     Answer(String),
 }
 

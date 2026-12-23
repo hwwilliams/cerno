@@ -103,7 +103,8 @@ impl Default for Client {
 fn error(e: ureq::Error) -> Error {
     use ureq::Error as E;
     match e {
-        E::StatusCode(code) => Error::Unreachable(format!("the server answered {code}")),
+        // GitHub was reached, so the answer counts as a check (D-134).
+        E::StatusCode(code) => Error::Answer(format!("the server answered {code}")),
         E::Io(_)
         | E::Timeout(_)
         | E::HostNotFound
