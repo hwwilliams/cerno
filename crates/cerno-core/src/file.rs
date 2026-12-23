@@ -331,7 +331,7 @@ impl TempFile {
         };
         let (_, copy) = rename(&self.path, path, None)?;
         self.renamed = true;
-        Ok(copy.unwrap_or(held))
+        Ok(copy.map_or(held, |(copy, _)| copy))
     }
 
     /// Leaves the file under its hidden name, and gives that.
@@ -374,6 +374,46 @@ impl Version {
     }
 }
 
+/// Which file it is exactly, and its version. Another file can have the same size and time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Exact {
+    id: Id,
+    version: Version,
+}
+
+/// What is at a path, and tells whether it's still the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Seen {
+    File(Exact),
+    /// A link, and where it leads.
+    Link(PathBuf),
+    /// A folder, or something else that is no photo.
+    Other,
+}
+
+impl Seen {
+    pub(crate) fn at(path: &Path) -> io::Result<Seen> {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.is_symlink() {
+            return Ok(Seen::Link(fs::read_link(path)?));
+        }
+        let id = Id::of_meta(&meta);
+        Ok(Version::from_meta(&meta)
+            .map_or(Seen::Other, |version| Seen::File(Exact { id, version })))
+    }
+
+    /// Whether `now` is the same, once a rename took it to another folder. A file's number is only sure
+    /// to go along on Linux.
+    pub(crate) fn went_to(&self, now: &Seen) -> bool {
+        match (self, now) {
+            (Seen::File(old), Seen::File(now)) if !cfg!(target_os = "linux") => {
+                old.version == now.version
+            }
+            _ => self == now,
+        }
+    }
+}
+
 /// A copy of a file, under a hidden name until it's placed.
 pub(crate) struct Copied {
     pub(crate) temp: TempFile,
@@ -407,6 +447,12 @@ pub(crate) struct Held {
 impl Held {
     fn id(&self) -> io::Result<Id> {
         Ok(Id::of_meta(&self.file.metadata()?))
+    }
+
+    /// None when its disk doesn't answer any more.
+    fn exact(&self) -> Option<Exact> {
+        let version = self.version;
+        self.id().ok().map(|id| Exact { id, version })
     }
 
     /// Whether `path` is still this file, unchanged.
@@ -482,8 +528,7 @@ fn copy_summed(from: impl Read, to: &mut impl Write) -> io::Result<(u64, u64)> {
 }
 
 /// Deletes the file at `path`, as long as it's still the one that is `held`, unchanged.
-#[cfg(test)]
-pub(crate) fn remove_unchanged(path: &Path, held: Held) -> io::Result<()> {
+fn remove_unchanged(path: &Path, held: Held) -> io::Result<()> {
     remove_when(path, held, |_| Ok(()))
 }
 
@@ -526,6 +571,15 @@ pub(crate) struct Renamed {
     _open: Option<File>,
 }
 
+impl Renamed {
+    /// The file that is at `path` now, after another way to rename it. None when Cerno can't look at it.
+    pub(crate) fn at(path: &Path) -> Option<Renamed> {
+        let id = Id::of_meta(&fs::symlink_metadata(path).ok()?);
+        let _open = hold_open(path);
+        Some(Renamed { id, _open })
+    }
+}
+
 /// Opens the file at `path`, if it can. It never waits, as a pipe would make it do, and follows no link.
 fn hold_open(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -549,7 +603,7 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<(Went, Renamed)> 
     #[cfg(test)]
     hooks::after_rename(to);
     let moved = match copy {
-        Some(copy) => Renamed {
+        Some((copy, _)) => Renamed {
             id: copy.id().unwrap_or(old),
             _open: Some(copy.file),
         },
@@ -579,9 +633,12 @@ fn not_the_one() -> io::Error {
     io::Error::other("another app put a file of its own there")
 }
 
-/// Does what `rename_new` does. Gives how it went, and the file at `to` when that is a new one, on a disk
-/// where `from` had to be copied. It's only copied when it's the file `only`, if that's given.
-fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Held>)> {
+/// The copy a rename made, on a disk that had no better way, and the original.
+type NewCopy = (Held, Option<Exact>);
+
+/// Does what `rename_new` does. Gives how it went, and the file at `to` when that is a new one. A file is
+/// only copied when it's the file `only`, if that's given.
+fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<NewCopy>)> {
     #[cfg(test)]
     if hooks::ONLY_COPIES.get() {
         return copy_then_remove(from, to, only);
@@ -600,9 +657,89 @@ fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<
     }
 }
 
+/// Does what `rename_new` does, and also to another disk. The file is then copied before the original
+/// is deleted. Gives how it went, and the file that was copied when it was. The new file may not keep
+/// that one's exact time.
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<(Went, Option<Exact>)> {
+    let went = match rename(from, to, None) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_across(from, to, None)?,
+        result => result.map(|(went, copy)| (went, copy.and_then(|(_, original)| original)))?,
+    };
+    sync_folder(to);
+    sync_folder(from);
+    Ok(went)
+}
+
+/// Does what `move_new` does, but only with this very `file`, which `hold_open` keeps apart from later
+/// ones. Another one at `from` stays there.
+pub(crate) fn move_only(from: &Path, to: &Path, file: Id) -> io::Result<()> {
+    match rename_only(from, to, file) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            copy_across(from, to, Some(file))?;
+        }
+        result => result?,
+    }
+    sync_folder(to);
+    sync_folder(from);
+    Ok(())
+}
+
+/// Copies the file to another disk, where it gets its name once it's whole, and deletes the original. A
+/// link is made again there.
+fn copy_across(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Exact>)> {
+    let meta = fs::symlink_metadata(from)?;
+    if only.is_some_and(|only| only != Id::of_meta(&meta)) {
+        return Err(not_the_one());
+    }
+    if meta.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        let new = Id::of_meta(&fs::symlink_metadata(to)?);
+        // Its name has to be safe too before the original goes.
+        let remove_old = || sync_names(to).and_then(|()| remove_only(from, Id::of_meta(&meta)));
+        return finish(remove_old, to, |path| new.is_at(path)).map(|went| (went, None));
+    }
+    let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
+    if only.is_some_and(|only| original.id().ok() != Some(only)) {
+        return Err(not_the_one());
+    }
+    let copied = original.exact();
+    let placed = match temp.place(to) {
+        // Its name may be taken, but there is no original to try the next one with.
+        Err(e) if original.gone => {
+            let why = format!("{e}, so its copy is {}", temp.keep().display());
+            return Err(io::Error::other(why));
+        }
+        placed => placed?,
+    };
+    drop(temp);
+    let safe = sync_names(to);
+    #[cfg(test)]
+    hooks::after_copy(to);
+    refuse_other(&placed, to)?;
+    // What has its name by now isn't the original.
+    if original.gone {
+        return Ok((Went::Doubled, copied));
+    }
+    match safe.and_then(|()| remove_when(from, original, |_| refuse_other(&placed, to))) {
+        Ok(()) => Ok((Went::Moved, copied)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Went::Doubled, copied)),
+        Err(e) => {
+            // Unless the original is known to be there, the copy may be the last one.
+            if exists(from).unwrap_or(false) {
+                let _ = remove_unchanged(to, placed);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
 /// A crash between the two leaves it under both.
-fn link_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Held>)> {
+fn link_then_remove(
+    from: &Path,
+    to: &Path,
+    only: Option<Id>,
+) -> io::Result<(Went, Option<NewCopy>)> {
     let file = Id::of_meta(&fs::symlink_metadata(from)?);
     if let Err(e) = fs::hard_link(from, to) {
         return match e.kind() {
@@ -636,7 +773,11 @@ fn link_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Wen
 /// Does what `rename_new` does, on a disk that has no better way: the file is copied to a new one under
 /// the new name, and then deleted. A crash partway leaves the original, and a part of it under the new
 /// name.
-fn copy_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Held>)> {
+fn copy_then_remove(
+    from: &Path,
+    to: &Path,
+    only: Option<Id>,
+) -> io::Result<(Went, Option<NewCopy>)> {
     let mut file = create_new(to, true)?;
     let own = Id::of_meta(&file.metadata()?);
     let undo = |e: io::Error| with_left(e, to, remove_only(to, own));
@@ -662,17 +803,15 @@ fn copy_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Wen
     };
     #[cfg(test)]
     hooks::after_copy(to);
+    let copied = original.exact();
     // Asked last, when another app can't reach the original any more.
-    let is_whole = |_: &Path| match copy.is_whole_at(to) {
-        Ok(true) => Ok(()),
-        _ => Err(new_name_taken()),
-    };
+    let is_whole = |_: &Path| refuse_other(&copy, to);
     let remove_old = || match original.gone {
         true => Err(io::ErrorKind::NotFound.into()),
         false => remove_when(from, original, is_whole),
     };
     let went = finish(remove_old, to, |path| copy.is_whole_at(path))?;
-    Ok((went, Some(copy)))
+    Ok((went, Some((copy, copied))))
 }
 
 /// Ends a rename that made the new name `to` first, by removing the old one. `is_new` tells whether a file
@@ -702,6 +841,14 @@ fn with_left(error: io::Error, to: &Path, removed: io::Result<()>) -> io::Error 
             io::Error::new(error.kind(), text)
         }
         _ => error,
+    }
+}
+
+/// An error when `to` isn't the new file any more, as it was made.
+fn refuse_other(new: &Held, to: &Path) -> io::Result<()> {
+    match new.is_whole_at(to) {
+        Ok(true) => Ok(()),
+        _ => Err(new_name_taken()),
     }
 }
 
@@ -976,22 +1123,24 @@ pub(crate) mod tests {
         assert_eq!(folder_of(Path::new("/shoot/a.xmp")), Path::new("/shoot"));
     }
 
-    type Rename = fn(&Path, &Path) -> io::Result<(Went, Option<Held>)>;
+    type Rename = fn(&Path, &Path) -> io::Result<(Went, Option<NewCopy>)>;
 
-    fn rename(from: &Path, to: &Path) -> io::Result<(Went, Option<Held>)> {
+    fn rename(from: &Path, to: &Path) -> io::Result<(Went, Option<NewCopy>)> {
         super::rename(from, to, None)
     }
 
-    fn link_then_remove(from: &Path, to: &Path) -> io::Result<(Went, Option<Held>)> {
+    fn link_then_remove(from: &Path, to: &Path) -> io::Result<(Went, Option<NewCopy>)> {
         super::link_then_remove(from, to, None)
     }
 
-    fn copy_then_remove(from: &Path, to: &Path) -> io::Result<(Went, Option<Held>)> {
+    fn copy_then_remove(from: &Path, to: &Path) -> io::Result<(Went, Option<NewCopy>)> {
         super::copy_then_remove(from, to, None)
     }
 
     /// Every way to rename without replacing.
-    const RENAMES: [Rename; 3] = [rename, link_then_remove, copy_then_remove];
+    const RENAMES: [Rename; 4] = [rename, link_then_remove, copy_then_remove, |from, to| {
+        copy_across(from, to, None).map(|(went, _)| (went, None))
+    }];
 
     #[test]
     fn a_rename_never_takes_the_place_of_anything() {
@@ -1240,7 +1389,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_edit_of_the_copy_that_keeps_the_size_and_the_time_keeps_both_files() {
-        for just_before_the_delete in [false, true] {
+        for (across, just_before_the_delete) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "mine").unwrap();
@@ -1256,7 +1407,11 @@ pub(crate) mod tests {
                     save_with_the_old_time(&copy, "ours");
                 }
             });
-            copy_then_remove(&from, &to).unwrap_err();
+            if across {
+                copy_across(&from, &to, None).unwrap_err();
+            } else {
+                copy_then_remove(&from, &to).unwrap_err();
+            }
             assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
             assert_eq!(fs::read_to_string(&to).unwrap(), "ours");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
@@ -1295,12 +1450,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_old_name_stays_when_the_new_one_isnt_safe() {
-        for way in [copy_then_remove, link_then_remove] {
+        for rename in [copy_then_remove, link_then_remove, RENAMES[3]] {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "mine").unwrap();
             hooks::NO_SYNC.set(true);
-            way(&from, &to).unwrap_err();
+            rename(&from, &to).unwrap_err();
             assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
@@ -1316,6 +1471,17 @@ pub(crate) mod tests {
         hooks::on_copy(move |_| fs::remove_file(&old).unwrap());
         assert_eq!(link_then_remove(&from, &to).unwrap().0, Went::Doubled);
         assert_eq!(fs::read_to_string(&to).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_link_stays_when_the_name_of_its_new_one_isnt_safe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::os::unix::fs::symlink("elsewhere", &from).unwrap();
+        hooks::NO_SYNC.set(true);
+        copy_across(&from, &to, None).unwrap_err();
+        assert_eq!(fs::read_link(&from).unwrap(), Path::new("elsewhere"));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -1357,15 +1523,48 @@ pub(crate) mod tests {
 
     #[test]
     fn a_copy_that_another_app_changes_never_costs_the_original() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
-        fs::write(&from, "mine").unwrap();
         // In place, so the file keeps its number.
         hooks::on_copy(|copy| fs::write(copy, "half of it").unwrap());
-        copy_then_remove(&from, &to).unwrap_err();
-        assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
-        assert_eq!(fs::read_to_string(&to).unwrap(), "half of it");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        for across in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::write(&from, "mine").unwrap();
+            if across {
+                copy_across(&from, &to, None).unwrap_err();
+            } else {
+                copy_then_remove(&from, &to).unwrap_err();
+            }
+            assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+            assert_eq!(fs::read_to_string(&to).unwrap(), "half of it");
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn the_last_copy_stays_when_its_name_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "the last one").unwrap();
+        fs::write(&to, "taken").unwrap();
+        hooks::on_read(|read| fs::remove_file(read).unwrap());
+        let error = copy_across(&from, &to, None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let error = error.to_string();
+        let copy = error.split("its copy is ").nth(1).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "the last one");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "taken");
+    }
+
+    /// The first copy goes to a hidden name, and gets its own with another copy.
+    #[test]
+    fn a_file_goes_to_another_disk_that_can_only_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "a").unwrap();
+        hooks::ONLY_COPIES.set(true);
+        assert_eq!(copy_across(&from, &to, None).unwrap().0, Went::Moved);
+        assert_eq!(fs::read_to_string(&to).unwrap(), "a");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -1459,7 +1658,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
-        for no_sync in [false, true] {
+        let ways = [copy_then_remove, RENAMES[3]];
+        for (rename, no_sync) in ways.map(|way| [(way, false), (way, true)]).concat() {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "the last one").unwrap();
@@ -1468,7 +1668,7 @@ pub(crate) mod tests {
             // Another app takes the name right after.
             let theirs = from.clone();
             hooks::on_copy(move |_| fs::write(&theirs, "another one").unwrap());
-            copy_then_remove(&from, &to).unwrap();
+            assert_eq!(rename(&from, &to).unwrap().0, Went::Doubled);
             assert_eq!(fs::read_to_string(&from).unwrap(), "another one");
             assert_eq!(fs::read_to_string(&to).unwrap(), "the last one");
         }
