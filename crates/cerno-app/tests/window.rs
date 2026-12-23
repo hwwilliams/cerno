@@ -899,6 +899,129 @@ fn move_to(folder: &str) -> Option<cerno_core::Mark> {
     Some(cerno_core::Mark::Move(folder.into()))
 }
 
+/// The name of the photo in the picture, in the browser view or full view.
+fn pictured(harness: &Harness<'_, App>) -> String {
+    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    let label = picture.accesskit_node().label().unwrap();
+    label.split_whitespace().last().unwrap().to_owned()
+}
+
+#[test]
+fn u_skips_marked_photos_in_both_layouts_and_in_full_view() {
+    for opens in [None, Some(egui::Key::G), Some(egui::Key::Enter)] {
+        let tmp = numbered(8);
+        for (i, to) in [
+            (0, cerno_core::Mark::Delete),
+            (2, cerno_core::Mark::Delete),
+            (3, cerno_core::Mark::Move("./picks".into())),
+            (7, cerno_core::Mark::Delete),
+        ] {
+            mark(&tmp.path().join(format!("p000{i}.jpg")), to);
+        }
+        // Its mark can't be read, so it isn't known to be unmarked.
+        fs::write(tmp.path().join("p0006.xmp"), b"\xff\xfe").unwrap();
+        let mut harness = open(tmp.path());
+        if let Some(opens) = opens {
+            press(&mut harness, opens);
+        }
+        let (next, previous) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let after = "No unmarked photo after this one.";
+        let before = "No unmarked photo before this one.";
+        for (modifiers, name, message) in [
+            (next, "p0001", None),
+            (next, "p0004", None),
+            (next, "p0005", None),
+            (next, "p0005", Some(after)),
+            (previous, "p0004", None),
+            (previous, "p0001", None),
+            (previous, "p0001", Some(before)),
+        ] {
+            harness.key_press_modifiers(modifiers, egui::Key::U);
+            harness.run();
+            assert_eq!(pictured(&harness), name, "{opens:?}");
+            if let Some(text) = message {
+                assert!(harness.query_by_label(text).is_some(), "{opens:?}: {text}");
+            }
+        }
+        // The mark goes to the photo that U went to, even in the same frame.
+        press_in_one_frame(&mut harness, &[(egui::Key::U, next), X]);
+        harness.run();
+        wait_for_mark(
+            &tmp.path().join("p0004.jpg"),
+            Some(cerno_core::Mark::Delete),
+        );
+    }
+}
+
+#[test]
+fn u_with_no_unmarked_photo_left_leaves_a_scrolled_strip_where_it_is() {
+    let tmp = numbered(300);
+    for i in 1..300 {
+        mark(
+            &tmp.path().join(format!("p{i:04}.jpg")),
+            cerno_core::Mark::Delete,
+        );
+    }
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    press(&mut harness, egui::Key::U);
+    harness.get_by_label("No unmarked photo after this one.");
+    assert_eq!(pictured(&harness), "p0000");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    // One that goes to a photo brings it into view.
+    press(&mut harness, egui::Key::End);
+    harness.run_steps(30);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::U);
+    harness.run_steps(30);
+    harness.get_by_label_contains("p0000  ·");
+}
+
+#[test]
+fn u_held_down_keeps_its_way_and_says_only_once_that_none_is_left() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    // The grid doesn't wait for the pictures, which these photos don't have.
+    press(&mut harness, egui::Key::G);
+    press(&mut harness, egui::Key::End);
+    let hold = |harness: &mut Harness<'_, App>, modifiers| {
+        harness.event(key(egui::Key::U, true, modifiers));
+        harness.run_steps(2);
+    };
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    // Shift is let go first.
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::NONE);
+    hold(&mut harness, egui::Modifiers::NONE);
+    let message = |harness: &Harness<'_, App>| {
+        let message = harness.get_by_label("No unmarked photo before this one.");
+        message.accesskit_node().id()
+    };
+    let first = message(&harness);
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(message(&harness), first, "the same message still shows");
+    // Pressed once more with nothing left, let go, and then held the other way, all in one frame.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::End);
+    press_in_one_frame(&mut harness, &[(egui::Key::U, egui::Modifiers::NONE)]);
+    let back = key(egui::Key::U, true, egui::Modifiers::SHIFT);
+    harness.input_mut().events.push(back);
+    harness.run_steps(2);
+    assert_eq!(pictured(&harness), "p0002");
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    // Pressed again, it goes the other way.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::U);
+    assert_eq!(pictured(&harness), "p0001");
+    for modifiers in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        harness.key_press_modifiers(modifiers, egui::Key::U);
+        harness.run();
+        assert_eq!(pictured(&harness), "p0001");
+    }
+}
+
 /// The names of the sidecars in `folder`.
 fn sidecars(folder: &Path) -> Vec<String> {
     let files = fs::read_dir(folder).unwrap();
