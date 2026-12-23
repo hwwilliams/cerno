@@ -1743,16 +1743,8 @@ impl App {
             return;
         };
         match outcome {
-            Ok(outcome) => {
-                let all = list::rows(scanned, root);
-                let stayed = all.iter().filter(|row| !outcome.gone.contains(&row.key));
-                let known = stayed.map(|row| self.marks.known(&row.key));
-                // Another folder's marks may not all be read yet. Then the message leaves the count out.
-                let marked: Option<Vec<bool>> = known
-                    .map(|known| Some(matches!(known?, Ok(Some(_)))))
-                    .collect();
-                let marked = marked.unwrap_or_default().into_iter().filter(|on| *on);
-                if let Some(done) = outcome.done(marked.count()) {
+            Ok((outcome, still_marked)) => {
+                if let Some(done) = outcome.done(still_marked) {
                     self.notice.say(done);
                 }
                 for problem in outcome.problems() {

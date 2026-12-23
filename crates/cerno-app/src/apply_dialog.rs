@@ -108,15 +108,20 @@ impl ApplyDialog {
     }
 
     /// Draws the dialog when it's open. Call it after the window, so it's over that. Gives what became
-    /// of the photos once the marks have been applied. An error means that Cerno panicked partway.
+    /// of the photos once the marks have been applied, and how many are still marked. An error means that
+    /// Cerno panicked partway.
     #[must_use]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         window: Window<'_>,
-    ) -> Option<thread::Result<Outcome>> {
+    ) -> Option<thread::Result<(Outcome, usize)>> {
         let open = self.open.as_mut()?;
         if let Some(outcome) = open.run.as_mut().and_then(Run::poll) {
+            let outcome = outcome.map(|outcome| {
+                let still_marked = open.still_marked(&outcome, window.marks);
+                (outcome, still_marked)
+            });
             self.open = None;
             return Some(outcome);
         }
@@ -200,6 +205,21 @@ struct Look<'a> {
 }
 
 impl Open {
+    /// How many of the photos that stayed have a mark. It goes by those the plan was made from, since one
+    /// that was moved may be found in its new folder by now, with its mark not read yet. None are counted
+    /// while a mark in another folder is still being read.
+    fn still_marked(&self, outcome: &Outcome, marks: &Marks) -> usize {
+        let stayed = self
+            .all
+            .iter()
+            .filter(|row| !outcome.gone.contains(&row.key));
+        let known = stayed.map(|row| Some(matches!(marks.known(&row.key)?, Ok(Some(_)))));
+        let marked: Option<Vec<bool>> = known.collect();
+        (marked.unwrap_or_default().into_iter())
+            .filter(|on| *on)
+            .count()
+    }
+
     /// Whether the plan can still change by itself, as photos are found and marks are read.
     fn is_waiting(&self, look: &Look) -> bool {
         look.is_looking || self.plan.is_reading()
