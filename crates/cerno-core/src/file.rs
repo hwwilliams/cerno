@@ -441,8 +441,30 @@ impl Held {
     }
 
     /// Whether `path` is still this file, with the same bytes. It reads the whole file.
-    fn is_whole_at(&self, path: &Path) -> io::Result<bool> {
+    pub(crate) fn is_whole_at(&self, path: &Path) -> io::Result<bool> {
         Ok(self.is_at(path)? && self.has_same_bytes(path)? && self.is_at(path)?)
+    }
+}
+
+/// A file as it was before Cerno copied it. It stays open, as in `Held`.
+pub(crate) struct Before {
+    version: Version,
+    file: File,
+}
+
+impl Before {
+    /// The file at `path`. A link or a folder is an error.
+    pub(crate) fn of(path: &Path) -> io::Result<Before> {
+        let version = Version::of(path)?;
+        let file = File::open(path)?;
+        Ok(Before { version, file })
+    }
+
+    /// Whether the file that was copied, the `original`, is this one, unchanged. Another file can have
+    /// the same size and time.
+    pub(crate) fn is(&self, original: &Held) -> io::Result<bool> {
+        let id = Id::of_meta(&self.file.metadata()?);
+        Ok(original.version == self.version && original.id()? == id)
     }
 }
 
@@ -484,8 +506,9 @@ pub(crate) fn remove_when(
     }
     // It's closed before the delete. An NFS disk would keep a file that is open.
     or_changed(remove_if(path, move |hidden| {
-        let same = held.is_whole_at(hidden)?;
-        may_go(hidden).map(|()| same)
+        may_go(hidden)?;
+        // Last, since an app that still has the file open can write to it while `may_go` looks elsewhere.
+        held.is_whole_at(hidden)
     }))
 }
 
@@ -1260,6 +1283,23 @@ pub(crate) mod tests {
             assert_eq!(fs::read_to_string(&to).unwrap(), "ours");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn an_edit_while_the_copy_is_looked_at_isnt_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let held = hold(&file);
+        let saved = held.version.modified;
+        // An app that has had it open since before the delete.
+        let mut open = File::options().write(true).open(&file).unwrap();
+        let look = |_: &Path| {
+            open.write_all(b"ours")?;
+            open.set_modified(saved)
+        };
+        remove_when(&file, held, look).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
     }
 
     #[test]
