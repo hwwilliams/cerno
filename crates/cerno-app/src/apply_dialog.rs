@@ -183,7 +183,7 @@ impl ApplyDialog {
             self.open = None;
             return Some(outcome);
         }
-        only_new_enters(ctx);
+        dialog::only_new_presses(ctx);
         // While it runs, the plan stays as it was applied.
         if open.run.is_none() {
             open.live.update(&mut window);
@@ -226,21 +226,6 @@ impl ApplyDialog {
         }
         None
     }
-}
-
-/// Drops each Enter that repeats while the key is held, or that has another key with it. egui takes
-/// them all for a click on the button with the focus, so holding the keys that open the dialog would
-/// apply the plan before anybody has seen it.
-fn only_new_enters(ctx: &egui::Context) {
-    ctx.input_mut(|input| {
-        input.events.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. }
-                    if *repeat || modifiers.any()
-            )
-        });
-    });
 }
 
 /// What the dialog says that isn't in the plan.

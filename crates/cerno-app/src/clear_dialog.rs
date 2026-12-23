@@ -46,6 +46,7 @@ impl ClearDialog {
     #[must_use]
     pub fn show(&mut self, ctx: &egui::Context, mut window: Window<'_>) -> Option<usize> {
         let open = self.open.as_mut()?;
+        dialog::only_new_presses(ctx);
         open.live.update(&mut window);
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "clear marks", |ui| open.contents(ui, room, &window));
