@@ -6,6 +6,7 @@ use std::io;
 
 use exif::experimental::Writer;
 use exif::{Context, Exif, Field, In, Reader, Tag, Value};
+use quick_xml::escape::escape;
 
 use crate::maker_notes::{self, CAMERA, FACE_NAMES, LENS, POSITIONS, SERIAL_NUMBER};
 use crate::settings::{Metadata, Settings};
@@ -135,7 +136,8 @@ fn exif_for(
 }
 
 /// The blocks to put after an exported JPEG's start marker, and what they left out: the EXIF that
-/// `exif_for` gives, in its APP1 segment.
+/// `exif_for` gives, then the XMP that `xmp_for` gives when there is one. Each goes in an APP1
+/// segment.
 pub(crate) fn header(
     camera: Option<Vec<u8>>,
     shape: Shape,
@@ -143,15 +145,49 @@ pub(crate) fn header(
     credits: &Credits,
 ) -> (Vec<u8>, Vec<LeftOut>) {
     let (exif, left_out) = exif_for(camera, shape, remove, credits);
-    let mut header = vec![0xFF, 0xE1];
-    header.extend(
-        u16::try_from(2 + 6 + exif.len())
-            .expect("the EXIF fits")
-            .to_be_bytes(),
-    );
-    header.extend(b"Exif\0\0");
-    header.extend(exif);
+    let mut header = app1(b"Exif\0\0", &exif);
+    if let Some(xmp) = xmp_for(credits) {
+        header.extend(app1(XMP_NAME, xmp.as_bytes()));
+    }
     (header, left_out)
+}
+
+/// What starts an APP1 segment that holds XMP.
+const XMP_NAME: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+/// An APP1 segment holding `name`, then `body`.
+fn app1(name: &[u8], body: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(2 + name.len() + body.len()).expect("the block fits in a segment");
+    [&[0xFF, 0xE1][..], &len.to_be_bytes(), name, body].concat()
+}
+
+/// An XMP packet with the artist as `dc:creator` and the copyright as `dc:rights`, or None when
+/// neither is set. Many apps read these in place of the EXIF's, and XMP always holds UTF-8 text.
+/// The photo's own XMP is never copied.
+fn xmp_for(credits: &Credits) -> Option<String> {
+    let mut properties = String::new();
+    if !credits.artist.is_empty() {
+        let artist = escape(&credits.artist);
+        properties +=
+            &format!("<dc:creator><rdf:Seq><rdf:li>{artist}</rdf:li></rdf:Seq></dc:creator>");
+    }
+    if !credits.copyright.is_empty() {
+        let copyright = escape(&credits.copyright);
+        properties += &format!(
+            "<dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">{copyright}</rdf:li></rdf:Alt></dc:rights>"
+        );
+    }
+    if properties.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\
+         {properties}</rdf:Description></rdf:RDF></x:xmpmeta>\
+         <?xpacket end=\"r\"?>"
+    ))
 }
 
 /// What becomes of a camera tag in an exported file.
@@ -723,6 +759,102 @@ mod tests {
         };
         assert_eq!(blank.credits().unwrap().artist, "");
         let (_, exif) = exported(&camera_block(), SHRUNK, &blank);
+        assert_eq!(text(&exif, Tag::Artist).unwrap(), "The Camera's Owner");
+    }
+
+    /// The bodies of the APP1 segments in `header`, in order.
+    fn segments(mut header: &[u8]) -> Vec<&[u8]> {
+        let mut bodies = Vec::new();
+        while let [0xFF, 0xE1, high, low, rest @ ..] = header {
+            let len = usize::from(u16::from_be_bytes([*high, *low])) - 2;
+            bodies.push(&rest[..len]);
+            header = &rest[len..];
+        }
+        assert!(header.is_empty());
+        bodies
+    }
+
+    /// The header's XMP, when it has one.
+    fn xmp_of(header: &[u8]) -> Option<String> {
+        let found = segments(header)
+            .into_iter()
+            .filter_map(|body| body.strip_prefix(XMP_NAME))
+            .map(|xmp| String::from_utf8(xmp.to_vec()).unwrap())
+            .collect::<Vec<_>>();
+        assert!(found.len() <= 1);
+        found.into_iter().next()
+    }
+
+    /// The text of each element named `name` in `xmp`, unescaped.
+    fn texts(xmp: &str, name: &str) -> Vec<String> {
+        use quick_xml::events::Event;
+        let mut reader = quick_xml::Reader::from_str(xmp);
+        let (mut text, mut found) = (None::<String>, Vec::new());
+        loop {
+            let before = reader.buffer_position() as usize;
+            let event = reader.read_event().unwrap();
+            let after = reader.buffer_position() as usize;
+            match event {
+                Event::Start(e) if e.name().as_ref() == name => {
+                    text = Some(String::new());
+                }
+                Event::Text(_) | Event::GeneralRef(_) => {
+                    if let Some(text) = &mut text {
+                        text.push_str(&quick_xml::escape::unescape(&xmp[before..after]).unwrap());
+                    }
+                }
+                Event::End(_) => found.extend(text.take()),
+                Event::Eof => return found,
+                _ => {}
+            }
+        }
+    }
+
+    fn header_with(choices: &MetadataChoices) -> Vec<u8> {
+        let credits = choices.credits().unwrap();
+        header(Some(camera_block()), SHRUNK, &choices.remove, &credits).0
+    }
+
+    #[test]
+    fn the_header_holds_the_exif_then_the_credits_in_xmp() {
+        let set = MetadataChoices {
+            artist: "Ana <\"AL\"> & Lima".into(),
+            copyright: "© 2026 Ana Lima's".into(),
+            ..MetadataChoices::default()
+        };
+        let header = header_with(&set);
+        let bodies = segments(&header);
+        assert_eq!(bodies.len(), 2);
+        let exif = Reader::new()
+            .read_raw(bodies[0].strip_prefix(b"Exif\0\0").unwrap().to_vec())
+            .unwrap();
+        assert_eq!(text(&exif, Tag::Artist).unwrap(), set.artist);
+        let xmp = xmp_of(&header).unwrap();
+        assert_eq!(
+            texts(&xmp, "rdf:li"),
+            [set.artist.as_str(), set.copyright.as_str()]
+        );
+        assert!(xmp.contains("<dc:creator>") && xmp.contains("<dc:rights>"));
+        // Each is left out of the XMP when it isn't set.
+        let copyright_only = MetadataChoices {
+            artist: String::new(),
+            ..set.clone()
+        };
+        let xmp = xmp_of(&header_with(&copyright_only)).unwrap();
+        assert!(!xmp.contains("dc:creator"));
+        assert_eq!(texts(&xmp, "rdf:li"), [set.copyright.as_str()]);
+    }
+
+    #[test]
+    fn without_credits_the_header_has_no_xmp() {
+        let header = header_with(&MetadataChoices::default());
+        assert_eq!(xmp_of(&header), None);
+        let bodies = segments(&header);
+        assert_eq!(bodies.len(), 1);
+        // The camera's own credits stay in the EXIF, and aren't put in XMP.
+        let exif = Reader::new()
+            .read_raw(bodies[0].strip_prefix(b"Exif\0\0").unwrap().to_vec())
+            .unwrap();
         assert_eq!(text(&exif, Tag::Artist).unwrap(), "The Camera's Owner");
     }
 

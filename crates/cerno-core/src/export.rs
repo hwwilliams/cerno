@@ -1019,6 +1019,12 @@ mod tests {
             export_to(&pair, &sized(Some(2048), from_raf), &to, IfTaken::Keep).unwrap();
             let exported = decoded(&to);
             assert_eq!((exported.width, exported.height), (1365, 2048));
+            // Another app doesn't turn it again.
+            assert_eq!(
+                exiftool_value(&to, "Orientation"),
+                "1",
+                "from_raf {from_raf}"
+            );
             let shown = crate::load_picture(&shown, Size::long_side(2048))
                 .unwrap()
                 .rgb;
@@ -1043,6 +1049,7 @@ mod tests {
         crate::turn_photo(&p, Turn::Right).unwrap();
         let after = out.path().join("after.jpg");
         export_to(&p, &sized(Some(2048), false), &after, IfTaken::Keep).unwrap();
+        assert_eq!(exiftool_value(&after, "Orientation"), "1");
         // Turned right, and for comparison turned left, which has the same size.
         let before = decoded(&before);
         let [right, left] = [6, 8].map(|orientation| turned(&before, orientation));
@@ -1050,6 +1057,281 @@ mod tests {
         assert_eq!((after.width, after.height), (1365, 2048));
         let [d, wrong] = [right, left].map(|turned| difference(&after, &turned));
         assert!(d < 4.0 && wrong > 4.0 * d, "{d:.2}, {wrong:.2}");
+    }
+
+    /// What exiftool reads for `tag` in `path`, as a number where it has one. Empty when the file
+    /// doesn't have it.
+    fn exiftool_value(path: &Path, tag: &str) -> String {
+        let output = std::process::Command::new("exiftool")
+            .args(["-s3", "-n", &format!("-{tag}")])
+            .arg(path)
+            .output()
+            .expect("exiftool is installed");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The group and name of each tag exiftool finds in `path`, and never its value. A failed
+    /// check then shows no serial number.
+    fn exiftool_tags(path: &Path) -> Vec<(String, String)> {
+        let output = std::process::Command::new("exiftool")
+            .args(["-a", "-G1", "-s"])
+            .arg(path)
+            .output()
+            .expect("exiftool is installed");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                Some((words.next()?.to_owned(), words.next()?.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Whether exiftool found a tag named `name`, in any group.
+    fn shows(tags: &[(String, String)], name: &str) -> bool {
+        tags.iter().any(|(_, tag)| tag == name)
+    }
+
+    /// Copies of the sample photo `name`'s RAF and JPEG in `dir`, each given a GPS location and
+    /// time by exiftool, since none of the samples has one.
+    fn with_location(dir: &Path, name: &str) -> [std::path::PathBuf; 2] {
+        let copies = ["raf", "jpg"].map(|ext| {
+            let to = dir.join(format!("a.{ext}"));
+            fs::copy(sample_folder().join(format!("{name}.{ext}")), &to).unwrap();
+            to
+        });
+        let status = std::process::Command::new("exiftool")
+            .args(["-q", "-q", "-overwrite_original"])
+            .args(["-GPSLatitude=48.8584", "-GPSLatitudeRef=N"])
+            .args(["-GPSLongitude=2.2945", "-GPSLongitudeRef=E"])
+            .args(["-GPSDateStamp=2026:12:20", "-GPSTimeStamp=10:00:00"])
+            .args(&copies)
+            .status()
+            .expect("exiftool is installed");
+        assert!(status.success());
+        for copy in &copies {
+            assert_ne!(exiftool_value(copy, "GPSLatitude"), "", "{copy:?}");
+        }
+        // Cerno reads the location in the RAF's preview too.
+        let preview = crate::preview::raf_preview(&copies[0]).unwrap().jpeg;
+        let exif = exif::Reader::new()
+            .read_raw(exif_block(&preview).unwrap())
+            .unwrap();
+        assert!(
+            exif.get_field(Tag::GPSLatitude, exif::In::PRIMARY)
+                .is_some()
+        );
+        copies
+    }
+
+    /// The serial numbers exiftool reads in `files`.
+    fn serial_numbers(files: &[std::path::PathBuf]) -> Vec<String> {
+        let output = std::process::Command::new("exiftool")
+            .args(["-q", "-s3", "-n", "-SerialNumber", "-InternalSerialNumber"])
+            .arg("-LensSerialNumber")
+            .args(files)
+            .output()
+            .expect("exiftool is installed");
+        let text = String::from_utf8(output.stdout).unwrap();
+        // Each file's values follow a line of its own that names it.
+        text.lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty() && !l.starts_with("========"))
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn sample_exports_keep_no_location_or_serial_number_by_default() {
+        let dir = on_disk();
+        let [raf, jpg] = with_location(dir.path(), "2026-12-20_0003");
+        let serials = serial_numbers(&[raf.clone(), jpg.clone()]);
+        assert!(serials.len() >= 2 && serials.iter().all(|s| s.len() > 4));
+        // The search below finds each one in the photo's own files.
+        let sources = [fs::read(&raf).unwrap(), fs::read(&jpg).unwrap()];
+        for serial in &serials {
+            assert!(sources.iter().any(|f| holds(f, serial.as_bytes())));
+        }
+        let photo = |files: &[&std::path::PathBuf]| {
+            crate::pairing::pair(files.iter().copied().cloned()).remove(0)
+        };
+        let kinds = [
+            (photo(&[&jpg]), false, Some(2048), Source::Jpeg),
+            (photo(&[&raf]), false, Some(2048), Source::RafPreview),
+            (photo(&[&raf]), false, None, Source::Raw),
+            (photo(&[&raf, &jpg]), false, None, Source::Jpeg),
+            (photo(&[&raf, &jpg]), true, Some(2048), Source::RafPreview),
+        ];
+        let out = on_disk();
+        for (n, (p, from_raf, long, source)) in kinds.into_iter().enumerate() {
+            let to = out.path().join(format!("{n}.jpg"));
+            let saved = export_to(&p, &sized(long, from_raf), &to, IfTaken::Keep).unwrap();
+            assert_eq!((saved.source, saved.left_out), (source, vec![]), "{n}");
+            let tags = exiftool_tags(&to);
+            assert!(!tags.iter().any(|(_, t)| t.contains("GPS")), "{n}");
+            assert!(!tags.iter().any(|(_, t)| t.contains("Serial")), "{n}");
+            let file = fs::read(&to).unwrap();
+            assert!(!serials.iter().any(|s| holds(&file, s.as_bytes())), "{n}");
+            // The rest stays, the maker notes among them.
+            for kept in ["Model", "ExposureTime", "DateTimeOriginal", "FilmMode"] {
+                assert!(shows(&tags, kept), "{n}: {kept}");
+            }
+            assert!(!shows(&tags, "Warning"), "{n}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn each_choice_removes_its_own_details_from_a_sample_export() {
+        use crate::Metadata as M;
+        let dir = on_disk();
+        let [_, jpg] = with_location(dir.path(), "2026-12-20_0003");
+        let p = crate::pairing::pair([jpg]).remove(0);
+        // For each choice: a tag only it removes, then every tag it removes.
+        let tags_of = |m: M| -> (&str, &[&str]) {
+            match m {
+                M::Gps => (
+                    "GPSLatitude",
+                    &["GPSLatitude", "GPSLongitude", "GPSDateStamp"],
+                ),
+                M::SerialNumbers => ("SerialNumber", &["SerialNumber", "InternalSerialNumber"]),
+                M::Camera => ("Model", &["Make", "Model", "FujiModel"]),
+                M::Lens => ("FocalLength", &["FocalLength", "MaxApertureValue"]),
+                M::Exposure => ("ExposureTime", &["ExposureTime", "FNumber", "ISO"]),
+                M::CaptureTime => (
+                    "DateTimeOriginal",
+                    &[
+                        "DateTimeOriginal",
+                        "CreateDate",
+                        "ModifyDate",
+                        "GPSDateStamp",
+                    ],
+                ),
+                M::MakerNotes => (
+                    "FilmMode",
+                    &["FilmMode", "InternalSerialNumber", "FujiModel"],
+                ),
+            }
+        };
+        let out = on_disk();
+        for m in M::ALL {
+            let to = out.path().join(format!("{m:?}.jpg"));
+            let choices = MetadataChoices {
+                remove: [m].into(),
+                ..MetadataChoices::default()
+            };
+            export_photo(&p, &sized(Some(2048), false), &choices, &to, IfTaken::Keep).unwrap();
+            let tags = exiftool_tags(&to);
+            for gone in tags_of(m).1 {
+                assert!(!shows(&tags, gone), "removing {m:?}: {gone}");
+            }
+            for other in M::ALL.into_iter().filter(|&o| o != m) {
+                let kept = tags_of(other).0;
+                assert!(shows(&tags, kept), "removing {m:?}: {kept}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn the_film_simulation_still_reads_from_sample_exports() {
+        let out = on_disk();
+        let mut films = 0;
+        for (n, photo) in crate::details::tests::samples().into_iter().enumerate() {
+            let to = out.path().join(format!("{n}.jpg"));
+            export_to(&photo, &sized(Some(1024), false), &to, IfTaken::Keep).unwrap();
+            let exported = crate::pairing::pair([to]).remove(0);
+            let film = crate::shot_details(&exported).unwrap().film_simulation;
+            assert_eq!(
+                film,
+                crate::shot_details(&photo).unwrap().film_simulation,
+                "{photo:?}"
+            );
+            films += usize::from(film.is_some());
+        }
+        assert!(films > 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn the_artist_and_copyright_show_in_other_apps() {
+        let p = sample("2026-12-20_0003", &["jpg"]);
+        let out = on_disk();
+        let to = out.path().join("a.jpg");
+        let choices = MetadataChoices {
+            artist: "Ana Lima".into(),
+            copyright: "© 2026 Studio Lima".into(),
+            ..MetadataChoices::default()
+        };
+        export_photo(&p, &sized(Some(1024), false), &choices, &to, IfTaken::Keep).unwrap();
+        for (tag, expected) in [
+            ("EXIF:Artist", "Ana Lima"),
+            ("EXIF:Copyright", "© 2026 Studio Lima"),
+            ("XMP-dc:Creator", "Ana Lima"),
+            ("XMP-dc:Rights", "© 2026 Studio Lima"),
+        ] {
+            assert_eq!(exiftool_value(&to, tag), expected, "{tag}");
+        }
+        // And in exiv2, which reads the files another way.
+        let output = std::process::Command::new("exiv2")
+            .args([
+                "-q",
+                "-K",
+                "Exif.Image.Artist",
+                "-K",
+                "Exif.Image.Copyright",
+                "-K",
+                "Xmp.dc.creator",
+                "-K",
+                "Xmp.dc.rights",
+                "-Pkv",
+            ])
+            .arg(&to)
+            .output()
+            .expect("exiv2 is installed");
+        let text = String::from_utf8(output.stdout).unwrap();
+        // Each line is the key, then its value.
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let value = |key: &str| {
+            let line = lines.iter().find(|words| words.first() == Some(&key));
+            line.map(|words| words[1..].join(" "))
+        };
+        assert_eq!(
+            value("Exif.Image.Artist").as_deref(),
+            Some("Ana Lima"),
+            "{text}"
+        );
+        assert_eq!(
+            value("Exif.Image.Copyright").as_deref(),
+            Some("© 2026 Studio Lima"),
+            "{text}"
+        );
+        assert_eq!(
+            value("Xmp.dc.creator").as_deref(),
+            Some("Ana Lima"),
+            "{text}"
+        );
+        // exiv2 starts a language alternative with its language.
+        let rights = value("Xmp.dc.rights").unwrap_or_default();
+        assert!(rights.ends_with("© 2026 Studio Lima"), "{text}");
+    }
+
+    #[test]
+    #[ignore]
+    fn the_focus_point_stays_only_at_the_cameras_own_size() {
+        // Taken upright, so only the size changes.
+        let p = sample("2026-12-20_0003", &["jpg"]);
+        let out = on_disk();
+        for (long, kept) in [(None, true), (Some(2048), false)] {
+            let to = out.path().join(format!("{long:?}.jpg"));
+            export_to(&p, &sized(long, false), &to, IfTaken::Keep).unwrap();
+            let tags = exiftool_tags(&to);
+            assert_eq!(shows(&tags, "FocusPixel"), kept, "{long:?}");
+            assert!(shows(&tags, "FilmMode"), "{long:?}");
+        }
     }
 
     #[test]
