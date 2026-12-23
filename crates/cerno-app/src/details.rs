@@ -4,6 +4,7 @@
 //! thumbnails need them all (D-99).
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,8 +27,9 @@ const MOST_IN_BATCH: usize = 500;
 pub struct Details {
     ctx: egui::Context,
     cache: Option<Arc<Cache>>,
-    /// By the photo's key.
-    loaded: HashMap<PathBuf, Loaded>,
+    /// By the photo's key. Those from before their photo changed show until the new ones come. A whole
+    /// folder is looked up at once, and whole strings hash faster than paths.
+    loaded: HashMap<OsString, Loaded>,
     /// The keys of the current photo and those near it, as last asked for.
     near: Vec<PathBuf>,
     /// The other photos, by their keys. Those read since stay in it until they're at its front.
@@ -35,7 +37,7 @@ pub struct Details {
     /// The photos being read. The next ones start once it's done, so the photo that's current by then
     /// comes first.
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
-    /// Leaves out the details asked for before the window started over.
+    /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
     version: u64,
 }
@@ -72,7 +74,8 @@ impl Details {
         self.loading = None;
         for (key, loaded) in read.unwrap_or_default() {
             if loaded.generation == self.generations.of(&key) {
-                self.loaded.insert(key, loaded);
+                self.generations.made(&key);
+                self.loaded.insert(key.into(), loaded);
             }
         }
         self.version += 1;
@@ -85,8 +88,9 @@ impl Details {
         for (i, (key, photo)) in near.iter().enumerate() {
             let was = self.near.iter().position(|near| near == key);
             let comes_near = was.is_none() || i == 0 && was != Some(0);
-            if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
-                self.loaded.remove(*key);
+            if comes_near && (self.loaded.get(key.as_os_str())).is_some_and(|l| l.details.is_none())
+            {
+                self.loaded.remove(key.as_os_str());
                 self.version += 1;
                 // It may be left again before its turn comes.
                 if self.rest.iter().all(|(rest, _)| rest != key) {
@@ -110,15 +114,16 @@ impl Details {
         }
         let with_generation = |(key, photo): (PathBuf, Photo)| {
             let generation = self.generations.of(&key);
-            (key, photo, generation)
+            let changed = self.generations.is_unmade(&key);
+            (key, photo, generation, changed)
         };
         let batch: Vec<_> = batch.into_iter().map(with_generation).collect();
         let cache = self.cache.clone();
         self.loading = Some(Task::start(&self.ctx, "shot details", move || {
             let start = Instant::now();
             let mut done = Vec::new();
-            for (key, photo, generation) in batch {
-                let details = read(cache.as_deref(), &photo);
+            for (key, photo, generation, changed) in batch {
+                let details = read(cache.as_deref(), &photo, changed);
                 let loaded = Loaded {
                     details,
                     generation,
@@ -154,19 +159,38 @@ impl Details {
 
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
-        self.loaded.get(key)?.details.as_ref()
+        self.loaded.get(key.as_os_str())?.details.as_ref()
     }
 
     /// The photo's number in its burst or bracket, by its key, and 0 when it has none or its file can't
     /// be read. None until that's known.
     pub fn sequence(&self, key: &Path) -> Option<u32> {
-        let details = self.loaded.get(key)?.details.as_ref();
-        Some(details.and_then(|d| d.sequence).unwrap_or(0))
+        // One from before the photo changed may be of another photo.
+        let loaded = self.up_to_date(key)?;
+        Some(
+            loaded
+                .details
+                .as_ref()
+                .and_then(|d| d.sequence)
+                .unwrap_or(0),
+        )
     }
 
-    /// Whether the photo's details, by its key, have loaded or can't be read, so `get` has all there is.
+    /// Has the details of a photo that changed read again when they're next asked for. Those from
+    /// before show until the new ones come.
+    pub fn renew(&mut self, key: &Path) {
+        self.generations.change(key);
+    }
+
+    /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
+    /// `get` has all there is.
     pub fn is_done(&self, key: &Path) -> bool {
-        (self.loaded.get(key)).is_some_and(|l| l.generation == self.generations.of(key))
+        self.up_to_date(key).is_some()
+    }
+
+    fn up_to_date(&self, key: &Path) -> Option<&Loaded> {
+        let loaded = self.loaded.get(key.as_os_str())?;
+        (loaded.generation == self.generations.of(key)).then_some(loaded)
     }
 
     /// A number that goes up when what `get` and `sequence` give may have changed.
@@ -177,7 +201,10 @@ impl Details {
     /// Puts a loaded photo's focus point here.
     #[cfg(test)]
     pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
-        let loaded = self.loaded.get_mut(key).and_then(|l| l.details.as_mut());
+        let loaded = self
+            .loaded
+            .get_mut(key.as_os_str())
+            .and_then(|l| l.details.as_mut());
         loaded.expect("loaded details").focus = Some(focus);
     }
 
@@ -191,9 +218,11 @@ impl Details {
     }
 }
 
-/// Reads one photo's details. None when its file can't be read. A panic fails this photo alone.
-fn read(cache: Option<&Cache>, photo: &Photo) -> Option<ShotDetails> {
+/// Reads one photo's details, from its file again when the photo `changed`. None when its file can't be
+/// read. A panic fails this photo alone.
+fn read(cache: Option<&Cache>, photo: &Photo, changed: bool) -> Option<ShotDetails> {
     let read = || match cache {
+        Some(cache) if changed => cache.details_afresh(photo),
         Some(cache) => cache.details(photo),
         None => shot_details(photo),
     };
@@ -289,6 +318,60 @@ mod tests {
         details.want([(key(&a), &a)]);
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
+    }
+
+    #[test]
+    fn a_photo_that_changed_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
+        let mut details = Details::new(&egui::Context::default(), None);
+        let want_a = |details: &mut Details| {
+            details.want([(key(&a), &a)]);
+            details.loading.is_some()
+        };
+        assert!(want_a(&mut details));
+        // What was being read is left out.
+        details.renew(key(&a));
+        finish(&mut details);
+        assert_eq!(details.get(key(&a)), None);
+        assert!(want_a(&mut details));
+        details.renew(key(&b));
+        finish(&mut details);
+        assert!(details.get(key(&a)).is_some());
+        // The old ones show until the new ones come. They don't say what burst it's in now.
+        assert_eq!(details.sequence(key(&a)), Some(0));
+        details.renew(key(&a));
+        assert_eq!(details.sequence(key(&a)), None);
+        assert!(want_a(&mut details));
+        assert!(details.get(key(&a)).is_some());
+        finish(&mut details);
+        assert!(!want_a(&mut details), "it would be read without end");
+        // They go when the file can't be read any more.
+        std::fs::remove_file(key(&a)).unwrap();
+        details.renew(key(&a));
+        assert!(want_a(&mut details));
+        finish(&mut details);
+        assert_eq!(details.get(key(&a)), None);
+    }
+
+    #[test]
+    fn a_changed_photo_its_batch_had_no_time_for_still_goes_past_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| plain(tmp.path(), name));
+        let mut details = Details::new(&egui::Context::default(), None);
+        for photo in [&a, &b] {
+            details.renew(key(photo));
+        }
+        // As when reading a took all the time there was.
+        let read = Loaded {
+            details: None,
+            generation: details.generations.of(key(&a)),
+        };
+        let done = vec![(key(&a).to_path_buf(), read)];
+        details.loading = Some(Task::start(&details.ctx, "a batch", move || done));
+        finish(&mut details);
+        assert!(!details.generations.is_unmade(key(&a)));
+        assert!(details.generations.is_unmade(key(&b)));
     }
 
     #[test]

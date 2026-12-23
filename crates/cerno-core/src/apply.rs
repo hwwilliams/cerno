@@ -57,7 +57,13 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
             seen => seen.map_err(|e| about(path, e)),
         })
         .collect::<io::Result<Vec<Seen>>>()?;
-    let link = fs::read_link(&sidecar_path).ok();
+    let link = match fs::read_link(&sidecar_path) {
+        Ok(to) => {
+            let file = fs::canonicalize(&sidecar_path).map_err(|e| about(&sidecar_path, e))?;
+            Some(Link { to, file })
+        }
+        Err(_) => None,
+    };
     let mut gone: Vec<Trashed> = Vec::new();
     // As they reached the trash, since a copy's time may not be as exact there.
     let mut arrived = Vec::new();
@@ -91,7 +97,7 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
     }
     // Another app may have replaced the sidecar after the check, until it went.
     if let Some(at) = gone.last().and_then(Trashed::at)
-        && let Err(e) = refuse_other_sidecar(at, link.as_deref())
+        && let Err(e) = refuse_other_sidecar(at, link.as_ref())
     {
         return Err(put_back(&gone, about(&sidecar_path, e)));
     }
@@ -114,9 +120,17 @@ fn trashed_changed(path: &Path) -> io::Error {
     )
 }
 
+/// A sidecar that is a link.
+struct Link {
+    /// What the link says, which may lead nowhere from another folder.
+    to: PathBuf,
+    /// The file it led to from the photo's own folder.
+    file: PathBuf,
+}
+
 /// An error when the sidecar at `at`, in the trash, isn't the one that was checked just before: one with a
-/// delete mark, or a link that leads to `link`. A link may lead nowhere from there.
-fn refuse_other_sidecar(at: &Path, link: Option<&Path>) -> io::Result<()> {
+/// delete mark, or a `link` to a file that still has one.
+fn refuse_other_sidecar(at: &Path, link: Option<&Link>) -> io::Result<()> {
     // The mark was right just before, so not being let in is no reason to bring the photo back.
     let kept_out =
         |e: &io::Error| cfg!(target_os = "macos") && e.kind() == io::ErrorKind::PermissionDenied;
@@ -127,8 +141,9 @@ fn refuse_other_sidecar(at: &Path, link: Option<&Path>) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if is_link || link.is_some() {
-        let same = is_link && fs::read_link(at).ok().as_deref() == link;
-        return if same { Ok(()) } else { Err(mark_changed()) };
+        let same = |link: &&Link| is_link && fs::read_link(at).is_ok_and(|to| to == link.to);
+        let link = link.filter(same).ok_or_else(mark_changed)?;
+        return refuse_other_mark(&link.file, &Mark::Delete);
     }
     match refuse_other_mark(at, &Mark::Delete) {
         Err(e) if kept_out(&e) => Ok(()),
@@ -517,10 +532,8 @@ impl Going<'_> {
         hooks::after_check(self.sidecar.0);
         let mut left = Vec::new();
         for (file, original) in originals {
-            // Asked again once the original is hidden, since its copy may go until then.
-            let has_copy = || steps.refuse_replaced(file);
-            let removed = has_copy().and_then(|()| remove_when(file, original, |_| has_copy()));
-            match removed {
+            // Its copy is looked at once the original is hidden, since it may go until then.
+            match remove_when(file, original, |_| steps.refuse_replaced(file)) {
                 Ok(()) => gone = true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => gone = true,
                 Err(e) if !gone && all_there() => return Err(steps.undo(about(file, e))),
@@ -782,10 +795,14 @@ fn refuse_to_go(from: &Path, at: &Path, held: &Held, text: Option<&str>) -> io::
     Ok(())
 }
 
-/// Whether the new file at `at` is still as Cerno made it. For the sidecar, its `text` is compared too,
-/// since its time alone wouldn't tell on a disk that keeps it to the second.
+/// Whether the new file at `at` is still as Cerno made it. What it holds is compared too, since its time
+/// alone wouldn't tell on a disk that keeps it to the second. For the sidecar, that's its `text`.
 fn is_as_made(at: &Path, held: &Held, text: Option<&str>) -> io::Result<bool> {
-    Ok(has_text(at, text)? && held.is_at(at)?)
+    let same = match text {
+        Some(_) => has_text(at, text)?,
+        None => held.has_same_bytes(at)?,
+    };
+    Ok(same && held.is_at(at)?)
 }
 
 fn has_text(sidecar: &Path, text: Option<&str>) -> io::Result<bool> {
@@ -1490,6 +1507,23 @@ mod tests {
         }
     }
 
+    /// The copy is edited, and its size and time stay the same.
+    #[test]
+    fn an_edited_copy_keeps_the_original_and_the_other_copies() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let copy = to.path().join("a.raf");
+        hooks::on_check(move |_| save_with_the_old_time(&copy, "EDITS"));
+        let error = going(&a, to.path(), |going| going.copy().unwrap_err());
+        assert!(error.to_string().contains("a.raf"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("a.raf")).unwrap(),
+            "a.raf"
+        );
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+    }
+
     #[test]
     fn a_folder_that_a_crash_could_lose_takes_no_copy() {
         let (tmp, a) = marked_with_more();
@@ -2019,6 +2053,27 @@ mod tests {
         assert!(error.starts_with("a.raf: it changed"), "{error}");
         assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
         assert_eq!(fs::read_to_string(raf).unwrap(), "a.raf, edited");
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_changes_behind_a_link_brings_the_photo_back() {
+        let (tmp, _, bin) = deleted();
+        let at = |name: &str| tmp.path().join(name);
+        fs::create_dir(at("sidecars")).unwrap();
+        fs::rename(at("a.xmp"), at("sidecars/a.xmp")).unwrap();
+        std::os::unix::fs::symlink("sidecars/a.xmp", at("a.xmp")).unwrap();
+        let a = photo(tmp.path(), "a");
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path == at("a.xmp") {
+                fs::write(at("sidecars/a.xmp"), xmp::NEW_SIDECAR).unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.xmp: its mark has changed"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp", "sidecars"]);
         assert!(all(bin.path()).is_empty());
     }
 
