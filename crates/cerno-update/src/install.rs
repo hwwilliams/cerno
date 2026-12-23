@@ -60,8 +60,12 @@ impl Place {
                     .as_deref()
                     .zip(exe)
                     .is_some_and(|(appdir, exe)| appdir.is_absolute() && exe.starts_with(appdir));
+                // One in a folder Cerno can't write to, such as /opt, is offered the release page.
+                let replaceable = |path: &Path| path.parent().is_some_and(&writable);
                 match appimage.path.map(PathBuf::from) {
-                    Some(path) if inside && path.is_absolute() => Place::AppImage(path),
+                    Some(path) if inside && path.is_absolute() && replaceable(&path) => {
+                        Place::AppImage(path)
+                    }
                     _ => Place::Elsewhere,
                 }
             }
@@ -335,6 +339,22 @@ mod tests {
         Place::of(Some(System::Linux), appimage, Some(Path::new(exe)), |_| {
             true
         })
+    }
+
+    #[test]
+    fn an_appimage_in_a_folder_cerno_cant_write_is_offered_the_release_page() {
+        let appimage = AppImage {
+            path: Some("/opt/Cerno.AppImage".into()),
+            appdir: Some(MOUNT.into()),
+        };
+        let exe = format!("{MOUNT}/usr/bin/cerno");
+        let place = Place::of(
+            Some(System::Linux),
+            appimage,
+            Some(Path::new(&exe)),
+            |folder| folder != Path::new("/opt"),
+        );
+        assert_eq!(place, Place::Elsewhere);
     }
 
     /// The same, for a program inside the AppImage.
