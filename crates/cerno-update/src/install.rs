@@ -32,25 +32,39 @@ pub enum Place {
 impl Place {
     /// Where this copy of Cerno lives.
     pub fn of_this_copy() -> Place {
-        let exe = std::env::current_exe().ok();
-        let appimage = std::env::var_os("APPIMAGE");
+        // Real paths, so a link to the program still finds its AppImage or its bundle.
+        let real = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let exe = std::env::current_exe().ok().map(real);
+        let appdir = std::env::var_os("APPDIR").map(PathBuf::from).map(real);
+        let appimage = AppImage {
+            path: std::env::var_os("APPIMAGE"),
+            appdir,
+        };
         Place::of(System::current(), appimage, exe.as_deref(), can_write)
     }
 
-    /// Where a Cerno built for `system` lives. `appimage` is the `APPIMAGE` variable, which the
-    /// AppImage sets to its own path. `exe` is the running program. `writable` says whether Cerno
-    /// can make and remove files in a folder.
+    /// Where a Cerno built for `system` lives. `exe` is the running program. `writable` says
+    /// whether Cerno can make and remove files in a folder.
     fn of(
         system: Option<System>,
-        appimage: Option<OsString>,
+        appimage: AppImage,
         exe: Option<&Path>,
         writable: impl Fn(&Path) -> bool,
     ) -> Place {
         match system {
-            Some(System::Linux) => appimage
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map_or(Place::Elsewhere, Place::AppImage),
+            Some(System::Linux) => {
+                // A program started from another AppImage, such as a terminal in an editor, has
+                // that AppImage's variables too. Only the program inside the AppImage is it.
+                let inside = appimage
+                    .appdir
+                    .as_deref()
+                    .zip(exe)
+                    .is_some_and(|(appdir, exe)| appdir.is_absolute() && exe.starts_with(appdir));
+                match appimage.path.map(PathBuf::from) {
+                    Some(path) if inside && path.is_absolute() => Place::AppImage(path),
+                    _ => Place::Elsewhere,
+                }
+            }
             Some(System::Mac) => {
                 let Some(app) = exe.and_then(app_of) else {
                     return Place::Elsewhere;
@@ -95,10 +109,11 @@ impl Place {
             return;
         };
         for entry in entries.flatten() {
+            // A time in the future counts as recent too.
             let recent = entry
                 .metadata()
                 .and_then(|m| m.modified())
-                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < LEFTOVER_AGE));
+                .is_ok_and(|time| time.elapsed().map_or(true, |age| age < LEFTOVER_AGE));
             if recent || !entry.file_name().to_string_lossy().starts_with(LEFTOVER) {
                 continue;
             }
@@ -127,8 +142,9 @@ impl Place {
         result.map_err(Error::Write)
     }
 
-    /// Starts the copy at this place on `folder`, once this Cerno has closed. Without a folder it
-    /// opens on the one open when Cerno last closed (D-77).
+    /// Starts the copy at this place on `folder`, at once. Call it after this Cerno's window has
+    /// closed and its files are saved. Without a folder the new copy opens on the one open when
+    /// Cerno last closed (D-77).
     pub fn relaunch(&self, folder: Option<&Path>) -> io::Result<()> {
         match self {
             Place::AppImage(appimage) => {
@@ -151,12 +167,12 @@ impl Place {
     }
 }
 
-/// Replaces the file `target` with `new`, which is beside it, in one step. The new file can run
-/// as the old one could.
+/// Replaces the file `target` with `new`, which is beside it, in one step. The new file has the
+/// old one's permissions, and its owner can run it.
 fn replace_file(new: &Path, target: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(target).map_or(0o755, |m| m.permissions().mode() | 0o111);
-    fs::set_permissions(new, fs::Permissions::from_mode(mode & 0o7777))?;
+    let mode = fs::metadata(target).map_or(0o755, |m| m.permissions().mode() & 0o777 | 0o100);
+    fs::set_permissions(new, fs::Permissions::from_mode(mode))?;
     fs::rename(new, target)
 }
 
@@ -167,8 +183,8 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
 
     let id = std::process::id();
-    let mount = std::env::temp_dir().join(format!("cerno-update-{id}"));
-    fs::create_dir_all(&mount)?;
+    // A new folder for each try, since one whose image didn't detach may still be in use.
+    let mount = new_folder(&std::env::temp_dir(), &format!("cerno-update-{id}-"))?;
     let hdiutil = "/usr/bin/hdiutil";
     let attach = Command::new(hdiutil)
         // No checksum of its own, since the file has passed its signature check.
@@ -189,11 +205,21 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
         return Err(e);
     }
     let new = app.with_file_name(format!("{LEFTOVER}{id}.app"));
-    let copied = Command::new("/usr/bin/ditto")
-        .arg(mount.join("Cerno.app"))
-        .arg(&new)
-        .status()
-        .and_then(|status| succeeded(status, "ditto"));
+    // ditto adds to a bundle already there, such as one a killed update left.
+    let cleared = match fs::remove_dir_all(&new) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let copied = cleared
+        .and_then(|()| {
+            Command::new("/usr/bin/ditto")
+                .arg(mount.join("Cerno.app"))
+                .arg(&new)
+                .status()
+        })
+        .and_then(|status| succeeded(status, "ditto"))
+        // ditto keeps the bundle's time from the build, which remove_leftovers would take for old.
+        .and_then(|()| fs::File::open(&new)?.set_modified(std::time::SystemTime::now()));
     let detach = Command::new(hdiutil)
         .args(["detach", "-quiet", "-force"])
         .arg(&mount)
@@ -218,6 +244,19 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
     swapped
 }
 
+/// Makes a new folder in `parent`, named `prefix` and a number, and gives its path.
+#[cfg(target_os = "macos")]
+fn new_folder(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
+    for n in 0u32.. {
+        let path = parent.join(format!("{prefix}{n}"));
+        match fs::create_dir(&path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => return result.map(|()| path),
+        }
+    }
+    Err(io::Error::other("no free name for a folder"))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn replace_app(_: &Path, _: &Path) -> io::Result<()> {
     Err(unsupported("Cerno.app is only replaced on a Mac"))
@@ -234,6 +273,14 @@ fn succeeded(status: std::process::ExitStatus, program: &str) -> io::Result<()> 
     } else {
         Err(io::Error::other(format!("{program} failed: {status}")))
     }
+}
+
+/// What the AppImage runtime tells the program it starts.
+struct AppImage {
+    /// The `APPIMAGE` variable: the AppImage's own path.
+    path: Option<OsString>,
+    /// The `APPDIR` variable: where the AppImage's contents are mounted while it runs.
+    appdir: Option<PathBuf>,
 }
 
 /// The `.app` bundle that holds `exe`, the running program, as in
@@ -262,17 +309,37 @@ mod tests {
     const EXE: &str = "/Applications/Cerno.app/Contents/MacOS/cerno";
 
     fn mac(exe: &str, writable: bool) -> Place {
-        Place::of(Some(System::Mac), None, Some(Path::new(exe)), |_| writable)
+        Place::of(
+            Some(System::Mac),
+            no_appimage(),
+            Some(Path::new(exe)),
+            |_| writable,
+        )
     }
 
+    fn no_appimage() -> AppImage {
+        AppImage {
+            path: None,
+            appdir: None,
+        }
+    }
+
+    const MOUNT: &str = "/tmp/.mount_CernoXYZ";
+
+    /// Where a Linux Cerno lives, given its `APPIMAGE` and `APPDIR` and the running program.
+    fn linux_with(appimage: Option<&str>, appdir: Option<&str>, exe: &str) -> Place {
+        let appimage = AppImage {
+            path: appimage.map(Into::into),
+            appdir: appdir.map(Into::into),
+        };
+        Place::of(Some(System::Linux), appimage, Some(Path::new(exe)), |_| {
+            true
+        })
+    }
+
+    /// The same, for a program inside the AppImage.
     fn linux(appimage: Option<&str>) -> Place {
-        let exe = Path::new("/tmp/.mount_CernoXYZ/usr/bin/cerno");
-        Place::of(
-            Some(System::Linux),
-            appimage.map(Into::into),
-            Some(exe),
-            |_| true,
-        )
+        linux_with(appimage, Some(MOUNT), &format!("{MOUNT}/usr/bin/cerno"))
     }
 
     #[test]
@@ -287,6 +354,18 @@ mod tests {
         assert_eq!(linux(None), Place::Elsewhere);
         assert_eq!(linux(Some("")), Place::Elsewhere);
         assert_eq!(linux(Some("Cerno.AppImage")), Place::Elsewhere);
+    }
+
+    #[test]
+    fn another_appimages_variables_dont_count() {
+        // A Cerno built from source, started in a terminal inside an editor's AppImage.
+        let editor = Some("/home/ana/Apps/Editor.AppImage");
+        let exe = "/home/ana/cerno/target/release/cerno";
+        assert_eq!(linux_with(editor, Some(MOUNT), exe), Place::Elsewhere);
+        let cerno = Some("/home/ana/Apps/Cerno.AppImage");
+        let inside = &format!("{MOUNT}/usr/bin/cerno");
+        assert_eq!(linux_with(cerno, None, inside), Place::Elsewhere);
+        assert_eq!(linux_with(cerno, Some(""), inside), Place::Elsewhere);
     }
 
     #[test]
@@ -319,19 +398,18 @@ mod tests {
             assert_eq!(mac(exe, true), Place::Elsewhere, "{exe}");
         }
         assert_eq!(
-            Place::of(Some(System::Mac), None, None, |_| true),
+            Place::of(Some(System::Mac), no_appimage(), None, |_| true),
             Place::Elsewhere
         );
     }
 
     #[test]
     fn a_system_with_no_release_files_cant() {
-        let place = Place::of(
-            None,
-            Some("/a.AppImage".into()),
-            Some(Path::new(EXE)),
-            |_| true,
-        );
+        let appimage = AppImage {
+            path: Some("/a.AppImage".into()),
+            appdir: Some("/".into()),
+        };
+        let place = Place::of(None, appimage, Some(Path::new(EXE)), |_| true);
         assert_eq!(place, Place::Elsewhere);
     }
 
@@ -391,20 +469,24 @@ mod tests {
         let target = place.target().unwrap();
         assert_eq!(fs::read(target).unwrap(), b"0.2.0");
         let mode = fs::metadata(target).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o751);
+        assert_eq!(mode & 0o7777, 0o750);
         assert_eq!(names_in(tmp.path()), ["Cerno.AppImage"]);
     }
 
     #[test]
     fn a_failed_replace_keeps_the_old_appimage_and_drops_the_download() {
         let tmp = tempfile::tempdir().unwrap();
-        let place = appimage_in(tmp.path(), b"0.1.0", 0o750);
-        // A folder where the download should be can't be renamed over a file.
+        // A file can't be renamed over a folder that has something in it.
+        let target = tmp.path().join("Cerno.AppImage");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("kept"), b"0.1.0").unwrap();
+        let place = Place::AppImage(target.clone());
         let download = place.download_path().unwrap();
-        fs::create_dir(&download).unwrap();
+        fs::write(&download, b"0.2.0").unwrap();
         let result = place.replace_with(&download);
         assert!(matches!(result, Err(Error::Write(_))), "{result:?}");
-        assert_eq!(fs::read(place.target().unwrap()).unwrap(), b"0.1.0");
+        assert_eq!(fs::read(target.join("kept")).unwrap(), b"0.1.0");
+        assert!(!download.exists());
     }
 
     #[test]
@@ -437,13 +519,18 @@ mod tests {
             let file = fs::File::open(path(name)).unwrap();
             file.set_modified(two_hours_ago).unwrap();
         }
-        // Another Cerno's download, still arriving.
+        // Another Cerno's download, still arriving, and one with a clock set ahead.
         fs::write(path(".Cerno-update-3.AppImage"), b"arriving").unwrap();
+        fs::write(path(".Cerno-update-4.AppImage"), b"ahead").unwrap();
+        let ahead = std::time::SystemTime::now() + LEFTOVER_AGE;
+        let file = fs::File::open(path(".Cerno-update-4.AppImage")).unwrap();
+        file.set_modified(ahead).unwrap();
         place.remove_leftovers();
         assert_eq!(
             names_in(tmp.path()),
             [
                 ".Cerno-update-3.AppImage",
+                ".Cerno-update-4.AppImage",
                 "Cerno-update-notes.txt",
                 "Cerno.AppImage"
             ]
