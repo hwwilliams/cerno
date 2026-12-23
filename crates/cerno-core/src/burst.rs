@@ -1,7 +1,7 @@
 //! Finds the bursts and brackets among a folder's photos, by the numbers the camera gives each
 //! frame (D-99).
 
-use crate::details::{Frame, IMAGE_COUNT_MAX};
+use crate::details::Frame;
 use crate::pairing::Photo;
 
 /// Photos that follow each other in a folder, and are one burst or may turn out to be.
@@ -13,8 +13,8 @@ pub struct Run<'a> {
 }
 
 /// The bursts among the `photos` of one folder, in the folder's order, and the photos that may be in
-/// one once more of them are read. `frame` gives a photo's `ShotDetails::frame`, with a number of 0 for
-/// a photo that has none, or None when it hasn't been read yet.
+/// one once more of them are read. `frame` gives a photo's `ShotDetails::frame`, or None when it hasn't
+/// been read yet.
 ///
 /// The next photo joins a burst when its number is higher than the one before, unless the camera's
 /// image count shows that it's from a later burst. So a burst with frames missing is still one, its
@@ -23,28 +23,35 @@ pub struct Run<'a> {
 ///
 /// A photo with a number that isn't higher, or with none, ends the burst. When the burst goes on after
 /// that, as after an edited copy of a frame, the frames there are in no burst.
-pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Option<Frame>) -> Vec<Run<'a>> {
+pub fn bursts<'a>(
+    photos: &'a [Photo],
+    frame: impl Fn(&Photo) -> Option<Option<Frame>>,
+) -> Vec<Run<'a>> {
     let photos = photos.iter().filter(|photo| !photo.is_duplicate());
     let frames: Vec<_> = photos.map(|photo| (photo, frame(photo))).collect();
     let mut runs = Vec::new();
-    // The last frame before the run, past any single shots. None when it hasn't been read.
-    let mut before = Some(Frame::default());
+    // The last frame before the run, past any single shots.
+    let mut before = Some(None);
     for run in frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next)) {
-        let goes_on = match (before, run[0].1) {
-            (_, Some(first)) if first.number <= 1 => Some(false),
-            (Some(before), Some(first)) => Some(is_same_burst(before, first)),
-            _ => None,
+        // None while a photo that decides it hasn't been read.
+        let is_burst = match (before, run[0].1) {
+            _ if run.iter().any(|(_, frame)| frame.is_none()) => None,
+            (_, Some(Some(first))) if first.number == 1 => Some(true),
+            (Some(Some(before)), Some(Some(first))) => Some(!is_same_burst(before, first)),
+            (None, _) => None,
+            _ => Some(true),
         };
-        let is_known = goes_on.is_some() && run.iter().all(|(_, frame)| frame.is_some());
-        let is_burst = is_known && goes_on == Some(false);
         // A photo on its own can't be in a burst, whatever its number turns out to be.
-        if run.len() > 1 && (is_burst || !is_known) {
-            let photos = run.iter().map(|(photo, _)| *photo).collect();
-            runs.push(Run { photos, is_burst });
+        if run.len() > 1 && is_burst != Some(false) {
+            runs.push(Run {
+                photos: run.iter().map(|(photo, _)| *photo).collect(),
+                is_burst: is_burst.is_some(),
+            });
         }
-        let is_single = |frame: &Option<Frame>| frame.is_some_and(|frame| frame.number == 0);
-        if let Some((_, last)) = run.iter().rfind(|(_, frame)| !is_single(frame)) {
-            before = *last;
+        // A single shot is always a run of its own.
+        let (_, last) = run[run.len() - 1];
+        if last != Some(None) {
+            before = last;
         }
     }
     runs
@@ -52,12 +59,14 @@ pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Option<Frame>) 
 
 /// Whether the photo `next` can be in the same burst as the one `before` it. One that hasn't been read
 /// may have any number.
-fn may_follow(before: Option<Frame>, next: Option<Frame>) -> bool {
+fn may_follow(before: Option<Option<Frame>>, next: Option<Option<Frame>>) -> bool {
     match (before, next) {
-        (Some(before), Some(next)) => next.number > before.number && is_same_burst(before, next),
-        (Some(before), None) => before.number > 0,
-        (None, Some(next)) => next.number > 1,
-        (None, None) => true,
+        (Some(None), _) | (_, Some(None)) => false,
+        (Some(Some(before)), Some(Some(next))) => {
+            next.number > before.number && is_same_burst(before, next)
+        }
+        (None, Some(Some(next))) => next.number > 1,
+        (_, None) => true,
     }
 }
 
@@ -65,14 +74,10 @@ fn may_follow(before: Option<Frame>, next: Option<Frame>) -> bool {
 /// camera's image count goes up by one with each frame, so between two bursts it goes up by more than
 /// their numbers do. It can't tell when a camera doesn't write it.
 fn is_same_burst(before: Frame, next: Frame) -> bool {
-    if before.number == 0 || next.number < before.number {
+    let Some(frames) = next.number.checked_sub(before.number) else {
         return false;
-    }
-    let (Some(count), Some(next_count)) = (before.image_count, next.image_count) else {
-        return true;
     };
-    let taken = next_count.wrapping_sub(count) & IMAGE_COUNT_MAX;
-    taken <= next.number - before.number
+    (next.taken_since(before)).is_none_or(|taken| taken <= frames)
 }
 
 #[cfg(test)]
@@ -80,17 +85,17 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// A frame of a camera that doesn't write its image count.
-    fn numbered(number: u32) -> Frame {
-        Frame {
+    /// A frame with this number and image count. A single shot has a 0.
+    fn frame(number: u32, image_count: Option<u32>) -> Option<Frame> {
+        (number > 0).then_some(Frame {
             number,
-            image_count: None,
-        }
+            image_count,
+        })
     }
 
     /// The runs among photos with these frames, each as the places of its photos. A photo that hasn't
     /// been read is a None.
-    fn runs(frames: &[Option<Frame>]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    fn runs(frames: &[Option<Option<Frame>>]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
         let files = (0..frames.len()).map(|i| PathBuf::from(format!("/s/{i:03}.jpg")));
         let photos = crate::pair(files);
         let at = |photo: &Photo| photos.iter().position(|p| p == photo).unwrap();
@@ -104,20 +109,22 @@ mod tests {
         (places(bursts), places(unread))
     }
 
-    /// The bursts among photos with these numbers, all read.
+    /// The bursts among photos with these numbers, all read, of a camera that doesn't write its image
+    /// count.
     fn all_read(numbers: &[u32]) -> Vec<Vec<usize>> {
-        all_known(numbers.iter().copied().map(numbered))
+        all_known(numbers.iter().map(|number| frame(*number, None)))
     }
 
     /// The bursts among photos with these numbers and image counts, all read.
     fn all_counted(frames: &[(u32, u32)]) -> Vec<Vec<usize>> {
-        all_known(frames.iter().map(|&(number, count)| Frame {
-            number,
-            image_count: Some(count),
-        }))
+        all_known(
+            frames
+                .iter()
+                .map(|&(number, count)| frame(number, Some(count))),
+        )
     }
 
-    fn all_known(frames: impl Iterator<Item = Frame>) -> Vec<Vec<usize>> {
+    fn all_known(frames: impl Iterator<Item = Option<Frame>>) -> Vec<Vec<usize>> {
         let (bursts, unread) = runs(&frames.map(Some).collect::<Vec<_>>());
         assert!(unread.is_empty());
         bursts
@@ -182,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_burst_is_told_only_once_all_that_decides_it_is_read() {
-        let [none, one, two, three] = [0, 1, 2, 3].map(|n| Some(numbered(n)));
+        let [none, one, two, three] = [0, 1, 2, 3].map(|n| Some(frame(n, None)));
         // The photo after it may still join.
         assert_eq!(runs(&[one, two, None]), (vec![], vec![vec![0, 1, 2]]));
         assert_eq!(runs(&[one, None, three]), (vec![], vec![vec![0, 1, 2]]));
@@ -204,7 +211,7 @@ mod tests {
             "b" => 2,
             _ => 3,
         };
-        let found = bursts(&photos, |photo| Some(numbered(number(photo))));
+        let found = bursts(&photos, |photo| Some(frame(number(photo), None)));
         let [run] = &found[..] else {
             panic!("{found:?}")
         };
@@ -220,7 +227,7 @@ mod tests {
         let photos = crate::details::tests::samples();
         let frame = |photo: &Photo| {
             let details = crate::shot_details(photo).unwrap();
-            Some(details.frame.unwrap_or_default())
+            Some(details.frame)
         };
         let found: Vec<Vec<_>> = bursts(&photos, frame)
             .iter()
