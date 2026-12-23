@@ -3410,6 +3410,32 @@ mod tests {
     }
 
     #[test]
+    fn undo_of_a_clearing_puts_the_mark_back_on_a_photo_that_got_its_jpeg_since() {
+        let tmp = shoot(&["a.raf", "b.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Delete);
+        let marked: Vec<_> = (app.rows.iter())
+            .filter_map(|row| Some((row.clone(), app.marks.get(&row.key)?.clone())))
+            .collect();
+        app.marks
+            .clear_all(marked.iter().map(|(row, mark)| (row, mark)));
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.show.photos()[0].kind != cerno_core::Kind::RafJpg || app.show.is_reading() {
+            assert!(Instant::now() < deadline, "the JPEG never came");
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_marks();
+            app.refresh();
+            app.update_rows();
+        }
+        let a = app.show.photos()[0].clone();
+        assert_eq!(app.marks.get(&a.key), None);
+        app.undo();
+        assert_eq!(app.marks.get(&a.key), Some(&Mark::Delete));
+    }
+
+    #[test]
     fn undo_in_another_folder_shows_its_photo_with_a_filter_on() {
         let tmp = shoot(&["x/a.jpg", "x/b.jpg", "x/c.jpg", "y/d.jpg"]);
         mark_deletes(tmp.path(), &["x/a", "y/d"]);
