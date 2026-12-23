@@ -26,6 +26,19 @@ fn name(kind: Metadata) -> &'static str {
     }
 }
 
+/// What the export dialog's line of what's removed calls `kind`, as part of a sentence.
+pub(crate) fn line_name(kind: Metadata) -> &'static str {
+    match kind {
+        Metadata::Gps => "GPS location",
+        Metadata::SerialNumbers => "serial numbers",
+        Metadata::Camera => "camera make and model",
+        Metadata::Lens => "lens",
+        Metadata::Exposure => "exposure",
+        Metadata::CaptureTime => "capture time",
+        Metadata::MakerNotes => "Fujifilm maker notes",
+    }
+}
+
 /// The field that holds the artist's name or the copyright line, whichever `label` says.
 pub(super) fn field_id(label: &str) -> egui::Id {
     egui::Id::unique("metadata").with(label)

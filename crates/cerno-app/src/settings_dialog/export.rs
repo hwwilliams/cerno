@@ -44,7 +44,7 @@ pub(super) fn has_problem(settings: &Settings) -> bool {
 }
 
 /// What to do about `problem` with the output folder.
-fn folder_advice(problem: FolderProblem) -> &'static str {
+pub(crate) fn folder_advice(problem: FolderProblem) -> &'static str {
     match problem {
         FolderProblem::Empty => "Type a folder, or pick one.",
         FolderProblem::NotText => {
@@ -58,7 +58,7 @@ fn folder_advice(problem: FolderProblem) -> &'static str {
 }
 
 /// What to do about `problem` with the file-name pattern.
-fn pattern_advice(problem: &PatternProblem) -> String {
+pub(crate) fn pattern_advice(problem: &PatternProblem) -> String {
     match problem {
         PatternProblem::Empty => "Type a pattern, such as {name}_{preset}.".to_owned(),
         PatternProblem::Character('/') => "A file name can't hold /. Take it out.".to_owned(),
