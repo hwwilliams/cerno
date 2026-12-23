@@ -40,11 +40,8 @@ impl Open {
                 "Copies Cerno's version and details of this computer for a bug report. They hold \
                  no folder or file names.",
             );
-            if show_logs.clicked() {
-                Some(Click::ShowLogs)
-            } else {
-                copy.clicked().then_some(Click::CopySystemInfo)
-            }
+            (show_logs.clicked().then_some(Click::ShowLogs))
+                .or_else(|| copy.clicked().then_some(Click::CopySystemInfo))
         })
         .inner
     }
