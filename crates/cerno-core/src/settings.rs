@@ -26,6 +26,24 @@
 //! film_simulation = false
 //! capture_time = false
 //!
+//! [export]
+//! folder = "./export"
+//! name_pattern = "{name}_{preset}"
+//! number_repeated_names = true
+//!
+//! [metadata]
+//! artist = "Ana Lima"
+//! copyright = "© 2026 Ana Lima"
+//!
+//! [metadata.remove]
+//! gps = true
+//! serial_numbers = true
+//! camera = false
+//! lens = false
+//! exposure = false
+//! capture_time = false
+//! maker_notes = false
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -85,6 +103,20 @@ pub struct Settings {
     pub copies_in_bursts: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
+    /// The folder export starts with, as written. One that starts with `./` is inside each
+    /// photo's own folder, and a full path may start with `~/` (D-45).
+    pub export_folder: String,
+    /// The pattern export names files by, without the extension (D-46).
+    pub name_pattern: String,
+    /// Whether export adds a number to the end when two photos would get the same name. When
+    /// it doesn't, the export is blocked (D-46).
+    pub number_repeated_names: bool,
+    /// The metadata export leaves out of its files (D-12).
+    pub remove_metadata: BTreeSet<Metadata>,
+    /// The artist name export adds to its files. Empty for none (D-52).
+    pub artist: String,
+    /// The copyright line export adds to its files. Empty for none (D-52).
+    pub copyright: String,
     /// The folder the cache is in. None for the default one (D-115).
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
@@ -100,6 +132,12 @@ impl Default for Settings {
             sharpen_raws: true,
             copies_in_bursts: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
+            export_folder: "./export".to_owned(),
+            name_pattern: "{name}_{preset}".to_owned(),
+            number_repeated_names: true,
+            remove_metadata: BTreeSet::from([Metadata::Gps, Metadata::SerialNumbers]),
+            artist: String::new(),
+            copyright: String::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
         }
@@ -159,6 +197,17 @@ impl Settings {
             .map(TargetProblem::SameAs)
     }
 
+    /// Why the export folder can't be used. None when it can. `./` alone is each photo's own
+    /// folder.
+    pub fn export_folder_problem(&self) -> Option<FolderProblem> {
+        folder_shape(&self.export_folder, true)
+    }
+
+    /// Why the file-name pattern can't be used. None when it can.
+    pub fn pattern_problem(&self) -> Option<PatternProblem> {
+        name_parts(&self.name_pattern).err()
+    }
+
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
     /// other value stays as the file has it, even one changed by hand since `before` was loaded.
     /// When the file can't be used, those come from `before`. Gives the settings saved.
@@ -167,7 +216,7 @@ impl Settings {
     }
 
     /// Sets each value in `now` that differs between these settings and `before`. Each part of a
-    /// move target counts on its own, and so does each shot detail.
+    /// move target counts on its own, and so does each shot detail and each kind of metadata.
     fn copy_changes(&self, before: &Settings, now: &mut Settings) {
         // Taken apart, so that the compiler asks for every new value here.
         let Settings {
@@ -177,6 +226,12 @@ impl Settings {
             sharpen_raws,
             copies_in_bursts,
             overlay,
+            export_folder,
+            name_pattern,
+            number_repeated_names,
+            remove_metadata,
+            artist,
+            copyright,
             cache_folder,
             cache_limit_mb,
         } = self;
@@ -193,13 +248,21 @@ impl Settings {
             &before.copies_in_bursts,
             &mut now.copies_in_bursts,
         );
-        for detail in overlay.symmetric_difference(&before.overlay) {
-            if overlay.contains(detail) {
-                now.overlay.insert(*detail);
-            } else {
-                now.overlay.remove(detail);
-            }
-        }
+        copy_set_changes(overlay, &before.overlay, &mut now.overlay);
+        copy_change(export_folder, &before.export_folder, &mut now.export_folder);
+        copy_change(name_pattern, &before.name_pattern, &mut now.name_pattern);
+        copy_change(
+            number_repeated_names,
+            &before.number_repeated_names,
+            &mut now.number_repeated_names,
+        );
+        copy_set_changes(
+            remove_metadata,
+            &before.remove_metadata,
+            &mut now.remove_metadata,
+        );
+        copy_change(artist, &before.artist, &mut now.artist);
+        copy_change(copyright, &before.copyright, &mut now.copyright);
         copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
         copy_change(
             cache_limit_mb,
@@ -295,9 +358,18 @@ impl Settings {
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
         let overlay = section(viewing, "overlay");
-        for detail in Detail::ALL {
-            set(overlay, detail.key(), self.overlay.contains(&detail));
-        }
+        write_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
+
+        let export = section(doc.as_table_mut(), "export");
+        set(export, "folder", self.export_folder.as_str());
+        set(export, "name_pattern", self.name_pattern.as_str());
+        set(export, "number_repeated_names", self.number_repeated_names);
+
+        let metadata = section(doc.as_table_mut(), "metadata");
+        set(metadata, "artist", self.artist.as_str());
+        set(metadata, "copyright", self.copyright.as_str());
+        let remove = section(metadata, "remove");
+        write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
 
         let cache = section(doc.as_table_mut(), "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -318,6 +390,18 @@ impl Settings {
 fn copy_change<T: Clone + PartialEq>(value: &T, before: &T, now: &mut T) {
     if value != before {
         now.clone_from(value);
+    }
+}
+
+/// Adds to `now` each item that `set` has and `before` doesn't, and takes out each one that
+/// `before` has and `set` doesn't.
+fn copy_set_changes<T: Ord + Copy>(set: &BTreeSet<T>, before: &BTreeSet<T>, now: &mut BTreeSet<T>) {
+    for item in set.symmetric_difference(before) {
+        if set.contains(item) {
+            now.insert(*item);
+        } else {
+            now.remove(item);
+        }
     }
 }
 
@@ -405,14 +489,39 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             settings.copies_in_bursts = on;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
-            for detail in Detail::ALL {
-                let path = format!("viewing.overlay.{}", detail.key());
-                match switch(overlay, &path)? {
-                    Some(true) => settings.overlay.insert(detail),
-                    Some(false) => settings.overlay.remove(&detail),
-                    None => continue,
-                };
-            }
+            let (all, key) = (&Detail::ALL, Detail::key);
+            read_switches(overlay, "viewing.overlay", all, key, &mut settings.overlay)?;
+        }
+    }
+    if let Some(export) = get(doc.as_table(), "export", "a table", Item::as_table_like)? {
+        let text = |key: &str| get(export, &format!("export.{key}"), "text", Item::as_str);
+        if let Some(folder) = text("folder")? {
+            folder.clone_into(&mut settings.export_folder);
+        }
+        if let Some(pattern) = text("name_pattern")? {
+            pattern.clone_into(&mut settings.name_pattern);
+        }
+        if let Some(on) = switch(export, "export.number_repeated_names")? {
+            settings.number_repeated_names = on;
+        }
+    }
+    if let Some(metadata) = get(doc.as_table(), "metadata", "a table", Item::as_table_like)? {
+        let text = |key: &str| get(metadata, &format!("metadata.{key}"), "text", Item::as_str);
+        if let Some(artist) = text("artist")? {
+            artist.clone_into(&mut settings.artist);
+        }
+        if let Some(copyright) = text("copyright")? {
+            copyright.clone_into(&mut settings.copyright);
+        }
+        if let Some(remove) = get(metadata, "metadata.remove", "a table", Item::as_table_like)? {
+            let (all, key) = (&Metadata::ALL, Metadata::key);
+            read_switches(
+                remove,
+                "metadata.remove",
+                all,
+                key,
+                &mut settings.remove_metadata,
+            )?;
         }
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
@@ -448,6 +557,37 @@ fn get<'a, T>(
 /// The setting at `path` that's on or off, as `get` reads it.
 fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
     get(table, path, "true or false", Item::as_bool)
+}
+
+/// Reads a table of switches, one for each of `all`, into `set`. `key` names each one in the
+/// table, and `path` is the table's own. A switch that isn't there leaves `set` as it is.
+fn read_switches<T: Ord + Copy>(
+    table: &dyn TableLike,
+    path: &str,
+    all: &[T],
+    key: fn(T) -> &'static str,
+    set: &mut BTreeSet<T>,
+) -> Result<(), String> {
+    for item in all {
+        match switch(table, &format!("{path}.{}", key(*item)))? {
+            Some(true) => set.insert(*item),
+            Some(false) => set.remove(item),
+            None => continue,
+        };
+    }
+    Ok(())
+}
+
+/// Writes a switch in `table` for each of `all`, on when `on` has it. `key` names each one.
+fn write_switches<T: Ord + Copy>(
+    table: &mut dyn TableLike,
+    all: &[T],
+    key: fn(T) -> &'static str,
+    on: &BTreeSet<T>,
+) {
+    for item in all {
+        set(table, key(*item), on.contains(item));
+    }
 }
 
 /// Why a save can count on each table being one: `parse` read the file, or it's a new one.
@@ -509,24 +649,109 @@ pub fn full_folder<'a>(folder: &'a str, home: Option<&Path>) -> Cow<'a, Path> {
 /// Why photos can't be moved to `folder`, whichever target has it. A mark in a sidecar may name one
 /// that Settings never had.
 pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
-    if folder.trim().is_empty() {
-        return Some(TargetProblem::NoFolder);
-    }
-    if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
+    let shape = folder_shape(folder, false);
+    if shape != Some(FolderProblem::Empty) && !xmp::can_hold(folder) {
         return Some(TargetProblem::BadCharacter);
+    }
+    shape.map(|problem| match problem {
+        FolderProblem::Empty => TargetProblem::NoFolder,
+        FolderProblem::NotText => TargetProblem::BadCharacter,
+        FolderProblem::NotInside => TargetProblem::NotInside,
+        FolderProblem::NotFull => TargetProblem::NotFull,
+    })
+}
+
+/// What's wrong with the way `folder` is written, as a move target or the export folder has it.
+/// `own_folder` says whether `./` alone may name the photo's own folder.
+fn folder_shape(folder: &str, own_folder: bool) -> Option<FolderProblem> {
+    if folder.trim().is_empty() {
+        return Some(FolderProblem::Empty);
+    }
+    if folder.contains([char::REPLACEMENT_CHARACTER, '\0']) {
+        return Some(FolderProblem::NotText);
     }
     if let Some(inside) = folder.strip_prefix("./") {
         let mut parts = Path::new(inside).components();
         let names = parts
             .clone()
             .any(|part| matches!(part, Component::Normal(_)));
-        if !names || parts.any(|part| part == Component::ParentDir) {
-            return Some(TargetProblem::NotInside);
+        if !(names || own_folder) || parts.any(|part| part == Component::ParentDir) {
+            return Some(FolderProblem::NotInside);
         }
     } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
-        return Some(TargetProblem::NotFull);
+        return Some(FolderProblem::NotFull);
     }
     None
+}
+
+/// The parts of an export file-name pattern, in order (D-46). Text between tags is one part.
+pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
+    if pattern.trim().is_empty() {
+        return Err(PatternProblem::Empty);
+    }
+    if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
+        return Err(PatternProblem::Character(c));
+    }
+    let unknown = |text: String| Err(PatternProblem::Unknown(text));
+    let mut parts = Vec::new();
+    for (i, piece) in pattern.split('{').enumerate() {
+        // Each piece after the first starts with a tag, which runs to the first `}`.
+        let text = if i == 0 {
+            piece
+        } else {
+            let Some((tag, after)) = piece.split_once('}') else {
+                return unknown(format!("{{{piece}"));
+            };
+            let Some(tag) = NameTag::ALL.into_iter().find(|t| t.key() == tag) else {
+                return unknown(format!("{{{tag}}}"));
+            };
+            parts.push(NamePart::Tag(tag));
+            after
+        };
+        if text.contains('}') {
+            return unknown("}".to_owned());
+        }
+        if !text.is_empty() {
+            parts.push(NamePart::Text(text));
+        }
+    }
+    Ok(parts)
+}
+
+/// A part of an export file-name pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamePart<'a> {
+    /// Text, written as it is.
+    Text(&'a str),
+    /// A tag in braces, which export fills in.
+    Tag(NameTag),
+}
+
+/// What an export file-name pattern can hold in braces (D-46).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameTag {
+    /// `{name}`
+    Name,
+    /// `{preset}`
+    Preset,
+    /// `{date}`
+    Date,
+    /// `{n}`
+    N,
+}
+
+impl NameTag {
+    pub const ALL: [NameTag; 4] = [NameTag::Name, NameTag::Preset, NameTag::Date, NameTag::N];
+
+    /// What the pattern has in braces for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            NameTag::Name => "name",
+            NameTag::Preset => "preset",
+            NameTag::Date => "date",
+            NameTag::N => "n",
+        }
+    }
 }
 
 /// Why a move target can't be used.
@@ -543,6 +768,32 @@ pub enum TargetProblem {
     NotFull,
     /// This other target has the same folder. Counted from 0.
     SameAs(usize),
+}
+
+/// Why the export folder can't be used. The checks a move target's folder shares with it give
+/// one of these too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderProblem {
+    /// There is none.
+    Empty,
+    /// It has a NUL character, or the sign that stands in for a part that isn't UTF-8 text.
+    NotText,
+    /// It starts with `./`, and goes outside the photo's own folder. For a move target, it also
+    /// names no folder inside it.
+    NotInside,
+    /// It starts with none of `./`, `~/` and `/`.
+    NotFull,
+}
+
+/// Why the export file-name pattern can't be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternProblem {
+    /// There is none.
+    Empty,
+    /// It has this character, which a file name can't hold.
+    Character(char),
+    /// It has this in braces, which isn't a `NameTag`, or a brace that isn't closed or opened.
+    Unknown(String),
 }
 
 /// How a thumbnail shows that its photo is marked for delete (D-111).
@@ -610,6 +861,49 @@ impl Detail {
     }
 }
 
+/// A kind of metadata that export can leave out of its files (D-12), in the order they're listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Metadata {
+    /// The GPS location.
+    Gps,
+    /// The serial numbers of the camera and the lens, and the one in the Fujifilm maker notes.
+    SerialNumbers,
+    /// Camera make and model.
+    Camera,
+    Lens,
+    /// Shutter, aperture and ISO.
+    Exposure,
+    /// Capture date and time.
+    CaptureTime,
+    /// The Fujifilm maker notes, which hold the film simulation.
+    MakerNotes,
+}
+
+impl Metadata {
+    pub const ALL: [Metadata; 7] = [
+        Metadata::Gps,
+        Metadata::SerialNumbers,
+        Metadata::Camera,
+        Metadata::Lens,
+        Metadata::Exposure,
+        Metadata::CaptureTime,
+        Metadata::MakerNotes,
+    ];
+
+    /// Its name in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            Metadata::Gps => "gps",
+            Metadata::SerialNumbers => "serial_numbers",
+            Metadata::Camera => "camera",
+            Metadata::Lens => "lens",
+            Metadata::Exposure => "exposure",
+            Metadata::CaptureTime => "capture_time",
+            Metadata::MakerNotes => "maker_notes",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,8 +937,29 @@ mod tests {
         assert!(!settings.copies_in_bursts);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
+        assert_eq!(settings.export_folder, "./export");
+        assert_eq!(settings.name_pattern, "{name}_{preset}");
+        assert!(settings.number_repeated_names);
+        assert_eq!(settings.export_folder_problem(), None);
+        assert_eq!(settings.pattern_problem(), None);
+        let removed: Vec<Metadata> = settings.remove_metadata.iter().copied().collect();
+        assert_eq!(removed, [Metadata::Gps, Metadata::SerialNumbers]);
+        assert_eq!(settings.artist, "");
+        assert_eq!(settings.copyright, "");
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
+    }
+
+    #[test]
+    fn a_file_from_before_export_has_the_export_defaults() {
+        let (_tmp, path) = file("[marking]\ngo_to_next = false\n[cache]\nlimit_mb = 500\n");
+        let settings = Settings::load(&path).unwrap();
+        let expected = Settings {
+            go_to_next: false,
+            cache_limit_mb: 500,
+            ..Settings::default()
+        };
+        assert_eq!(settings, expected);
     }
 
     /// Settings with every value unlike its default.
@@ -655,6 +970,12 @@ mod tests {
             sharpen_raws: false,
             copies_in_bursts: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
+            export_folder: "~/Exports/été".into(),
+            name_pattern: "{date}-{n} \"{name}\"".into(),
+            number_repeated_names: false,
+            remove_metadata: BTreeSet::from([Metadata::Lens, Metadata::MakerNotes]),
+            artist: "Ana \"AL\" Lima".into(),
+            copyright: "© 2026 Ana Lima".into(),
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
             ..Settings::default()
@@ -722,6 +1043,24 @@ focal_length = false
 lens = false
 film_simulation = false
 capture_time = false
+
+[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
+
+[metadata]
+artist = ""
+copyright = ""
+
+[metadata.remove]
+gps = true
+serial_numbers = true
+camera = false
+lens = false
+exposure = false
+capture_time = false
+maker_notes = false
 
 [cache]
 limit_mb = 1000
@@ -797,6 +1136,24 @@ copies_in_bursts = false
 # the fast SSD
 folder = "" # 2 TB
 limit_mb = 2000
+
+[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
+
+[metadata]
+artist = ""
+copyright = ""
+
+[metadata.remove]
+gps = true
+serial_numbers = true
+camera = false
+lens = false
+exposure = false
+capture_time = false
+maker_notes = false
 "#
         );
     }
@@ -805,7 +1162,7 @@ limit_mb = 2000
     fn settings_survive_in_any_shape_of_table() {
         for text in [
             "marking = {}\nviewing = {}\ncache = {}\n",
-            "marking = { targets = {} }\nviewing = { overlay = {} }\n",
+            "marking = { targets = {} }\nviewing = { overlay = {} }\nmetadata = { remove = {} }\n",
             "marking.go_to_next = true\nviewing.overlay.lens = false\n",
             "[marking.targets.9]\nname = \"Prints\"\n[viewing]\n",
         ] {
@@ -833,6 +1190,14 @@ limit_mb = 2000
             b"[viewing]\ncopies_in_bursts = 1",
             b"[viewing]\noverlay = \"lens\"",
             b"[viewing.overlay]\nlens = 1",
+            b"[export]\nfolder = 1",
+            b"[export]\nname_pattern = 1",
+            b"[export]\nnumber_repeated_names = \"yes\"",
+            b"export = 1",
+            b"[metadata]\nartist = 1",
+            b"[metadata]\ncopyright = true",
+            b"[metadata]\nremove = [\"gps\"]",
+            b"[metadata.remove]\ngps = 1",
             b"[cache]\nlimit_mb = -1",
             b"[cache]\nfolder = 1",
         ] {
@@ -993,6 +1358,81 @@ limit_mb = 2000
     }
 
     #[test]
+    fn an_export_folder_that_cant_be_used_says_why() {
+        use FolderProblem::*;
+        for (folder, problem) in [
+            ("./export", None),
+            ("./", None),
+            (".", Some(NotFull)),
+            ("./a\0b", Some(NotText)),
+            ("./a/b", None),
+            ("~/Exports", None),
+            ("/photos/été/out", None),
+            ("", Some(Empty)),
+            ("  ", Some(Empty)),
+            ("/photos/caf\u{fffd}", Some(NotText)),
+            ("./../out", Some(NotInside)),
+            ("./out/..", Some(NotInside)),
+            ("export", Some(NotFull)),
+            ("../out", Some(NotFull)),
+            ("~", Some(NotFull)),
+        ] {
+            let settings = Settings {
+                export_folder: folder.into(),
+                ..Settings::default()
+            };
+            assert_eq!(settings.export_folder_problem(), problem, "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_that_cant_be_used_says_why() {
+        use PatternProblem::*;
+        let unknown = |tag: &str| Some(Unknown(tag.into()));
+        for (pattern, problem) in [
+            ("{name}_{preset}", None),
+            ("{date}-{n}", None),
+            ("holiday", None),
+            ("{name}{name} été", None),
+            ("", Some(Empty)),
+            (" ", Some(Empty)),
+            ("a/{name}", Some(Character('/'))),
+            ("a\0b", Some(Character('\0'))),
+            ("{size}", unknown("{size}")),
+            ("{name}_{}", unknown("{}")),
+            ("{Name}", unknown("{Name}")),
+            ("{name", unknown("{name")),
+            ("{a{name}", unknown("{a")),
+            ("name}", unknown("}")),
+            ("{name}}", unknown("}")),
+        ] {
+            let settings = Settings {
+                name_pattern: pattern.into(),
+                ..Settings::default()
+            };
+            assert_eq!(settings.pattern_problem(), problem, "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_is_split_into_text_and_tags() {
+        use NamePart::*;
+        assert_eq!(
+            name_parts("{date} trip {name}_{n}.v2").unwrap(),
+            [
+                Tag(NameTag::Date),
+                Text(" trip "),
+                Tag(NameTag::Name),
+                Text("_"),
+                Tag(NameTag::N),
+                Text(".v2"),
+            ]
+        );
+        assert_eq!(name_parts("{preset}").unwrap(), [Tag(NameTag::Preset)]);
+        assert_eq!(name_parts("holiday").unwrap(), [Text("holiday")]);
+    }
+
+    #[test]
     fn two_targets_with_one_folder_name_each_other() {
         let mut settings = all_changed();
         settings.targets[4] = target("Again", "./picks/");
@@ -1029,10 +1469,13 @@ limit_mb = 2000
         settings.targets[1] = target("Family", "./family");
         settings.targets[8].name = "Prints".into();
         settings.overlay = BTreeSet::from([Detail::FileName, Detail::FileKind]);
+        settings.remove_metadata = BTreeSet::from([Metadata::SerialNumbers, Metadata::Camera]);
         let saved = settings.save_changes(&path, &before).unwrap();
         by_hand.targets[1] = target("Family", "./family");
         by_hand.targets[8].name = "Prints".into();
         by_hand.overlay.insert(Detail::FileKind);
+        // Serial numbers stay as the file has them, since they weren't changed.
+        by_hand.remove_metadata.insert(Metadata::Camera);
         assert_eq!(saved, by_hand);
         assert_eq!(Settings::load(&path).unwrap(), by_hand);
 
@@ -1065,6 +1508,15 @@ limit_mb = 2000
             (
                 "[viewing.overlay]\nlens = 1",
                 "viewing.overlay.lens should be true or false",
+            ),
+            ("[export]\nfolder = 1", "export.folder should be text"),
+            (
+                "[export]\nnumber_repeated_names = 1",
+                "export.number_repeated_names should be true or false",
+            ),
+            (
+                "[metadata.remove]\ngps = \"yes\"",
+                "metadata.remove.gps should be true or false",
             ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
         ] {
