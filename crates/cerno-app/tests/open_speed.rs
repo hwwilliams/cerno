@@ -1,0 +1,117 @@
+//! Times opening a folder of 3,000 photos: until the first screen of thumbnails shows, and until the
+//! shot details of every photo have been read. It opens the folder with its files on the disk and an
+//! empty cache, then with its files in memory and an empty cache, then with the cache filled.
+//! The photos are the first 128 KB of the RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the
+//! repo root, written under `target/`. Python takes the files out of memory.
+//! Run with `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture`.
+//! This test is ignored because it needs a release build, real samples and a quiet machine.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cerno_app::app::App;
+use cerno_core::{Cache, DEFAULT_LIMIT, Kind, scan_folder};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+const PHOTOS: usize = 3000;
+const START: u64 = 128 * 1024;
+const TIMES: usize = 5;
+
+/// Writes every file to the disk, and drops it from memory.
+const DROP_FROM_MEMORY: &str = "
+import os, sys
+for entry in os.scandir(sys.argv[1]):
+    file = os.open(entry.path, os.O_RDONLY)
+    os.fsync(file)
+    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
+    os.close(file)
+";
+
+fn shoot(samples: &Path, target: &Path) -> tempfile::TempDir {
+    let pairs = scan_folder(samples).expect("the samples can be read");
+    let pairs = pairs.iter().filter(|photo| photo.kind() == Kind::RafJpg);
+    let start = |path: Option<&Path>| {
+        let mut start = Vec::new();
+        let file = File::open(path.unwrap()).unwrap();
+        file.take(START).read_to_end(&mut start).unwrap();
+        start
+    };
+    let pairs: Vec<_> = pairs.map(|p| [start(p.raf()), start(p.jpg())]).collect();
+    assert!(!pairs.is_empty(), "no RAF+JPG pairs in the samples");
+    let folder = tempfile::tempdir_in(target).unwrap();
+    for (i, [raf, jpg]) in pairs.iter().cycle().take(PHOTOS).enumerate() {
+        fs::write(folder.path().join(format!("frame-{i:04}.raf")), raf).unwrap();
+        fs::write(folder.path().join(format!("frame-{i:04}.jpg")), jpg).unwrap();
+    }
+    folder
+}
+
+/// Opens the folder in the grid. Gives the time to the first screen of thumbnails, and to the last
+/// photo's details.
+fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
+    let cache = Arc::new(Cache::new(cache, DEFAULT_LIMIT));
+    let folder = folder.to_path_buf();
+    let start = Instant::now();
+    let mut harness = Harness::builder()
+        .with_size([1400.0, 900.0])
+        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), Some(cache)));
+    harness.key_press(egui::Key::G);
+    let (mut screen, mut details) = (None, None);
+    while screen.is_none() || details.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(60), "it never opened");
+        harness.step();
+        if details.is_none() && harness.state().has_all_details() {
+            details = Some(start.elapsed());
+        }
+        if screen.is_none() {
+            let cells = harness.query_all_by_label_contains("  ·  RAF+JPG").count();
+            let textures = harness.ctx.tex_manager();
+            let textures = textures.read();
+            let thumbnails = textures
+                .allocated()
+                .filter(|(_, texture)| texture.name.starts_with("thumbnail "))
+                .count();
+            if cells > 0 && thumbnails >= cells {
+                screen = Some(start.elapsed());
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    [screen.unwrap(), details.unwrap()]
+}
+
+#[test]
+#[ignore]
+fn opening_3000_photos_is_quick() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let samples =
+        std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
+    let target = root.join("target");
+    let folder = shoot(&samples, &target);
+    let time = |name: &str, [screen, details]: [Duration; 2]| {
+        println!(
+            "{name}: first screen {} ms, every photo's details {} ms",
+            screen.as_millis(),
+            details.as_millis()
+        );
+    };
+    for _ in 0..TIMES {
+        let cache = tempfile::tempdir_in(&target).unwrap();
+        let dropped = Command::new("python3")
+            .args(["-c", DROP_FROM_MEMORY])
+            .arg(folder.path())
+            .status();
+        assert!(dropped.is_ok_and(|status| status.success()));
+        time("From the disk", open(folder.path(), cache.path()));
+        let empty = tempfile::tempdir_in(&target).unwrap();
+        time("From memory", open(folder.path(), empty.path()));
+        time("With the cache filled", open(folder.path(), empty.path()));
+    }
+}
