@@ -9,6 +9,7 @@ use cerno_core::{Cache, Settings};
 use eframe::egui;
 
 use self::cache::Held;
+use crate::dialog;
 use crate::look;
 use crate::task::Task;
 
@@ -18,12 +19,6 @@ mod viewing;
 
 /// The dialog's size, in a window with room for it.
 const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
-
-/// The space between the dialog's edges and what's in it.
-const MARGIN: i8 = 14;
-
-/// The least space between the dialog and the window's edges.
-const AROUND: f32 = 16.0;
 
 /// The width of the list of sections.
 const LIST_WIDTH: f32 = 160.0;
@@ -102,8 +97,6 @@ struct Open {
     /// A click outside found changes, so the dialog asks to save or cancel (D-39).
     ask: bool,
     saving: Option<Task<Saved>>,
-    /// The size last drawn at.
-    size: egui::Vec2,
     /// What the cache holds has been counted for the Cache section.
     counted: bool,
     /// The dialog hasn't been drawn yet, so nothing in it has the keyboard focus.
@@ -171,7 +164,6 @@ impl SettingsDialog {
             problem,
             ask: false,
             saving: None,
-            size: egui::Vec2::ZERO,
             counted: false,
             new: true,
         });
@@ -231,24 +223,14 @@ impl SettingsDialog {
         {
             held.count(ctx);
         }
-        let size = SIZE
-            .min(ctx.content_rect().size() - egui::Vec2::splat(2.0 * (AROUND + f32::from(MARGIN))))
-            .max(egui::Vec2::ZERO);
-        if size != open.size {
-            // egui centres the dialog by its size in the last frame, so it takes another one.
-            open.size = size;
-            ctx.request_repaint();
-        }
+        let size = SIZE.min(dialog::room(ctx));
         let section = &mut self.section;
         let can_save = self.file.is_some();
         let default_folder = self.default_folder.as_deref();
         let held = self.held.as_ref();
-        let modal = egui::Modal::new(egui::Id::unique("settings"))
-            .backdrop_color(look::BEHIND_DIALOG)
-            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN))
-            .show(ctx, |ui| {
-                open.contents(ui, size, section, can_save, default_folder, held)
-            });
+        let modal = dialog::show(ctx, "settings", |ui| {
+            open.contents(ui, size, section, can_save, default_folder, held)
+        });
         if !open.is_changed() {
             open.ask = false;
         }
