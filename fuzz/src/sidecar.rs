@@ -367,6 +367,23 @@ pub(crate) const SEEDS: [(&str, u8, &str); 3] = [
     ("cernos.xmp", 0, CERNOS),
 ];
 
+/// Files that broke the fuzz test, by their issue, each with the byte that picks the mark and the
+/// turn first. Each goes in the corpus, so a run starts from the bugs found before.
+pub(crate) const FOUND: [(&str, &[u8]); 3] = [
+    (
+        "215-xmlns-prefix.xmp",
+        include_bytes!("../found/sidecar/215-xmlns-prefix.xmp"),
+    ),
+    (
+        "215-xml-prefix.xmp",
+        include_bytes!("../found/sidecar/215-xml-prefix.xmp"),
+    ),
+    (
+        "216-no-space.xmp",
+        include_bytes!("../found/sidecar/216-no-space.xmp"),
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +431,16 @@ mod tests {
             for pick in 0..=u8::MAX {
                 check(&[[pick].as_slice(), xml.as_bytes()].concat());
             }
+        }
+    }
+
+    #[test]
+    fn each_file_found_before_passes() {
+        for (name, data) in FOUND {
+            let text = std::str::from_utf8(&data[1..]).expect(name);
+            // Cerno refuses each one, so the check's write is refused too.
+            assert!(mark_and_orientation(text).is_err(), "{name}");
+            check(data);
         }
     }
 
