@@ -1,0 +1,106 @@
+# Runs each fuzz test for a few minutes (#156): once a week, when started by hand, and on pull
+# requests that change the fuzz tests. A failed run keeps the file that broke it, to download.
+# docs/test-plan.md says how to run one on a computer.
+name: Fuzz
+
+on:
+  pull_request:
+    paths:
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  # Mondays at 04:23 UTC.
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each fuzz test runs, in seconds
+        default: "300"
+
+permissions:
+  contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it.
+concurrency:
+  group: fuzz-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # cargo-fuzz needs nightly Rust. A fixed one, so a new nightly can't break the run.
+  NIGHTLY: nightly-2026-12-22
+
+jobs:
+  # The fuzz crate is outside the workspace, so Checks skips it. Its own tests show that each seed
+  # still reaches the code it's for.
+  seeds:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm.
+      - run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y nasm
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal --component rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+          key: seeds
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo +"$NIGHTLY" fmt --manifest-path fuzz/Cargo.toml --check
+      - run: cargo +"$NIGHTLY" test --manifest-path fuzz/Cargo.toml --locked
+      - run: cargo +"$NIGHTLY" run --manifest-path fuzz/Cargo.toml --locked --example seeds
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seeds
+          path: fuzz/corpus
+          retention-days: 1
+
+  fuzz:
+    name: fuzz (${{ matrix.test }})
+    needs: seeds
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The limits for each test: memory, the time for one input, and the biggest input.
+        include:
+          - test: jpeg
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: raf
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          # A develop takes far longer and more memory. A single allocation may pass the memory
+          # limit until rawler stops asking for more than the file holds (#188).
+          - test: develop
+            options: -rss_limit_mb=3072 -malloc_limit_mb=40000 -timeout=60 -max_len=65536
+          - test: sidecar
+            options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
+          - test: settings
+            options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y nasm
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo +"$NIGHTLY" install cargo-fuzz --locked --version 0.13.2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+          key: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: seeds
+          path: fuzz/corpus
+      - name: Run the fuzz test
+        env:
+          SECONDS_EACH: ${{ inputs.seconds || '300' }}
+          TEST: ${{ matrix.test }}
+          OPTIONS: ${{ matrix.options }}
+        # OPTIONS is split into words on purpose.
+        run: |
+          cargo +"$NIGHTLY" fuzz run "$TEST" -- -max_total_time="$SECONDS_EACH" $OPTIONS
+      - name: Keep the file that broke it
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-${{ matrix.test }}
+          path: fuzz/artifacts/${{ matrix.test }}
+          if-no-files-found: ignore
