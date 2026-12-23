@@ -4,7 +4,7 @@
 use cerno_core::{FolderProblem, PatternProblem, Settings};
 use eframe::egui;
 
-use super::{BROWSE_WIDTH, Open, SettingsDialog};
+use super::{BROWSE_WIDTH, Open, SettingsDialog, pick_into, typed_field};
 use crate::look;
 
 /// The field for the output folder.
@@ -26,13 +26,10 @@ pub(super) enum Click {
 impl SettingsDialog {
     pub(super) fn export_clicked(&mut self, click: Click) {
         let Click::Browse = click;
-        let Some(mut open) = self.open.take() else {
-            return;
-        };
-        if self.pick_into(&mut open.draft.export_folder) {
+        let Some(open) = &mut self.open else { return };
+        if pick_into(&self.pick_folder, &mut open.draft.export_folder) {
             open.typed.remove(&field_id(FOLDER));
         }
-        self.open = Some(open);
     }
 }
 
@@ -89,15 +86,17 @@ impl Open {
         let title = ui.label(FOLDER);
         ui.horizontal_wrapped(|ui| {
             let gap = ui.spacing().item_spacing.x;
-            let width = (ui.available_width() - BROWSE_WIDTH - gap).clamp(80.0, 360.0);
-            let id = field_id(FOLDER);
-            let field = egui::TextEdit::singleline(&mut self.draft.export_folder)
-                .id(id)
-                .hint_text("./export or ~/path")
-                .desired_width(width);
-            if look::text_box(ui, field).labelled_by(title.id).changed() {
-                self.typed.insert(id);
-            }
+            let width = (ui.available_width() - BROWSE_WIDTH - gap).max(80.0);
+            let ids = (title.id, field_id(FOLDER));
+            let folder = &mut self.draft.export_folder;
+            typed_field(
+                ui,
+                &mut self.typed,
+                ids,
+                folder,
+                "./export or ~/path",
+                width,
+            );
             let browse = ui.button("Browse…");
             look::name_for_readers(&browse, "Browse… for the output folder".to_owned());
             if browse.clicked() {
@@ -110,16 +109,10 @@ impl Open {
         }
 
         ui.add_space(8.0);
-        let title = ui.label(PATTERN);
-        let id = field_id(PATTERN);
-        let width = ui.available_width().min(360.0);
-        let field = egui::TextEdit::singleline(&mut self.draft.name_pattern)
-            .id(id)
-            .hint_text("{name}_{preset}")
-            .desired_width(width);
-        if look::text_box(ui, field).labelled_by(title.id).changed() {
-            self.typed.insert(id);
-        }
+        let ids = (ui.label(PATTERN).id, field_id(PATTERN));
+        let pattern = &mut self.draft.name_pattern;
+        let width = ui.available_width();
+        typed_field(ui, &mut self.typed, ids, pattern, "{name}_{preset}", width);
         ui.weak("Text and tags: {name}, {preset}, {date} and {n}.");
         if let Some(problem) = edited.pattern_problem() {
             look::Warning::new(ui, &pattern_advice(&problem), ui.available_width()).show(ui);

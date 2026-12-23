@@ -28,6 +28,9 @@ const LIST_WIDTH: f32 = 160.0;
 /// The width of a Browse… button, with room to spare.
 const BROWSE_WIDTH: f32 = 72.0;
 
+/// The widest a text field in a section gets.
+const FIELD_WIDTH: f32 = 360.0;
+
 /// The sections finished so far, in the order they're listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -97,19 +100,36 @@ pub struct SettingsDialog {
 
 pub(crate) type PickFolder = Box<dyn Fn(Option<&Path>) -> Option<PathBuf>>;
 
-impl SettingsDialog {
-    /// Asks for a folder in place of `folder`, written as a move target or the export folder has
-    /// it. The picker starts at that folder when it's a full path. Gives whether one was picked.
-    fn pick_into(&self, folder: &mut String) -> bool {
-        let home = std::env::home_dir();
-        let from = cerno_core::full_folder(folder.trim(), home.as_deref());
-        let from = Some(from.as_ref()).filter(|from| from.is_absolute());
-        let Some(picked) = (self.pick_folder)(from) else {
-            return false;
-        };
-        // A name that isn't UTF-8 text gets a sign that the folder's problem check finds.
-        *folder = picked.to_string_lossy().into_owned();
-        true
+/// Asks with `pick` for a folder in place of `folder`, written as a move target or the export
+/// folder has it. The picker starts at that folder when it's a full path. Gives whether one was
+/// picked.
+fn pick_into(pick: &PickFolder, folder: &mut String) -> bool {
+    let from = cerno_core::full_folder(folder.trim(), crate::list::home());
+    let from = Some(from.as_ref()).filter(|from| from.is_absolute());
+    let Some(picked) = pick(from) else {
+        return false;
+    };
+    // A name that isn't UTF-8 text gets a sign that the folder's problem check finds.
+    *folder = picked.to_string_lossy().into_owned();
+    true
+}
+
+/// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
+/// typed in, `id` goes in `typed`.
+fn typed_field(
+    ui: &mut egui::Ui,
+    typed: &mut egui::IdSet,
+    (title, id): (egui::Id, egui::Id),
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) {
+    let field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint)
+        .desired_width(width.min(FIELD_WIDTH));
+    if look::text_box(ui, field).labelled_by(title).changed() {
+        typed.insert(id);
     }
 }
 
@@ -349,23 +369,25 @@ impl Open {
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
-        for (id, text) in [
-            (export::field_id(export::FOLDER), &mut edited.export_folder),
-            (export::field_id(export::PATTERN), &mut edited.name_pattern),
-            (metadata::field_id(metadata::ARTIST), &mut edited.artist),
-            (
-                metadata::field_id(metadata::COPYRIGHT),
-                &mut edited.copyright,
-            ),
-        ] {
-            if self.typed.contains(&id) {
-                *text = text.trim().to_owned();
-            }
-        }
+        self.trim_if_typed(export::field_id(export::FOLDER), &mut edited.export_folder);
+        self.trim_if_typed(export::field_id(export::PATTERN), &mut edited.name_pattern);
+        self.trim_if_typed(metadata::field_id(metadata::ARTIST), &mut edited.artist);
+        self.trim_if_typed(
+            metadata::field_id(metadata::COPYRIGHT),
+            &mut edited.copyright,
+        );
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
         edited
+    }
+
+    /// Drops the spaces around `text` when it was typed in the field `id`. Text picked, or written
+    /// by hand, keeps its own.
+    fn trim_if_typed(&self, id: egui::Id, text: &mut String) {
+        if self.typed.contains(&id) {
+            *text = text.trim().to_owned();
+        }
     }
 
     /// The settings to save, or None when something in them has to be corrected first.
