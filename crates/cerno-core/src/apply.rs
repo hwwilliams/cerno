@@ -355,14 +355,16 @@ pub fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<P
     }
     // A second `/` would make what's joined a full path of its own.
     let inside = |folder: &Path, rest: &str| folder.join(rest.trim_start_matches('/'));
-    if let Some(rest) = to.strip_prefix("./") {
-        Ok(inside(from, rest))
+    let folder = if let Some(rest) = to.strip_prefix("./") {
+        inside(from, rest)
     } else if let Some(rest) = to.strip_prefix("~/") {
         let home = home.ok_or_else(|| io::Error::other("there is no home folder"))?;
-        Ok(inside(home, rest))
+        inside(home, rest)
     } else {
-        Ok(PathBuf::from(to))
-    }
+        PathBuf::from(to)
+    };
+    // Without the `.` parts, which can't be made as folders.
+    Ok(folder.components().collect())
 }
 
 fn missing_folder(folder: &Path, why: &str) -> io::Error {
@@ -957,6 +959,8 @@ mod tests {
             ("~/best", Some(there.join("best"))),
             ("~//top", Some(there.join("top"))),
             (full.to_str().unwrap(), Some(full.clone())),
+            ("./dots/.", None),
+            ("~/./dots/.", Some(there.join("dots"))),
         ] {
             let (tmp, a) = marked(to);
             let moved = move_photo(&a, to, Some(there)).unwrap();
