@@ -83,12 +83,57 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
 /// photo that paired (D-86). A read-only sidecar is left as it is. A photo that was moved, trashed or
 /// deleted since isn't marked either, so that no sidecar is left where it was.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
+    Ok(write_mark_keeping(photo, mark)?.mark)
+}
+
+/// What a photo's sidecar held before a mark was written, so that `put_back` can make it so again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Before {
+    /// The mark the photo had.
+    mark: Option<Mark>,
+    /// The mark written in its place.
+    written: Option<Mark>,
+    /// The sidecar's text, or `None` for no file. It's kept only when writing the old mark back
+    /// wouldn't give the same bytes, as when its fields would come back after a turn's.
+    text: Option<Option<String>>,
+}
+
+impl Before {
+    /// The mark the photo had.
+    pub fn mark(&self) -> Option<&Mark> {
+        self.mark.as_ref()
+    }
+}
+
+/// Does what `write_mark` does, and gives what the sidecar held before, for `put_back`.
+pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Before> {
     let mut before = None;
     write(photo, |old| {
-        before = old.map_or(Ok(None), xmp::mark)?;
-        xmp::with_mark(old, mark)
+        let had = old.map_or(Ok(None), xmp::mark)?;
+        let new = xmp::with_mark(old, mark)?;
+        let back = xmp::with_mark(new.as_deref(), had.as_ref())?;
+        before = Some(Before {
+            text: (back.as_deref() != old).then(|| old.map(str::to_owned)),
+            mark: had,
+            written: mark.cloned(),
+        });
+        Ok(new)
     })?;
-    Ok(before)
+    Ok(before.expect("a write that succeeds has read the sidecar"))
+}
+
+/// Puts the photo's sidecar back as it was `before` a mark was written. While it still holds what that
+/// write left, every byte comes back, and a sidecar that the write deleted (D-42) comes back too. When
+/// another app has changed it since, only the old mark comes back, and the other app's change stays.
+pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
+    write(photo, |now| {
+        if let Some(text) = &before.text
+            && xmp::with_mark(text.as_deref(), before.written.as_ref())?.as_deref() == now
+        {
+            return Ok(text.clone());
+        }
+        xmp::with_mark(now, before.mark.as_ref())
+    })
 }
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
@@ -626,6 +671,91 @@ pub(crate) mod tests {
         let tmp = folder(&[("a.jpg", "")]);
         write_mark(&photo(tmp.path(), "a"), None).unwrap();
         assert_eq!(names(tmp.path()), ["a.jpg"]);
+    }
+
+    /// The bytes of the file at `path`, or `None` when there's none.
+    fn bytes(path: &Path) -> Option<Vec<u8>> {
+        fs::read(path).ok()
+    }
+
+    #[test]
+    fn a_mark_put_back_leaves_every_byte_as_it_was() {
+        let theirs = |rating: &str| Some(OTHER_APP.replace("RATING", rating));
+        // The sidecar to start with, a mark Cerno wrote on it before, and the mark written in its place.
+        let cases = [
+            // Cerno makes the sidecar, and deletes it again.
+            (None, None, Some(Mark::Delete)),
+            // Cerno's own sidecar, deleted once its mark is cleared (D-42).
+            (None, Some(moved("./picks")), None),
+            (None, Some(Mark::Delete), Some(moved("./picks"))),
+            // Another app's sidecar and its rating (D-84, D-85).
+            (theirs("3"), None, Some(Mark::Delete)),
+            (theirs("3"), Some(Mark::Delete), None),
+            (theirs("2"), Some(moved("./picks")), None),
+            // Another app's rating of -1, which Cerno takes for a delete mark.
+            (theirs("-1"), None, None),
+            (theirs("-1"), None, Some(moved("./picks"))),
+        ];
+        for (i, (start, first, then)) in cases.into_iter().enumerate() {
+            let mut files = vec![("a.jpg", "")];
+            files.extend(start.as_deref().map(|text| ("a.xmp", text)));
+            let tmp = folder(&files);
+            let path = tmp.path().join("a.xmp");
+            if first.is_some() {
+                write_mark(&photo(tmp.path(), "a"), first.as_ref()).unwrap();
+            }
+            let was = bytes(&path);
+            let before = write_mark_keeping(&photo(tmp.path(), "a"), then.as_ref()).unwrap();
+            assert_ne!(bytes(&path), was, "case {i}");
+            put_back(&photo(tmp.path(), "a"), &before).unwrap();
+            assert_eq!(bytes(&path), was, "case {i}");
+        }
+    }
+
+    #[test]
+    fn a_mark_put_back_beside_a_turn_leaves_every_byte_as_it_was() {
+        let tmp = folder(&[]);
+        let a = marked_and_turned(tmp.path());
+        let path = tmp.path().join("a.xmp");
+        let was = fs::read(&path).unwrap();
+        let before = write_mark_keeping(&a, None).unwrap();
+        assert_eq!(read_sidecar(&a).unwrap(), (None, Some(6)));
+        put_back(&a, &before).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), was);
+    }
+
+    /// A photo with a delete mark and a turn, the kind whose sidecar `put_back` keeps the text of, in
+    /// `dir`.
+    fn marked_and_turned(dir: &Path) -> Photo {
+        let a = turnable(dir, Some(1));
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        a
+    }
+
+    #[test]
+    fn a_sidecar_changed_since_keeps_the_change_and_gets_its_mark_back() {
+        let tmp = folder(&[]);
+        let a = marked_and_turned(tmp.path());
+        let before = write_mark_keeping(&a, None).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        put_back(&a, &before).unwrap();
+        assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(3)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_made_read_only_since_isnt_put_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = folder(&[]);
+        let a = marked_and_turned(tmp.path());
+        let path = tmp.path().join("a.xmp");
+        let before = write_mark_keeping(&a, None).unwrap();
+        let cleared = fs::read(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let err = put_back(&a, &before).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), cleared);
     }
 
     #[test]
