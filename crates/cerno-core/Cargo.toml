@@ -23,6 +23,8 @@ rawler = "0.8.0"
 rayon = "1.12.0"
 # SQLite built in, so the release files need no copy of it (D-95).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+# Renames a file without ever replacing another, which the standard library can't yet.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).
 toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
