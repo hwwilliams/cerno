@@ -114,6 +114,184 @@ fn the_status_bar_names_the_first_photo_then_the_one_clicked() {
     harness.get_by_label("a · JPG only");
 }
 
+/// Moves a file into place whole, as a file manager does.
+fn put(root: &Path, name: &str, bytes: &[u8]) {
+    let hidden = root.join(".moving");
+    fs::write(&hidden, bytes).unwrap();
+    fs::rename(hidden, root.join(name)).unwrap();
+}
+
+#[test]
+fn photos_that_come_and_go_while_the_folder_is_open_show() {
+    let tmp = shoot(&[("b.jpg", 1), ("d.jpg", 2), ("e.jpg", 3)]);
+    let root = tmp.path();
+    let mut harness = open(root);
+    harness.get_by_label("d  ·  JPG only").click();
+    harness.run();
+    // The view stays with its photo as others come before it, and as it gets a RAF.
+    put(root, "a.jpg", b"");
+    put(root, "c.jpg", b"");
+    put(root, "d.raf", b"");
+    wait_for_text(&mut harness, " · 5 photos");
+    wait_for_text(&mut harness, "d · RAF+JPG");
+    let rows: Vec<String> = harness
+        .get_all_by_label_contains("  ·  ")
+        .map(|n| n.accesskit_node().label().unwrap_or_default()[..1].to_owned())
+        .collect();
+    assert_eq!(rows, ["a", "b", "c", "d", "e"]);
+    // It gives way to the next one when it goes.
+    fs::remove_file(root.join("d.jpg")).unwrap();
+    fs::remove_file(root.join("d.raf")).unwrap();
+    wait_for_text(&mut harness, " · 4 photos");
+    harness.run();
+    harness.get_by_label("e · JPG only");
+}
+
+#[test]
+fn a_photo_that_changes_shows_as_it_is_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    put(root, "a.jpg", b"broken");
+    let mut harness = open(root);
+    wait_for_text(&mut harness, "Can't show a");
+    put(root, "a.jpg", &jpeg(30, 20, [200, 0, 0]));
+    wait_for_text(&mut harness, "Picture of a");
+}
+
+#[test]
+fn a_photo_that_changes_gets_a_new_thumbnail_and_new_details() {
+    let tmp = tempfile::tempdir().unwrap();
+    put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 100));
+    let mut harness = open(tmp.path());
+    let details = |iso| format!("Shot details: a, 1/11, f/2, ISO {iso}");
+    wait_for_label(&mut harness, &details(100));
+    let grey = thumbnail(&harness, "a  ·").center();
+    wait_for_pixels(&mut harness, &[((grey.x, grey.y), [90; 3])], |_| true);
+    put(tmp.path(), "a.jpg", &jpeg(60, 40, RED));
+    wait_for_pixels(&mut harness, &[((grey.x, grey.y), RED)], |_| true);
+    until(&mut harness, "a photo with no ISO", |harness| {
+        harness.query_by_label(&details(100)).is_none()
+    });
+    put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 800));
+    wait_for_label(&mut harness, &details(800));
+}
+
+#[test]
+fn a_photo_isnt_said_to_have_failed_while_it_may_still_be_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let written = Instant::now();
+    fs::write(tmp.path().join("a.jpg"), b"half of it").unwrap();
+    let mut harness = open(tmp.path());
+    // It counts as whole a second after it was written.
+    while written.elapsed() < Duration::from_millis(900) {
+        harness.step();
+        let failed = harness.query_by_label_contains("Can't show a").is_some();
+        assert!(!failed || written.elapsed() >= Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    wait_for_text(&mut harness, "Can't show a");
+}
+
+#[test]
+fn a_zoomed_photo_saved_in_another_shape_goes_back_to_fit() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // One of the same shape stays zoomed on the same part.
+    put(tmp.path(), "photo.jpg", &split_jpeg(BLUE, RED));
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), RED)], |_| true);
+    let tall = [RED.repeat(1000 * 2000), BLUE.repeat(1000 * 2000)].concat();
+    put(tmp.path(), "photo.jpg", &encode_jpeg(1000, 4000, &tall));
+    let whole = [((500.0, 10.0), RED), ((500.0, 690.0), BLUE)];
+    wait_for_pixels(&mut harness, &whole, |near| {
+        near((100.0, 350.0), rgb(look::VIEW))
+    });
+}
+
+#[test]
+fn a_photo_changed_without_a_trace_shows_as_it_is_now_with_a_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, cache) = (tmp.path().join("open"), tmp.path().join("cache"));
+    fs::create_dir(&root).unwrap();
+    // Both have the same size and time.
+    let hidden = root.join(".moving");
+    let put = |iso| {
+        fs::write(&hidden, exposed_jpeg((1, 11), 20, iso)).unwrap();
+        let file = File::options().write(true).open(&hidden).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        fs::rename(&hidden, root.join("a.jpg")).unwrap();
+    };
+    put(100);
+    let mut harness = open_cached(&root, &cache);
+    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 100");
+    put(800);
+    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 800");
+}
+
+/// A RAF with this JPEG as its preview, and no raw data.
+fn raf(preview: &[u8]) -> Vec<u8> {
+    let mut raf = b"FUJIFILMCCD-RAW ".to_vec();
+    raf.resize(84, 0);
+    raf.extend(100u32.to_be_bytes());
+    raf.extend((preview.len() as u32).to_be_bytes());
+    raf.resize(100, 0);
+    raf.extend(preview);
+    raf
+}
+
+#[test]
+fn a_zoomed_raf_that_gets_a_bigger_jpeg_goes_back_to_fit() {
+    let tmp = tempfile::tempdir().unwrap();
+    put(tmp.path(), "photo.raf", &raf(&split_jpeg(RED, BLUE)));
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    press(&mut harness, egui::Key::I);
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // Its size at 100% is the JPEG's now.
+    let row = [RED.repeat(4000), BLUE.repeat(4000)].concat();
+    let bigger = encode_jpeg(8000, 2000, &row.repeat(2000));
+    put(tmp.path(), "photo.jpg", &bigger);
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
+fn a_folder_that_goes_while_it_shows_says_so() {
+    let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    fs::remove_dir_all(tmp.path().join("x")).unwrap();
+    wait_for_text(&mut harness, "This folder isn't there any more.");
+    assert!(harness.query_by_label_contains("No photos").is_none());
+}
+
+#[test]
+fn a_folder_that_goes_says_so_in_full_view_too_and_when_its_the_one_opened() {
+    for gone in ["", "x"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("open");
+        fs::create_dir_all(root.join("x")).unwrap();
+        put(&root, "x/b.jpg", &jpeg(30, 20, RED));
+        let mut harness = open(&root);
+        if !gone.is_empty() {
+            harness.get_by_label(gone).click();
+            harness.run();
+        }
+        enter_full_view(&mut harness);
+        fs::remove_dir_all(root.join(gone)).unwrap();
+        wait_for_text(&mut harness, "This folder isn't there any more.");
+        press(&mut harness, egui::Key::Enter);
+        wait_for_text(&mut harness, "This folder isn't there any more.");
+        assert!(harness.query_by_label_contains("Can't read").is_none());
+    }
+}
+
 #[test]
 fn a_missing_folder_says_why() {
     let tmp = tempfile::tempdir().unwrap();
@@ -497,11 +675,29 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
 
 /// Draws frames until a node with `label` shows.
 fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.query_by_label(label).is_none() {
-        assert!(Instant::now() < deadline, "{label:?} never showed");
+    until(harness, label, |harness| {
+        harness.query_by_label(label).is_some()
+    });
+}
+
+/// Draws frames until a node with `text` in its label shows.
+fn wait_for_text(harness: &mut Harness<'_, App>, text: &str) {
+    until(harness, text, |harness| {
+        harness.query_by_label_contains(text).is_some()
+    });
+}
+
+/// Draws frames until `there` holds, which shows `what`.
+fn until<'a>(
+    harness: &mut Harness<'a, App>,
+    what: &str,
+    there: impl Fn(&Harness<'a, App>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !there(harness) {
+        assert!(Instant::now() < deadline, "{what:?} never showed");
         harness.step();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

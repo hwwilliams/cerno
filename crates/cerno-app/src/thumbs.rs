@@ -59,7 +59,8 @@ struct Queue {
     wanted: Vec<Job>,
     /// The keys of the photos being made, and of those made and not yet taken in by `poll`.
     making: HashSet<PathBuf>,
-    /// Leaves out the thumbnails asked for before the window started over or their photo turned.
+    /// Leaves out the thumbnails asked for before the window started over or their photo turned
+    /// or changed.
     generations: Generations,
     stop: bool,
 }
@@ -82,8 +83,8 @@ struct Slot {
     /// None when the thumbnail failed.
     texture: Option<egui::TextureHandle>,
     shown: u64,
-    /// The generation it was asked for in. One from before its photo turned shows until the new one
-    /// comes.
+    /// The generation it was asked for in. One from before its photo turned or changed shows until the
+    /// new one comes.
     generation: u64,
 }
 
@@ -162,6 +163,7 @@ impl Thumbs {
             if generation != queue.generations.of(&key) {
                 continue;
             }
+            queue.generations.made(&key);
             let texture = image.map(|image| {
                 self.ctx.load_texture(
                     format!("thumbnail {}", key.display()),
@@ -222,14 +224,17 @@ impl Thumbs {
         }
     }
 
-    /// The photo's thumbnail, by its key. Counts as shown in this frame.
+    /// The photo's thumbnail, by its key. Counts as shown in this frame. One that failed before the
+    /// photo changed is tried again.
     pub fn get(&mut self, key: &Path) -> Thumb<'_> {
-        match self.slots.get_mut(key) {
+        let Some(slot) = self.slots.get_mut(key) else {
+            return Thumb::Loading;
+        };
+        slot.shown = self.frame;
+        match &slot.texture {
+            Some(texture) => Thumb::Ready(texture),
+            None if slot.generation == lock(&self.shared).generations.of(key) => Thumb::Failed,
             None => Thumb::Loading,
-            Some(slot) => {
-                slot.shown = self.frame;
-                slot.texture.as_ref().map_or(Thumb::Failed, Thumb::Ready)
-            }
         }
     }
 
@@ -243,8 +248,8 @@ impl Thumbs {
         queue.generations.start_over();
     }
 
-    /// Has a turned photo's thumbnail made again when it's next asked for. The one from before shows
-    /// until the new one comes.
+    /// Has the thumbnail of a photo that turned or changed made again when it's next asked for. The
+    /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
         lock(&self.shared).generations.change(key);
     }
@@ -268,23 +273,27 @@ impl Drop for Thumbs {
 /// A worker: makes the next wanted thumbnail until the window stops.
 fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     loop {
-        let job = {
+        let (job, changed) = {
             let mut queue = lock(shared);
             loop {
                 if queue.stop {
                     return;
                 }
                 if let Some(job) = queue.wanted.pop() {
+                    // Its photo may be another one by now. The list asks for that one next.
+                    if job.generation != queue.generations.of(&job.key) {
+                        continue;
+                    }
                     queue.making.insert(job.key.clone());
-                    break job;
+                    let changed = queue.generations.is_unmade(&job.key);
+                    break (job, changed);
                 }
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A panic fails this photo, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(cache, &job.photo, job.long)))
-            .ok()
-            .flatten();
+        let make = || image(cache, &job.photo, job.long, changed);
+        let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
         let done = Done {
             key: job.key,
             generation: job.generation,
@@ -297,12 +306,19 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
     }
 }
 
-fn image(cache: Option<&Cache>, photo: &Photo, long: u32) -> Option<egui::ColorImage> {
+/// The photo's thumbnail. It's made from its file again when the photo `changed`.
+fn image(
+    cache: Option<&Cache>,
+    photo: &Photo,
+    long: u32,
+    changed: bool,
+) -> Option<egui::ColorImage> {
     let Rgb {
         width,
         height,
         pixels,
     } = match cache {
+        Some(cache) if changed => cache.rgb_afresh(photo, long),
         Some(cache) => cache.rgb(photo, long),
         None => make_thumbnail(photo).and_then(|t| t.rgb(long)),
     }
@@ -557,6 +573,62 @@ pub(crate) mod tests {
         drop(thumbs);
         let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
         assert!(cache.get(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_changed_photo_is_made_again_though_the_cache_cant_tell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [mut wide, mut tall] = [jpeg(30, 20), jpeg(20, 30)];
+        let len = wide.len().max(tall.len());
+        wide.resize(len, 0);
+        tall.resize(len, 0);
+        let p = photo(tmp.path(), "a", &wide);
+        let cache = Arc::new(Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbs::with_workers(&ctx, Some(cache), 72.0, 1);
+        load(&mut thumbs, &[&p]);
+        let saved = std::fs::metadata(key(&p)).unwrap().modified().unwrap();
+        std::fs::write(key(&p), tall).unwrap();
+        let file = std::fs::File::options().write(true).open(key(&p)).unwrap();
+        file.set_modified(saved).unwrap();
+        thumbs.renew(key(&p));
+        // It's asked for until the new one has come. After that, it comes from the cache.
+        for _ in 0..2 {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                load(&mut thumbs, &[&p]);
+                if let Thumb::Ready(texture) = thumbs.get(key(&p))
+                    && texture.resolution() == [20, 30]
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the old one still shows");
+            }
+            thumbs.clear();
+        }
+    }
+
+    #[test]
+    fn a_thumbnail_asked_for_before_its_photo_changed_isnt_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
+        let mut thumbs = thumbs(0);
+        thumbs.want([(key(&a), &a), (key(&b), &b)].into_iter());
+        thumbs.renew(key(&a));
+        let (send, done) = mpsc::channel();
+        let (shared, ctx) = (thumbs.shared.clone(), thumbs.ctx.clone());
+        let worker = thread::spawn(move || work(&shared, None, &send, &ctx));
+        let made = done.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(made.key, key(&b));
+        let mut queue = lock(&thumbs.shared);
+        assert!(
+            queue.generations.is_unmade(key(&a)),
+            "the cache still has the old one"
+        );
+        queue.stop = true;
+        drop(queue);
+        thumbs.shared.wake.notify_all();
+        worker.join().unwrap();
     }
 
     #[test]

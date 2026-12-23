@@ -5,6 +5,7 @@
 //! filter or folder is picked, so a photo whose mark changes stays where it is.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Mark, MoveTarget};
@@ -100,7 +101,7 @@ pub struct Show {
     /// Every photo of the folder and its subfolders, in order.
     photos: Vec<Row>,
     /// Whether each photo gets through the filter, by its row's key. One that isn't here waits for
-    /// its mark, and doesn't show yet.
+    /// its mark, and doesn't show yet. Without a filter every photo shows, and none is here.
     settled: HashMap<PathBuf, bool>,
     choices: Vec<Choice>,
     /// How many photos' marks haven't been read yet.
@@ -163,8 +164,16 @@ impl Show {
         }
     }
 
+    /// Whether every photo that shows with this filter is known, as of the last `update`.
+    pub fn is_settled(&self) -> bool {
+        self.filter == Filter::All || !self.is_reading()
+    }
+
     /// Takes in the folder's photos, as the scan has them now.
     pub fn set_photos(&mut self, photos: Vec<Row>) {
+        if self.filter != Filter::All {
+            carry_over(&mut self.settled, &self.photos, &photos);
+        }
         self.photos = photos;
         self.stale = true;
     }
@@ -192,6 +201,7 @@ impl Show {
         self.targets = targets.to_vec();
         self.choices = choices(targets);
         self.unread = 0;
+        let all = self.filter == Filter::All;
         if !self.settled.values().any(|shows| *shows) {
             // No photo is in view that has to stay where it is. One that a failed write gave its old
             // mark back can show now.
@@ -203,7 +213,8 @@ impl Show {
             for choice in &mut self.choices {
                 choice.count += usize::from(choice.filter.takes(known) == Some(true));
             }
-            if !self.settled.contains_key(key)
+            if !all
+                && !self.settled.contains_key(key)
                 && let Some(shows) = self.filter.takes(known)
             {
                 self.settled.insert(key.clone(), shows);
@@ -211,9 +222,41 @@ impl Show {
             }
         }
         stale.then(|| {
-            let shows = |row: &&Row| self.settled.get(&row.key) == Some(&true);
+            let shows = |row: &&Row| all || self.settled.get(&row.key) == Some(&true);
             self.photos.iter().filter(shows).cloned().collect()
         })
+    }
+}
+
+/// Brings `settled` up to date with `photos`, which come after `before`. A photo is the same one as long
+/// as it has its RAF, whatever its key is now, and goes on as it was. Without that RAF, it's the one with
+/// its JPEG. Where two become one, it shows when either did. One kept before the scan found it isn't in
+/// either, and stays.
+fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Row]) {
+    // Whole strings hash faster than paths, which go part by part.
+    let there: HashMap<&OsStr, &Row> = (photos.iter())
+        .map(|row| (row.key.as_os_str(), row))
+        .collect();
+    // Gone, or now without the RAF it had. Another photo may have its key then.
+    let has_moved = |row: &&Row| {
+        let now = there.get(row.key.as_os_str());
+        now.is_none_or(|now| row.photo.raf().is_some() && now.photo.raf() != row.photo.raf())
+    };
+    let moved: Vec<_> = (before.iter().filter(has_moved))
+        .filter_map(|row| Some((row, settled.remove(&row.key)?)))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let by_raf = photos
+        .iter()
+        .filter_map(|row| Some((row.photo.raf()?, row)));
+    let by_raf: HashMap<&Path, &Row> = by_raf.collect();
+    for (row, shows) in moved {
+        let with_raf = row.photo.raf().and_then(|raf| by_raf.get(raf));
+        if let Some(now) = with_raf.or_else(|| there.get(row.key.as_os_str())) {
+            *settled.entry(now.key.clone()).or_insert(false) |= shows;
+        }
     }
 }
 
@@ -366,6 +409,86 @@ mod tests {
         assert_eq!(folder.update().unwrap(), "");
         folder.show.set_photos(folder.rows.clone());
         assert_eq!(folder.update().unwrap(), "c");
+    }
+
+    #[test]
+    fn a_photo_that_takes_the_name_of_one_that_went_shows_by_its_own_mark() {
+        let mut folder = folder(&[None, None], &[]);
+        folder.read_all();
+        assert_eq!(folder.pick(Filter::Unmarked), "ab");
+        folder.marks.set(&folder.rows[0], Some(Mark::Delete));
+        folder.show.set_photos(folder.rows[1..].to_vec());
+        assert_eq!(folder.update().unwrap(), "b");
+        folder.show.set_photos(folder.rows.clone());
+        assert_eq!(folder.update().unwrap(), "b", "it's marked for delete");
+    }
+
+    #[test]
+    fn a_photo_that_gets_or_loses_a_file_stays_in_view_whatever_its_mark() {
+        let mut folder = folder(&[None, None], &[]);
+        let jpg = folder.rows[0].key.clone();
+        let raf = jpg.with_extension("raf");
+        let row = |files: &[&PathBuf]| Row {
+            key: files[0].clone(),
+            photo: cerno_core::pair(files.iter().copied().cloned()).remove(0),
+            ..folder.rows[0].clone()
+        };
+        let (alone, pair, no_raf) = (row(&[&raf]), row(&[&jpg, &raf]), row(&[&jpg]));
+        let b = folder.rows[1].clone();
+        folder.rows = vec![alone.clone(), b.clone()];
+        folder.read_all();
+        folder.show.set_photos(folder.rows.clone());
+        assert_eq!(folder.pick(Filter::Unmarked), "ab");
+        folder.marks.set(&alone, Some(Mark::Delete));
+        for a in [pair.clone(), alone, pair, no_raf] {
+            folder.show.set_photos(vec![a, b.clone()]);
+            assert_eq!(folder.update().unwrap(), "ab");
+        }
+        assert_eq!(folder.pick(Filter::Unmarked), "b");
+    }
+
+    #[test]
+    fn a_photo_whose_files_pair_up_another_way_stays_in_view() {
+        let mut folder = folder(&[None, None], &[]);
+        let b = folder.rows[1].clone();
+        let jpg = folder.rows[0].key.clone();
+        let [jpeg, raf] = ["jpeg", "raf"].map(|extension| jpg.with_extension(extension));
+        let row = |files: &[&PathBuf], duplicate| Row {
+            key: files[0].clone(),
+            name: files[0].file_name().unwrap().to_string_lossy().into_owned(),
+            photo: cerno_core::pair(files.iter().copied().cloned()).remove(0),
+            duplicate,
+            ..b.clone()
+        };
+        // Another JPEG takes the RAF of a photo in view, which stays with its RAF.
+        let pair = row(&[&jpg, &raf], false);
+        folder.rows = vec![pair.clone(), b.clone()];
+        folder.read_all();
+        folder.show.set_photos(folder.rows.clone());
+        assert_eq!(folder.pick(Filter::Unmarked), "a.jpgb");
+        folder.marks.set(&pair, Some(Mark::Delete));
+        let now = [row(&[&jpg], true), row(&[&jpeg, &raf], false), b.clone()];
+        folder.marks.set(&now[1], Some(Mark::Delete));
+        folder.show.set_photos(now.to_vec());
+        assert_eq!(folder.update().unwrap(), "a.jpegb");
+        // A JPEG in view gets the RAF of a photo that's hidden.
+        folder.marks.set(&now[0], None);
+        assert_eq!(folder.pick(Filter::Unmarked), "a.jpgb");
+        folder.show.set_photos(vec![pair, b.clone()]);
+        assert_eq!(folder.update().unwrap(), "a.jpgb");
+    }
+
+    #[test]
+    fn a_photo_kept_before_the_scan_finds_it_shows_once_it_does() {
+        let mut folder = folder(&[None, Some(Mark::Delete)], &[]);
+        folder.read_all();
+        folder.pick(Filter::Unmarked);
+        folder.show.start_over();
+        folder.show.keep(&folder.rows[1].key);
+        folder.show.set_photos(folder.rows[..1].to_vec());
+        assert_eq!(folder.update().unwrap(), "a");
+        folder.show.set_photos(folder.rows.clone());
+        assert_eq!(folder.update().unwrap(), "ab");
     }
 
     #[test]
