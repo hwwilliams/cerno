@@ -4808,18 +4808,18 @@ fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() 
         app.with_settings(Some(file), cerno_core::Settings::default(), None)
     });
     let (whole, start, end, none) = (Some([0, 0]), Some([4, 0]), Some([0, 4]), None);
-    // What each photo's label ends with, and its line.
+    // Each photo's place as its cell gives it, and its line.
     let off = [
-        ("Burst 1 of 3", start),
-        ("Burst 2 of 3", end),
-        ("JPG only", none),
-        ("Burst 3 of 3", Some([4, 4])),
+        ("  ·  Burst 1 of 3", start),
+        ("  ·  Burst 2 of 3", end),
+        ("", none),
+        ("  ·  Burst 3 of 3", Some([4, 4])),
     ];
     let on = [
-        ("Burst 1 of 4", start),
-        ("Burst 2 of 4", whole),
-        ("Burst 3 of 4", whole),
-        ("Burst 4 of 4", end),
+        ("  ·  Burst 1 of 4", start),
+        ("  ·  Burst 2 of 4", whole),
+        ("  ·  Burst 3 of 4", whole),
+        ("  ·  Burst 4 of 4", end),
     ];
     for (n, expected) in [off, on, off].into_iter().enumerate() {
         if n > 0 {
@@ -4828,28 +4828,14 @@ fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() 
             harness.run();
             (harness.get_by_label("Show edited copies as part of a burst")).click();
             harness.run();
-            harness.get_by_label("Save").click();
-        }
-        let names = ["p0", "p1", "p1-edit", "p2"];
-        for (name, (text, _)) in names.iter().zip(expected) {
-            let place = match text {
-                "JPG only" => String::new(),
-                burst => format!("  ·  {burst}"),
-            };
-            wait_for_label(&mut harness, &format!("{name}  ·  JPG only{place}"));
+            save_settings(&mut harness);
         }
         press(&mut harness, egui::Key::Home);
-        for (name, (text, line)) in names.iter().zip(expected) {
-            let place = match text {
-                "JPG only" => String::new(),
-                burst => format!(" · {burst}"),
-            };
-            harness.get_by_label(&format!("{name} · JPG only{place}"));
-            assert_eq!(
-                burst_line(&mut harness, &format!("{name}  ·")),
-                line,
-                "{name}"
-            );
+        for (name, (place, line)) in ["p0", "p1", "p1-edit", "p2"].iter().zip(expected) {
+            let cell = format!("{name}  ·  JPG only{place}");
+            // The status bar has one space where the cell has two.
+            wait_for_label(&mut harness, &cell.replace("  ", " "));
+            assert_eq!(burst_line(&mut harness, &cell), line, "{name}");
             press(&mut harness, egui::Key::D);
         }
     }

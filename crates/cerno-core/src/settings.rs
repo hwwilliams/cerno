@@ -383,12 +383,7 @@ fn one_line(text: &str, e: &toml_edit::TomlError) -> String {
 fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     let mut settings = Settings::default();
     if let Some(marking) = get(doc.as_table(), "marking", "a table", Item::as_table_like)? {
-        if let Some(on) = get(
-            marking,
-            "marking.go_to_next",
-            "true or false",
-            Item::as_bool,
-        )? {
+        if let Some(on) = switch(marking, "marking.go_to_next")? {
             settings.go_to_next = on;
         }
         if let Some(shown) = get(
@@ -415,17 +410,16 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)? {
-        let switch = |path| get(viewing, path, "true or false", Item::as_bool);
-        if let Some(on) = switch("viewing.sharpen_raws")? {
+        if let Some(on) = switch(viewing, "viewing.sharpen_raws")? {
             settings.sharpen_raws = on;
         }
-        if let Some(on) = switch("viewing.copies_in_bursts")? {
+        if let Some(on) = switch(viewing, "viewing.copies_in_bursts")? {
             settings.copies_in_bursts = on;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
             for detail in Detail::ALL {
                 let path = format!("viewing.overlay.{}", detail.key());
-                match get(overlay, &path, "true or false", Item::as_bool)? {
+                match switch(overlay, &path)? {
                     Some(true) => settings.overlay.insert(detail),
                     Some(false) => settings.overlay.remove(&detail),
                     None => continue,
@@ -461,6 +455,11 @@ fn get<'a, T>(
             .map(Some)
             .ok_or_else(|| format!("{path} should be {want}")),
     }
+}
+
+/// The setting at `path` that's on or off, as `get` reads it.
+fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
+    get(table, path, "true or false", Item::as_bool)
 }
 
 /// Why a save can count on each table being one: `parse` read the file, or it's a new one.
