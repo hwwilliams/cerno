@@ -196,14 +196,14 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
 
 /// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
 /// the RAF's header doesn't say.
-fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
+pub(crate) fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
     let size = raf_raw_size(raf).ok().flatten()?;
     Some(cut_to_shape(size, preview))
 }
 
 /// Whether a picture this size has more to show than the `preview`, and is of a size a picture can
 /// have.
-fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
+pub(crate) fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
     width.max(height) > preview.0.max(preview.1)
         && (width as usize).saturating_mul(height as usize) <= MOST_PIXELS
 }

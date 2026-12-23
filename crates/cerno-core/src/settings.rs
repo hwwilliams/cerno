@@ -218,7 +218,7 @@ impl Settings {
     /// Why the export folder can't be used. None when it can. `./` alone is each photo's own
     /// folder.
     pub fn export_folder_problem(&self) -> Option<FolderProblem> {
-        folder_shape(&self.export_folder, true)
+        export_folder_shape(&self.export_folder)
     }
 
     /// Why the file-name pattern can't be used. None when it can.
@@ -908,6 +908,12 @@ pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
         FolderProblem::NotInside => TargetProblem::NotInside,
         FolderProblem::NotFull => TargetProblem::NotFull,
     })
+}
+
+/// What's wrong with the way `folder` is written as the export folder. `./` alone is each photo's own
+/// folder.
+pub(crate) fn export_folder_shape(folder: &str) -> Option<FolderProblem> {
+    folder_shape(folder, true)
 }
 
 /// What's wrong with the way `folder` is written, as a move target or the export folder has it.

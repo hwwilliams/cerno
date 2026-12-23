@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use crate::capture::sort_time;
 use crate::pairing::Photo;
 use crate::scan::{Folder, walk};
-use crate::view::View;
+use crate::view::{ExportFolder, View};
 use crate::watch::{self, Change, Message, Unwatched};
 
 /// Sort times go out in batches of this many, so the receiver isn't woken for every photo.
@@ -386,8 +386,14 @@ impl Scanned {
     /// The view of the folder at `path`, sorted by the times read so far. Photos whose time
     /// hasn't been read yet go at the end, by name.
     pub fn view(&self, path: &Path) -> Option<View<'_>> {
+        self.view_leaving_out(path, &ExportFolder::None)
+    }
+
+    /// The view of the folder at `path`, as `view` gives it, without the photos in the export
+    /// folders under it (D-31).
+    pub fn view_leaving_out(&self, path: &Path, export: &ExportFolder) -> Option<View<'_>> {
         let folder = self.tree.as_ref()?.find(path)?;
-        Some(View::new(folder, |p| {
+        Some(View::leaving_out(folder, export, |p| {
             self.time(p).unwrap_or(DateTime::<Utc>::MAX_UTC)
         }))
     }

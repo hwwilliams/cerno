@@ -367,14 +367,14 @@ pub fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<P
     Ok(folder.components().collect())
 }
 
-fn missing_folder(folder: &Path, why: &str) -> io::Error {
+pub(crate) fn missing_folder(folder: &Path, why: &str) -> io::Error {
     let why = format!("{} isn't {why}", folder.display());
     io::Error::new(io::ErrorKind::NotFound, why)
 }
 
 /// Makes `folder` when it isn't there, and with `parents`, the folders it's in. Gives the ones it made,
 /// each before those inside it.
-fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
     let missing: Vec<&Path> = (folder.ancestors())
         .take_while(|folder| !folder.is_dir())
         .collect();
