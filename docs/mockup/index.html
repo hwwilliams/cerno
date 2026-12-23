@@ -666,9 +666,9 @@ function renderStatus(){
  const f=cur(),fs=frames();renderFilter();
  const bb=f&&burst(f);
  $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${f.ss}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
- const mb=(m,l)=>`<button type="button" data-m="${m}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
+ const mb=(m,l)=>`<button type="button" data-m="${m}" title="${m==='x'?'X':m} ${esc(l)}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
  $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+'<span class="lit"></span>';
- $('#mk .lit').textContent=$('#mk .on span')?.textContent??'';
+ const on=$('#mk .on'),lit=$('#mk .lit');lit.textContent=on?on.querySelector('span').textContent:'';lit.title=on?on.title:'';
  // With more than five targets the names don't fit, so only the lit mark's shows, after the last key. The keys stay put.
  $('#mk').classList.toggle('short',T.filter(t=>t.dir).length>5);
  $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'')+(S.flt!=='all'?` · ${fltName(S.flt)}`:'');
