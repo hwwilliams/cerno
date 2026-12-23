@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use cerno_core::{Mark, Photo, Trash, move_photo, trash_photo};
+use cerno_core::{Mark, Photo, Trash, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
 use crate::list;
@@ -21,6 +21,8 @@ struct Job {
     key: PathBuf,
     photo: Photo,
     mark: Mark,
+    /// The folder its files are in, and the one its mark moves them to.
+    folders: Vec<PathBuf>,
     /// Where its group goes, and what the message calls that. None for the trash.
     to: Option<(To, String)>,
 }
@@ -83,7 +85,7 @@ impl Run {
         places: Places,
         written: mpsc::Receiver<()>,
     ) -> Run {
-        let jobs = jobs(plan);
+        let jobs = jobs(plan, places.home.as_deref());
         let total = jobs.len();
         let progress = Arc::new(Progress::default());
         let task = {
@@ -133,7 +135,7 @@ impl Drop for Run {
     }
 }
 
-fn jobs(plan: &Plan) -> Vec<Job> {
+fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
     let mut jobs = Vec::new();
     for group in plan.groups() {
         let to = match &group.action {
@@ -144,8 +146,15 @@ fn jobs(plan: &Plan) -> Vec<Job> {
             }),
         };
         for photo in group.photos.iter().filter(|photo| plan.has(photo)) {
+            let from = photo.row.key.parent();
+            // One that can't be worked out gets no file either.
+            let folder = match (&photo.mark, from) {
+                (Mark::Move(to), Some(from)) => target_folder(to, from, home).ok(),
+                _ => None,
+            };
             jobs.push(Job {
                 key: photo.row.key.clone(),
+                folders: from.map(PathBuf::from).into_iter().chain(folder).collect(),
                 photo: photo.row.photo.clone(),
                 mark: photo.mark.clone(),
                 to: to.clone(),
@@ -155,18 +164,17 @@ fn jobs(plan: &Plan) -> Vec<Job> {
     jobs
 }
 
-/// What one photo's move gave: the folder it's in now, if it wasn't trashed, and what was left behind.
-type Went = (Option<PathBuf>, Option<String>);
-
-fn act(job: &Job, places: &Places) -> io::Result<Went> {
+/// Moves or trashes one photo. Gives what was left behind in its old folder.
+fn act(job: &Job, places: &Places) -> io::Result<Option<String>> {
     match &job.mark {
         Mark::Delete => {
             let trash = (places.trash.as_ref())
                 .ok_or_else(|| io::Error::other("Cerno has no trash to use"))?;
-            trash_photo(&job.photo, trash).map(|()| (None, None))
+            trash_photo(&job.photo, trash).map(|()| None)
         }
-        Mark::Move(to) => move_photo(&job.photo, to, places.home.as_deref())
-            .map(|moved| (Some(moved.folder), moved.left)),
+        Mark::Move(to) => {
+            move_photo(&job.photo, to, places.home.as_deref()).map(|moved| moved.left)
+        }
     }
 }
 
@@ -174,7 +182,7 @@ fn carry_out(
     jobs: Vec<Job>,
     progress: &Progress,
     wake: impl Fn(),
-    act: impl Fn(&Job) -> io::Result<Went>,
+    act: impl Fn(&Job) -> io::Result<Option<String>>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
     for job in jobs {
@@ -182,13 +190,12 @@ fn carry_out(
             break;
         }
         // Also when it fails, since its files may not all be back.
-        outcome.folders.extend(job.key.parent().map(PathBuf::from));
+        outcome.folders.extend(job.folders.iter().cloned());
         // A panic keeps this photo from being applied, and the others go on.
         let went = catch_unwind(AssertUnwindSafe(|| act(&job)))
             .unwrap_or_else(|_| Err(io::Error::other("Cerno ran into a problem of its own")));
         match went {
-            Ok((folder, left)) => {
-                outcome.folders.extend(folder);
+            Ok(left) => {
                 outcome.left.extend(left);
                 match job.to {
                     Some((to, name)) => outcome.moved.entry(to).or_insert((name, 0)).1 += 1,
@@ -258,7 +265,6 @@ impl Outcome {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::path::Path;
     use std::time::Duration;
 
     use crate::marks::Marks;
@@ -362,9 +368,9 @@ mod tests {
         let old = format!("{}/old", list::home().unwrap().display());
         let (_tmp, _marks, plan) = planned(&[move_to("~/old"), move_to(&old)]);
         // As from two groups, of photos in two folders.
-        let mut two = jobs(&plan);
+        let mut two = jobs(&plan, None);
         two[1].to.as_mut().unwrap().1 = old;
-        let outcome = carry_out(two, &Progress::default(), || (), |_| Ok((None, None)));
+        let outcome = carry_out(two, &Progress::default(), || (), |_| Ok(None));
         assert_eq!(outcome.done(0).as_deref(), Some("Done: 2 to ~/old."));
     }
 
@@ -375,9 +381,9 @@ mod tests {
         let act = |job: &Job| match job.photo.base().to_str() {
             Some("a") => Err(io::Error::other("a.jpg: it's locked")),
             Some("b") => panic!("on purpose"),
-            _ => Ok((None, Some("c.xmp".into()))),
+            _ => Ok(Some("c.xmp".into())),
         };
-        let outcome = carry_out(jobs(&plan), &Progress::default(), || (), act);
+        let outcome = carry_out(jobs(&plan, None), &Progress::default(), || (), act);
         assert_eq!(outcome.gone.len(), 1);
         assert_eq!(
             outcome.problems(),
@@ -394,18 +400,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_move_still_names_the_folder_that_may_have_got_a_file() {
+        let (tmp, _marks, plan) = planned(&[move_to("./picks"), move_to("~/best")]);
+        let fail = |_: &Job| Err(io::Error::other("a.raf: it couldn't go back"));
+        let jobs = jobs(&plan, Some(Path::new("/home/u")));
+        let outcome = carry_out(jobs, &Progress::default(), || (), fail);
+        let shoot = tmp.path().join("shoot");
+        let folders = [shoot.join("picks"), shoot, "/home/u/best".into()];
+        assert_eq!(outcome.folders, BTreeSet::from(folders));
+        assert!(outcome.gone.is_empty());
+    }
+
+    #[test]
     fn closing_the_window_stops_after_the_photo_its_at() {
         let delete = Some(Mark::Delete);
         let (_tmp, _marks, plan) = planned(&[delete.clone(), delete.clone(), delete]);
         let (progress, tried) = (Progress::default(), Cell::new(0));
         let outcome = carry_out(
-            jobs(&plan),
+            jobs(&plan, None),
             &progress,
             || (),
             |_| {
                 tried.set(tried.get() + 1);
                 progress.stop.store(tried.get() == 2, Ordering::Relaxed);
-                Ok((None, None))
+                Ok(None)
             },
         );
         assert_eq!((tried.get(), outcome.gone.len()), (2, 2));
