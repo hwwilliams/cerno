@@ -1,4 +1,4 @@
-//! The marker that tells the next start how the last Cerno ended (D-156 to D-158).
+//! The marker that tells the next start how the last Cerno ended (D-156 to D-159).
 //!
 //! Each Cerno with a window keeps a marker in the crashes folder and holds a lock on it. The
 //! system drops the lock when the process ends, so a marker that no one holds belongs to a Cerno
@@ -24,7 +24,7 @@ const CLOSED: &str = "closed";
 /// The start of the line that names a report.
 const REPORT: &str = "report ";
 
-/// How the last Cerno ended, when that needs a warning (D-158). Of several, the first of these
+/// How the last Cerno ended, when that needs a warning (D-159). Of several, the first of these
 /// that applies wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending {

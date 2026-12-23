@@ -177,6 +177,8 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
 
+While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
+
 ### Shot details
 
 The status bar shows the current photo's file name, file kind, shutter, aperture and ISO. A detail the photo doesn't have leaves its slot empty.
@@ -262,7 +264,7 @@ A new border starts from the last one saved. A photo with a border has a small s
 
 ### After a crash
 
-When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-158). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
+When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-159). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
 
 ### Dialogs
 
