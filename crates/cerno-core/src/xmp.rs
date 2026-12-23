@@ -209,6 +209,11 @@ fn space_before(xml: &str, at: usize) -> usize {
 }
 
 fn parse(xml: &str) -> io::Result<Doc> {
+    // The reader skips a byte order mark without counting its bytes, which would put every edit
+    // in the wrong place. Only one may start the file, and the caller has taken it off.
+    if xml.starts_with(BOM) {
+        return Err(invalid("it has a second byte order mark"));
+    }
     let mut reader = Reader::from_str(xml);
     let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
     // How deep the open elements are, and the depth of the `rdf:Description` being read.
@@ -904,6 +909,14 @@ mod tests {
             r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#,
         );
         assert!(mark(&lang).is_ok(), "the xml prefix needs no declaration");
+    }
+
+    #[test]
+    fn a_second_byte_order_mark_is_an_error() {
+        // The new mark went 3 bytes early, into the middle of another app's value (#156).
+        let twice = format!("\u{feff}\u{feff}{BRIDGE}");
+        let err = with_mark(Some(&twice), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
