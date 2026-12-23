@@ -1070,9 +1070,9 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
-    /// The name of each tag exiftool finds in `path`, with its group, and never its value. A
-    /// failed check then shows no serial number.
-    fn exiftool_tags(path: &Path) -> Vec<String> {
+    /// The group and name of each tag exiftool finds in `path`, and never its value. A failed
+    /// check then shows no serial number.
+    fn exiftool_tags(path: &Path) -> Vec<(String, String)> {
         let output = std::process::Command::new("exiftool")
             .args(["-a", "-G1", "-s"])
             .arg(path)
@@ -1082,14 +1082,14 @@ mod tests {
         text.lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();
-                Some(format!("{} {}", words.next()?, words.next()?))
+                Some((words.next()?.to_owned(), words.next()?.to_owned()))
             })
             .collect()
     }
 
     /// Whether exiftool found a tag named `name`, in any group.
-    fn shows(tags: &[String], name: &str) -> bool {
-        tags.iter().any(|t| t.split(' ').nth(1) == Some(name))
+    fn shows(tags: &[(String, String)], name: &str) -> bool {
+        tags.iter().any(|(_, tag)| tag == name)
     }
 
     /// Copies of the sample photo `name`'s RAF and JPEG in `dir`, each given a GPS location and
@@ -1110,7 +1110,7 @@ mod tests {
             .expect("exiftool is installed");
         assert!(status.success());
         for copy in &copies {
-            assert!(shows(&exiftool_tags(copy), "GPSLatitude"), "{copy:?}");
+            assert_ne!(exiftool_value(copy, "GPSLatitude"), "", "{copy:?}");
         }
         // Cerno reads the location in the RAF's preview too.
         let preview = crate::preview::raf_preview(&copies[0]).unwrap().jpeg;
@@ -1124,22 +1124,19 @@ mod tests {
         copies
     }
 
-    /// The serial numbers exiftool reads in `path`.
-    fn serial_numbers(path: &Path) -> Vec<String> {
+    /// The serial numbers exiftool reads in `files`.
+    fn serial_numbers(files: &[std::path::PathBuf]) -> Vec<String> {
         let output = std::process::Command::new("exiftool")
-            .args([
-                "-s3",
-                "-SerialNumber",
-                "-InternalSerialNumber",
-                "-LensSerialNumber",
-            ])
-            .arg(path)
+            .args(["-q", "-s3", "-SerialNumber", "-InternalSerialNumber"])
+            .arg("-LensSerialNumber")
+            .args(files)
             .output()
             .expect("exiftool is installed");
         let text = String::from_utf8(output.stdout).unwrap();
+        // Each file's values follow a line of its own that names it.
         text.lines()
             .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !l.starts_with("========"))
             .collect()
     }
 
@@ -1148,10 +1145,7 @@ mod tests {
     fn sample_exports_keep_no_location_or_serial_number_by_default() {
         let dir = on_disk();
         let [raf, jpg] = with_location(dir.path(), "2026-12-20_0003");
-        let serials: Vec<String> = [&raf, &jpg]
-            .into_iter()
-            .flat_map(|f| serial_numbers(f))
-            .collect();
+        let serials = serial_numbers(&[raf.clone(), jpg.clone()]);
         assert!(serials.len() >= 2 && serials.iter().all(|s| s.len() > 4));
         let photo = |files: &[&std::path::PathBuf]| {
             crate::pairing::pair(files.iter().copied().cloned()).remove(0)
@@ -1169,20 +1163,15 @@ mod tests {
             let saved = export_to(&p, &sized(long, from_raf), &to, IfTaken::Keep).unwrap();
             assert_eq!((saved.source, saved.left_out), (source, vec![]), "{n}");
             let tags = exiftool_tags(&to);
-            assert!(
-                !tags
-                    .iter()
-                    .any(|t| t.starts_with("[GPS]") || t.contains("GPS")),
-                "{n}"
-            );
-            assert!(!tags.iter().any(|t| t.contains("Serial")), "{n}");
+            assert!(!tags.iter().any(|(_, t)| t.contains("GPS")), "{n}");
+            assert!(!tags.iter().any(|(_, t)| t.contains("Serial")), "{n}");
             let file = fs::read(&to).unwrap();
             assert!(!serials.iter().any(|s| holds(&file, s.as_bytes())), "{n}");
             // The rest stays, the maker notes among them.
             for kept in ["Model", "ExposureTime", "DateTimeOriginal", "FilmMode"] {
                 assert!(shows(&tags, kept), "{n}: {kept}");
             }
-            assert_eq!(exiftool_value(&to, "Warning"), "", "{n}");
+            assert!(!shows(&tags, "Warning"), "{n}");
         }
     }
 
