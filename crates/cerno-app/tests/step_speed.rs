@@ -345,7 +345,7 @@ fn peak_rss() -> Option<u64> {
 #[test]
 #[ignore]
 fn stepping_through_3000_photos_keeps_up() {
-    // Writes the log at its default level, as Cerno does (D-145).
+    // Writes the log at its default level, as Cerno does (D-152).
     let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
     let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user()).install();
     let Some((tmp, full)) = shoot() else { return };

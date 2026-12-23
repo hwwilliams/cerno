@@ -122,7 +122,7 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     ] {
         assert!(lines.contains(&expected), "{expected}\n{text}");
     }
-    // At `debug`, how long the picture on screen took (D-143).
+    // At `debug`, how long the picture on screen took (D-150).
     let loaded =
         |l: &&str| l.starts_with("debug Took ") && l.contains(" ms to load ~/shoot/a.jpg at ");
     assert!(lines.iter().any(loaded), "{text}");

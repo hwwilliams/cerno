@@ -1,5 +1,5 @@
 //! The About section of the Settings dialog: the version of Cerno in use, and a button that opens
-//! the log folder (D-140).
+//! the log folder (D-147).
 
 use eframe::egui;
 
