@@ -36,7 +36,8 @@ pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use settings::{DeleteMark, Detail, MoveTarget, Settings, TargetProblem, full_folder};
 pub use sidecar::{
-    read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo, write_mark,
+    Before, put_back, read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo,
+    write_mark, write_mark_keeping,
 };
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
