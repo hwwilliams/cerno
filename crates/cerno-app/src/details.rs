@@ -95,8 +95,10 @@ impl Details {
             return;
         };
         let (cache, photo) = (self.cache.clone(), photo.clone());
+        let changed = self.generations.make(key);
         let task = Task::start(&self.ctx, "shot details", move || {
             let details = match cache {
+                Some(cache) if changed => cache.details_afresh(&photo),
                 Some(cache) => cache.details(&photo),
                 None => shot_details(&photo),
             };

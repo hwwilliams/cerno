@@ -22,7 +22,7 @@ use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
-use crate::picture::{Picture, Shown, Wanted};
+use crate::picture::{self, Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Filter, Show};
 use crate::slots::{self, Slots};
@@ -160,6 +160,8 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
+    /// The current photo's key, and its shape when its picture last loaded.
+    seen_shape: Option<(PathBuf, picture::Shape)>,
     /// Z was pressed, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
@@ -232,6 +234,7 @@ impl App {
             in_view: true,
             full_view: false,
             zoom: Zoom::default(),
+            seen_shape: None,
             zoom_key: false,
             show_clipped: false,
             show_details: true,
@@ -372,6 +375,13 @@ impl App {
             let before = self.current.index();
             self.current.rebuilt(&self.rows, &rows);
             self.rows = rows;
+            // A photo that got or lost its JPEG has another key, and is still zoomed as it was.
+            if let (Some((seen, _)), Some(key)) = (&mut self.seen_shape, self.current.key())
+                && seen != key
+                && browse::row_of(&self.rows, seen) == self.current.index()
+            {
+                *seen = key.to_path_buf();
+            }
             // The photo may have come into the rows only now, or moved as the scan sorts them. The
             // view stays with it, unless it was scrolled away.
             self.jump |= self.in_view && self.current.index() != before;
@@ -403,6 +413,11 @@ impl App {
         self.in_view = true;
         self.picks += 1;
         self.update_rows();
+    }
+
+    /// The photos shown, in order.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
     }
 
     /// Whether a scan is still running.
@@ -1427,10 +1442,15 @@ impl App {
     /// Takes in the pictures loaded. When the current photo comes back turned or in another size, zoomed,
     /// it would show another part of it, so it fits again.
     fn poll_picture(&mut self) {
-        let shape = |app: &App| app.picture.shape(app.current.key()?);
-        let before = shape(self);
         self.picture.poll();
-        if before.is_some() && shape(self) != before {
+        let Some(key) = self.current.key() else {
+            return;
+        };
+        let Some(shape) = self.picture.shape(key) else {
+            return;
+        };
+        let seen = self.seen_shape.replace((key.to_path_buf(), shape));
+        if seen.is_some_and(|(seen, before)| seen == key && before != shape) {
             self.zoom.fit();
         }
     }

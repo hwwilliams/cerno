@@ -10,27 +10,52 @@ pub struct Generations {
     count: u64,
     /// The count when the window last started over.
     started: u64,
-    /// The count when each photo last changed since then.
-    changed: HashMap<PathBuf, u64>,
+    /// The photos that changed since then.
+    changed: HashMap<PathBuf, Changed>,
+}
+
+struct Changed {
+    /// The count when it last did.
+    at: u64,
+    /// Nothing has been made from its file since. The cache can't tell when the file kept its size and
+    /// time.
+    unmade: bool,
 }
 
 impl Generations {
     /// The generation of `key`'s photo. Work asked for in another one is out of date.
     pub fn of(&self, key: &Path) -> u64 {
-        self.changed.get(key).copied().unwrap_or(self.started)
+        self.changed
+            .get(key)
+            .map_or(self.started, |changed| changed.at)
     }
 
     /// Everything asked for so far is out of date.
     pub fn start_over(&mut self) {
         self.count += 1;
         self.started = self.count;
-        self.changed.clear();
+        // The cache may still have what was made before those changed.
+        self.changed.retain(|_, changed| changed.unmade);
+        for changed in self.changed.values_mut() {
+            changed.at = self.count;
+        }
     }
 
     /// What was asked for `key`'s photo so far is out of date.
     pub fn change(&mut self, key: &Path) {
         self.count += 1;
-        self.changed.insert(key.to_path_buf(), self.count);
+        let changed = Changed {
+            at: self.count,
+            unmade: true,
+        };
+        self.changed.insert(key.to_path_buf(), changed);
+    }
+
+    /// Whether `key`'s photo changed and hasn't been made since, so the cache can't be trusted. It's made
+    /// from its file now, so the next call gives false.
+    pub fn make(&mut self, key: &Path) -> bool {
+        let changed = self.changed.get_mut(key);
+        changed.is_some_and(|changed| std::mem::take(&mut changed.unmade))
     }
 }
 
@@ -47,9 +72,13 @@ mod tests {
         let changed = [generations.of(a), generations.of(b)];
         assert_ne!(changed[0], start[0]);
         assert_eq!(changed[1], start[1]);
+        assert!(!generations.make(b));
         generations.start_over();
         for (key, old) in [(a, start[0]), (a, changed[0]), (b, start[1])] {
             assert_ne!(generations.of(key), old);
         }
+        assert_eq!(generations.of(a), generations.of(b));
+        assert!(generations.make(a), "the cache may have the old one");
+        assert!(!generations.make(a));
     }
 }

@@ -13,10 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_app::list::Row;
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Photo, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 
 const PHOTOS: usize = 3000;
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -88,7 +88,10 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
             copy(&from, &day, BEFORE..BEFORE + PHOTOS);
             (began.elapsed(), Instant::now())
         });
-        let all = format!(" · {} photos", BEFORE + PHOTOS);
+        // In the strip or the grid, each with both of its files.
+        let all = |rows: &[Row]| {
+            rows.len() == BEFORE + PHOTOS && rows.iter().all(|row| row.kind == Kind::RafJpg)
+        };
         let mut times = Vec::new();
         let start = Instant::now();
         let shown = loop {
@@ -99,7 +102,7 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
             let before = Instant::now();
             harness.step();
             times.push(before.elapsed());
-            if harness.query_by_label_contains(&all).is_some() {
+            if all(harness.state().rows()) {
                 break Instant::now();
             }
             thread::sleep(FRAME.saturating_sub(before.elapsed()));
