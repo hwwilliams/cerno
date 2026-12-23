@@ -7,9 +7,10 @@ use std::thread;
 use eframe::egui;
 
 /// Work running on a thread of its own, and the result it will give. Dropping it waits for the
-/// work to end, so closing the window never stops it halfway.
+/// work to end, so closing the window never stops it halfway. A detached task isn't waited for.
 pub struct Task<T> {
     done: mpsc::Receiver<thread::Result<T>>,
+    detached: bool,
 }
 
 impl<T: Send + 'static> Task<T> {
@@ -18,6 +19,25 @@ impl<T: Send + 'static> Task<T> {
         ctx: &egui::Context,
         name: &str,
         work: impl FnOnce() -> T + Send + 'static,
+    ) -> Task<T> {
+        Task::spawn(ctx, name, work, false)
+    }
+
+    /// Starts `work` as `start` does, but dropping the task leaves it to end by itself. For work
+    /// that holds no files and may take long, such as asking a server.
+    pub fn start_detached(
+        ctx: &egui::Context,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Task<T> {
+        Task::spawn(ctx, name, work, true)
+    }
+
+    fn spawn(
+        ctx: &egui::Context,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+        detached: bool,
     ) -> Task<T> {
         let (send, done) = mpsc::channel();
         let ctx = ctx.clone();
@@ -28,7 +48,7 @@ impl<T: Send + 'static> Task<T> {
                 ctx.request_repaint();
             })
             .expect("a thread for a task");
-        Task { done }
+        Task { done, detached }
     }
 
     /// The result, once, when the work has ended. An error means that the work panicked.
@@ -45,6 +65,9 @@ impl<T: Send + 'static> Task<T> {
 
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
+        if self.detached {
+            return;
+        }
         // Ends at once when `poll` has taken the result, since nothing more can come.
         let _ = self.done.recv();
     }
@@ -96,5 +119,16 @@ mod tests {
         };
         drop(task);
         assert!(ended.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn dropping_a_detached_task_leaves_its_work_running() {
+        let (send, held) = mpsc::channel::<()>();
+        let task = Task::start_detached(&egui::Context::default(), "test", move || {
+            let _ = held.recv();
+        });
+        // Would wait for ever, if dropping waited.
+        drop(task);
+        drop(send);
     }
 }

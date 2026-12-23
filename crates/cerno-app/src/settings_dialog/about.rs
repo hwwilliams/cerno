@@ -1,12 +1,14 @@
 //! The About section of the Settings dialog: the version of Cerno in use, and the check for a newer
 //! one (D-134).
 
-use cerno_update::Version;
 use eframe::egui;
 
 use super::Open;
 use crate::look;
 use crate::update::Line;
+
+/// Cerno and the version in use.
+const NAME: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
 
 /// The switch for the check at start.
 const SWITCH: &str = "Check for a newer version when Cerno starts";
@@ -23,7 +25,7 @@ impl Open {
         can_save: bool,
         line: Option<&Line>,
     ) -> bool {
-        ui.label(look::bold_text(&format!("Cerno {}", Version::current())));
+        ui.label(look::bold_text(NAME));
         ui.add_space(16.0);
         ui.label(look::bold_text("Updates"));
         ui.weak(
@@ -56,17 +58,11 @@ impl Open {
             })
             .inner;
         if let Some(Line::Failed(why)) = line {
-            look::Warning::new(ui, &sentence(why), ui.available_width()).show(ui);
+            let text = format!("{}.", look::sentence(why));
+            look::Warning::new(ui, &text, ui.available_width()).show(ui);
         }
         clicked
     }
-}
-
-/// `why`, which starts in lower case, as a sentence of its own.
-fn sentence(why: &str) -> String {
-    let mut chars = why.chars();
-    let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
-    format!("{}{}.", first.unwrap_or_default(), chars.as_str())
 }
 
 #[cfg(test)]
@@ -75,6 +71,8 @@ mod tests {
 
     use super::super::tests::{click, dialog, is_off, open_at, shown, switch_is_kept};
     use super::super::{Section, SettingsDialog};
+    use cerno_update::Version;
+
     use super::*;
 
     #[test]
@@ -87,7 +85,7 @@ mod tests {
     #[test]
     fn the_section_names_the_version_in_use() {
         let (_tmp, _file, harness) = open_at(Section::About, "");
-        let name = format!("Cerno {}", env!("CARGO_PKG_VERSION"));
+        let name = format!("Cerno {}", Version::current());
         harness.get_by_label(&name);
     }
 
