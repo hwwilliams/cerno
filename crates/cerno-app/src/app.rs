@@ -275,7 +275,7 @@ pub struct App {
     /// opened.
     all_marks: bool,
     notice: Notice,
-    /// The warning that says how the last Cerno ended (D-158).
+    /// The warning that says how the last Cerno ended (D-159).
     crash_warning: CrashWarning,
     /// This Cerno's marker, which a normal close marks closed (D-156).
     marker: Option<Arc<Marker>>,
@@ -436,7 +436,7 @@ impl App {
     }
 
     /// Warns how the last Cerno ended, when that wasn't a normal close, and marks `marker` closed
-    /// when this window closes normally (D-156 to D-158).
+    /// when this window closes normally (D-156 to D-159).
     pub fn with_crashes(mut self, last: Option<Ending>, marker: Option<Arc<Marker>>) -> App {
         self.crash_warning = CrashWarning::new(last);
         self.marker = marker;

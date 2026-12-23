@@ -1,4 +1,4 @@
-//! The warning at the start that says how the last Cerno ended (D-158). It stays near the bottom of
+//! The warning at the start that says how the last Cerno ended (D-159). It stays near the bottom of
 //! the window until it's closed, and the messages go above it.
 
 use std::path::PathBuf;
@@ -63,7 +63,7 @@ impl CrashWarning {
     }
 }
 
-/// What the warning says for `ending` (D-158).
+/// What the warning says for `ending` (D-159).
 pub fn text(ending: &Ending) -> &'static str {
     match ending {
         Ending::ClosedOnError(_) => "Cerno closed on an error last time, and saved a report.",
