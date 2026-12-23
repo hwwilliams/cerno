@@ -85,7 +85,7 @@ impl OtherApps {
                 if let Err(e) = run(action, &file) {
                     let failure = action.failure(&file);
                     // The window gives only the file's name, which another folder may have too.
-                    eprintln!("cerno: {failure}: {e}. The file is {}", file.display());
+                    log::warn!("{failure}: {e}. The file is {}", file.display());
                     let _ = send.send(format!("{failure}: {e}"));
                     ctx.request_repaint();
                 }
