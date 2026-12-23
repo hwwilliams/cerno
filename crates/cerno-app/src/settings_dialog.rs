@@ -14,7 +14,9 @@ use crate::look;
 use crate::task::Task;
 
 mod cache;
+mod export;
 mod marking;
+mod metadata;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
@@ -23,22 +25,38 @@ const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
 /// The width of the list of sections.
 const LIST_WIDTH: f32 = 160.0;
 
+/// The width of a Browse… button, with room to spare.
+const BROWSE_WIDTH: f32 = 72.0;
+
+/// The widest a text field in a section gets.
+const FIELD_WIDTH: f32 = 360.0;
+
 /// The sections finished so far, in the order they're listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
     Marking,
     Viewing,
+    Export,
+    Metadata,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::Marking, Section::Viewing, Section::Cache];
+    const ALL: [Section; 5] = [
+        Section::Marking,
+        Section::Viewing,
+        Section::Export,
+        Section::Metadata,
+        Section::Cache,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
             Section::Viewing => "Viewing",
+            Section::Export => "Export",
+            Section::Metadata => "Metadata",
             Section::Cache => "Cache",
         }
     }
@@ -48,6 +66,8 @@ impl Section {
         match self {
             Section::Marking => "marking",
             Section::Viewing => "viewing",
+            Section::Export => "export",
+            Section::Metadata => "metadata",
             Section::Cache => "cache",
         }
     }
@@ -80,6 +100,39 @@ pub struct SettingsDialog {
 
 pub(crate) type PickFolder = Box<dyn Fn(Option<&Path>) -> Option<PathBuf>>;
 
+/// Asks with `pick` for a folder in place of `folder`, written as a move target or the export
+/// folder has it. The picker starts at that folder when it's a full path. Gives whether one was
+/// picked.
+fn pick_into(pick: &PickFolder, folder: &mut String) -> bool {
+    let from = cerno_core::full_folder(folder.trim(), crate::list::home());
+    let from = Some(from.as_ref()).filter(|from| from.is_absolute());
+    let Some(picked) = pick(from) else {
+        return false;
+    };
+    // A name that isn't UTF-8 text gets a sign that the folder's problem check finds.
+    *folder = picked.to_string_lossy().into_owned();
+    true
+}
+
+/// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
+/// typed in, `id` goes in `typed`.
+fn typed_field(
+    ui: &mut egui::Ui,
+    typed: &mut egui::IdSet,
+    (title, id): (egui::Id, egui::Id),
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) {
+    let field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint)
+        .desired_width(width.min(FIELD_WIDTH));
+    if look::text_box(ui, field).labelled_by(title).changed() {
+        typed.insert(id);
+    }
+}
+
 /// What the dialog holds while it's open.
 struct Open {
     /// The settings as they are in the file.
@@ -88,7 +141,7 @@ struct Open {
     draft: Settings,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
-    /// The fields typed in, of the move targets' names and folders.
+    /// The text fields typed in, whose text is saved without the spaces around it.
     typed: egui::IdSet,
     /// How many move targets the Marking section lists, from the first.
     targets_listed: usize,
@@ -265,6 +318,7 @@ impl SettingsDialog {
             }
             Some(Button::Cancel) => self.close(),
             Some(Button::Marking(click)) => self.marking_clicked(click),
+            Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
             None => {}
         }
@@ -278,6 +332,7 @@ enum Button {
     Save,
     Cancel,
     Marking(marking::Click),
+    Export(export::Click),
     Cache(cache::Click),
 }
 
@@ -314,10 +369,25 @@ impl Open {
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
+        self.trim_if_typed(export::field_id(export::FOLDER), &mut edited.export_folder);
+        self.trim_if_typed(export::field_id(export::PATTERN), &mut edited.name_pattern);
+        self.trim_if_typed(metadata::field_id(metadata::ARTIST), &mut edited.artist);
+        self.trim_if_typed(
+            metadata::field_id(metadata::COPYRIGHT),
+            &mut edited.copyright,
+        );
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
         edited
+    }
+
+    /// Drops the spaces around `text` when it was typed in the field `id`. Text picked, or written
+    /// by hand, keeps its own.
+    fn trim_if_typed(&self, id: egui::Id, text: &mut String) {
+        if self.typed.contains(&id) {
+            *text = text.trim().to_owned();
+        }
     }
 
     /// The settings to save, or None when something in them has to be corrected first.
@@ -330,7 +400,8 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
-            Section::Viewing => false,
+            Section::Viewing | Section::Metadata => false,
+            Section::Export => export::has_problem(&self.edited()),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -399,6 +470,10 @@ impl Open {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
                         Section::Viewing => self.viewing_section(ui, can_save),
+                        Section::Export => {
+                            clicked = self.export_section(ui, can_save).map(Button::Export);
+                        }
+                        Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
@@ -560,6 +635,11 @@ impl Save {
         if marking::has_problem(&now) {
             let why = "The settings are saved, but a move target can't be used, after one was \
                        changed by hand.";
+            problems.push(why.to_owned());
+        }
+        if export::has_problem(&now) {
+            let why = "The settings are saved, but the export folder or file names can't be \
+                       used, after they were changed by hand.";
             problems.push(why.to_owned());
         }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
