@@ -2175,7 +2175,7 @@ impl App {
     }
 
     /// Where the desktop doesn't let a window come to the front by itself, as on Wayland, the window asks
-    /// for attention instead, and the desktop marks it (O-19).
+    /// for attention instead, and the desktop marks it (D-153).
     fn ask_for_attention(&mut self, ctx: &egui::Context, now: Instant) {
         let Some(asked) = self.asked_front else {
             return;
@@ -3603,8 +3603,12 @@ mod tests {
         viewports.flat_map(|v| &v.commands).any(|c| c == command)
     }
 
-    /// `app` in a window that takes what later starts ask from the mailbox it gives.
-    fn taking_requests(app: App) -> (Mailbox, Harness<'static, App>) {
+    /// `app` in a window that takes what later starts ask from the mailbox it gives. The folder's
+    /// scan ends first, since its spinner keeps the window drawing and `run` would give up.
+    fn taking_requests(mut app: App) -> (Mailbox, Harness<'static, App>) {
+        if app.scan.is_some() {
+            settle(&mut app);
+        }
         let mailbox = Mailbox::default();
         let app = app.with_requests(mailbox.clone());
         let mut harness = Harness::builder()
@@ -3635,7 +3639,7 @@ mod tests {
         step_until(&mut harness, |h| names(h.state()) == ["b", "c"]);
     }
 
-    /// Where the window doesn't get the focus, as on Wayland, it asks for attention (O-19).
+    /// Where the window doesn't get the focus, as on Wayland, it asks for attention (D-153).
     #[test]
     fn a_window_that_doesnt_come_to_the_front_asks_for_attention() {
         let app = App::new(&egui::Context::default(), None, None);
@@ -3755,8 +3759,7 @@ mod tests {
         fs::write(tmp.path().join("a.jpg"), jpeg).unwrap();
         let (second, third) = (shoot(&["y.jpg"]), shoot(&["z.jpg"]));
         let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
-        let mut app = app.with_settings(None, Settings::default(), None);
-        settle(&mut app);
+        let app = app.with_settings(None, Settings::default(), None);
         let (mailbox, mut harness) = taking_requests(app);
         harness.key_press(egui::Key::E);
         step_until(&mut harness, |h| {
