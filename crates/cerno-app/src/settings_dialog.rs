@@ -103,6 +103,8 @@ pub struct SettingsDialog {
     pub log_folder: Option<PathBuf>,
     /// Whether Show logs was clicked since the window last took this.
     pub(crate) logs_asked: bool,
+    /// Whether Copy system info was clicked since the window last took this.
+    pub(crate) copy_asked: bool,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -235,9 +237,15 @@ impl SettingsDialog {
             section: Section::default(),
             log_folder: None,
             logs_asked: false,
+            copy_asked: false,
             open: None,
             held: cache.map(Held::new),
         }
+    }
+
+    /// The cache, when Cerno runs with one.
+    pub(crate) fn cache(&self) -> Option<Arc<Cache>> {
+        self.held.as_ref().map(|held| held.cache.clone())
     }
 
     pub fn is_open(&self) -> bool {
@@ -389,6 +397,11 @@ impl SettingsDialog {
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
             Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
+            Some(Button::About(about::Click::CopySystemInfo)) => {
+                self.copy_asked = true;
+                // The window copies it in the next frame.
+                ctx.request_repaint();
+            }
             None => {}
         }
         emptied
