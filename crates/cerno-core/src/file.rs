@@ -572,7 +572,14 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<(Went, Option<Version>)> {
     }
     let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
     let version = original.version;
-    let placed = temp.place(to)?;
+    let placed = match temp.place(to) {
+        // Its name may be taken, but there is no original to try the next one with.
+        Err(e) if original.gone => {
+            let why = format!("{e}, so its copy is {}", temp.keep().display());
+            return Err(io::Error::other(why));
+        }
+        placed => placed?,
+    };
     drop(temp);
     let safe = sync_names(to);
     #[cfg(test)]
@@ -1262,6 +1269,21 @@ pub(crate) mod tests {
             assert_eq!(fs::read_to_string(&to).unwrap(), "half of it");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn the_last_copy_stays_when_its_name_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "the last one").unwrap();
+        fs::write(&to, "taken").unwrap();
+        hooks::on_read(|read| fs::remove_file(read).unwrap());
+        let error = copy_across(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let error = error.to_string();
+        let copy = error.split("its copy is ").nth(1).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "the last one");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "taken");
     }
 
     /// The first copy goes to a hidden name, and gets its own with another copy.
