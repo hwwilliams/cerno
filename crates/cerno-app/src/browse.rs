@@ -340,9 +340,13 @@ impl<'a> FindAgain<'a> {
     /// The row the photo that was `was` has now.
     pub fn row(&self, was: &Row) -> Option<&'a Row> {
         let by_file = files(was).find_map(|file| self.by_file.get(file).copied());
-        // A second file of the same kind is another photo (D-72).
-        let by_name = || self.by_name.get(&name_of(&was.key)).copied();
-        by_file.or_else(|| by_name().filter(|row| row.kind != was.kind))
+        // A second file of the same kind as its key's is another photo (D-72).
+        let by_name = || {
+            let kind = cerno_core::pair([was.key.clone()]).first()?.kind();
+            let row = self.by_name.get(&name_of(&was.key))?;
+            (row.kind != kind).then_some(*row)
+        };
+        by_file.or_else(by_name)
     }
 }
 
@@ -391,12 +395,14 @@ mod tests {
             photo_row(&["/s/a.raf", "/s/a.jpg"]),
             photo_row(&["/s/b.raf"]),
             photo_row(&["/s/c.jpg"]),
+            photo_row(&["/s/e.JPG"]),
         ];
         let was = [
             photo_row(&["/s/a.jpg"]),
             photo_row(&["/s/b.jpg"]),
             photo_row(&["/s/c.JPG"]),
             photo_row(&["/s/d.jpg"]),
+            photo_row(&["/s/e.raf", "/s/e.jpg"]),
         ];
         let find = FindAgain::new(&now);
         for was in &was {
@@ -407,7 +413,10 @@ mod tests {
             .iter()
             .map(|was| find.row(was).map(|r| &r.name))
             .collect();
-        assert_eq!(found, [Some(&"a".into()), Some(&"b".into()), None, None]);
+        assert_eq!(
+            found,
+            [Some(&"a".into()), Some(&"b".into()), None, None, None]
+        );
     }
 
     fn name<'a>(current: &Current, rows: &'a [Row]) -> Option<&'a str> {

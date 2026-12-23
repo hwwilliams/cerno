@@ -74,17 +74,12 @@ impl ClearDialog {
 }
 
 impl Open {
-    /// Whether the count can still change by itself, as photos are found and marks are read.
-    fn is_waiting(&self, window: &Window) -> bool {
-        window.looking.is_some() || self.live.plan.is_reading()
-    }
-
     /// Draws what's in the dialog, no wider than `room`. Gives the button clicked.
     fn contents(&mut self, ui: &mut egui::Ui, room: egui::Vec2, window: &Window) -> Option<Click> {
         ui.set_width(room.x.min(WIDTH));
         ui.heading("Clear marks");
         let marks = self.live.plan.included().count();
-        let waiting = self.is_waiting(window);
+        let waiting = self.live.is_waiting(window.looking);
         if waiting {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -93,15 +88,7 @@ impl Open {
         } else {
             ui.label(self.summary(marks, window.filter.as_deref()));
         }
-        let plan = &self.live.plan;
-        let others = match plan.is_reading_others() {
-            true => "Include marks in other folders (reading…)".to_owned(),
-            false => format!("Include marks in other folders ({})", plan.others()),
-        };
-        let some = self.live.with_others || plan.others() > 0 || plan.is_reading_others();
-        ui.add_enabled_ui(some, |ui| {
-            look::checkbox(ui, &mut self.live.with_others, &others);
-        });
+        self.live.others_checkbox(ui, true);
         ui.separator();
         self.foot(ui, marks > 0 && !waiting)
     }
