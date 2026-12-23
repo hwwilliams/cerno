@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::file::{
-    self, Copied, Held, TempFile, Version, copy_beside, exists, folder_of, remove_unchanged,
+    self, Copied, Held, Id, TempFile, Version, copy_beside, exists, folder_of, remove_unchanged,
     rename_new,
 };
 use crate::mounts::missing_disk;
@@ -108,13 +108,7 @@ fn move_into(
         })?;
         return Ok(None);
     }
-    // One with the same base name would pair up with this photo, or give it its sidecar.
-    for ext in ["raf", "jpg", "jpeg", "xmp"] {
-        if let Some(taken) = sidecar::any_case(folder, photo.base(), ext)? {
-            let why = format!("{} already has {}", folder.display(), name(&taken));
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
-        }
-    }
+    refuse_company(photo, folder, &[])?;
     let text = xmp::with_mark(Some(&sidecar.1.text), None)?;
     let going = Going {
         photo,
@@ -131,6 +125,26 @@ fn move_into(
         }
     }
     going.copy()
+}
+
+/// An error when `folder` has a file with the photo's base name, besides the photo's `own` ones there. It
+/// would pair up with this photo, or give it its sidecar.
+fn refuse_company(photo: &Photo, folder: &Path, own: &[PathBuf]) -> io::Result<()> {
+    let id = |path: &Path| fs::symlink_metadata(path).map(|meta| Id::of_meta(&meta));
+    for ext in ["raf", "jpg", "jpeg", "xmp"] {
+        for path in sidecar::spellings(folder, photo.base(), ext) {
+            if own.contains(&path) || !exists(&path)? {
+                continue;
+            }
+            // A disk that ignores letter case has the photo's own files under every spelling.
+            let found = id(&path)?;
+            if !own.iter().any(|own| id(own).is_ok_and(|own| own == found)) {
+                let why = format!("{} already has {}", folder.display(), name(&path));
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
@@ -239,12 +253,14 @@ impl Going<'_> {
     fn rename(&self) -> io::Result<Option<String>> {
         let mut sidecar = self.new_sidecar()?;
         let mut steps = Steps::default();
-        let gone = self.add_sidecar(&mut steps, &mut sidecar).and_then(|()| {
-            (self.photo.images()).try_for_each(|file| steps.rename(file, &self.at(file)))
-        });
+        let gone = (self.add_sidecar(&mut steps, &mut sidecar))
+            .and_then(|()| {
+                (self.photo.images()).try_for_each(|file| steps.rename(file, &self.at(file)))
+            })
+            .and_then(|()| self.refuse_newcomers());
         gone.map_err(|e| steps.undo(e))?;
         file::sync_folder(&self.at(self.sidecar.0));
-        Ok(self.remove_sidecar())
+        Ok(self.remove_sidecar(&steps))
     }
 
     /// Moves the photo to another disk. The copies are whole before the first one gets its name, and
@@ -255,7 +271,8 @@ impl Going<'_> {
         let mut steps = Steps::default();
         let copied = (self.copy_files(&mut copies, &mut originals))
             .and_then(|()| self.add_sidecar(&mut steps, &mut sidecar))
-            .and_then(|()| self.place(&mut steps, &mut copies));
+            .and_then(|()| self.place(&mut steps, &mut copies))
+            .and_then(|()| self.refuse_newcomers());
         if let Err(e) = copied {
             return Err(self.give_up(steps, sidecar, copies, e));
         }
@@ -357,7 +374,7 @@ impl Going<'_> {
                 Err(e) => left.push(about(file, e).to_string()),
             }
         }
-        left.extend(self.remove_sidecar());
+        left.extend(self.remove_sidecar(&steps));
         Ok((!left.is_empty()).then(|| left.join("; ")))
     }
 
@@ -371,6 +388,16 @@ impl Going<'_> {
             }
         }
         found.map_or(Ok(()), |path| Err(changed(path)))
+    }
+
+    /// An error when a file with the photo's base name has come to the new folder. Asked once the photo is
+    /// there, so of two Cernos that each move one, at least one sees the other's.
+    fn refuse_newcomers(&self) -> io::Result<()> {
+        let sidecar = self.text.map(|_| self.sidecar.0);
+        let own: Vec<PathBuf> = (self.photo.images().chain(sidecar))
+            .map(|file| self.at(file))
+            .collect();
+        refuse_company(self.photo, self.folder, &own)
     }
 
     /// Where `file` goes: it keeps its name.
@@ -400,10 +427,12 @@ impl Going<'_> {
         Ok(())
     }
 
-    /// Deletes the old sidecar, now that the photo is elsewhere. Gives why when it can't.
-    fn remove_sidecar(&self) -> Option<String> {
+    /// Deletes the old sidecar, now that the photo is elsewhere (`steps`). Gives why when it can't. It
+    /// stays when the new one isn't there any more as it was made, since it may then be the last one.
+    fn remove_sidecar(&self, steps: &Steps) -> Option<String> {
         let (path, old) = self.sidecar;
-        let why = match sidecar::remove(path, old) {
+        let removed = (steps.refuse_replaced(path)).and_then(|()| sidecar::remove(path, old));
+        let why = match removed {
             Ok(true) => return None,
             Ok(false) if exists(path).is_ok_and(|there| !there) => return None,
             Ok(false) => io::Error::other("it changed while Cerno moved the photo"),
@@ -585,6 +614,7 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::hooks;
     use crate::sidecar::tests::{OTHER_APP, folder, names, photo};
     use crate::sidecar::write_mark;
 
@@ -1141,6 +1171,40 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecar_stays_when_its_new_one_is_gone() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        going(&a, to.path(), |going| {
+            let (mut copies, mut originals) = (Vec::new(), Vec::new());
+            let mut steps = Steps::default();
+            going.copy_files(&mut copies, &mut originals).unwrap();
+            let mut sidecar = going.new_sidecar().unwrap();
+            going.add_sidecar(&mut steps, &mut sidecar).unwrap();
+            going.place(&mut steps, &mut copies).unwrap();
+            fs::remove_file(to.path().join("a.xmp")).unwrap();
+            let left = going.remove_originals(originals, steps).unwrap();
+            assert!(left.unwrap().starts_with("a.xmp: "));
+        });
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+    }
+
+    #[test]
+    fn a_file_that_goes_while_its_copied_arrives_with_the_photo() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        hooks::on_read(|read| {
+            if read.extension().is_some_and(|ext| ext == "raf") {
+                fs::remove_file(read).unwrap();
+            }
+        });
+        let left = going(&a, to.path(), |going| going.copy().unwrap());
+        assert_eq!(left, None);
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+    }
+
+    #[test]
     fn a_copy_that_cant_go_keeps_the_rest_of_the_photo_with_it() {
         for edited in ["a.jpg", "a.raf"] {
             let (tmp, a) = marked_with_more();
@@ -1353,8 +1417,12 @@ mod tests {
                 assert!(won != [true, true], "{what}");
             } else {
                 // One that copies can't tell whether the other took a file away or deleted it, so it
-                // keeps its copy. The photo may then be in both folders.
-                assert!(whole >= 1 && held[1..].iter().all(|n| n % 2 == 0), "{what}");
+                // keeps its copy. The photo may then be in both folders, or one of its files, which
+                // the error names.
+                assert!(whole >= 1 && held[0] % 2 == 0 && held[1] == 0, "{what}");
+                for (won, held) in won.iter().zip(&held[2..]) {
+                    assert!(held % 2 == 0 || !won, "{what}");
+                }
             }
         }
     }
@@ -1435,5 +1503,78 @@ mod tests {
             // The folder made for it is gone too.
             assert!(names(&disk).is_empty());
         }
+    }
+
+    /// A RAF and a JPEG with one base name, from two folders, moved to one folder by two Cernos.
+    #[test]
+    fn two_cernos_never_make_a_pair_of_two_photos() {
+        for round in 0..200 {
+            let from = [folder(&[("a.raf", "one")]), folder(&[("a.jpg", "two")])];
+            let to = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(2);
+            let won = std::thread::scope(|s| {
+                let moves = from.each_ref().map(|from| {
+                    mark(from.path(), to.path().to_str().unwrap());
+                    let (start, to) = (&start, to.path().to_str().unwrap());
+                    s.spawn(move || {
+                        let a = photo(from.path(), "a");
+                        start.wait();
+                        move_locked(&a, to, None).is_ok()
+                    })
+                });
+                moves.map(|m| m.join().unwrap())
+            });
+            for (won, (from, name)) in won.iter().zip(from.iter().zip(["a.raf", "a.jpg"])) {
+                assert_eq!(to.path().join(name).exists(), *won, "round {round}");
+                assert_eq!(from.path().join(name).exists(), !won, "round {round}");
+            }
+            assert!(won != [true, true], "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_the_same_name_that_comes_during_the_move_sends_the_photo_back() {
+        for newcomer in ["a.xmp", "a.JPG", "a.RAF"] {
+            let tmp = folder(&[("a.jpeg", "a.jpeg")]);
+            mark(tmp.path(), "./picks");
+            let to = tempfile::tempdir().unwrap();
+            let a = photo(tmp.path(), "a");
+            let before = all(tmp.path());
+            fs::write(to.path().join(newcomer), "theirs").unwrap();
+            // The first look at the folder is `move_into`'s, so this is as if it came after that.
+            for way in WAYS {
+                let error = going(&a, to.path(), |going| way(&going).unwrap_err());
+                assert!(error.to_string().contains(newcomer), "{error}");
+                assert_eq!(all(tmp.path()), before);
+                assert_eq!(paths(to.path()), [newcomer]);
+            }
+        }
+    }
+
+    /// As on a disk that can only copy, where the new sidecar isn't the file it was written as.
+    #[test]
+    fn a_copied_sidecar_goes_again_when_the_move_fails() {
+        let tmp = folder(&[
+            ("a.raf", "a.raf"),
+            ("a.xmp", &OTHER_APP.replace("RATING", "2")),
+        ]);
+        mark(tmp.path(), "./picks");
+        let a = photo(tmp.path(), "a");
+        let (to, before) = (tempfile::tempdir().unwrap(), all(tmp.path()));
+        hooks::ONLY_COPIES.set(true);
+        going(&a, to.path(), |going| {
+            let mut steps = Steps::default();
+            going
+                .add_sidecar(&mut steps, &mut going.new_sidecar().unwrap())
+                .unwrap();
+            steps
+                .rename(a.raf().unwrap(), &going.at(a.raf().unwrap()))
+                .unwrap();
+            assert_eq!(names(to.path()), ["a.raf", "a.xmp"]);
+            let error = steps.undo(io::Error::other("no room"));
+            assert_eq!(error.to_string(), "no room");
+        });
+        assert!(names(to.path()).is_empty());
+        assert_eq!(all(tmp.path()), before);
     }
 }
