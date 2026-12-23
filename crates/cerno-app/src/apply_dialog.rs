@@ -55,7 +55,7 @@ pub struct LivePlan {
     /// Whether the marks in other folders join the plan (D-21).
     pub with_others: bool,
     /// Every photo in the open folder and the folders in it, and when the list was built from them.
-    pub all: Vec<Row>,
+    all: Vec<Row>,
     built_at: Option<Instant>,
     /// What the plan was made from: the marks' version, and `with_others`.
     made_from: Option<(u64, bool)>,
@@ -83,6 +83,26 @@ impl LivePlan {
                 with_others: self.with_others,
             });
         }
+    }
+
+    /// Whether the plan can still change by itself, as photos are found and marks are read. `looking`
+    /// is what the window says while the scan may still find photos.
+    pub fn is_waiting(&self, looking: Option<&str>) -> bool {
+        looking.is_some() || self.plan.is_reading()
+    }
+
+    /// The checkbox that adds the marks in other folders, with their count. It's off when `enabled` is
+    /// false, and when no other folder has a mark.
+    pub fn others_checkbox(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let plan = &self.plan;
+        let others = match plan.is_reading_others() {
+            true => "Include marks in other folders (reading…)".to_owned(),
+            false => format!("Include marks in other folders ({})", plan.others()),
+        };
+        let some = self.with_others || plan.others() > 0 || plan.is_reading_others();
+        ui.add_enabled_ui(enabled && some, |ui| {
+            look::checkbox(ui, &mut self.with_others, &others);
+        });
     }
 }
 
@@ -249,7 +269,7 @@ impl Open {
 
     /// Whether the plan can still change by itself, as photos are found and marks are read.
     fn is_waiting(&self, look: &Look) -> bool {
-        look.looking.is_some() || self.live.plan.is_reading()
+        self.live.is_waiting(look.looking)
     }
 
     /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked.
@@ -285,19 +305,7 @@ impl Open {
                 });
         }
         let idle = self.run.is_none();
-        let others = match self.live.plan.is_reading_others() {
-            true => "Include marks in other folders (reading…)".to_owned(),
-            false => format!(
-                "Include marks in other folders ({})",
-                self.live.plan.others()
-            ),
-        };
-        let some = self.live.with_others
-            || self.live.plan.others() > 0
-            || self.live.plan.is_reading_others();
-        ui.add_enabled_ui(idle && some, |ui| {
-            look::checkbox(ui, &mut self.live.with_others, &others);
-        });
+        self.live.others_checkbox(ui, idle);
         ui.separator();
         // In a window too short for all of it, the groups scroll and the buttons stay in view.
         let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
