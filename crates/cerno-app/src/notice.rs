@@ -15,16 +15,16 @@ const WARNING_STAYS: f64 = 8.0;
 const FADE: f64 = 0.3;
 
 /// The space under it.
-const ABOVE_BOTTOM: f32 = 64.0;
+pub(crate) const ABOVE_BOTTOM: f32 = 64.0;
 
 /// The least space between it and the window's sides.
-const AROUND: f32 = 16.0;
+pub(crate) const AROUND: f32 = 16.0;
 
 /// The space between its edges and its text.
-const MARGIN: egui::Margin = egui::Margin::symmetric(16, 9);
+pub(crate) const MARGIN: egui::Margin = egui::Margin::symmetric(16, 9);
 
 /// The space between two messages.
-const BETWEEN: f32 = 8.0;
+pub(crate) const BETWEEN: f32 = 8.0;
 
 /// The most warnings shown at once.
 const WARNINGS: usize = 3;
@@ -82,14 +82,16 @@ impl Notice {
         });
     }
 
-    /// Draws the messages, the newest at the bottom. When the window has no room for them all, the
-    /// older ones wait until there is. Call it last in the frame, so they're over everything else.
-    pub fn show(&mut self, ctx: &egui::Context) {
+    /// Draws the messages, the newest at the bottom, `below` higher than they'd be alone. When the
+    /// window has no room for them all, the older ones wait until there is. Call it last in the
+    /// frame, so they're over everything else.
+    pub fn show(&mut self, ctx: &egui::Context, below: f32) {
         let now = ctx.input(|i| i.time);
         self.shown
             .retain(|shown| shown.until.is_none_or(|until| until > now));
         let window = ctx.content_rect();
-        let mut above = ABOVE_BOTTOM;
+        let bottom = ABOVE_BOTTOM + below;
+        let mut above = bottom;
         let mut full = false;
         for shown in self.shown.iter_mut().rev() {
             let id = egui::Id::unique("notice").with(shown.number);
@@ -97,7 +99,7 @@ impl Notice {
             // not to fit is never seen.
             let size = egui::AreaState::load(ctx, id).and_then(|state| state.size);
             let top = above + size.map_or(0.0, |size| size.y);
-            full |= above > ABOVE_BOTTOM && top > window.height();
+            full |= above > bottom && top > window.height();
             if full {
                 shown.until = None;
                 continue;
@@ -160,7 +162,7 @@ mod tests {
                     look::apply(ui.ctx());
                     return;
                 }
-                notice.show(ui.ctx());
+                notice.show(ui.ctx(), 0.0);
             },
             Notice::default(),
         )
