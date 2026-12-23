@@ -54,6 +54,30 @@ fn shoot(samples: &Path, target: &Path) -> tempfile::TempDir {
     folder
 }
 
+/// Whether every photo that shows in the grid has its thumbnail.
+fn is_screen_full(harness: &Harness<'_, App>) -> bool {
+    let cells = harness.query_all_by_label_contains("  ·  RAF+JPG");
+    let cells: Vec<_> = cells.map(|cell| cell.rect()).collect();
+    let thumbnails = harness.output().shapes.iter().filter_map(|paint| {
+        let egui::Shape::Mesh(mesh) = &paint.shape else {
+            return None;
+        };
+        let bounds = mesh.calc_bounds();
+        let is_in_a_cell = cells.iter().any(|cell| cell.contains_rect(bounds));
+        let is_picture = mesh.texture_id != egui::TextureId::default();
+        (is_picture && is_in_a_cell).then_some((bounds, paint.clip_rect))
+    });
+    let thumbnails: Vec<_> = thumbnails.collect();
+    // The grid also has cells past its edge, which don't show.
+    let Some((_, grid)) = thumbnails.first() else {
+        return false;
+    };
+    let mut shown = cells
+        .iter()
+        .filter(|cell| cell.intersect(*grid).is_positive());
+    shown.all(|cell| thumbnails.iter().any(|(b, _)| cell.contains_rect(*b)))
+}
+
 /// Opens the folder in the grid. Gives the time to the first screen of thumbnails, and to the last
 /// photo's details.
 fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
@@ -71,17 +95,8 @@ fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
         if details.is_none() && harness.state().has_all_details() {
             details = Some(start.elapsed());
         }
-        if screen.is_none() {
-            let cells = harness.query_all_by_label_contains("  ·  RAF+JPG").count();
-            let textures = harness.ctx.tex_manager();
-            let textures = textures.read();
-            let thumbnails = textures
-                .allocated()
-                .filter(|(_, texture)| texture.name.starts_with("thumbnail "))
-                .count();
-            if cells > 0 && thumbnails >= cells {
-                screen = Some(start.elapsed());
-            }
+        if screen.is_none() && is_screen_full(&harness) {
+            screen = Some(start.elapsed());
         }
         thread::sleep(Duration::from_millis(1));
     }

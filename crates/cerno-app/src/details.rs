@@ -85,7 +85,9 @@ impl Details {
             if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
                 self.loaded.remove(*key);
                 // It may be left again before its turn comes.
-                self.rest.push_back((key.to_path_buf(), (*photo).clone()));
+                if self.rest.iter().all(|(rest, _)| rest != key) {
+                    self.rest.push_back((key.to_path_buf(), (*photo).clone()));
+                }
             }
         }
         if !near.iter().map(|(key, _)| *key).eq(&self.near) {
@@ -307,6 +309,7 @@ mod tests {
         let [a, b, c] = ["a", "b", "c"].map(|name| plain(tmp.path(), name));
         std::fs::remove_file(key(&a)).unwrap();
         let mut details = Details::new(&egui::Context::default(), None);
+        details.want_all([&b, &a].map(|p| (key(p), p)));
         details.want([(key(&a), &a)]);
         finish(&mut details);
         plain(tmp.path(), "a");
@@ -314,6 +317,7 @@ mod tests {
         details.want([(key(&b), &b)]);
         details.want([(key(&b), &b), (key(&a), &a)]);
         assert_eq!(details.sequence(key(&a)), None);
+        assert_eq!(details.rest.len(), 2, "it's among the rest twice");
         details.want([(key(&b), &b)]);
         finish(&mut details);
         details.want([(key(&b), &b)]);
