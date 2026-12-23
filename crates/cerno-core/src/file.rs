@@ -421,8 +421,30 @@ impl Held {
     }
 
     /// Whether `path` is still this file, with the same bytes. It reads the whole file.
-    fn is_whole_at(&self, path: &Path) -> io::Result<bool> {
+    pub(crate) fn is_whole_at(&self, path: &Path) -> io::Result<bool> {
         Ok(self.is_at(path)? && self.has_same_bytes(path)? && self.is_at(path)?)
+    }
+}
+
+/// A file as it was before Cerno copied it. It stays open, as in `Held`.
+pub(crate) struct Before {
+    version: Version,
+    file: File,
+}
+
+impl Before {
+    /// The file at `path`. A link or a folder is an error.
+    pub(crate) fn of(path: &Path) -> io::Result<Before> {
+        let version = Version::of(path)?;
+        let file = File::open(path)?;
+        Ok(Before { version, file })
+    }
+
+    /// Whether the file that was copied, the `original`, is this one, unchanged. Another file can have
+    /// the same size and time.
+    pub(crate) fn is(&self, original: &Held) -> io::Result<bool> {
+        let id = Id::of_meta(&self.file.metadata()?);
+        Ok(original.version == self.version && original.id()? == id)
     }
 }
 

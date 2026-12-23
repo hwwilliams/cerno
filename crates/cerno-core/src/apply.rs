@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use crate::file::hooks;
 use crate::file::{
-    self, Copied, Held, Id, TempFile, Version, Went, copy_beside, exists, folder_of, remove_when,
+    self, Before, Copied, Held, Id, TempFile, Went, copy_beside, exists, folder_of, remove_when,
     rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
@@ -299,16 +299,16 @@ impl Going<'_> {
         originals: &mut Vec<(&'p Path, Held)>,
     ) -> io::Result<()> {
         // Before the first copy, so that a change to the JPEG while the RAF is copied shows too.
-        let versions = (self.photo.images())
-            .map(|file| Ok((file, Version::of(file).map_err(|e| about(file, e))?)))
-            .collect::<io::Result<Vec<(&Path, Version)>>>()?;
-        for (file, version) in versions {
+        let files = (self.photo.images())
+            .map(|file| Ok((file, Before::of(file).map_err(|e| about(file, e))?)))
+            .collect::<io::Result<Vec<(&Path, Before)>>>()?;
+        for (file, before) in files {
             let Copied { temp, original } =
                 copy_beside(file, self.folder).map_err(|e| about(file, e))?;
             copies.push((file, temp));
-            let same = original.version == version;
+            let same = before.is(&original);
             originals.push((file, original));
-            if !same {
+            if !same.map_err(|e| about(file, e))? {
                 return Err(changed(file));
             }
         }
@@ -646,13 +646,13 @@ fn refuse_to_go(from: &Path, at: &Path, held: &Held, text: Option<&str>) -> io::
 }
 
 /// Whether the new file at `at` is still as Cerno made it. What it holds is compared too, since its time
-/// alone wouldn't tell on a disk that keeps it to the second. For the sidecar, that's its `text`.
+/// alone wouldn't tell on a disk that keeps it to the second. For the sidecar, that's its `text`. It's only
+/// read once it's known to be that file, since reading something else, such as a pipe, may never end.
 fn is_as_made(at: &Path, held: &Held, text: Option<&str>) -> io::Result<bool> {
-    let same = match text {
-        Some(_) => has_text(at, text)?,
-        None => held.has_same_bytes(at)?,
-    };
-    Ok(same && held.is_at(at)?)
+    match text {
+        Some(_) => Ok(held.is_at(at)? && has_text(at, text)? && held.is_at(at)?),
+        None => held.is_whole_at(at),
+    }
 }
 
 fn has_text(sidecar: &Path, text: Option<&str>) -> io::Result<bool> {
@@ -1191,22 +1191,53 @@ mod tests {
 
     #[test]
     fn a_jpeg_saved_while_the_raf_is_copied_keeps_the_photo() {
-        // Big enough that its copy takes longer than the save.
-        let tmp = folder(&[("a.raf", &"r".repeat(32 << 20)), ("a.jpg", "a.jpg")]);
-        mark(tmp.path(), "./picks");
-        let a = photo(tmp.path(), "a");
-        let to = tempfile::tempdir().unwrap();
-        let error = std::thread::scope(|s| {
-            s.spawn(|| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while names(to.path()).is_empty() && std::time::Instant::now() < deadline {}
-                fs::write(tmp.path().join("a.jpg"), "changed since").unwrap();
+        for new_file in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let (to, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (jpg, new) = (tmp.path().join("a.jpg"), other.path().join("new"));
+            hooks::on_read(move |read| {
+                if read.extension().unwrap() != "raf" {
+                } else if new_file {
+                    // Another file, with the same size and time.
+                    let saved = fs::metadata(&jpg).unwrap().modified().unwrap();
+                    fs::write(&new, "other").unwrap();
+                    let file = fs::File::options().write(true).open(&new).unwrap();
+                    file.set_modified(saved).unwrap();
+                    fs::rename(&new, &jpg).unwrap();
+                } else {
+                    fs::write(&jpg, "changed since").unwrap();
+                }
             });
-            going(&a, to.path(), |going| going.copy()).unwrap_err()
+            let error = going(&a, to.path(), |going| going.copy()).unwrap_err();
+            assert!(error.to_string().contains("a.jpg"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            assert_ne!(fs::read_to_string(a.jpg().unwrap()).unwrap(), "a.jpg");
+            assert!(names(to.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_now_a_pipe_isnt_read() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let copy = to.path().join("a.raf");
+        let (done, ended) = std::sync::mpsc::channel();
+        // Reading the pipe would never end, so that happens in a thread of its own.
+        std::thread::spawn(move || {
+            hooks::on_hide(move |path| {
+                if path.ends_with("a.raf") && !path.starts_with(copy.parent().unwrap()) {
+                    fs::remove_file(&copy).unwrap();
+                    let made = std::process::Command::new("mkfifo").arg(&copy).status();
+                    assert!(made.unwrap().success());
+                }
+            });
+            let error = going(&a, to.path(), |going| going.copy()).unwrap_err();
+            done.send((to, error.to_string())).unwrap();
         });
-        assert!(error.to_string().contains("a.jpg"), "{error}");
+        let (_to, error) =
+            (ended.recv_timeout(std::time::Duration::from_secs(20))).expect("the move ends");
+        assert!(error.contains("a.raf"), "{error}");
         assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
-        assert!(names(to.path()).is_empty());
     }
 
     #[test]
