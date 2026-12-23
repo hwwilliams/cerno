@@ -29,7 +29,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. |
+| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A resized file leaves out the focus point, since it's measured on the full-size picture. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
@@ -62,11 +62,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
 | D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
 | D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. |
-| D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. |
+| D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
-| D-47 | Export runs in the background with a progress bar, so culling can go on. |
+| D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. |
 | D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
-| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits. |
+| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
 | D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |

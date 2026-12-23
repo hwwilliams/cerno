@@ -255,17 +255,17 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 E opens the export dialog. Nothing is written until Export is pressed.
 - **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
-  - The long side sets the resolution, which is how many pixels the photo has.
+  - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
-  - A preset can also set a maximum file size. Export then lowers the quality until the file fits (D-49).
+  - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
 - **Apply crops** and **Add borders** are on by default.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
-- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default (D-45).
+- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47).
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first.
 
 ### Clear marks (dialog)
 
