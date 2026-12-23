@@ -27,14 +27,20 @@ fn real(folder: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Does what `missing_disk` does, from the text of the two files.
+/// Does what `missing_disk` does, from the text of the two files. `folder` and `from` have no links in
+/// them.
 #[cfg(target_os = "linux")]
 fn missing(folder: &Path, from: &Path, listed: &[u8], mounted: &[u8]) -> Option<PathBuf> {
     // The place is the second field in one, and the fifth in the other.
     let mounted: Vec<PathBuf> = places(mounted, 4).collect();
     places(listed, 1).find(|place| {
-        let holds = |folder: &Path| place.is_absolute() && folder.starts_with(place);
-        holds(folder) && !holds(from) && !mounted.contains(place)
+        // Looked at first, since following the links of a network disk that doesn't answer would wait.
+        if !place.is_absolute() || mounted.contains(place) {
+            return false;
+        }
+        // The other paths have no links in them.
+        let real = real(place).unwrap_or_else(|| place.clone());
+        folder.starts_with(&real) && !from.starts_with(&real) && !mounted.contains(&real)
     })
 }
 
@@ -139,6 +145,31 @@ mod tests {
         };
         assert_eq!(missing(&photos.join("2026")), None);
         assert_eq!(missing(Path::new("/mnt")), Some(photos.into()));
+    }
+
+    #[test]
+    fn a_disk_listed_through_a_link_is_missing_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(top.join("run/photos")).unwrap();
+        std::os::unix::fs::symlink("run", top.join("link")).unwrap();
+        let listed = format!("UUID=1 {}/link/photos ext4 defaults 0 0\n", top.display());
+        let missing = |mounted: &str| {
+            let folder = top.join("run/photos/picks");
+            missing(
+                &folder,
+                Path::new("/"),
+                listed.as_bytes(),
+                mounted.as_bytes(),
+            )
+        };
+        assert_eq!(missing(ROOT), Some(top.join("link/photos")));
+        // The system lists it without the link.
+        let line = format!(
+            "44 42 8:1 / {}/run/photos rw - ext4 /dev/b rw\n",
+            top.display()
+        );
+        assert_eq!(missing(&format!("{ROOT}{line}")), None);
     }
 
     #[test]
