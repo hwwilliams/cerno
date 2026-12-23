@@ -229,12 +229,11 @@ impl Current {
         let old = self.index.unwrap_or(0);
         let still = self.key.as_deref().and_then(|key| {
             // By its files, since another photo can have its name.
-            let was = before.get(old).filter(|row| row.key == key);
-            let is = |row: &Row| match was {
-                Some(was) => files(was).any(|file| files(row).any(|other| other == file)),
-                None => files(row).any(|file| file == key),
-            };
-            rows.iter().position(is)
+            let find = |file: &Path| rows.iter().position(|row| files(row).any(|f| f == file));
+            match before.get(old).filter(|row| row.key == key) {
+                Some(was) => files(was).find_map(find),
+                None => find(key),
+            }
         });
         let index = match still {
             _ if !self.picked => 0,
@@ -287,9 +286,10 @@ fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
     near.find_map(|row| files(row).find_map(|file| there.get(file).copied()))
 }
 
-/// The photo's JPEG and RAF, as far as it has them.
+/// The photo's RAF and JPEG, as far as it has them. The RAF comes first, since a photo that gets
+/// another JPEG is still the same one.
 fn files(row: &Row) -> impl Iterator<Item = &Path> {
-    [row.photo.jpg(), row.photo.raf()].into_iter().flatten()
+    [row.photo.raf(), row.photo.jpg()].into_iter().flatten()
 }
 
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
@@ -526,6 +526,16 @@ mod tests {
         current.pick(&before, 0);
         assert!(current.rebuilt(&before, &after));
         assert_eq!(name(&current, &after), Some("/s/a.raf"));
+        // Its RAF gets another JPEG, and its own one comes first as a photo by itself.
+        let before = [row(&["/s/a.jpg", "/s/a.raf"]), row(&["/s/b.jpg"])];
+        let after = [
+            row(&["/s/a.jpg"]),
+            row(&["/s/a.jpeg", "/s/a.raf"]),
+            row(&["/s/b.jpg"]),
+        ];
+        current.pick(&before, 0);
+        assert!(current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/a.jpeg"));
     }
 
     #[test]
