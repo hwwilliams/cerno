@@ -229,8 +229,9 @@ impl Show {
 }
 
 /// Brings `settled` up to date with `photos`, which come after `before`. A photo is the same one as long
-/// as it has its RAF, whatever its key is now, and goes on as it was. Where two become one, it shows when
-/// either did. One kept before the scan found it isn't in either, and stays.
+/// as it has its RAF, whatever its key is now, and goes on as it was. Without that RAF, it's the one with
+/// its JPEG. Where two become one, it shows when either did. One kept before the scan found it isn't in
+/// either, and stays.
 fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Row]) {
     // Whole strings hash faster than paths, which go part by part.
     let there: HashMap<&OsStr, &Row> = (photos.iter())
@@ -242,7 +243,7 @@ fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Ro
         now.is_none_or(|now| row.photo.raf().is_some() && now.photo.raf() != row.photo.raf())
     };
     let moved: Vec<_> = (before.iter().filter(has_moved))
-        .filter_map(|row| Some((row.photo.raf(), settled.remove(&row.key)?)))
+        .filter_map(|row| Some((row, settled.remove(&row.key)?)))
         .collect();
     if moved.is_empty() {
         return;
@@ -251,8 +252,9 @@ fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Ro
         .iter()
         .filter_map(|row| Some((row.photo.raf()?, row)));
     let by_raf: HashMap<&Path, &Row> = by_raf.collect();
-    for (raf, shows) in moved {
-        if let Some(now) = raf.and_then(|raf| by_raf.get(raf)) {
+    for (row, shows) in moved {
+        let with_raf = row.photo.raf().and_then(|raf| by_raf.get(raf));
+        if let Some(now) = with_raf.or_else(|| there.get(row.key.as_os_str())) {
             *settled.entry(now.key.clone()).or_insert(false) |= shows;
         }
     }
@@ -422,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_that_gets_or_loses_its_jpeg_stays_in_view_whatever_its_mark() {
+    fn a_photo_that_gets_or_loses_a_file_stays_in_view_whatever_its_mark() {
         let mut folder = folder(&[None, None], &[]);
         let jpg = folder.rows[0].key.clone();
         let raf = jpg.with_extension("raf");
@@ -431,14 +433,14 @@ mod tests {
             photo: cerno_core::pair(files.iter().copied().cloned()).remove(0),
             ..folder.rows[0].clone()
         };
-        let (alone, pair) = (row(&[&raf]), row(&[&jpg, &raf]));
+        let (alone, pair, no_raf) = (row(&[&raf]), row(&[&jpg, &raf]), row(&[&jpg]));
         let b = folder.rows[1].clone();
         folder.rows = vec![alone.clone(), b.clone()];
         folder.read_all();
         folder.show.set_photos(folder.rows.clone());
         assert_eq!(folder.pick(Filter::Unmarked), "ab");
         folder.marks.set(&alone, Some(Mark::Delete));
-        for a in [pair, alone] {
+        for a in [pair.clone(), alone, pair, no_raf] {
             folder.show.set_photos(vec![a, b.clone()]);
             assert_eq!(folder.update().unwrap(), "ab");
         }
