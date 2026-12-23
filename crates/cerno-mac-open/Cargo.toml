@@ -1,0 +1,44 @@
+[package]
+name = "cerno-mac-open"
+description = "Takes the folders the Mac asks Cerno to open, from the Dock, the Finder and `open -a` (D-160)."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The same versions as eframe, muda and cerno-core use, so no other copy comes in. winit brings an
+# older objc2 of its own.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
+    "std",
+] }
+# The Open Documents event's names. notify brings the same version.
+objc2-core-services = { version = "0.3.2", default-features = false, features = [
+    "AE",
+    "AEDataModel",
+    "AppleEvents",
+    "std",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSNotification",
+    "NSString",
+    "NSURL",
+    "objc2-core-services",
+    "std",
+] }
+
+# The only crate where unsafe code is allowed. The system hands the folders to an Objective-C
+# method, and declaring a class with one takes unsafe code (D-160). Every other crate inherits the
+# workspace's `unsafe_code = "forbid"`. Cargo can't change one of the workspace's lints, so this
+# repeats the rest of them.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
