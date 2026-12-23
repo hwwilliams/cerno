@@ -639,6 +639,7 @@ mod tests {
 
     #[test]
     fn the_limits_box_has_an_outline_that_turns_blue_with_the_focus() {
+        let _turn = crate::graphics_turn::wait();
         let (_tmp, _file, mut harness) = open("");
         let edge = |harness: &mut Harness<'_, SettingsDialog>| {
             let field = harness.get_by_label("Size limit (MB)").rect();

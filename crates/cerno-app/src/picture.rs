@@ -146,9 +146,10 @@ struct Image {
     pixels: egui::ColorImage,
     /// The photo's width and height at 100%.
     full: (u32, u32),
-    orientation: u16,
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
+    /// The EXIF orientation it was turned by.
+    orientation: u16,
 }
 
 struct Loaded {
@@ -159,10 +160,10 @@ struct Loaded {
     texture: Option<egui::TextureHandle>,
     /// The photo's width and height at 100%.
     full: (u32, u32),
-    /// The EXIF orientation it was turned by.
-    orientation: u16,
     /// The long side of the RAF's preview, when more than that comes from the raw.
     preview: Option<u32>,
+    /// The EXIF orientation it was turned by.
+    orientation: u16,
     /// A picture of another size failed, so this one serves any size until the window starts
     /// over, instead of the other being tried again each frame. An outdated raw doesn't serve, but
     /// its preview isn't tried again.
@@ -293,8 +294,8 @@ impl Picture {
                             long: 0,
                             texture: None,
                             full: (0, 0),
-                            orientation: 1,
                             preview: None,
+                            orientation: 1,
                             settled: false,
                             sharpened: None,
                             outdated: false,
@@ -345,8 +346,8 @@ impl Picture {
                 long,
                 texture: Some(texture),
                 full: image.full,
-                orientation: image.orientation,
                 preview: image.preview,
+                orientation: image.orientation,
                 settled: false,
                 sharpened: (kind == Kind::Develop).then_some(sharpen),
                 outdated: false,
@@ -483,7 +484,19 @@ impl Picture {
     /// The photo's width and height at 100% and the orientation it shows in, by its key, once a picture
     /// of it has loaded. A place on the photo stays the same while these do.
     pub fn shape(&self, key: &Path) -> Option<Shape> {
-        Some((self.full(key)?, self.loaded.get(key)?.orientation))
+        Some((self.full(key)?, self.orientation(key)?))
+    }
+
+    /// The EXIF orientation the photo's picture was turned by, by its key, once one has loaded.
+    pub fn orientation(&self, key: &Path) -> Option<u16> {
+        let loaded = self.loaded.get(key)?;
+        loaded.texture.is_some().then_some(loaded.orientation)
+    }
+
+    /// Whether the picture shown is from before its photo turned or changed, so the new one is still to
+    /// come.
+    pub fn is_outdated(&self, key: &Path) -> bool {
+        self.loaded.contains_key(key) && self.up_to_date(key).is_none()
     }
 
     /// The photo's picture, by its key. One that failed before the photo changed is tried again.
@@ -604,8 +617,8 @@ fn image(job: &Job) -> Option<Image> {
     Some(Image {
         pixels: clipped::see_through(size, &picture.rgb.pixels),
         full: picture.full,
-        orientation: picture.orientation,
         preview: picture.preview,
+        orientation: picture.orientation,
     })
 }
 
@@ -714,8 +727,8 @@ mod tests {
         let image = size.map(|s| Image {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
             full: (4000, 3000),
-            orientation: 1,
             preview,
+            orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
@@ -1506,8 +1519,8 @@ mod tests {
             let image = made.then(|| Image {
                 pixels: egui::ColorImage::filled([long, 2], egui::Color32::RED),
                 full: (full, 2),
-                orientation: 1,
                 preview,
+                orientation: 1,
             });
             picture.send.send(Done { asked, image }).unwrap();
             picture.poll();
@@ -1612,8 +1625,8 @@ mod tests {
         let image = Image {
             pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
             full: (30_000, 30_000),
-            orientation: 1,
             preview: Some(4),
+            orientation: 1,
         };
         let image = Some(image);
         picture.send.send(Done { asked, image }).unwrap();
@@ -1686,8 +1699,8 @@ mod tests {
         let image = Some(Image {
             pixels: egui::ColorImage::filled([80, 60], egui::Color32::RED),
             full: (80, 60),
-            orientation: 1,
             preview: None,
+            orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
         picture.poll();
