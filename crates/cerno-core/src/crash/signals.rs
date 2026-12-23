@@ -1,4 +1,4 @@
-//! SIGTERM, SIGHUP and SIGINT count as a normal close (D-156). The system sends one when it asks
+//! SIGTERM, SIGHUP and SIGINT count as a normal close (D-157). The system sends one when it asks
 //! Cerno to quit, such as at a shutdown.
 
 use std::io;

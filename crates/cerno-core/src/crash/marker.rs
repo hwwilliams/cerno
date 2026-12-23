@@ -1,4 +1,4 @@
-//! The marker that tells the next start how the last Cerno ended (D-155 to D-157).
+//! The marker that tells the next start how the last Cerno ended (D-156 to D-158).
 //!
 //! Each Cerno with a window keeps a marker in the crashes folder and holds a lock on it. The
 //! system drops the lock when the process ends, so a marker that no one holds belongs to a Cerno
@@ -24,7 +24,7 @@ const CLOSED: &str = "closed";
 /// The start of the line that names a report.
 const REPORT: &str = "report ";
 
-/// How the last Cerno ended, when that needs a warning (D-157). Of several, the first of these
+/// How the last Cerno ended, when that needs a warning (D-158). Of several, the first of these
 /// that applies wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending {
@@ -118,7 +118,7 @@ impl Marker {
         }
     }
 
-    /// Ends the marker for a normal close (D-156). It's deleted, or marked closed when it lists a
+    /// Ends the marker for a normal close (D-157). It's deleted, or marked closed when it lists a
     /// report. After a panic on the main thread it stays as it is. A second call does nothing.
     pub fn finish(&self) {
         if self.finished.swap(true, Ordering::Relaxed) || self.main_panicked.load(Ordering::Relaxed)
@@ -137,7 +137,7 @@ impl Marker {
 }
 
 /// How the Cernos whose markers are in `folder` ended, after reading and deleting each marker that
-/// no running Cerno holds (D-155). None when they all closed normally without an error. A marker
+/// no running Cerno holds (D-156). None when they all closed normally without an error. A marker
 /// that can't be read counts as one with no report.
 pub fn last_ending(folder: &Path) -> Option<Ending> {
     let entries = fs::read_dir(folder).ok()?;
