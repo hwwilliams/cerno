@@ -172,6 +172,7 @@ fn copy_permissions(file: &File, permissions: &fs::Permissions) {
 /// into place.
 pub(crate) struct TempFile {
     path: PathBuf,
+    file: File,
     renamed: bool,
 }
 
@@ -182,16 +183,16 @@ impl TempFile {
     /// Makes a new temp file in `folder`. Its name is short, so it fits wherever the file's
     /// name fits, and never one that's there already, so two writes never share one. When
     /// `private`, only its owner can read it until it gets the old file's permissions.
-    fn new(folder: &Path, private: bool) -> io::Result<(TempFile, File)> {
+    fn new(folder: &Path, private: bool) -> io::Result<TempFile> {
         loop {
             let path = TempFile::name(folder);
             match create_new(&path, private) {
                 Ok(file) => {
-                    let temp = TempFile {
+                    return Ok(TempFile {
                         path,
+                        file,
                         renamed: false,
-                    };
-                    return Ok((temp, file));
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -212,23 +213,31 @@ impl TempFile {
         permissions: Option<&fs::Permissions>,
         contents: &[u8],
     ) -> io::Result<TempFile> {
-        let (temp, mut file) = TempFile::new(folder, permissions.is_some())?;
-        file.write_all(contents)?;
+        let mut temp = TempFile::new(folder, permissions.is_some())?;
+        temp.file.write_all(contents)?;
         if let Some(permissions) = permissions {
-            copy_permissions(&file, permissions);
+            copy_permissions(&temp.file, permissions);
         }
-        file.sync_all()?;
+        temp.file.sync_all()?;
         Ok(temp)
     }
 
     /// Gives the file its name, `path`, in the same folder. It never takes the place of anything: when
-    /// the name is taken, the error is `AlreadyExists`, and the temp file is deleted. Gives the stamp
-    /// of the file.
-    pub(crate) fn place(mut self, path: &Path) -> io::Result<Stamp> {
-        let stamp = Stamp::of(&self.path)?;
+    /// the name is taken, the error is `AlreadyExists`, and the file keeps its hidden name.
+    pub(crate) fn place(&mut self, path: &Path) -> io::Result<Held> {
+        let held = Held {
+            stamp: Stamp::of(&self.path)?,
+            file: self.file.try_clone()?,
+        };
         rename_new(&self.path, path)?;
         self.renamed = true;
-        Ok(stamp)
+        Ok(held)
+    }
+
+    /// Leaves the file under its hidden name, and gives that.
+    pub(crate) fn keep(mut self) -> PathBuf {
+        self.renamed = true;
+        self.path.clone()
     }
 }
 
@@ -268,26 +277,41 @@ impl Stamp {
 /// A copy of a file, under a hidden name until it's placed.
 pub(crate) struct Copied {
     pub(crate) temp: TempFile,
-    /// The file as it was when it was copied.
-    pub(crate) stamp: Stamp,
+    pub(crate) original: Held,
 }
 
 /// Copies the file at `from` to a hidden file in `folder`, as `copy_into` does. After an error, nothing
 /// is left of the copy.
 pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
-    let (temp, mut file) = TempFile::new(folder, true)?;
-    let stamp = copy_into(from, &mut file)?;
-    Ok(Copied { temp, stamp })
+    let mut temp = TempFile::new(folder, true)?;
+    let original = copy_into(from, &mut temp.file)?;
+    Ok(Copied { temp, original })
 }
 
-/// Deletes the file at `path`, as long as it's still as it was when it got its `stamp`.
-pub(crate) fn remove_unchanged(path: &Path, stamp: Stamp) -> io::Result<()> {
-    if Stamp::of(path)? != stamp {
+/// A file as Cerno copied or made it. It stays open, since some disks, such as FAT ones, give the number
+/// of a file that nobody has open to another one.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub(crate) stamp: Stamp,
+    file: File,
+}
+
+impl Held {
+    /// Whether `path` is still this file, unchanged.
+    pub(crate) fn is_at(&self, path: &Path) -> io::Result<bool> {
+        let there = fs::symlink_metadata(path)?;
+        Ok(Identity::of(&there) == Identity::of(&self.file.metadata()?)
+            && Stamp::from_meta(&there).is_ok_and(|now| now == self.stamp))
+    }
+}
+
+/// Deletes the file at `path`, as long as it's still the one that is `held`, unchanged.
+pub(crate) fn remove_unchanged(path: &Path, held: Held) -> io::Result<()> {
+    if !held.is_at(path)? {
         return Err(io::Error::other("it changed in the meantime"));
     }
-    remove_if(path, |meta| {
-        Stamp::from_meta(meta).is_ok_and(|now| now == stamp)
-    })
+    // It's closed before the delete. An NFS disk would keep a file that is open.
+    or_changed(remove_if(path, move |hidden| held.is_at(hidden)))
 }
 
 /// What a system says when the disk has no way to rename without replacing.
@@ -339,12 +363,16 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<Went> {
     if meta.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
         let new = Identity::of(&fs::symlink_metadata(to)?);
-        return finish(remove_only(from, Identity::of(&meta)), to, new);
+        return finish(|| remove_only(from, Identity::of(&meta)), to, new);
     }
-    let Copied { temp, stamp } = copy_beside(from, folder_of(to))?;
+    let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
     let placed = temp.place(to)?;
+    drop(temp);
     sync_folder(to);
-    match remove_unchanged(from, stamp) {
+    if !placed.is_at(to)? {
+        return Err(name_taken());
+    }
+    match remove_unchanged(from, original) {
         Ok(()) => Ok(Went::Moved),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Went::Doubled),
         Err(e) => {
@@ -370,7 +398,7 @@ fn link_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
             _ => copy_then_remove(from, to),
         };
     }
-    finish(remove_only(from, file), to, file)
+    finish(|| remove_only(from, file), to, file)
 }
 
 /// Does what `rename_new` does, on a disk that has no better way: the file is copied to a new one under
@@ -380,7 +408,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
     let mut file = create_new(to, true)?;
     let own = Identity::of(&file.metadata()?);
     match copy_into(from, &mut file) {
-        Ok(stamp) => finish(remove_unchanged(from, stamp), to, own),
+        Ok(original) => finish(|| remove_unchanged(from, original), to, own),
         Err(e) => {
             let _ = remove_only(to, own);
             Err(e)
@@ -388,11 +416,18 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
     }
 }
 
-/// Ends a rename that made the new name `to` for `file` first, and then tried to remove the old one.
-/// When that failed, the new name goes again. When the old one was gone already, the new one may be the
-/// last, so it stays.
-fn finish(removed: io::Result<()>, to: &Path, file: Identity) -> io::Result<Went> {
-    match removed {
+/// Ends a rename that made the new name `to` for `file` first, by removing the old one. When another app
+/// has put a file of its own at `to`, the old one stays. When it can't be removed, the new name goes
+/// again. When it's gone already, the new one may be the last, so that stays.
+fn finish(
+    remove_old: impl FnOnce() -> io::Result<()>,
+    to: &Path,
+    file: Identity,
+) -> io::Result<Went> {
+    if !file.is_at(to)? {
+        return Err(name_taken());
+    }
+    match remove_old() {
         Ok(()) => Ok(Went::Moved),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Went::Doubled),
         Err(e) => {
@@ -400,6 +435,11 @@ fn finish(removed: io::Result<()>, to: &Path, file: Identity) -> io::Result<Went
             Err(e)
         }
     }
+}
+
+fn name_taken() -> io::Error {
+    let why = "another app saved a file under its new name";
+    io::Error::new(io::ErrorKind::AlreadyExists, why)
 }
 
 /// Which file it is, whatever its names.
@@ -416,45 +456,79 @@ impl Identity {
             file: meta.ino(),
         }
     }
+
+    fn is_at(self, path: &Path) -> io::Result<bool> {
+        Ok(Identity::of(&fs::symlink_metadata(path)?) == self)
+    }
 }
 
 /// Deletes the name `path`, as long as it's still a name of `file`.
 fn remove_only(path: &Path, file: Identity) -> io::Result<()> {
-    remove_if(path, |meta| Identity::of(meta) == file)
+    or_changed(remove_if(path, |hidden| file.is_at(hidden)))
 }
 
-/// Deletes the file at `path` when `is_it` says that it's the one to delete. The file first gets a
-/// hidden name that no other app knows, so what another app saves as `path` in the meantime is never
-/// deleted.
-fn remove_if(path: &Path, is_it: impl FnOnce(&fs::Metadata) -> bool) -> io::Result<()> {
-    let hidden = TempFile::name(folder_of(path));
+/// Makes an error of the `false` that `remove_if` gives.
+fn or_changed(removed: io::Result<bool>) -> io::Result<()> {
+    match removed? {
+        true => Ok(()),
+        false => Err(io::Error::other("another app changed it in the meantime")),
+    }
+}
+
+/// Deletes the file at `path` when `is_it` says that it's the one to delete. The file first goes into a
+/// new hidden folder, where `is_it` looks at it. So what another app saves as `path` in the meantime is
+/// never deleted. When it isn't the one, it gets its name back, and the result is `false`.
+pub(crate) fn remove_if(
+    path: &Path,
+    is_it: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let room = hidden_folder(folder_of(path))?;
+    let hidden = room.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
     match fs::rename(path, &hidden) {
         // A share that dropped for a moment can say this of a rename it has done.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden)? => {}
-        result => result?,
-    }
-    let why = if is_it(&fs::symlink_metadata(&hidden)?) {
-        match fs::remove_file(&hidden) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => e,
-            _ => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && exists(&hidden).unwrap_or(false) => {}
+        Err(e) => {
+            let _ = fs::remove_dir(&room);
+            return Err(e);
         }
-    } else {
-        io::Error::other("another app changed it in the meantime")
+        Ok(()) => {}
+    }
+    let removed = match is_it(&hidden) {
+        Ok(true) => match fs::remove_file(&hidden) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(true),
+        },
+        other => other,
     };
-    // It gets its name back, unless that is taken again.
-    match fs::hard_link(&hidden, path).and_then(|()| fs::remove_file(&hidden)) {
-        Ok(()) => Err(why),
-        Err(_) => {
-            let where_to = format!("{why}, and it's now {}", hidden.display());
-            Err(io::Error::new(why.kind(), where_to))
+    if !matches!(removed, Ok(true))
+        && let Err(e) = rename_new(&hidden, path)
+    {
+        let why = removed.map_or_else(|e| e.to_string(), |_| "another app changed it".to_owned());
+        let why = format!("{why}, and it's now {}: {e}", hidden.display());
+        return Err(io::Error::other(why));
+    }
+    let _ = fs::remove_dir(&room);
+    removed
+}
+
+/// Makes a new hidden folder in `folder`, which only the user can look into.
+fn hidden_folder(folder: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    loop {
+        let path = TempFile::name(folder);
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            // From a run that crashed, or a Cerno on another computer that shares the folder.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
         }
     }
 }
 
 /// Copies the file at `from` into `file`, a new and empty one, safely onto the disk. Its permissions, the
 /// time it was saved and its attributes go along as far as the disk can keep them. A file that changes
-/// while it's copied is an error. Gives the stamp it had.
-fn copy_into(from: &Path, file: &mut File) -> io::Result<Stamp> {
+/// while it's copied is an error. Gives the original.
+fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
     let stamp = Stamp::of(from)?;
     let original = File::open(from)?;
     let permissions = original.metadata()?.permissions();
@@ -466,10 +540,14 @@ fn copy_into(from: &Path, file: &mut File) -> io::Result<Stamp> {
     copy_permissions(file, &permissions);
     let _ = file.set_modified(stamp.modified);
     file.sync_all()?;
-    if copied != stamp.len || file.metadata()?.len() != stamp.len || Stamp::of(from)? != stamp {
+    let original = Held {
+        stamp,
+        file: original,
+    };
+    if copied != stamp.len || file.metadata()?.len() != stamp.len || !original.is_at(from)? {
         return Err(io::Error::other("it changed while Cerno copied it"));
     }
-    Ok(stamp)
+    Ok(original)
 }
 
 /// Gives `to` the attributes other apps keep beside a file, such as a file manager's tags. What the
@@ -620,10 +698,10 @@ mod tests {
         let to = tmp.path().join("b");
         fs::write(&to, "a").unwrap();
         let file = Identity::of(&fs::metadata(&to).unwrap());
-        let went = finish(Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
+        let went = finish(|| Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
         assert_eq!(went, Went::Doubled);
         assert!(exists(&to).unwrap());
-        finish(Err(io::ErrorKind::PermissionDenied.into()), &to, file).unwrap_err();
+        finish(|| Err(io::ErrorKind::PermissionDenied.into()), &to, file).unwrap_err();
         assert!(!exists(&to).unwrap());
     }
 
@@ -679,13 +757,73 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("a");
         let permissions = fs::metadata(tmp.path()).unwrap().permissions();
-        let temp = TempFile::holding(tmp.path(), Some(&permissions), b"one").unwrap();
-        let stamp = temp.place(&file).unwrap();
+        let mut temp = TempFile::holding(tmp.path(), Some(&permissions), b"one").unwrap();
+        let held = temp.place(&file).unwrap();
         fs::write(&file, "another").unwrap();
-        assert!(remove_unchanged(&file, stamp).is_err());
+        assert!(remove_unchanged(&file, held).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "another");
-        remove_unchanged(&file, Stamp::of(&file).unwrap()).unwrap();
+        remove_unchanged(&file, hold(&file)).unwrap();
         assert!(!exists(&file).unwrap());
+    }
+
+    fn hold(path: &Path) -> Held {
+        Held {
+            stamp: Stamp::of(path).unwrap(),
+            file: File::open(path).unwrap(),
+        }
+    }
+
+    #[test]
+    fn another_file_with_the_same_size_and_time_isnt_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, other) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&file, "mine").unwrap();
+        fs::write(&other, "ours").unwrap();
+        let held = hold(&file);
+        let saved = held.stamp.modified;
+        File::options()
+            .write(true)
+            .open(&other)
+            .and_then(|other| other.set_modified(saved))
+            .unwrap();
+        fs::rename(&other, &file).unwrap();
+        assert_eq!(Stamp::of(&file).unwrap(), held.stamp);
+        remove_unchanged(&file, held).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
+    }
+
+    #[test]
+    fn a_rename_keeps_the_old_file_when_another_app_took_the_new_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "mine").unwrap();
+        // What the copy had for a number, before the other app put its file there.
+        let own = Identity::of(&fs::metadata(&from).unwrap());
+        fs::write(&to, "theirs").unwrap();
+        let error = finish(|| fs::remove_file(&from), &to, own).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_hidden_file_that_is_there_already_is_never_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Left by a run that crashed, with the names this one would use next. Other tests take some of
+        // the numbers meanwhile.
+        let next = TEMP_FILES.load(Ordering::Relaxed);
+        let left = |n: u64| (tmp.path()).join(format!(".cerno-{}-{n}.tmp", std::process::id()));
+        for n in next..next + 200 {
+            fs::write(left(n), "the last copy").unwrap();
+        }
+        let file = tmp.path().join("a");
+        fs::write(&file, "a").unwrap();
+        remove_unchanged(&file, hold(&file)).unwrap();
+        assert!(!exists(&file).unwrap());
+        for n in next..next + 200 {
+            assert_eq!(fs::read_to_string(left(n)).unwrap(), "the last copy");
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 200);
     }
 
     #[test]
@@ -695,7 +833,7 @@ mod tests {
             let (file, theirs) = (tmp.path().join("a"), tmp.path().join("theirs"));
             fs::write(&file, "old").unwrap();
             fs::write(&theirs, "theirs").unwrap();
-            let stamp = Stamp::of(&file).unwrap();
+            let held = hold(&file);
             let start = std::sync::Barrier::new(2);
             let removed = std::thread::scope(|s| {
                 s.spawn(|| {
@@ -704,7 +842,7 @@ mod tests {
                     fs::rename(&theirs, &file).unwrap();
                 });
                 start.wait();
-                remove_unchanged(&file, stamp)
+                remove_unchanged(&file, held)
             });
             let now = fs::read_to_string(&file);
             assert_eq!(now.unwrap(), "theirs", "round {round}, {removed:?}");
@@ -718,9 +856,10 @@ mod tests {
         let file = from.path().join("a");
         fs::write(&file, "new").unwrap();
         fs::write(to.path().join("a"), "old").unwrap();
-        let copy = copy_beside(&file, to.path()).unwrap();
+        let mut copy = copy_beside(&file, to.path()).unwrap();
         let error = copy.temp.place(&to.path().join("a")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        drop(copy);
         assert_eq!(fs::read_dir(to.path()).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(to.path().join("a")).unwrap(), "old");
     }

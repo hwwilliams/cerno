@@ -176,7 +176,7 @@ fn write_once(
     match (old, new) {
         (None, None) => Ok(true),
         (Some(old), Some(new)) if old.text == new => Ok(true),
-        (old, Some(new)) => replace(photo, &target.path, old.as_ref(), new.as_bytes()),
+        (old, Some(new)) => replace(photo, target, old.as_ref(), new.as_bytes()),
         (Some(old), None) => remove(&target.path, &old),
     }
 }
@@ -294,44 +294,52 @@ pub(crate) fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> 
     })
 }
 
-/// Replaces the photo's sidecar, at `path`, with `contents`, as long as it's still as Cerno read it
+/// Replaces the photo's sidecar, the `target`, with `contents`, as long as it's still as Cerno read it
 /// (`old`). `false` means the sidecar changed, so nothing was written. Another Cerno may move the photo
 /// away at any moment, so that's looked at just before the write, and again after it.
-fn replace(photo: &Photo, path: &Path, old: Option<&Sidecar>, contents: &[u8]) -> io::Result<bool> {
+fn replace(
+    photo: &Photo,
+    target: &Target,
+    old: Option<&Sidecar>,
+    contents: &[u8],
+) -> io::Result<bool> {
+    let path = &target.path;
     let written = file::replace(path, old.map(|o| &o.permissions), contents, || {
         refuse_gone(photo)?;
         unchanged(path, old)
     })?;
     if written {
-        take_back_if_gone(photo, path, contents)?;
+        take_back_if_gone(photo, target, contents)?;
     }
     Ok(written)
 }
 
-/// Gives an error when the photo has gone, and deletes the sidecar just written at `path` with
-/// `contents`. One that another app has changed since stays.
-fn take_back_if_gone(photo: &Photo, path: &Path, contents: &[u8]) -> io::Result<()> {
+/// Gives an error when the photo has gone, and deletes the sidecar just written at `target` with
+/// `contents`. One that another app has changed since stays, and so does one that was reached through a
+/// link, since it may be another photo's.
+fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Result<()> {
     refuse_gone(photo).inspect_err(|_| {
-        if let Ok(Some(now)) = read(path)
+        if !target.linked
+            && let Ok(Some(now)) = read(&target.path)
             && now.text.as_bytes() == contents
         {
-            let _ = remove(path, &now);
+            let _ = remove(&target.path, &now);
         }
     })
 }
 
 /// Deletes the sidecar at `path`, as long as it's still as Cerno read it (`old`). `false` means
-/// it changed, so nothing was deleted.
+/// it changed, so nothing was deleted. It's looked at again where no other app can save over it.
 pub(crate) fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
     if !unchanged(path, Some(old))? {
         return Ok(false);
     }
-    match fs::remove_file(path) {
+    let removed = match file::remove_if(path, |hidden| unchanged(hidden, Some(old))) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
         other => other?,
-    }
+    };
     sync_folder(path);
-    Ok(true)
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -613,18 +621,57 @@ pub(crate) mod tests {
         }
     }
 
+    /// A sidecar that isn't reached through a link.
+    fn own(path: &Path) -> Target {
+        Target {
+            path: path.to_owned(),
+            linked: false,
+        }
+    }
+
     #[test]
     fn a_sidecar_written_just_after_its_photo_went_is_taken_back() {
         let tmp = folder(&[("a.jpg", ""), ("a.xmp", "mine")]);
         let a = photo(tmp.path(), "a");
         let path = tmp.path().join("a.xmp");
-        take_back_if_gone(&a, &path, b"mine").unwrap();
+        take_back_if_gone(&a, &own(&path), b"mine").unwrap();
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
         fs::remove_file(tmp.path().join("a.jpg")).unwrap();
-        take_back_if_gone(&a, &path, b"not what is there").unwrap_err();
+        take_back_if_gone(&a, &own(&path), b"not what is there").unwrap_err();
         assert_eq!(names(tmp.path()), ["a.xmp"]);
-        take_back_if_gone(&a, &path, b"mine").unwrap_err();
+        // Through a link it may be another photo's.
+        let linked = Target {
+            linked: true,
+            ..own(&path)
+        };
+        take_back_if_gone(&a, &linked, b"mine").unwrap_err();
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        take_back_if_gone(&a, &own(&path), b"mine").unwrap_err();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_saved_during_its_delete_is_kept() {
+        let tmp = folder(&[("a.xmp", "old")]);
+        let path = tmp.path().join("a.xmp");
+        let old = read(&path).unwrap().unwrap();
+        // Another app saves it after the first look. The second one is at a file nobody else can reach.
+        let kept = file::remove_if(&path, |hidden| {
+            fs::write(hidden, "saved just before the rename").unwrap();
+            unchanged(hidden, Some(&old))
+        });
+        assert!(!kept.unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "saved just before the rename");
+        // One saved under the old name while this one is away stays as well, and nothing is lost.
+        let error = file::remove_if(&path, |_| {
+            fs::write(&path, "newer").unwrap();
+            Ok(false)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("it's now "), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+        assert_eq!(names(tmp.path()).len(), 2);
     }
 
     #[test]
@@ -706,7 +753,7 @@ pub(crate) mod tests {
                 .permissions(),
         };
         let a = photo(tmp.path(), "a");
-        assert!(replace(&a, &tmp.path().join("a.xmp"), Some(&old), b"new").is_err());
+        assert!(replace(&a, &own(&tmp.path().join("a.xmp")), Some(&old), b"new").is_err());
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
 
@@ -717,10 +764,10 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let mut old = read(&path).unwrap().unwrap();
         old.text = OTHER_APP.replace("RATING", "4");
-        assert!(!replace(&photo(tmp.path(), "a"), &path, Some(&old), b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &own(&path), Some(&old), b"new").unwrap());
         assert!(!remove(&path, &old).unwrap());
         // A sidecar that appeared since Cerno found none.
-        assert!(!replace(&photo(tmp.path(), "a"), &path, None, b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &own(&path), None, b"new").unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
@@ -734,7 +781,7 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let old = read(&path).unwrap().unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        assert!(!replace(&photo(tmp.path(), "a"), &path, Some(&old), b"new").unwrap());
+        assert!(!replace(&photo(tmp.path(), "a"), &own(&path), Some(&old), b"new").unwrap());
         assert!(!remove(&path, &old).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
