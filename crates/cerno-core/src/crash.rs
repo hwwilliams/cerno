@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Local, NaiveDateTime};
 
@@ -56,7 +57,9 @@ fn report_key(name: &str) -> Option<(NaiveDateTime, u32)> {
     (report_name(time, number) == name).then_some((time, number))
 }
 
-/// The reports in `folder`, oldest first. Other files are left out.
+/// The reports in `folder`, oldest first by when they were last written, then by name. A name
+/// gives the local time, which can go back an hour when summer time ends. Other files are left
+/// out.
 pub fn reports(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -64,8 +67,12 @@ pub fn reports(folder: &Path) -> io::Result<Vec<PathBuf>> {
         let Some(key) = entry.file_name().to_str().and_then(report_key) else {
             continue;
         };
-        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            found.push((key, entry.path()));
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            let written = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            found.push(((written, key), entry.path()));
         }
     }
     found.sort();
@@ -110,7 +117,9 @@ fn system_name() -> String {
             None => name.to_owned(),
         }
     } else {
-        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let release = fs::read_to_string("/etc/os-release")
+            .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+            .unwrap_or_default();
         let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
         linux_name(&release, kernel.trim())
     }
@@ -148,23 +157,24 @@ pub struct Panic {
     pub thread: String,
 }
 
-/// The report's text up to the log, with each of `homes` shown as `~` (D-154). `system` comes
-/// first, as `system_details` gives it.
-pub fn report_text(
-    system: &str,
-    panic: &Panic,
-    backtrace: &str,
-    written: DateTime<Local>,
-    homes: &Homes,
-) -> String {
+/// The start of a report, up to the backtrace, with each of `homes` shown as `~` (D-154).
+/// `system` comes first, as `system_details` gives it.
+pub fn report_text(system: &str, panic: &Panic, written: DateTime<Local>, homes: &Homes) -> String {
     let written = written.format("%Y-%m-%d %H:%M:%S %:z");
     let place = panic.place.as_deref().unwrap_or("unknown");
     let text = format!(
-        "Cerno crash report, written {written}\n\n{system}\n\nError: {}\nPlace: {place}\nThread: {}\n\nBacktrace:\n{}\n",
+        "Cerno crash report, written {written}\n\n{system}\n\nError: {}\nPlace: {place}\nThread: {}\n",
         panic.message.trim_end(),
         panic.thread,
-        backtrace.trim_end(),
     );
+    homes.hide(&text).into_owned()
+}
+
+/// The section with the backtrace, as its alternate form writes it, with each of `homes` shown
+/// as `~`. That form keeps each path whole, where the plain one writes the paths under the
+/// current folder from `./`, which can cut a home folder in two.
+pub fn backtrace_section(backtrace: &str, homes: &Homes) -> String {
+    let text = format!("\nBacktrace:\n{}\n", backtrace.trim_end());
     homes.hide(&text).into_owned()
 }
 
@@ -176,22 +186,37 @@ pub fn log_section(log: Option<&Path>, homes: &Homes) -> String {
     };
     let name = log.file_name().unwrap_or_default().to_string_lossy();
     let text = match log_file::last_lines(log, LOG_LINES) {
-        Ok(lines) => format!("\nThe last {LOG_LINES} lines of the log {name}:\n{lines}"),
+        Ok(lines) if lines.is_empty() => format!("\nThe log {name} is empty.\n"),
+        Ok(lines) => {
+            let count = lines.lines().count();
+            let heading = match count {
+                1 => format!("The last line of the log {name}"),
+                n => format!("The last {n} lines of the log {name}"),
+            };
+            let end = if lines.ends_with('\n') { "" } else { "\n" };
+            format!("\n{heading}:\n{lines}{end}")
+        }
         Err(e) => format!("\nCan't read the log {name}: {e}\n"),
     };
     homes.hide(&text).into_owned()
 }
 
 /// Writes a new report holding `text` in `folder`, named for `time`, and gives its path. The
-/// folder is made first when it isn't there. A report never takes the place of another.
+/// folder is made first when it isn't there. A report never takes the place of another. A report
+/// that can't be written whole is deleted, so it never counts among the ten kept.
 pub fn write_report(folder: &Path, time: NaiveDateTime, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     for number in 1..1000 {
         let path = folder.join(report_name(time, number));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
-                file.write_all(text.as_bytes())?;
-                return Ok(path);
+                return match file.write_all(text.as_bytes()) {
+                    Ok(()) => Ok(path),
+                    Err(e) => {
+                        let _ = fs::remove_file(&path);
+                        Err(e)
+                    }
+                };
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -205,6 +230,8 @@ mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
+    use std::fs::File;
+    use std::time::Duration;
 
     fn time(text: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap()
@@ -262,22 +289,42 @@ mod tests {
             paths[1].file_name().unwrap(),
             "crash-2027-01-05-143012-2.txt"
         );
-        // Earlier and later seconds sort around them.
-        let early = write_report(tmp.path(), time("2027-01-05 14:30:11"), "early").unwrap();
-        let late = write_report(tmp.path(), time("2027-01-05 14:30:13"), "late").unwrap();
-        fs::write(tmp.path().join("notes.txt"), "kept").unwrap();
-        let mut sorted = vec![early];
-        sorted.extend(paths.iter().cloned());
-        sorted.push(late.clone());
-        assert_eq!(reports(tmp.path()).unwrap(), sorted);
         assert_eq!(fs::read_to_string(&paths[10]).unwrap(), "report 10");
+        // All were written in one moment, so their names put them in order.
+        let base = SystemTime::now();
+        for path in &paths {
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(base)
+                .unwrap();
+        }
+        fs::write(tmp.path().join("notes.txt"), "kept").unwrap();
+        assert_eq!(reports(tmp.path()).unwrap(), paths);
 
         keep_newest(tmp.path());
         let kept = reports(tmp.path()).unwrap();
-        assert_eq!(kept.len(), KEEP);
-        assert_eq!(kept.last(), Some(&late));
-        assert_eq!(kept[0], paths[2]);
+        assert_eq!(kept, paths[1..]);
         assert!(tmp.path().join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_report_named_for_an_hour_that_came_again_is_still_the_newest() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Ten reports from 01:30 in summer time, then one from 01:10 after the clocks went back.
+        let base = SystemTime::now() - Duration::from_secs(3600);
+        for n in 0..KEEP as u64 {
+            let at = time(&format!("2027-10-31 01:30:{n:02}"));
+            let path = write_report(tmp.path(), at, "summer").unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(base + Duration::from_secs(n)).unwrap();
+        }
+        let after = write_report(tmp.path(), time("2027-10-31 01:10:00"), "winter").unwrap();
+        keep_newest(tmp.path());
+        let kept = reports(tmp.path()).unwrap();
+        assert_eq!(kept.len(), KEEP);
+        assert_eq!(kept.last(), Some(&after));
     }
 
     #[test]
@@ -323,13 +370,8 @@ mod tests {
         };
         let backtrace = "   0: cerno::main\n             at /home/ana/.cargo/registry/x.rs:3:1";
         let written = DateTime::parse_from_rfc3339("2027-01-05T14:30:12+01:00").unwrap();
-        let text = report_text(
-            "Cerno 0.1.0\nSystem: Linux",
-            &panic,
-            backtrace,
-            written.into(),
-            &homes,
-        );
+        let text = report_text("Cerno 0.1.0\nSystem: Linux", &panic, written.into(), &homes)
+            + &backtrace_section(backtrace, &homes);
         assert!(!text.contains("/home/ana"), "{text}");
         let local = written
             .with_timezone(&Local)
@@ -358,6 +400,22 @@ mod tests {
         assert!(section.ends_with("line 300 in ~\n"), "{section}");
         assert_eq!(section.lines().count(), 202);
         assert_eq!(log_section(None, &homes), "\nThere's no log file to add.\n");
+        // A short log says how many lines it has, and the section ends its last line.
+        fs::write(&log, "one\ntwo").unwrap();
+        let short = log_section(Some(&log), &homes);
+        assert_eq!(
+            short,
+            "\nThe last 2 lines of the log cerno-2027-01-05.log:\none\ntwo\n"
+        );
+        fs::write(&log, "one\n").unwrap();
+        let one = log_section(Some(&log), &homes);
+        assert_eq!(
+            one,
+            "\nThe last line of the log cerno-2027-01-05.log:\none\n"
+        );
+        fs::write(&log, "").unwrap();
+        let empty = log_section(Some(&log), &homes);
+        assert_eq!(empty, "\nThe log cerno-2027-01-05.log is empty.\n");
         let gone = log_section(Some(&tmp.path().join("gone.log")), &homes);
         assert!(
             gone.starts_with("\nCan't read the log gone.log: "),
