@@ -116,7 +116,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-96 | Cerno's logo is a C around a blue dot. `assets/logo/` holds it as SVG, as PNG at several sizes, and as icon files for macOS (`cerno.icns`) and Windows (`cerno.ico`). `cerno-icon` is the app icon, on a dark rounded square. `cerno-mark` is the C and its dot without the square, and `cerno-lockup` adds the name beside it. It replaces the placeholder icon (D-82). |
 | D-97 | In the browser view, the picture of a RAF+JPG pair is the RAF's 4416 px preview, decoded at the scale that fits its space, so stepping from photo to photo is quick. The imaging spike found it looks the same as the camera JPEG. A JPEG-only photo shows its JPEG, and zooming to 100% shows the camera JPEG. |
 | D-98 | With shot details on, a small square marks where the camera focused. Cerno reads the point from `FocusPixel` in the Fujifilm maker notes. Shift+Z zooms to 100% centred on that point. A photo with no focus point shows no square, and Shift+Z then zooms like Z. |
-| D-99 | Frames from one burst or bracket are grouped in the strip and grid. Cerno groups them by `SequenceNumber` in the Fujifilm maker notes. The next photo in the same folder joins a group when its number is higher than the one before. The frames that are left stay a group when the first one is gone (user, 2026-12-22). `ImageCount`, the camera's own count of its photos, tells one burst from the next. The status bar shows a grouped frame's place, such as "Burst 2 of 5". |
+| D-99 | Frames from one burst or bracket are grouped in the strip and grid. Cerno groups them by `SequenceNumber` in the Fujifilm maker notes. The next photo in the same folder joins a group when its number is higher than the one before. The frames that are left stay a group when the first one is gone (user, 2026-12-22). `ImageCount`, the camera's own count of its photos, tells one burst from the next. D-131 covers edited copies. The status bar shows a grouped frame's place, such as "Burst 2 of 5". |
 | D-100 | H shows clipped highlights. A pixel whose red, green and blue are all at full brightness shows in solid red. It reads the picture on screen, and stays on while stepping until H is pressed again. |
 | D-101 | U goes to the next unmarked photo in view, and Shift+U to the previous one. Both pass over a duplicate, since it can't be marked (D-86). The filter stays as it is. When no unmarked photo is left in that direction, the photo stays and a message at the bottom of the window says so. |
 | D-102 | Right-clicking the picture or a thumbnail opens a menu. It has "Open with the default app" and "Show in folder" for each file of the photo, so a pair lists its RAF and its JPEG. "Show in folder" selects the file where the file manager supports it. |
@@ -145,6 +145,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-125 | When Cerno can't read `settings.toml`, the Settings dialog shows the settings Cerno is using now. Saving writes those, with the changes made in the dialog. A typo made in the file while Cerno runs then never loses the move targets. The file that couldn't be read is still copied first (D-114). |
 | D-126 | Cerno can show its text in languages other than English, so photographers who don't read English well can use it. The first version makes all the text translatable and ships one more language. Each further language is added on its own. An agent drafts a translation, and someone who speaks the language checks it before it ships. |
 | D-127 | The filter (D-37) stays on when another folder is picked. Picking a filter keeps the current photo when the filter shows it, and otherwise starts at the first photo shown. Undo goes back to its photo even when the filter hides it. That photo then stays in view until the filter or the folder changes. |
+| D-131 | A burst or bracket (D-99) carries on past an edited copy of a frame. A copy is a photo named after the frame before it, with more after the name, such as "DSCF0002-edit". It has the frame's number, or none. Settings has a "Show edited copies as part of a burst" switch under Viewing, off by default. With it off, the copy has no line and isn't counted. With it on, the copy has the line and counts as one of the photos (user, 2026-12-22). |
 
 ## Scope
 
@@ -170,7 +171,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
 | Later | Show the focus point, and zoom to it (D-98) |
-| Later | Group bursts and brackets in the strip and grid (D-99) |
+| Later | Group bursts and brackets in the strip and grid (D-99, D-131) |
 | Later | Show clipped highlights (D-100) |
 | Later | Go to the next unmarked photo (D-101) |
 | Later | Open a photo in another app, or show it in its folder (D-102) |
