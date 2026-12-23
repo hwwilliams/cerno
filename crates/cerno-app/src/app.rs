@@ -18,7 +18,7 @@ use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
 use crate::details::Details;
-use crate::filter_list;
+use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
 use crate::focus;
 use crate::key_list::{COMMAND_Z, KeyList};
@@ -761,7 +761,7 @@ impl App {
             self.filters(&mut ui.new_child(filters));
             if has_button {
                 let button = egui::UiBuilder::new().id_salt("apply").max_rect(button);
-                self.apply_button(&mut ui.new_child(button));
+                self.mark_buttons(&mut ui.new_child(button));
             }
         }
         if let Some(preview) = preview {
@@ -797,14 +797,16 @@ impl App {
         }
     }
 
-    /// The button under the filters that opens the plan.
-    fn apply_button(&mut self, ui: &mut egui::Ui) {
+    /// The buttons under the filters, which open the plan and the Clear marks dialog.
+    fn mark_buttons(&mut self, ui: &mut egui::Ui) {
         let marks = &self.marks;
         let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
         let marked = marked.count();
         let on = marked > 0 || self.more_marked();
-        if filter_list::apply_button(ui, marked, on) {
-            self.apply.open();
+        match filter_list::buttons(ui, marked, on) {
+            Some(Pressed::Apply) => self.apply.open(),
+            Some(Pressed::Clear) => self.clear.open(),
+            None => {}
         }
     }
 
@@ -1393,6 +1395,7 @@ impl App {
         self.settings.is_open()
             || self.key_list.is_open()
             || self.apply.is_open()
+            || self.clear.is_open()
             || self.menu.is_open()
     }
 
@@ -1692,8 +1695,15 @@ impl App {
         let row = match self.marks.to_undo() {
             None => return self.notice.say("Nothing to undo."),
             Some(ToUndo::Mark(row)) => row.clone(),
+            // Its photos may be in several folders, so the view stays where it is (D-132).
             Some(ToUndo::Clearing) => {
-                self.marks.undo(Row::clone);
+                let all = match (&self.scan, &self.root) {
+                    (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
+                    _ => Vec::new(),
+                };
+                // Each one may have got, lost or changed its JPEG since, and then its row has another key.
+                let find = browse::FindAgain::new(&all);
+                self.marks.undo(|was| find.row(was).unwrap_or(was).clone());
                 self.flash.clear();
                 // Not counted, as some may still come back from the clearing unchanged.
                 return self.notice.say("Cleared marks restored.");
@@ -3047,7 +3057,8 @@ mod tests {
         read_marks(&mut app);
         assert_eq!(shown(&app), "Bc");
         let mut harness = clear_open(app, &clears("2 marks on the photos shown (Delete)"));
-        clear_button(&harness).click();
+        // Clear marks has the keyboard once it's on.
+        harness.key_press(egui::Key::Enter);
         step_until(&mut harness, |harness| !harness.state().clear.is_open());
         let said = format!("2 marks cleared. {COMMAND_Z} brings them back.");
         step_until(&mut harness, |harness| {
@@ -3095,6 +3106,80 @@ mod tests {
             .unwrap();
         assert!(!tmp.path().join("day1/a.xmp").exists());
         assert!(!tmp.path().join("day2/c.xmp").exists());
+    }
+
+    #[test]
+    fn clear_all_and_undo_leave_every_sidecar_as_it_was() {
+        use crate::marks::tests::{RATED_BETWEEN, sidecars};
+        let tmp = shoot(&[
+            "day1/a.jpg",
+            "day1/b.jpg",
+            "day1/c.jpg",
+            "day2/d.jpg",
+            "day2/e.jpg",
+        ]);
+        let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
+        mark_deletes(&day1, &["a"]);
+        let mark = |path: PathBuf, mark: &str| {
+            let photo = cerno_core::pair([path]).remove(0);
+            cerno_core::write_mark(&photo, Some(&Mark::Move(mark.into()))).unwrap();
+        };
+        mark(day1.join("b.jpg"), "./picks");
+        mark(day2.join("d.jpg"), "./picks");
+        // Another app's -1, which shows as a delete mark, and another app's rating, which isn't a mark.
+        fs::write(day1.join("c.xmp"), RATED_BETWEEN).unwrap();
+        fs::write(day2.join("e.xmp"), RATED_BETWEEN.replace("-1", "3")).unwrap();
+        let was = sidecars(&[&day1, &day2]);
+        let mut app = with_picks(tmp.path());
+        app.select_folder(day1.clone());
+        app.pick_filter(Filter::Delete);
+        app.refresh();
+        read_marks(&mut app);
+        assert_eq!(shown(&app), "Ac");
+        let mut harness = Harness::builder()
+            .with_size([900.0, 700.0])
+            .build_eframe(|cc| styled(cc, app));
+        harness.run_steps(2);
+        harness.get_by_label("Clear all").click();
+        let others = "Include marks in other folders (1)";
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(others).is_some()
+        });
+        harness.get_by_label(others).click();
+        let text = clears("3 marks on the photos shown (Delete) and in other folders");
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(&text).is_some()
+        });
+        clear_button(&harness).click();
+        step_until(&mut harness, |harness| !harness.state().clear.is_open());
+        let wait = |harness: &mut Harness<'_, App>| {
+            let marks = &harness.state().marks;
+            marks
+                .when_written()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            harness.run_steps(2);
+        };
+        wait(&mut harness);
+        // b is hidden by the filter (D-38), and the photos cleared stay in view.
+        let left = sidecars(&[&day1, &day2]).into_keys();
+        let left: Vec<PathBuf> = left.collect();
+        assert_eq!(
+            left,
+            [day1.join("b.xmp"), day1.join("c.xmp"), day2.join("e.xmp")]
+        );
+        assert_eq!(shown(harness.state()), "Ac");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cleared marks restored.").is_some()
+        });
+        wait(&mut harness);
+        assert_eq!(sidecars(&[&day1, &day2]), was);
+        let app = harness.state();
+        assert_eq!(app.selected.as_deref(), Some(day1.as_path()));
+        let picks = Mark::Move("./picks".into());
+        assert_eq!(app.marks.get(&day2.join("d.jpg")), Some(&picks));
+        assert_eq!(app.marks.get(&day1.join("c.jpg")), Some(&Mark::Delete));
     }
 
     #[test]
