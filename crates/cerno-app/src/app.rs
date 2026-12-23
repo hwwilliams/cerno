@@ -5759,7 +5759,7 @@ mod tests {
             folder: crashes,
             log_folder: None,
             homes: cerno_core::log_file::Homes::new(&[folder.to_path_buf()]),
-            system: cerno_core::crash::system_details(),
+            system: cerno_core::system_info::Details::gather(None, None).text(),
             marker: Some(marker.clone()),
         }
         .install();

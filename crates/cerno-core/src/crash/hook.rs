@@ -33,7 +33,7 @@ pub struct Reports {
     pub log_folder: Option<PathBuf>,
     /// The home folders that a report shows as `~`.
     pub homes: Homes,
-    /// What starts each report, as `system_details` gives it.
+    /// What starts each report, as `system_info::Details::text` gives it.
     pub system: String,
     /// The marker of the Cerno that runs, which lists the reports it writes (D-156).
     pub marker: Option<Arc<Marker>>,
@@ -169,7 +169,7 @@ pub(crate) mod tests {
 
     use std::time::SystemTime;
 
-    use crate::crash::{KEEP, reports, system_details};
+    use crate::crash::{KEEP, reports};
     use crate::log_file::LogFile;
 
     /// Set in a child copy of the test binary, to the temp folder that it works in.
@@ -261,7 +261,7 @@ pub(crate) mod tests {
             folder: folder.join("crashes"),
             log_folder: Some(folder.join("logs")),
             homes: Homes::new(&[folder.to_path_buf()]),
-            system: system_details(),
+            system: crate::system_info::Details::gather(None, None).text(),
             marker: None,
         }
     }
@@ -308,7 +308,7 @@ pub(crate) mod tests {
             assert!(!text.contains(home) && !text.contains(source), "{text}");
             // The child started in the root folder, and still each path is whole.
             assert!(text.contains(" at ~/src/crash/hook.rs:"), "{text}");
-            let version = format!("\n\nCerno {}\nSystem: ", env!("CARGO_PKG_VERSION"));
+            let version = format!("\n\nCerno {}, commit ", env!("CARGO_PKG_VERSION"));
             assert!(text.contains(&version), "{text}");
             assert!(text.contains(&format!("\nError: {message}\n")), "{text}");
             assert!(
