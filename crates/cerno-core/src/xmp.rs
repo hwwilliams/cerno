@@ -555,7 +555,12 @@ fn mark_values(doc: &Doc, mark: Option<&Mark>) -> Vec<(Field, Option<String>)> {
         .get(Field::Rating)
         .filter(|r| !r.trim().is_empty())
         .map(str::to_owned);
-    let before = doc.get(Field::RatingBefore).map(str::to_owned);
+    // A rating kept from before a delete mark can't be a delete mark itself, or clearing the mark
+    // would leave it in place. Another app or a hand edit may write one.
+    let before = doc
+        .get(Field::RatingBefore)
+        .filter(|r| r.trim() != "-1")
+        .map(str::to_owned);
     let rejected = rating.as_deref().map(str::trim) == Some("-1");
     // The rating without a delete mark: the one kept from before it, or none.
     let unmarked = if rejected {
@@ -943,6 +948,14 @@ mod tests {
         assert!(!cleared.contains("xmp:Rating"), "{cleared}");
         assert!(cleared.contains("Places/Harbour"), "{cleared}");
         assert_eq!(mark_of(&cleared), None);
+    }
+
+    #[test]
+    fn a_kept_rating_of_minus_one_doesnt_bring_the_delete_mark_back() {
+        let both = wrap(r#"xmp:Rating="-1" cerno:RatingBefore=" -1""#, "");
+        let cleared = set(&both, None).unwrap();
+        assert_eq!(mark_of(&cleared), None, "{cleared}");
+        assert!(!cleared.contains("Rating"), "{cleared}");
     }
 
     #[test]
