@@ -11,6 +11,9 @@ use crate::{Error, System};
 /// What the files an update leaves beside the copy it replaces start with.
 const LEFTOVER: &str = ".Cerno-update-";
 
+/// How old a leftover is before it's removed.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// Where this copy of Cerno lives, as far as updating goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
@@ -68,9 +71,7 @@ impl Place {
             Place::MoveToApplications | Place::Elsewhere => None,
         }
     }
-}
 
-impl Place {
     /// Where the download goes. It's a hidden file beside the copy it replaces, so putting it in
     /// place is a rename on the same disk. None when this copy can't update itself.
     pub fn download_path(&self) -> Option<PathBuf> {
@@ -84,7 +85,8 @@ impl Place {
     }
 
     /// Removes what an update that never finished left beside this copy, such as a download cut
-    /// off when Cerno was killed.
+    /// off when Cerno was killed. What changed in the last hour stays, since another Cerno may be
+    /// downloading it.
     pub fn remove_leftovers(&self) {
         let Some(folder) = self.target().and_then(Path::parent) else {
             return;
@@ -93,7 +95,11 @@ impl Place {
             return;
         };
         for entry in entries.flatten() {
-            if !entry.file_name().to_string_lossy().starts_with(LEFTOVER) {
+            let recent = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < LEFTOVER_AGE));
+            if recent || !entry.file_name().to_string_lossy().starts_with(LEFTOVER) {
                 continue;
             }
             let path = entry.path();
@@ -113,10 +119,9 @@ impl Place {
         let result = match self {
             Place::AppImage(appimage) => replace_file(downloaded, appimage),
             Place::App(app) => replace_app(downloaded, app),
-            Place::MoveToApplications | Place::Elsewhere => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this copy of Cerno can't replace itself",
-            )),
+            Place::MoveToApplications | Place::Elsewhere => {
+                Err(unsupported("this copy of Cerno can't replace itself"))
+            }
         };
         let _ = fs::remove_file(downloaded);
         result.map_err(Error::Write)
@@ -139,10 +144,9 @@ impl Place {
                 }
                 succeeded(open.status()?, "open")
             }
-            Place::MoveToApplications | Place::Elsewhere => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this copy of Cerno wasn't updated",
-            )),
+            Place::MoveToApplications | Place::Elsewhere => {
+                Err(unsupported("this copy of Cerno wasn't updated"))
+            }
         }
     }
 }
@@ -167,7 +171,15 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
     fs::create_dir_all(&mount)?;
     let hdiutil = "/usr/bin/hdiutil";
     let attach = Command::new(hdiutil)
-        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet"])
+        // No checksum of its own, since the file has passed its signature check.
+        .args([
+            "attach",
+            "-nobrowse",
+            "-readonly",
+            "-noautoopen",
+            "-noverify",
+            "-quiet",
+        ])
         .arg("-mountpoint")
         .arg(&mount)
         .arg(dmg)
@@ -186,7 +198,10 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
         .args(["detach", "-quiet", "-force"])
         .arg(&mount)
         .status();
-    if detach.is_ok_and(|status| status.success()) {
+    if detach
+        .and_then(|status| succeeded(status, "hdiutil detach"))
+        .is_ok()
+    {
         let _ = fs::remove_dir(&mount);
     }
     let swapped = copied
@@ -205,10 +220,11 @@ fn replace_app(dmg: &Path, app: &Path) -> io::Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 fn replace_app(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Cerno.app is only replaced on a Mac",
-    ))
+    Err(unsupported("Cerno.app is only replaced on a Mac"))
+}
+
+fn unsupported(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, why)
 }
 
 /// An error unless `status`, from `program`, says it worked.
@@ -239,6 +255,8 @@ fn can_write(folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     const EXE: &str = "/Applications/Cerno.app/Contents/MacOS/cerno";
@@ -317,13 +335,21 @@ mod tests {
         assert_eq!(place, Place::Elsewhere);
     }
 
-    /// An AppImage at `tmp/Cerno.AppImage` holding `bytes`.
-    fn appimage_in(tmp: &Path, bytes: &[u8]) -> Place {
-        use std::os::unix::fs::PermissionsExt;
+    /// An AppImage at `tmp/Cerno.AppImage` holding `bytes`, with permissions `mode`.
+    fn appimage_in(tmp: &Path, bytes: &[u8], mode: u32) -> Place {
         let path = tmp.join("Cerno.AppImage");
         fs::write(&path, bytes).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         Place::AppImage(path)
+    }
+
+    /// Makes a stand-in `Cerno.app` of `version` in `folder`, and gives its program's path.
+    #[cfg(target_os = "macos")]
+    fn make_app(folder: &Path, version: &str) -> PathBuf {
+        let macos = folder.join("Cerno.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::write(macos.join("cerno"), version).unwrap();
+        macos.join("cerno")
     }
 
     /// The names in `folder`, sorted.
@@ -357,9 +383,8 @@ mod tests {
 
     #[test]
     fn an_appimage_is_replaced_and_still_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let place = appimage_in(tmp.path(), b"0.1.0");
+        let place = appimage_in(tmp.path(), b"0.1.0", 0o750);
         let download = place.download_path().unwrap();
         fs::write(&download, b"0.2.0").unwrap();
         place.replace_with(&download).unwrap();
@@ -373,7 +398,7 @@ mod tests {
     #[test]
     fn a_failed_replace_keeps_the_old_appimage_and_drops_the_download() {
         let tmp = tempfile::tempdir().unwrap();
-        let place = appimage_in(tmp.path(), b"0.1.0");
+        let place = appimage_in(tmp.path(), b"0.1.0", 0o750);
         // A folder where the download should be can't be renamed over a file.
         let download = place.download_path().unwrap();
         fs::create_dir(&download).unwrap();
@@ -395,23 +420,38 @@ mod tests {
     }
 
     #[test]
-    fn leftovers_beside_the_copy_are_removed_and_nothing_else() {
+    fn old_leftovers_beside_the_copy_are_removed_and_nothing_else() {
         let tmp = tempfile::tempdir().unwrap();
-        let place = appimage_in(tmp.path(), b"0.1.0");
-        fs::write(tmp.path().join(".Cerno-update-1.AppImage"), b"cut off").unwrap();
-        fs::create_dir(tmp.path().join(".Cerno-update-2.app")).unwrap();
-        fs::write(tmp.path().join(".Cerno-update-2.app/x"), b"").unwrap();
-        fs::write(tmp.path().join("Cerno-update-notes.txt"), b"mine").unwrap();
+        let place = appimage_in(tmp.path(), b"0.1.0", 0o750);
+        let path = |name: &str| tmp.path().join(name);
+        fs::write(path(".Cerno-update-1.AppImage"), b"cut off").unwrap();
+        fs::create_dir(path(".Cerno-update-2.app")).unwrap();
+        fs::write(path(".Cerno-update-2.app/x"), b"").unwrap();
+        fs::write(path("Cerno-update-notes.txt"), b"mine").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - 2 * LEFTOVER_AGE;
+        for name in [
+            ".Cerno-update-1.AppImage",
+            ".Cerno-update-2.app",
+            "Cerno-update-notes.txt",
+        ] {
+            let file = fs::File::open(path(name)).unwrap();
+            file.set_modified(two_hours_ago).unwrap();
+        }
+        // Another Cerno's download, still arriving.
+        fs::write(path(".Cerno-update-3.AppImage"), b"arriving").unwrap();
         place.remove_leftovers();
         assert_eq!(
             names_in(tmp.path()),
-            ["Cerno-update-notes.txt", "Cerno.AppImage"]
+            [
+                ".Cerno-update-3.AppImage",
+                "Cerno-update-notes.txt",
+                "Cerno.AppImage"
+            ]
         );
     }
 
     #[test]
     fn a_relaunched_appimage_opens_on_the_folder() {
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
         let tmp = tempfile::tempdir().unwrap();
         // Stands in for the AppImage: it writes the folder it was given.
@@ -420,8 +460,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s' \"$1\" > '{}.part'\nmv '{0}.part' '{0}'\n",
             heard.display()
         );
-        let place = appimage_in(tmp.path(), script.as_bytes());
-        fs::set_permissions(place.target().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+        let place = appimage_in(tmp.path(), script.as_bytes(), 0o755);
         place.relaunch(Some(Path::new("/photos/a shoot"))).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !heard.exists() {
@@ -431,30 +470,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&heard).unwrap(), "/photos/a shoot");
     }
 
+    /// Makes a `.dmg` at `dmg` that holds what's in `stage`.
+    #[cfg(target_os = "macos")]
+    fn make_dmg(stage: &Path, dmg: &Path) {
+        let status = Command::new("/usr/bin/hdiutil")
+            .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
+            .arg(stage)
+            .arg(dmg)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn an_app_is_replaced_from_the_dmg() {
         let tmp = tempfile::tempdir().unwrap();
-        let make_app = |folder: &Path, version: &str| {
-            let macos = folder.join("Cerno.app/Contents/MacOS");
-            fs::create_dir_all(&macos).unwrap();
-            fs::write(macos.join("cerno"), version).unwrap();
-        };
         let apps = tmp.path().join("Applications");
-        make_app(&apps, "0.1.0");
+        let cerno = make_app(&apps, "0.1.0");
         let stage = tmp.path().join("stage");
         make_app(&stage, "0.2.0");
         let place = Place::App(apps.join("Cerno.app"));
         let dmg = place.download_path().unwrap();
-        let status = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
-            .arg(&stage)
-            .arg(&dmg)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        make_dmg(&stage, &dmg);
         place.replace_with(&dmg).unwrap();
-        let cerno = apps.join("Cerno.app/Contents/MacOS/cerno");
         assert_eq!(fs::read_to_string(cerno).unwrap(), "0.2.0");
         assert_eq!(names_in(&apps), ["Cerno.app"]);
     }
@@ -464,23 +503,15 @@ mod tests {
     fn a_dmg_without_cerno_leaves_the_app_as_it_was() {
         let tmp = tempfile::tempdir().unwrap();
         let apps = tmp.path().join("Applications");
-        let macos = apps.join("Cerno.app/Contents/MacOS");
-        fs::create_dir_all(&macos).unwrap();
-        fs::write(macos.join("cerno"), "0.1.0").unwrap();
+        let cerno = make_app(&apps, "0.1.0");
         let stage = tmp.path().join("stage");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("readme"), "no app").unwrap();
         let place = Place::App(apps.join("Cerno.app"));
         let dmg = place.download_path().unwrap();
-        let status = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
-            .arg(&stage)
-            .arg(&dmg)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        make_dmg(&stage, &dmg);
         assert!(matches!(place.replace_with(&dmg), Err(Error::Write(_))));
-        assert_eq!(fs::read_to_string(macos.join("cerno")).unwrap(), "0.1.0");
+        assert_eq!(fs::read_to_string(cerno).unwrap(), "0.1.0");
         assert_eq!(names_in(&apps), ["Cerno.app"]);
     }
 
@@ -490,11 +521,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(can_write(tmp.path()));
         let folder = tmp.path().join("locked");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
         // Root can write anywhere, so the check only holds for anyone else.
-        let root = std::fs::write(folder.join("probe"), b"").is_ok();
+        let root = fs::write(folder.join("probe"), b"").is_ok();
         assert_eq!(can_write(&folder), root);
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

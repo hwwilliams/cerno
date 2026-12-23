@@ -2,40 +2,62 @@
 //! have no signature from Apple or anyone else (D-80), so this is what tells Cerno the file is
 //! one the workflow built.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
-
-use minisign_verify::{PublicKey, Signature};
+use minisign_verify::{PublicKey, Signature, StreamVerifier};
 
 use crate::Error;
 
-/// Checks that `signature`, the text of a minisign `.minisig` file, is `public_key`'s signature of
-/// the file at `path`. The signature must also name the file as `name`, so a signature for another
-/// file on the release can't stand in for this one.
-pub fn verify(path: &Path, name: &str, signature: &str, public_key: &str) -> Result<(), Error> {
-    let bad = |why: String| Error::Signature(why);
-    let key = PublicKey::decode(public_key).map_err(|e| bad(format!("Cerno's key: {e}")))?;
-    let signature = Signature::decode(signature).map_err(|e| bad(e.to_string()))?;
-    let named = signature
-        .trusted_comment()
-        .split('\t')
-        .any(|part| part.strip_prefix("file:") == Some(name));
-    if !named {
-        return Err(bad(format!("the signature isn't for {name}")));
-    }
-    let mut verifier = key
-        .verify_stream(&signature)
-        .map_err(|e| bad(e.to_string()))?;
-    let mut file = File::open(path).map_err(Error::Write)?;
-    let mut chunk = vec![0; 1 << 16];
-    loop {
-        match file.read(&mut chunk).map_err(Error::Write)? {
-            0 => break,
-            n => verifier.update(&chunk[..n]),
+/// A signature, ready to check the bytes of a file as they arrive.
+pub struct Checker {
+    key: PublicKey,
+    signature: Signature,
+}
+
+impl Checker {
+    /// A check of the file called `name` against `signature`, the text of a minisign `.minisig`
+    /// file, and `public_key`. The signature must name the file, so a signature for another file
+    /// on the release can't stand in for this one.
+    pub fn new(signature: &str, name: &str, public_key: &str) -> Result<Checker, Error> {
+        let bad = |why: String| Error::Signature(why);
+        let key = PublicKey::decode(public_key).map_err(|e| bad(format!("Cerno's key: {e}")))?;
+        let signature = Signature::decode(signature).map_err(|e| bad(e.to_string()))?;
+        let named = signature
+            .trusted_comment()
+            .split('\t')
+            .any(|part| part.strip_prefix("file:") == Some(name));
+        if !named {
+            return Err(bad(format!("the signature isn't for {name}")));
         }
+        // Checks the key and the kind of signature now, before anything is downloaded.
+        let checker = Checker { key, signature };
+        checker.start()?;
+        Ok(checker)
     }
-    verifier.finalize().map_err(|e| bad(e.to_string()))
+
+    /// A check that takes the file's bytes in order, through `update`, and says at `finish`
+    /// whether they match.
+    pub fn start(&self) -> Result<Stream<'_>, Error> {
+        let verifier = self.key.verify_stream(&self.signature);
+        Ok(Stream(
+            verifier.map_err(|e| Error::Signature(e.to_string()))?,
+        ))
+    }
+}
+
+/// A check under way.
+pub struct Stream<'a>(StreamVerifier<'a>);
+
+impl Stream<'_> {
+    /// Takes the next bytes of the file.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// Whether the bytes taken match the signature.
+    pub fn finish(mut self) -> Result<(), Error> {
+        self.0
+            .finalize()
+            .map_err(|e| Error::Signature(e.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -74,10 +96,14 @@ pub(crate) mod tests {
 
     const NAME: &str = "Cerno-0.2.0-x86_64.AppImage";
 
-    fn file_with(bytes: &[u8]) -> tempfile::NamedTempFile {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), bytes).unwrap();
-        file
+    /// Checks `bytes`, in two parts, against `signature` and `keys`.
+    fn check(bytes: &[u8], signature: &str, keys: &Keys) -> Result<(), Error> {
+        let checker = Checker::new(signature, NAME, &keys.public())?;
+        let mut stream = checker.start()?;
+        let (a, b) = bytes.split_at(bytes.len() / 3);
+        stream.update(a);
+        stream.update(b);
+        stream.finish()
     }
 
     #[track_caller]
@@ -89,8 +115,7 @@ pub(crate) mod tests {
     fn a_file_signed_with_the_key_passes() {
         let keys = Keys::new();
         let bytes = vec![7; 200_000];
-        let file = file_with(&bytes);
-        verify(file.path(), NAME, &keys.sign(&bytes, NAME), &keys.public()).unwrap();
+        check(&bytes, &keys.sign(&bytes, NAME), &keys).unwrap();
     }
 
     #[test]
@@ -99,41 +124,26 @@ pub(crate) mod tests {
         let mut bytes = vec![7; 200_000];
         let signature = keys.sign(&bytes, NAME);
         bytes[100_000] = 8;
-        let file = file_with(&bytes);
-        assert_refused(verify(file.path(), NAME, &signature, &keys.public()));
+        assert_refused(check(&bytes, &signature, &keys));
     }
 
     #[test]
     fn a_cut_off_file_fails() {
         let keys = Keys::new();
         let bytes = vec![7; 200_000];
-        let file = file_with(&bytes[..150_000]);
-        assert_refused(verify(
-            file.path(),
-            NAME,
-            &keys.sign(&bytes, NAME),
-            &keys.public(),
-        ));
+        assert_refused(check(&bytes[..150_000], &keys.sign(&bytes, NAME), &keys));
     }
 
     #[test]
-    fn another_keys_signature_fails() {
+    fn another_keys_signature_fails_before_any_bytes() {
         let (keys, other) = (Keys::new(), Keys::new());
-        let bytes = b"Cerno";
-        let file = file_with(bytes);
-        assert_refused(verify(
-            file.path(),
-            NAME,
-            &other.sign(bytes, NAME),
-            &keys.public(),
-        ));
+        let signature = other.sign(b"Cerno", NAME);
+        assert_refused(Checker::new(&signature, NAME, &keys.public()).map(drop));
     }
 
     #[test]
-    fn a_signature_for_another_file_fails() {
+    fn a_signature_for_another_file_fails_before_any_bytes() {
         let keys = Keys::new();
-        let bytes = b"Cerno";
-        let file = file_with(bytes);
         for comment in [
             "timestamp:1767000000\tfile:Cerno-0.1.0-x86_64.AppImage\thashed",
             "timestamp:1767000000\tfile:Cerno-0.2.0-x86_64.AppImage.old",
@@ -141,28 +151,25 @@ pub(crate) mod tests {
             "",
             "Cerno-0.2.0-x86_64.AppImage",
         ] {
-            let signature = keys.sign_with(bytes, comment);
-            assert_refused(verify(file.path(), NAME, &signature, &keys.public()));
+            let signature = keys.sign_with(b"Cerno", comment);
+            assert_refused(Checker::new(&signature, NAME, &keys.public()).map(drop));
         }
     }
 
     #[test]
     fn a_trusted_comment_that_was_changed_fails() {
         let keys = Keys::new();
-        let bytes = b"Cerno";
-        let file = file_with(bytes);
         let signature = keys
-            .sign_with(bytes, "file:Cerno-0.1.0-x86_64.AppImage")
+            .sign_with(b"Cerno", "file:Cerno-0.1.0-x86_64.AppImage")
             .replace("0.1.0", "0.2.0");
-        assert_refused(verify(file.path(), NAME, &signature, &keys.public()));
+        assert_refused(check(b"Cerno", &signature, &keys));
     }
 
     #[test]
     fn a_signature_that_isnt_one_fails() {
         let keys = Keys::new();
-        let file = file_with(b"Cerno");
         for signature in ["", "not a signature", "untrusted comment: x\nAAAA\n"] {
-            assert_refused(verify(file.path(), NAME, signature, &keys.public()));
+            assert_refused(check(b"Cerno", signature, &keys));
         }
     }
 }
