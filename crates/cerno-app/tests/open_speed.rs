@@ -4,7 +4,8 @@
 //! The photos are the first 128 KB of the RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the
 //! repo root, written under `target/`. Python takes the files out of memory.
 //! Run with `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture`.
-//! This test is ignored because it needs a release build, real samples and a quiet machine.
+//! This test is ignored because it needs a release build, real samples and a quiet machine. Only Linux
+//! can take the files out of memory like this, so elsewhere the first of the three is left out.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -94,6 +95,7 @@ fn opening_3000_photos_is_quick() {
     let samples =
         std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
     let target = root.join("target");
+    fs::create_dir_all(&target).unwrap();
     let folder = shoot(&samples, &target);
     let time = |name: &str, [screen, details]: [Duration; 2]| {
         println!(
@@ -103,13 +105,15 @@ fn opening_3000_photos_is_quick() {
         );
     };
     for _ in 0..TIMES {
-        let cache = tempfile::tempdir_in(&target).unwrap();
-        let dropped = Command::new("python3")
-            .args(["-c", DROP_FROM_MEMORY])
-            .arg(folder.path())
-            .status();
-        assert!(dropped.is_ok_and(|status| status.success()));
-        time("From the disk", open(folder.path(), cache.path()));
+        if cfg!(target_os = "linux") {
+            let cache = tempfile::tempdir_in(&target).unwrap();
+            let dropped = Command::new("python3")
+                .args(["-c", DROP_FROM_MEMORY])
+                .arg(folder.path())
+                .status();
+            assert!(dropped.is_ok_and(|status| status.success()));
+            time("From the disk", open(folder.path(), cache.path()));
+        }
         let empty = tempfile::tempdir_in(&target).unwrap();
         time("From memory", open(folder.path(), empty.path()));
         time("With the cache filled", open(folder.path(), empty.path()));

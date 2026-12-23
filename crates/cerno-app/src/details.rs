@@ -35,7 +35,7 @@ pub struct Details {
     /// The photos being read. The next ones start once it's done, so the photo that's current by then
     /// comes first.
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
-    /// Leaves out the details asked for before the window started over, and has a photo read again.
+    /// Leaves out the details asked for before the window started over.
     generations: Generations,
 }
 
@@ -79,11 +79,13 @@ impl Details {
     /// then for the rest. Call it once a frame.
     pub fn want<'a>(&mut self, near: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
         let near: Vec<_> = near.into_iter().collect();
-        for (i, (key, _)) in near.iter().enumerate() {
+        for (i, (key, photo)) in near.iter().enumerate() {
             let was = self.near.iter().position(|near| near == key);
             let comes_near = was.is_none() || i == 0 && was != Some(0);
             if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
-                self.generations.change(key);
+                self.loaded.remove(*key);
+                // It may be left again before its turn comes.
+                self.rest.push_back((key.to_path_buf(), (*photo).clone()));
             }
         }
         if !near.iter().map(|(key, _)| *key).eq(&self.near) {
@@ -297,5 +299,36 @@ mod tests {
         details.want(at_a);
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
+    }
+
+    #[test]
+    fn a_file_thats_tried_again_is_read_once_even_when_its_photo_is_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|name| plain(tmp.path(), name));
+        std::fs::remove_file(key(&a)).unwrap();
+        let mut details = Details::new(&egui::Context::default(), None);
+        details.want([(key(&a), &a)]);
+        finish(&mut details);
+        plain(tmp.path(), "a");
+        // It comes near and is left while another photo is read.
+        details.want([(key(&b), &b)]);
+        details.want([(key(&b), &b), (key(&a), &a)]);
+        assert_eq!(details.sequence(key(&a)), None);
+        details.want([(key(&b), &b)]);
+        finish(&mut details);
+        details.want([(key(&b), &b)]);
+        finish(&mut details);
+        assert!(details.get(key(&a)).is_some());
+
+        std::fs::remove_file(key(&c)).unwrap();
+        details.want([(key(&c), &c)]);
+        finish(&mut details);
+        plain(tmp.path(), "c");
+        details.want([(key(&b), &b)]);
+        details.want([(key(&b), &b), (key(&c), &c)]);
+        // It's stepped to while it's read again.
+        details.want([(key(&c), &c), (key(&b), &b)]);
+        finish(&mut details);
+        assert!(details.get(key(&c)).is_some());
     }
 }

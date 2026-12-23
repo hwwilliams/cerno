@@ -25,8 +25,9 @@ pub fn bursts<'a>(photos: &'a [Photo], number: impl Fn(&Photo) -> Option<u32>) -
     let runs = frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next));
     runs.filter_map(|run| {
         let is_known = run.iter().all(|(_, number)| number.is_some());
-        let is_burst = is_known && run[0].1 == Some(1) && run.len() > 1;
-        (is_burst || !is_known).then(|| Run {
+        let is_burst = is_known && run[0].1 == Some(1);
+        // A photo on its own can't be in a burst, whatever its number turns out to be.
+        (run.len() > 1 && (is_burst || !is_known)).then(|| Run {
             photos: run.iter().map(|(photo, _)| *photo).collect(),
             is_burst,
         })
@@ -98,10 +99,10 @@ mod tests {
         assert_eq!(runs(&[one, two, None]), (vec![], vec![vec![0, 1, 2]]));
         assert_eq!(runs(&[one, None, three]), (vec![], vec![vec![0, 1, 2]]));
         assert_eq!(runs(&[None, two]), (vec![], vec![vec![0, 1]]));
-        // Whatever the unread one has, it's not in the bursts beside it.
+        // Whatever these unread ones have, they're in no burst.
         let (bursts, unread) = runs(&[None, one, two, Some(0), None]);
         assert_eq!(bursts, [[1, 2]]);
-        assert_eq!(unread, [[0], [4]]);
+        assert!(unread.is_empty(), "{unread:?}");
     }
 
     #[test]
