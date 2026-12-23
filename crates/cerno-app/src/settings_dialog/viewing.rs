@@ -57,16 +57,10 @@ mod tests {
 
     use cerno_core::Settings;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
 
-    use super::super::tests::{click, click_save, dialog, is_off, open_at, shown};
+    use super::super::tests::{click, click_save, dialog, is_off, is_ticked, open_at, shown};
     use super::super::{Section, SettingsDialog};
     use super::*;
-
-    fn is_ticked(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
-        let checkbox = harness.get_by_label(label);
-        checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-    }
 
     /// The details ticked.
     fn ticked(harness: &Harness<'_, SettingsDialog>) -> BTreeSet<Detail> {
