@@ -205,7 +205,9 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    /// Builds a tree of empty photo files from (folder, file) pairs under a temp root.
+    /// Builds a tree of empty photo files from (folder, file) pairs under a temp root. The tree is
+    /// read by the root's path with its links followed, as the app opens a folder. On macOS the temp
+    /// folder is under `/var`, which is a link.
     fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, Folder) {
         let tmp = tempfile::tempdir().unwrap();
         for (dir, file) in files {
@@ -213,7 +215,7 @@ mod tests {
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join(file), b"").unwrap();
         }
-        let t = scan_tree(tmp.path()).unwrap();
+        let t = scan_tree(&fs::canonicalize(tmp.path()).unwrap()).unwrap();
         (tmp, t)
     }
 
@@ -253,22 +255,27 @@ mod tests {
 
     #[test]
     fn the_export_folders_set_in_settings_are_found_by_their_paths() {
-        let home = Some(Path::new("/home/u"));
-        let export = |folder: &str| ExportFolder::new(folder, home);
-        let is = |export: &ExportFolder, path: &str| export.is(Path::new(path));
+        // A full path is checked with its links followed. The home folder is a real folder, since on
+        // macOS `/home` is a link.
+        let tmp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        let export = |folder: &str| ExportFolder::new(folder, Some(&home));
+        let is = |export: &ExportFolder, path: &Path| export.is(path);
+        let full = |name: &str| home.join(name);
         let inside = export("./out/./jpegs/");
         assert_eq!(inside, ExportFolder::Inside(PathBuf::from("out/jpegs")));
-        assert!(is(&inside, "/shoot/out/jpegs"));
-        assert!(is(&inside, "/shoot/day/out/jpegs"));
-        assert!(!is(&inside, "/shoot/out"));
-        assert!(!is(&inside, "/shoot/myout/jpegs"));
-        assert!(!is(&inside, "/shoot/out/jpegs/more"));
+        assert!(is(&inside, Path::new("/shoot/out/jpegs")));
+        assert!(is(&inside, Path::new("/shoot/day/out/jpegs")));
+        assert!(!is(&inside, Path::new("/shoot/out")));
+        assert!(!is(&inside, Path::new("/shoot/myout/jpegs")));
+        assert!(!is(&inside, Path::new("/shoot/out/jpegs/more")));
         let home_folder = export("~/exports/");
-        assert!(is(&home_folder, "/home/u/exports"));
-        assert!(!is(&home_folder, "/shoot/exports"));
-        assert!(is(&export("/srv/out"), "/srv/out"));
-        assert!(!is(&export("/srv/out"), "/srv/out/more"));
-        assert!(!is(&export("/srv/out"), "/srv"));
+        assert!(is(&home_folder, &full("exports")));
+        assert!(!is(&home_folder, Path::new("/shoot/exports")));
+        let at = export(full("out").to_str().unwrap());
+        assert!(is(&at, &full("out")));
+        assert!(!is(&at, &full("out/more")));
+        assert!(!is(&at, &home));
         // The photo's own folder, and folders that can't be used, leave nothing out.
         for none in ["./", "./.", "export", "", "./../out"] {
             assert_eq!(export(none), ExportFolder::None, "{none:?}");
@@ -278,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_view_above_an_export_folder_leaves_its_photos_out() {
-        let (tmp, root) = tree(&[
+        let (_tmp, root) = tree(&[
             (".", "a.jpg"),
             ("export", "a_share.jpg"),
             ("export/more", "b_share.jpg"),
@@ -292,13 +299,13 @@ mod tests {
         assert_eq!(bases(&view), ["a", "c"]);
         assert_eq!(view.subfolders(), 1);
         // The export folder's own view shows its photos, and those of the folders inside it.
-        let copies = root.find(&tmp.path().join("export")).unwrap();
+        let copies = root.find(&root.path().join("export")).unwrap();
         assert_eq!(copies.photos_in_view(&export), 2);
         let view = View::leaving_out(copies, &export, minutes(&[]));
         assert_eq!(bases(&view), ["a_share", "b_share"]);
         // Without an export folder, every photo is in view.
         assert_eq!(root.photos_in_view(&ExportFolder::None), 5);
-        let at = ExportFolder::new(tmp.path().join("day").to_str().unwrap(), None);
+        let at = ExportFolder::new(root.path().join("day").to_str().unwrap(), None);
         assert_eq!(root.photos_in_view(&at), 3);
     }
 
