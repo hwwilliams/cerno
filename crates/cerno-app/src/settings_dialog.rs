@@ -15,6 +15,7 @@ use crate::task::Task;
 
 mod cache;
 mod marking;
+mod metadata;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
@@ -29,16 +30,23 @@ pub enum Section {
     #[default]
     Marking,
     Viewing,
+    Metadata,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::Marking, Section::Viewing, Section::Cache];
+    const ALL: [Section; 4] = [
+        Section::Marking,
+        Section::Viewing,
+        Section::Metadata,
+        Section::Cache,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
             Section::Viewing => "Viewing",
+            Section::Metadata => "Metadata",
             Section::Cache => "Cache",
         }
     }
@@ -48,6 +56,7 @@ impl Section {
         match self {
             Section::Marking => "marking",
             Section::Viewing => "viewing",
+            Section::Metadata => "metadata",
             Section::Cache => "cache",
         }
     }
@@ -314,6 +323,17 @@ impl Open {
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
+        for (id, text) in [
+            (metadata::field_id(metadata::ARTIST), &mut edited.artist),
+            (
+                metadata::field_id(metadata::COPYRIGHT),
+                &mut edited.copyright,
+            ),
+        ] {
+            if self.typed.contains(&id) {
+                *text = text.trim().to_owned();
+            }
+        }
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
@@ -330,7 +350,7 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
-            Section::Viewing => false,
+            Section::Viewing | Section::Metadata => false,
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -399,6 +419,7 @@ impl Open {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
                         Section::Viewing => self.viewing_section(ui, can_save),
+                        Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
