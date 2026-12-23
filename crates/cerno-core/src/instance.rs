@@ -22,21 +22,41 @@ pub enum Request {
 /// The request that the window hasn't taken yet. A newer one takes the place of an older one. A request
 /// to come to the front leaves a folder waiting, since opening it brings the window to the front too.
 #[derive(Debug, Clone, Default)]
-pub struct Mailbox(Arc<Mutex<Option<Request>>>);
+pub struct Mailbox(Arc<Mutex<Held>>);
+
+#[derive(Debug, Default)]
+struct Held {
+    request: Option<Request>,
+    /// The window has closed, and takes no more requests.
+    closed: bool,
+}
 
 impl Mailbox {
-    pub fn put(&self, request: Request) {
+    /// Puts `request` in the mailbox. Gives false once it's closed, since no window takes it then.
+    pub fn put(&self, request: Request) -> bool {
         let mut held = self.held();
-        if request != Request::Front || held.is_none() {
-            *held = Some(request);
+        if held.closed {
+            return false;
         }
+        if request != Request::Front || held.request.is_none() {
+            held.request = Some(request);
+        }
+        true
     }
 
     pub fn take(&self) -> Option<Request> {
-        self.held().take()
+        self.held().request.take()
     }
 
-    fn held(&self) -> MutexGuard<'_, Option<Request>> {
+    /// Takes no more requests, for a window that has closed. Its process may still be finishing its work,
+    /// and a later start then waits for it to end (D-141).
+    pub fn close(&self) {
+        let mut held = self.held();
+        held.closed = true;
+        held.request = None;
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -54,6 +74,16 @@ mod tests {
         mailbox.put(Request::Open("/b".into()));
         mailbox.put(Request::Front);
         assert_eq!(mailbox.take(), Some(Request::Open("/b".into())));
+        assert_eq!(mailbox.take(), None);
+    }
+
+    #[test]
+    fn a_closed_mailbox_takes_no_more_requests() {
+        let mailbox = Mailbox::default();
+        assert!(mailbox.put(Request::Open("/a".into())));
+        mailbox.close();
+        assert_eq!(mailbox.take(), None);
+        assert!(!mailbox.put(Request::Front));
         assert_eq!(mailbox.take(), None);
     }
 }

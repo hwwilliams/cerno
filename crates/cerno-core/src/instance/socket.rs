@@ -272,8 +272,8 @@ fn listen(listener: &UnixListener, mailbox: &Mailbox, stop: &AtomicBool, wake: i
 }
 
 /// Reads one request from `stream`, puts it in the mailbox and replies. Gives whether the mailbox got it.
-/// Once this Cerno is quitting, nothing takes the request, so it gets no reply, and the sender tries again
-/// with the next Cerno.
+/// Once this Cerno is quitting, or its window has closed the mailbox, nothing takes the request. It then
+/// gets no reply, and the sender tries again with the next Cerno.
 fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool) -> bool {
     let request = from_this_user(stream)
         .and_then(|()| read_request(stream))
@@ -283,7 +283,9 @@ fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool) -> bool
     }
     let (reply, taken) = match request {
         Ok(request) => {
-            mailbox.put(request);
+            if !mailbox.put(request) {
+                return false;
+            }
             ("ok\n".to_owned(), true)
         }
         Err(why) => (format!("no {why}\n"), false),
@@ -688,6 +690,22 @@ mod tests {
             Err(e) => assert!(is_between_cernos(&e), "{e}"),
         }
         assert_eq!(server.mailbox().take(), None);
+    }
+
+    /// The window closes first, and its process may take a while to end after that.
+    #[test]
+    fn a_start_after_the_window_closed_waits_for_its_cerno_to_end() {
+        let (_tmp, folder) = runtime();
+        let (server, woken) = serve(&folder);
+        server.mailbox().close();
+        let ending = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(server);
+        });
+        let started = start(&folder, &Request::Front, WAIT).unwrap();
+        assert!(matches!(started, Start::First(_)));
+        assert_eq!(woken.load(Ordering::Relaxed), 0);
+        ending.join().unwrap();
     }
 
     #[test]
