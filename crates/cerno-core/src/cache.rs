@@ -153,6 +153,12 @@ impl Cache {
         }
     }
 
+    /// As `rgb`, but made again even when the cache has it. For a photo known to have changed, since an
+    /// app can leave its size and time as they were.
+    pub fn rgb_afresh(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
+        self.make(photo, Stamp::of(photo)?)?.rgb(long)
+    }
+
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
     /// changed meanwhile, the next look misses and makes it again.
     fn make(&self, photo: &Photo, mut stamp: Stamp) -> io::Result<Thumbnail> {
@@ -176,9 +182,26 @@ impl Cache {
     /// kept. A cache that can't be read or written doesn't stop them being read. It doesn't count as
     /// a view.
     pub fn details(&self, photo: &Photo) -> io::Result<ShotDetails> {
+        self.details_if(photo, |stamp| {
+            let kept = self.with_db(|inner, _| inner.details(stamp));
+            kept.ok().flatten()
+        })
+    }
+
+    /// As `details`, but read again even when the cache has them, for a photo known to have changed.
+    pub fn details_afresh(&self, photo: &Photo) -> io::Result<ShotDetails> {
+        self.details_if(photo, |_| None)
+    }
+
+    /// The photo's details. Those of a file that `kept` gives none for are read and kept.
+    fn details_if(
+        &self,
+        photo: &Photo,
+        kept: impl Fn(&Stamp) -> Option<ShotDetails>,
+    ) -> io::Result<ShotDetails> {
         details_with(photo, |file, read| {
             let stamp = Stamp::of_file(file)?;
-            if let Ok(Some(details)) = self.with_db(|inner, _| inner.details(&stamp)) {
+            if let Some(details) = kept(&stamp) {
                 return Ok(details);
             }
             let details = read()?;
@@ -1192,6 +1215,38 @@ mod tests {
         fs::write(p.jpg().unwrap(), longer).unwrap();
         assert_eq!(cache.details(&p).unwrap(), shot_details(&p).unwrap());
         assert_eq!(kept_details(&cache).len(), 1);
+    }
+
+    #[test]
+    fn a_photo_changed_without_a_trace_is_made_afresh_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let cache = open(tmp.path());
+        let red = cache.rgb(&p, 64).unwrap();
+        cache.details(&p).unwrap();
+        // Another one with the same size and time.
+        let jpg = p.jpg().unwrap();
+        let old = fs::metadata(jpg).unwrap();
+        let mut other = detailed_jpeg((1, 60));
+        let marker = other
+            .windows(2)
+            .position(|two| two == [0xFF, 0xDB])
+            .unwrap();
+        // Its first quantization table is all ones, which changes the colours.
+        other[marker + 5..marker + 69].fill(1);
+        assert_eq!(other.len() as u64, old.len());
+        fs::write(jpg, other).unwrap();
+        let file = fs::File::options().write(true).open(jpg).unwrap();
+        file.set_modified(old.modified().unwrap()).unwrap();
+
+        let shutter = |details: io::Result<ShotDetails>| details.unwrap().shutter;
+        assert_eq!(shutter(cache.details(&p)), Some(1.0 / 250.0));
+        assert_eq!(shutter(cache.details_afresh(&p)), Some(1.0 / 60.0));
+        assert_eq!(shutter(cache.details(&p)), Some(1.0 / 60.0), "it's kept");
+        assert_eq!(cache.rgb(&p, 64).unwrap().pixels, red.pixels);
+        let afresh = cache.rgb_afresh(&p, 64).unwrap();
+        assert_ne!(afresh.pixels, red.pixels);
+        assert_eq!(cache.rgb(&p, 64).unwrap().pixels, afresh.pixels);
     }
 
     #[test]
