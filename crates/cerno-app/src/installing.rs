@@ -17,10 +17,18 @@ use crate::task::Task;
 pub const PUBLIC_KEY: Option<&str> = None;
 
 /// Downloads `release`'s file for this system, checks its signature and puts it in place of this
-/// copy. It stops when the flag is set, and tells the bytes that have arrived so far, with the
-/// file's size.
+/// copy. It stops when the flag is set, until the file starts going in place. It tells each step.
 pub type Installer =
-    Arc<dyn Fn(&Release, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<(), Error> + Send + Sync>;
+    Arc<dyn Fn(&Release, &AtomicBool, &mut dyn FnMut(Step)) -> Result<(), Error> + Send + Sync>;
+
+/// A step of an install, as the installer tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The bytes of the download that have arrived, and the file's size.
+    Arrived { arrived: u64, size: u64 },
+    /// The download is checked, and the file is going in place. Stop no longer stops it.
+    Replacing,
+}
 
 /// What the update dialog offers this copy of Cerno.
 #[derive(Clone)]
@@ -59,9 +67,13 @@ fn installer(place: Place, key: &'static str) -> Installer {
             .download_path()
             .ok_or_else(|| cant_replace("this copy can't replace itself"))?;
         place.remove_leftovers();
+        // This Cerno's own, such as one a panic left, which would block the download's new file.
+        let _ = std::fs::remove_file(&to);
         let size = download.file.size;
-        let progress = |arrived| progress(arrived, size);
-        cerno_update::fetch(&Client::new(), download, &to, key, stop, progress)?;
+        progress(Step::Arrived { arrived: 0, size });
+        let arrived = |arrived| progress(Step::Arrived { arrived, size });
+        cerno_update::fetch(&Client::new(), download, &to, key, stop, arrived)?;
+        progress(Step::Replacing);
         place.replace_with(&to)
     })
 }
@@ -92,8 +104,14 @@ impl Restart {
 pub enum State<'a> {
     /// Not started, or stopped.
     Idle,
-    /// Downloading: the bytes that have arrived, and the file's size.
-    Running { arrived: u64, size: u64 },
+    /// Downloading: the bytes that have arrived, the file's size, and whether Stop was pressed.
+    Running {
+        arrived: u64,
+        size: u64,
+        stopping: bool,
+    },
+    /// The download is checked, and the file is going in place.
+    Replacing,
     /// It failed, and why. The running copy is as it was.
     Failed(&'a str),
     /// The new version is in place, and runs once Cerno restarts.
@@ -116,11 +134,12 @@ enum Phase {
 }
 
 struct Running {
-    /// Waited for as the window closes, once told to stop, so a file is never left half replaced.
+    /// Left to end by itself as the window closes, unless the file is going in place.
     task: Task<Result<(), Error>>,
     stop: Arc<AtomicBool>,
     /// The bytes that have arrived, and the file's size.
     progress: Arc<[AtomicU64; 2]>,
+    replacing: Arc<AtomicBool>,
 }
 
 /// How many bytes arrive between two repaints of the progress, at most: a tenth of the "MB" shown.
@@ -134,14 +153,24 @@ impl Installing {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let replacing = Arc::new(AtomicBool::new(false));
         let task = {
             let (installer, release) = (installer.clone(), release.clone());
             let (stop, shown, ctx) = (stop.clone(), progress.clone(), window.clone());
-            Task::start(window, "update", move || {
-                installer(&release, &stop, &mut |arrived, size| {
-                    let before = shown[0].swap(arrived, Ordering::Relaxed);
-                    shown[1].store(size, Ordering::Relaxed);
-                    if before / REPAINT_EVERY != arrived / REPAINT_EVERY {
+            let in_place = replacing.clone();
+            // A download stalled on the network may take a minute to give up, so closing the
+            // window doesn't wait for one.
+            Task::start_detached(window, "update", move || {
+                installer(&release, &stop, &mut |step| match step {
+                    Step::Arrived { arrived, size } => {
+                        let before = shown[0].swap(arrived, Ordering::Relaxed);
+                        shown[1].store(size, Ordering::Relaxed);
+                        if arrived == 0 || before / REPAINT_EVERY != arrived / REPAINT_EVERY {
+                            ctx.request_repaint();
+                        }
+                    }
+                    Step::Replacing => {
+                        in_place.store(true, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
                 })
@@ -151,6 +180,7 @@ impl Installing {
             task,
             stop,
             progress,
+            replacing,
         });
     }
 
@@ -158,6 +188,17 @@ impl Installing {
     pub fn stop(&self) {
         if let Phase::Running(running) = &self.phase {
             running.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops the install as the window closes. A file being put in place is waited for, so it's
+    /// never left half replaced. A download is left to end by itself.
+    pub fn finish(&mut self) {
+        self.stop();
+        if let Phase::Running(running) = &mut self.phase
+            && running.replacing.load(Ordering::Relaxed)
+        {
+            running.task.wait();
         }
     }
 
@@ -180,9 +221,13 @@ impl Installing {
     pub fn state(&self) -> State<'_> {
         match &self.phase {
             Phase::Idle => State::Idle,
+            Phase::Running(running) if running.replacing.load(Ordering::Relaxed) => {
+                State::Replacing
+            }
             Phase::Running(running) => State::Running {
                 arrived: running.progress[0].load(Ordering::Relaxed),
                 size: running.progress[1].load(Ordering::Relaxed),
+                stopping: running.stop.load(Ordering::Relaxed),
             },
             Phase::Ended(Ok(())) => State::Done,
             Phase::Ended(Err(why)) => State::Failed(why),
@@ -247,7 +292,10 @@ mod tests {
         let asked = count.clone();
         let installer: Installer = Arc::new(move |_, _, progress| {
             asked.fetch_add(1, Ordering::Relaxed);
-            progress(1000, 1000);
+            progress(Step::Arrived {
+                arrived: 1000,
+                size: 1000,
+            });
             Ok(())
         });
         let mut installing = Installing::default();
@@ -281,7 +329,10 @@ mod tests {
     fn stop_ends_the_install_and_leaves_nothing_to_say() {
         let (started, wait) = mpsc::channel();
         let installer: Installer = Arc::new(move |_, stop, progress| {
-            progress(10, 1000);
+            progress(Step::Arrived {
+                arrived: 10,
+                size: 1000,
+            });
             let _ = started.send(());
             let deadline = Instant::now() + Duration::from_secs(10);
             while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
@@ -292,13 +343,51 @@ mod tests {
         let mut installing = Installing::default();
         installing.start(&egui::Context::default(), &installer, &release());
         wait.recv_timeout(Duration::from_secs(10)).unwrap();
-        let State::Running { arrived, size } = installing.state() else {
-            panic!("{:?}", installing.state());
+        let state = installing.state();
+        let stopping = |stopping| State::Running {
+            arrived: 10,
+            size: 1000,
+            stopping,
         };
-        assert_eq!((arrived, size), (10, 1000));
+        assert_eq!(state, stopping(false));
         installing.stop();
+        assert_eq!(installing.state(), stopping(true));
         settle(&mut installing);
         assert_eq!(installing.state(), State::Idle);
+    }
+
+    #[test]
+    fn closing_waits_for_a_file_going_in_place_but_not_for_a_download() {
+        let ctx = egui::Context::default();
+        let placed = Arc::new(AtomicBool::new(false));
+        let done = placed.clone();
+        let installer: Installer = Arc::new(move |_, _, progress| {
+            progress(Step::Replacing);
+            std::thread::sleep(Duration::from_millis(100));
+            done.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        let mut installing = Installing::default();
+        installing.start(&ctx, &installer, &release());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while installing.state() != State::Replacing {
+            assert!(Instant::now() < deadline, "it never went in place");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        installing.finish();
+        assert!(placed.load(Ordering::Relaxed));
+
+        // A download that never hears Stop, as on a stalled network.
+        let stalled: Installer = Arc::new(|_, _, _| {
+            std::thread::sleep(Duration::from_secs(10));
+            Err(Error::Stopped)
+        });
+        let mut installing = Installing::default();
+        installing.start(&ctx, &stalled, &release());
+        let start = Instant::now();
+        installing.finish();
+        drop(installing);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
