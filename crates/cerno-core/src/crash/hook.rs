@@ -76,9 +76,6 @@ impl Hook {
             place: info.location().map(ToString::to_string),
             thread: thread::current().name().unwrap_or("unnamed").to_owned(),
         };
-        if let Some(marker) = &self.reports.marker {
-            marker.note_panic();
-        }
         if !self.first_at(&panic) {
             log::error!(
                 "Cerno hit the same error again on the thread {}: {}",
@@ -186,7 +183,20 @@ pub(crate) mod tests {
     /// How a child copy of the test binary ended.
     pub(crate) struct Ended {
         pub success: bool,
+        /// The signal that ended it, if one did.
+        pub signal: Option<i32>,
         pub stderr: String,
+    }
+
+    /// Held while a child starts. A child holds a copy of each open file until it starts its
+    /// program, and with it the lock on a marker, so a test that checks for a lock holds this.
+    static SPAWN: Mutex<()> = Mutex::new(());
+
+    /// Keeps any child from starting until it's dropped.
+    pub(crate) fn no_spawns() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Runs the test `name` in `module` alone, in a child copy of this test binary, with `folder`
@@ -206,6 +216,7 @@ pub(crate) mod tests {
         // Test names leave out the crate's name.
         let (_, module) = module.split_once("::").unwrap();
         let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
+        let spawning = no_spawns();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
             .args(["--test-threads", "1"])
@@ -215,6 +226,7 @@ pub(crate) mod tests {
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
             .unwrap();
+        drop(spawning);
         meanwhile(&child);
         let until = Instant::now() + Duration::from_secs(60);
         let status = loop {
@@ -231,6 +243,7 @@ pub(crate) mod tests {
         assert!(stdout.contains("running 1 test"), "{stdout}");
         Ended {
             success: status.success(),
+            signal: std::os::unix::process::ExitStatusExt::signal(&status),
             stderr: fs::read_to_string(&err).unwrap(),
         }
     }
