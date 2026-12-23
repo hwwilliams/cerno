@@ -22,7 +22,7 @@ fn name(kind: Metadata) -> &'static str {
         Metadata::Lens => "Lens",
         Metadata::Exposure => "Shutter, aperture and ISO",
         Metadata::CaptureTime => "Capture date and time",
-        Metadata::MakerNotes => "Fujifilm maker notes, with the film simulation",
+        Metadata::MakerNotes => "Fujifilm maker notes, which hold the film simulation",
     }
 }
 
@@ -37,7 +37,6 @@ impl Open {
             ui.disable();
         }
         ui.label(look::bold_text("Remove from exported files"));
-        ui.weak("The photo's own files keep all of it.");
         ui.add_space(8.0);
         for kind in Metadata::ALL {
             let mut removed = self.draft.remove_metadata.contains(&kind);
@@ -71,6 +70,10 @@ impl Open {
             }
             ui.add_space(4.0);
         }
+        ui.add_space(8.0);
+        ui.weak(
+            "The camera files and sidecars are never changed. These apply only to exported copies.",
+        );
     }
 }
 
@@ -132,6 +135,17 @@ mod tests {
         type_in(&mut harness, ARTIST, "");
         click_save(&mut harness);
         assert_eq!(Settings::load(&file).unwrap().artist, "");
+    }
+
+    #[test]
+    fn spaces_written_by_hand_stay() {
+        let text = "[metadata]\nartist = \" Ana \"\ncopyright = \"(c) \"\n";
+        let (_tmp, file, mut harness) = open_at(Section::Metadata, text);
+        click(&mut harness, name(Metadata::Lens));
+        click_save(&mut harness);
+        let settings = Settings::load(&file).unwrap();
+        assert_eq!(settings.artist, " Ana ");
+        assert_eq!(settings.copyright, "(c) ");
     }
 
     #[test]

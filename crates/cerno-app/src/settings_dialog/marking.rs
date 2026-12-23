@@ -1,20 +1,15 @@
 //! The Marking section of the Settings dialog: the move targets (D-17), whether marking a photo goes on
 //! to the next one (D-18), and how a photo marked for delete shows (D-111).
 
-use std::path::PathBuf;
-
 use cerno_core::settings::TARGETS;
 use cerno_core::{DeleteMark, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
-use super::{Open, SettingsDialog};
+use super::{BROWSE_WIDTH, Open, SettingsDialog};
 use crate::{list, look};
 
 /// The width of the column with the targets' keys.
 const KEY_WIDTH: f32 = 24.0;
-
-/// The width of a target's Browse… button, with room to spare.
-const BROWSE_WIDTH: f32 = 72.0;
 
 /// The narrowest section that has a target's fields side by side.
 const SIDE_BY_SIDE: f32 = 340.0;
@@ -37,18 +32,13 @@ pub(super) enum Click {
 impl SettingsDialog {
     pub(super) fn marking_clicked(&mut self, click: Click) {
         let Click::Browse(i) = click;
-        let Some(open) = &mut self.open else { return };
-        let folder = &mut open.draft.targets[i].folder;
-        let from = match folder.strip_prefix("~/") {
-            Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
-            None => Some(PathBuf::from(folder.as_str())),
+        let Some(mut open) = self.open.take() else {
+            return;
         };
-        let from = from.filter(|from| from.is_absolute());
-        if let Some(picked) = (self.pick_folder)(from.as_deref()) {
-            // A name that isn't UTF-8 text gets a sign that `target_problem` finds.
-            *folder = picked.to_string_lossy().into_owned();
+        if self.pick_into(&mut open.draft.targets[i].folder) {
             open.typed.remove(&field_id(i, "folder"));
         }
+        self.open = Some(open);
     }
 }
 
@@ -202,7 +192,7 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;

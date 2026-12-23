@@ -25,6 +25,9 @@ const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
 /// The width of the list of sections.
 const LIST_WIDTH: f32 = 160.0;
 
+/// The width of a Browse… button, with room to spare.
+const BROWSE_WIDTH: f32 = 72.0;
+
 /// The sections finished so far, in the order they're listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -94,6 +97,22 @@ pub struct SettingsDialog {
 
 pub(crate) type PickFolder = Box<dyn Fn(Option<&Path>) -> Option<PathBuf>>;
 
+impl SettingsDialog {
+    /// Asks for a folder in place of `folder`, written as a move target or the export folder has
+    /// it. The picker starts at that folder when it's a full path. Gives whether one was picked.
+    fn pick_into(&self, folder: &mut String) -> bool {
+        let home = std::env::home_dir();
+        let from = cerno_core::full_folder(folder.trim(), home.as_deref());
+        let from = Some(from.as_ref()).filter(|from| from.is_absolute());
+        let Some(picked) = (self.pick_folder)(from) else {
+            return false;
+        };
+        // A name that isn't UTF-8 text gets a sign that the folder's problem check finds.
+        *folder = picked.to_string_lossy().into_owned();
+        true
+    }
+}
+
 /// What the dialog holds while it's open.
 struct Open {
     /// The settings as they are in the file.
@@ -102,7 +121,7 @@ struct Open {
     draft: Settings,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
-    /// The fields typed in, of the move targets' names and folders.
+    /// The text fields typed in, whose text is saved without the spaces around it.
     typed: egui::IdSet,
     /// How many move targets the Marking section lists, from the first.
     targets_listed: usize,
@@ -594,6 +613,11 @@ impl Save {
         if marking::has_problem(&now) {
             let why = "The settings are saved, but a move target can't be used, after one was \
                        changed by hand.";
+            problems.push(why.to_owned());
+        }
+        if export::has_problem(&now) {
+            let why = "The settings are saved, but the export folder or file names can't be \
+                       used, after they were changed by hand.";
             problems.push(why.to_owned());
         }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
