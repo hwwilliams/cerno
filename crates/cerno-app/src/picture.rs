@@ -553,6 +553,8 @@ impl Picture {
     pub fn renew(&mut self, key: &Path) {
         self.undevelopable.remove(key);
         self.generations.change(key);
+        // Pictures aren't cached, so there's nothing to remember it for once the window starts over.
+        self.generations.make(key);
     }
 }
 
@@ -1753,5 +1755,15 @@ mod tests {
         for (i, (key, _)) in photos.iter().enumerate() {
             assert_eq!(wait(&mut picture, key), Some([100 + i, 50]));
         }
+    }
+
+    #[test]
+    fn starting_over_lets_go_of_the_photos_that_changed() {
+        let mut picture = Picture::with_workers(&egui::Context::default(), Vec::new());
+        picture.renew(Path::new("a"));
+        let before = picture.generations.of(Path::new("a"));
+        picture.clear();
+        assert_eq!(picture.generations.remembered(), 0);
+        assert_ne!(picture.generations.of(Path::new("a")), before);
     }
 }
