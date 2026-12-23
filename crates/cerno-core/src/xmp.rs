@@ -93,8 +93,6 @@ struct Found {
 #[derive(Debug)]
 struct Doc {
     found: Vec<Found>,
-    /// Properties that belong to other apps, other than `xmp:Rating` and `tiff:Orientation`.
-    others: usize,
     /// Where a new attribute goes: the end of the first `rdf:Description`'s attributes.
     insert_at: usize,
     /// The prefixes bound where new attributes go, innermost last.
@@ -216,7 +214,6 @@ fn parse(xml: &str) -> io::Result<Doc> {
     let mut description: Option<usize> = None;
     let mut doc = Doc {
         found: Vec::new(),
-        others: 0,
         insert_at: 0,
         bindings: Vec::new(),
         declared: Vec::new(),
@@ -239,26 +236,23 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 depth += 1;
                 if description.is_some_and(|d| depth == d + 1) {
                     // A property written as a child element.
-                    match Field::find(&ns, local) {
-                        Some(field) => {
-                            let (value, value_at, end) = if empty {
-                                (String::new(), None, after)
-                            } else {
-                                let (value, at, end) = text_until_end(&mut reader, xml)?;
-                                (value, Some(at), end)
-                            };
-                            doc.found.push(Found {
-                                field,
-                                value,
-                                value_at,
-                                in_attribute: false,
-                                whole: space_before(xml, before)..end,
-                            });
-                            scopes.pop();
-                            depth -= 1;
-                            continue;
-                        }
-                        None => doc.others += 1,
+                    if let Some(field) = Field::find(&ns, local) {
+                        let (value, value_at, end) = if empty {
+                            (String::new(), None, after)
+                        } else {
+                            let (value, at, end) = text_until_end(&mut reader, xml)?;
+                            (value, Some(at), end)
+                        };
+                        doc.found.push(Found {
+                            field,
+                            value,
+                            value_at,
+                            in_attribute: false,
+                            whole: space_before(xml, before)..end,
+                        });
+                        scopes.pop();
+                        depth -= 1;
+                        continue;
                     }
                 } else if description.is_none() && ns == RDF_NS && local == "Description" {
                     // A top-level description. One inside another app's property is part of
@@ -368,8 +362,8 @@ fn value(attr: &quick_xml::events::attributes::Attribute) -> io::Result<String> 
         .into_owned())
 }
 
-/// Reads the attributes of an `rdf:Description`: Cerno's fields, the namespaces it declares,
-/// and how many properties belong to others. `first` says it's the first one, where Cerno's go.
+/// Reads the attributes of an `rdf:Description`: Cerno's fields and the namespaces it declares.
+/// `first` says it's the first one, where Cerno's go.
 fn read_attributes(
     xml: &str,
     scopes: &[Vec<(String, String)>],
@@ -399,7 +393,6 @@ fn read_attributes(
             continue;
         }
         let Some(field) = Field::find(&ns, local) else {
-            doc.others += 1;
             continue;
         };
         doc.found.push(Found {
