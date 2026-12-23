@@ -237,8 +237,9 @@ pub struct App {
     marks: Marks,
     details: Details,
     bursts: Bursts,
-    /// The version of the details that the bursts were found with. None when the photos changed since.
-    bursts_found: Option<u64>,
+    /// The version of the details that the bursts were found with, and whether they have edited copies.
+    /// None when the photos changed since.
+    bursts_found: Option<(u64, bool)>,
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
@@ -448,15 +449,17 @@ impl App {
         (self.details).want_all(photos.map(|row| (row.key.as_path(), &row.photo)));
     }
 
-    /// Finds the folder's bursts again when its photos or their numbers changed (D-99).
+    /// Finds the folder's bursts again when its photos, their numbers or the setting for edited copies
+    /// changed (D-99, D-131).
     fn update_bursts(&mut self) {
-        let version = Some(self.details.version());
+        let copies = self.settings.in_use.copies_in_bursts;
+        let version = Some((self.details.version(), copies));
         if self.bursts_found == version {
             return;
         }
         if let Some(folder) = self.selected_folder() {
-            let number = |key: &Path| self.details.sequence(key);
-            self.bursts = Bursts::find(folder, &number, &self.bursts);
+            let frame = |key: &Path| self.details.frame(key);
+            self.bursts = Bursts::find(folder, &frame, copies, &self.bursts);
             self.bursts_found = version;
         }
     }
