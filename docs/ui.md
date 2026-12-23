@@ -91,11 +91,12 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 
 A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
-A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
+A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
-The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
+The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, the keys have no names. The lit mark's name then shows after the last key, and every key stays in its place whichever is lit.
 
 - A click on a key does what the key does.
+- Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
 - The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
 - In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
 - When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
