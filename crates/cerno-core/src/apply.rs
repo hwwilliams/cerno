@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::file::{
-    self, Held, Id, TempFile, exists, folder_of, remove_when, rename_new, rename_only,
+    self, Held, Id, TempFile, Went, exists, folder_of, remove_when, rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
@@ -303,8 +303,8 @@ enum Step {
     Renamed {
         from: PathBuf,
         to: PathBuf,
-        /// None when the file couldn't be looked at in its new place.
-        file: Option<Id>,
+        file: Id,
+        went: Went,
     },
     /// The new sidecar, which holds `text`. The old one is still there.
     Added {
@@ -316,13 +316,12 @@ enum Step {
 
 impl Steps {
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        rename_new(from, to).map_err(|e| about(from, e))?;
-        // After the rename, since some disks copy the file.
-        let file = fs::symlink_metadata(to).map(|meta| Id::of_meta(&meta));
+        let (went, file) = rename_new(from, to).map_err(|e| about(from, e))?;
         self.0.push(Step::Renamed {
             from: from.to_owned(),
             to: to.to_owned(),
-            file: file.ok(),
+            file,
+            went,
         });
         Ok(())
     }
@@ -337,14 +336,31 @@ impl Steps {
         Ok(())
     }
 
+    /// Leaves everything in the new folder after `error`. Gives the error, with where the files are,
+    /// after what `stuck` says.
+    fn stay(self, error: io::Error, mut stuck: Vec<String>) -> io::Error {
+        for step in self.0 {
+            let (Step::Added { at, .. } | Step::Renamed { to: at, .. }) = step;
+            stuck.push(format!("{} is left there", at.display()));
+        }
+        with_stuck(error, &stuck)
+    }
+
     /// Puts everything back after `error`, the last one first. Gives the error, with the files that
     /// couldn't go back and where they are.
     fn undo(&mut self, error: io::Error) -> io::Error {
+        // Another Cerno may have moved the whole photo elsewhere. One file of it that goes back would be
+        // a photo with no mark. If the user deleted that file, this may be the last one.
+        let doubled =
+            |step: &Step| matches!(step, Step::Renamed { went, .. } if *went == Went::Doubled);
+        if self.0.iter().any(doubled) {
+            return std::mem::take(self).stay(error, Vec::new());
+        }
         let mut stuck = Vec::new();
         let mut photo_stuck = false;
         for step in self.0.drain(..).rev() {
             match step {
-                Step::Renamed { from, to, file } => match give_back(&to, &from, file) {
+                Step::Renamed { from, to, file, .. } => match rename_only(&to, &from, file) {
                     Ok(()) => {
                         file::sync_folder(&from);
                         file::sync_folder(&to);
@@ -364,19 +380,16 @@ impl Steps {
                 },
             }
         }
-        if stuck.is_empty() {
-            return error;
-        }
-        io::Error::other(format!("{error}. {}", stuck.join(". ")))
+        with_stuck(error, &stuck)
     }
 }
 
-/// Gives a moved file its old name back, unless another app has put another `file` in its place.
-fn give_back(at: &Path, from: &Path, file: Option<Id>) -> io::Result<()> {
-    match file {
-        Some(file) => rename_only(at, from, file),
-        None => rename_new(at, from),
+/// `error`, with what is said in `stuck` about files that couldn't go back.
+fn with_stuck(error: io::Error, stuck: &[String]) -> io::Error {
+    if stuck.is_empty() {
+        return error;
     }
+    io::Error::other(format!("{error}. {}", stuck.join(". ")))
 }
 
 /// Deletes the new sidecar at `path`, as long as no other app has changed it. Its time alone wouldn't
@@ -972,6 +985,44 @@ mod tests {
                 assert_eq!(paths(to.path()), [newcomer]);
             }
         }
+    }
+
+    /// Another app gets to the new name right after the RAF does, and then the JPEG can't follow.
+    #[test]
+    fn a_file_that_comes_right_after_a_rename_is_never_taken_for_the_photos() {
+        for only_copies in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            hooks::ONLY_COPIES.set(only_copies);
+            let (theirs, jpg) = (tmp.path().join("theirs"), to.path().join("a.jpg"));
+            fs::write(&theirs, "theirs").unwrap();
+            hooks::on_rename(move |raf| {
+                fs::rename(&theirs, raf).unwrap();
+                fs::write(&jpg, "taken").unwrap();
+            });
+            let error = going(&a, to.path(), |going| going.rename().unwrap_err());
+            assert!(error.to_string().contains("a.raf is left there"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+            assert_eq!(all(to.path())[1], ("a.raf".into(), "theirs".into()));
+        }
+    }
+
+    /// Two copies of Cerno link one RAF into two folders. The other one then moves the rest.
+    #[test]
+    fn an_undo_never_brings_back_a_part_of_a_photo_that_went_elsewhere() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        hooks::ONLY_LINKS.set(true);
+        let from = tmp.path().to_owned();
+        hooks::on_copy(move |_| {
+            for name in ["a.raf", "a.jpg", "a.xmp"] {
+                fs::remove_file(from.join(name)).unwrap();
+            }
+        });
+        let error = going(&a, to.path(), |going| going.rename().unwrap_err());
+        assert!(error.to_string().contains("a.raf is left there"), "{error}");
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(to.path()), ["a.raf"]);
     }
 
     #[test]
