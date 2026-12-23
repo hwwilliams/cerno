@@ -81,6 +81,26 @@ Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold th
   - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
   - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
 
+### Fuzz tests
+
+The fuzz tests feed Cerno's file readers thousands of damaged and unusual files (#156). A test fails on a panic, on a hang, or when it uses too much memory. The tests live in `fuzz/`, a crate outside the workspace, because cargo-fuzz needs nightly Rust and Cerno builds on stable.
+
+- **jpeg** and **raf** read the capture time, the shot details, the thumbnail and the picture from a damaged file. Each reads the file alone, then paired with an intact one.
+- **develop** develops the raw in a damaged RAF.
+- **sidecar** reads a mark and a turn from any text, then writes a mark and a turn into it. Both have to read back the same. roxmltree, a second XML reader, checks that every byte outside Cerno's fields stays as it was (D-85), and that valid XML stays valid.
+- **settings** opens any text as `settings.toml`, saves it and opens it again. The settings it saved have to load back the same.
+
+The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
+
+To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root. Add the test's limits from the Fuzz workflow after `--`:
+
+```
+cargo run --manifest-path fuzz/Cargo.toml --example seeds
+cargo +nightly fuzz run sidecar -- -max_total_time=600
+```
+
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
+
 ## Speed targets
 
 Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The targets below are checked on the desktop (Ryzen 7 9800X3D, 16 threads) with a release build.
@@ -110,7 +130,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
+1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
 4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
