@@ -579,3 +579,36 @@ fn renders_the_plan_to_pngs() {
     harness.set_size(egui::vec2(420.0, 360.0));
     save(&mut harness, "apply-small.png");
 }
+
+/// Draws the Clear all button and the Clear marks dialog to `target/ui-shots`, to look at.
+#[test]
+#[ignore]
+fn renders_the_clear_dialog_to_pngs() {
+    let shoot = shoot(&[
+        ("DSCF0001.jpg", delete()),
+        ("DSCF0002.jpg", move_to("./picks")),
+        ("DSCF0003.jpg", None),
+        ("day2/DSCF0004.jpg", delete()),
+        ("day2/DSCF0005.jpg", move_to("./picks")),
+    ]);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots");
+    fs::create_dir_all(&out).unwrap();
+    let mut harness = shoot.open();
+    let save = |harness: &mut Harness<'_, App>, name: &str| {
+        for _ in 0..60 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.render().unwrap().save(out.join(name)).unwrap();
+    };
+    save(&mut harness, "clear-buttons.png");
+    harness.get_by_label("Clear all").click();
+    save(&mut harness, "clear.png");
+    harness.key_press(egui::Key::Escape);
+    harness.get_by_label_contains("Show Delete").click();
+    harness.run();
+    harness.get_by_label("Clear all").click();
+    save(&mut harness, "clear-filter.png");
+    harness.set_size(egui::vec2(420.0, 360.0));
+    save(&mut harness, "clear-small.png");
+}
