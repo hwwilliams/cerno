@@ -1,12 +1,12 @@
 //! What a folder view shows: every photo in the folder and its subfolders, in order (D-31, D-32).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
+use crate::export::OutputFolder;
 use crate::pairing::Photo;
 use crate::scan::Folder;
-use crate::settings::{export_folder_shape, full_folder};
 
 /// Which folders are export folders. A view of a folder above one leaves out its photos, and those
 /// of the folders inside it (D-31). Otherwise each exported copy would show next to its original.
@@ -25,30 +25,22 @@ impl ExportFolder {
     /// The export folders for the output folder `folder`, as Settings writes it (D-45). `home` is the
     /// user's home folder, for one that starts with `~/`. A folder that can't be used makes none.
     pub fn new(folder: &str, home: Option<&Path>) -> ExportFolder {
-        if export_folder_shape(folder).is_some() {
-            return ExportFolder::None;
-        }
-        // Without the `.` parts and the `/` at the end, which name no other folder.
-        let path: PathBuf = match folder.strip_prefix("./") {
-            Some(inside) => (Path::new(inside).components())
-                .filter(|part| *part != Component::CurDir)
-                .collect(),
-            None if folder.starts_with("~/") && home.is_none() => return ExportFolder::None,
-            None => full_folder(folder, home).components().collect(),
-        };
-        match (folder.starts_with("./"), path.as_os_str().is_empty()) {
-            (_, true) => ExportFolder::None,
-            (true, false) => ExportFolder::Inside(path),
-            (false, false) => ExportFolder::At(path),
+        match OutputFolder::new(folder, home) {
+            Ok(OutputFolder::Inside(inside)) if !inside.as_os_str().is_empty() => {
+                ExportFolder::Inside(inside)
+            }
+            Ok(OutputFolder::At(at)) => ExportFolder::At(at),
+            _ => ExportFolder::None,
         }
     }
 
-    /// Whether the folder at `path` is an export folder.
+    /// Whether the folder at `path`, a full path, is an export folder.
     pub fn is(&self, path: &Path) -> bool {
         match self {
             ExportFolder::None => false,
+            // Longer, so the folder it's inside is part of `path`.
             ExportFolder::Inside(inside) => {
-                path.ends_with(inside) && path.components().count() > inside.components().count()
+                path.ends_with(inside) && path.as_os_str().len() > inside.as_os_str().len()
             }
             ExportFolder::At(at) => path == at,
         }
@@ -153,9 +145,8 @@ impl<'a> View<'a> {
         export: &ExportFolder,
         mut time: impl FnMut(&Photo) -> DateTime<Utc>,
     ) -> Self {
-        let mut entries = Vec::with_capacity(folder.photos_in_view(export));
-        collect(folder, export, &mut entries);
-        let subfolders = folder.subfolders_in_view(export);
+        let mut entries = Vec::new();
+        let subfolders = collect(folder, export, &mut entries);
         if subfolders > 0 {
             entries.sort_by_cached_key(|e| (time(e.photo), e.photo.base(), e.folder));
         }
@@ -190,14 +181,15 @@ impl<'a> View<'a> {
 
 /// The photos of `folder` and every folder under it that isn't an export folder or inside one.
 /// Folders come in path order, so photos with the same time and name are already in folder order.
-fn collect<'a>(folder: &'a Folder, export: &ExportFolder, out: &mut Vec<Entry<'a>>) {
+/// Gives how many folders under `folder` it took photos from.
+fn collect<'a>(folder: &'a Folder, export: &ExportFolder, out: &mut Vec<Entry<'a>>) -> usize {
     out.extend(folder.photos().iter().map(|p| Entry {
         photo: p,
         folder: folder.path(),
     }));
-    for child in folder.children_in_view(export) {
-        collect(child, export, out);
-    }
+    (folder.children_in_view(export))
+        .map(|child| 1 + collect(child, export, out))
+        .sum()
 }
 
 #[cfg(test)]
