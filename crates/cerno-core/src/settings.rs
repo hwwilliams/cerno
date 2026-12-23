@@ -103,8 +103,6 @@ pub struct Settings {
     pub copies_in_bursts: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
-    /// The folder the cache is in. None for the default one (D-115).
-    pub cache_folder: Option<PathBuf>,
     /// The folder export starts with, as written. One that starts with `./` is inside each
     /// photo's own folder, and a full path may start with `~/` (D-45).
     pub export_folder: String,
@@ -119,6 +117,8 @@ pub struct Settings {
     pub artist: String,
     /// The copyright line export adds to its files. Empty for none (D-52).
     pub copyright: String,
+    /// The folder the cache is in. None for the default one (D-115).
+    pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
 }
