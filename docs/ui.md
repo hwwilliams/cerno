@@ -262,6 +262,10 @@ The border bar takes the same place as the crop bar. It holds (D-57):
 
 A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
 
+### After a crash
+
+When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-159). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
+
 ### Dialogs
 
 A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog, except while it saves or applies marks.
