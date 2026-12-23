@@ -107,6 +107,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
+- **Update:** install the release before this one, then start it. The AppImage, and `Cerno.app` in Applications, each show "Update to" in the status bar a few seconds after they start. Install downloads the new version. Then "Restart to update" opens the new version on the same folder, and Settings › About names it (D-135). `Cerno.app` run from the `.dmg` asks to be moved to Applications first. With no network, Cerno opens a folder as fast as with one, and Check now says it can't reach GitHub.
 
 ## Making a release
 
@@ -115,6 +116,8 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
 4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
 5. Install each file and run the checks by hand above, then publish the draft.
+
+A test build such as `v0.2.0-rc.1` calls itself 0.2.0, because Cerno's version has no suffix. So it never offers the 0.2.0 release. Test the update to a release from the release before it.
 
 The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy.
 
