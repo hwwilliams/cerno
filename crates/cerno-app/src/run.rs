@@ -125,6 +125,13 @@ impl Run {
         self.progress.stop.load(Ordering::Relaxed)
     }
 
+    /// Tells whether it's stopping, for a test that no longer has it.
+    #[cfg(test)]
+    pub fn stopping(&self) -> impl Fn() -> bool + Send + 'static {
+        let progress = self.progress.clone();
+        move || progress.stop.load(Ordering::Relaxed)
+    }
+
     /// How it went, once, when it has ended.
     pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
         self.task.poll()
