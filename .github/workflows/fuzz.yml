@@ -1,5 +1,6 @@
 # Runs each fuzz test for a few minutes (#156): once a week, when started by hand, and on pull
-# requests that change the fuzz tests. A failed run keeps the file that broke it, to download.
+# requests that change the fuzz tests or the code they test. A failed run keeps the file that broke
+# it, to download.
 # docs/test-plan.md says how to run one on a computer.
 name: Fuzz
 
@@ -8,6 +9,11 @@ on:
     paths:
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
+      # Checks skips the fuzz crate, so a change to cerno-core or the version could break its build
+      # or its lock file unseen.
+      - "crates/cerno-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
   # Mondays at 04:23 UTC.
   schedule:
     - cron: "23 4 * * 1"
@@ -54,7 +60,10 @@ jobs:
         with:
           name: seeds
           path: fuzz/corpus
-          retention-days: 1
+          # Long enough for "Re-run failed jobs", which reuses this run's seeds.
+          retention-days: 7
+          # "Re-run all jobs" makes them again.
+          overwrite: true
 
   fuzz:
     name: fuzz (${{ matrix.test }})
@@ -85,11 +94,12 @@ jobs:
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
-      - run: cargo +"$NIGHTLY" install cargo-fuzz --locked --version 0.13.2
+      # After the cache, which then holds cargo-fuzz and saves building it each time.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo +"$NIGHTLY" install cargo-fuzz --locked --version 0.13.2
       - uses: actions/download-artifact@v8
         with:
           name: seeds
@@ -106,6 +116,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: crash-${{ matrix.test }}
+          # Each attempt keeps its own, since a re-run can find another file.
+          name: crash-${{ matrix.test }}-${{ github.run_attempt }}
           path: fuzz/artifacts/${{ matrix.test }}
           if-no-files-found: ignore
