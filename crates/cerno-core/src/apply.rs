@@ -1544,7 +1544,9 @@ mod tests {
             // The first look at the folder is `move_into`'s, so this is as if it came after that.
             for way in WAYS {
                 let error = going(&a, to.path(), |going| way(&going).unwrap_err());
-                assert!(error.to_string().contains(newcomer), "{error}");
+                // A disk that ignores letter case may give another spelling.
+                let error = error.to_string().to_lowercase();
+                assert!(error.contains(&newcomer.to_lowercase()), "{error}");
                 assert_eq!(all(tmp.path()), before);
                 assert_eq!(paths(to.path()), [newcomer]);
             }
