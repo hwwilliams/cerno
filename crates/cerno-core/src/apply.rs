@@ -41,6 +41,7 @@ pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
 /// Does what `trash_photo` does, for a caller that holds the sidecar lock. `put` puts one file in the
 /// trash. Another Cerno doesn't share the lock.
 fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) -> io::Result<()> {
+    use io::ErrorKind::{NotFound, PermissionDenied};
     let (sidecar_path, _) = check(photo, &Mark::Delete)?;
     // The sidecar goes last, so a crash partway leaves the mark with what is still there.
     let files = || photo.files().chain([sidecar_path.as_path()]);
@@ -59,14 +60,23 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
             Err(e) => return Err(put_back(&gone, about(path, e))),
         }
     }
-    Ok(())
+    // Another app may have replaced the sidecar after the check, until it went.
+    let trashed = gone.last().and_then(Trashed::at);
+    match trashed.map_or(Ok(()), |at| refuse_other_mark(at, &Mark::Delete)) {
+        // macOS may not let Cerno look into the trash, or the user has emptied it. The mark was
+        // right just before.
+        Err(e) if matches!(e.kind(), PermissionDenied | NotFound) => Ok(()),
+        Err(e) => Err(put_back(&gone, about(&sidecar_path, e))),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// An error when the sidecar at `path` no longer holds `mark`.
 fn refuse_other_mark(path: &Path, mark: &Mark) -> io::Result<()> {
     match sidecar::read(path)? {
         Some(now) if xmp::mark(&now.text)?.as_ref() == Some(mark) => Ok(()),
-        _ => Err(mark_changed()),
+        Some(_) => Err(mark_changed()),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, mark_changed())),
     }
 }
 
@@ -1380,6 +1390,29 @@ mod tests {
             Some(Mark::Move("./picks".into()))
         );
         assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_changes_as_the_sidecar_goes_brings_the_files_back() {
+        let picks = Mark::Move("./picks".into());
+        let other = xmp::with_mark(None, Some(&picks)).unwrap().unwrap();
+        // The second one can't be read.
+        for (text, holds) in [(&*other, true), ("not XMP", false)] {
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let error = trash_with(&a, |path| {
+                if path.extension().is_some_and(|ext| ext == "xmp") {
+                    // After the last check, as another app does.
+                    fs::write(path, text).unwrap();
+                }
+                trash.put(path)
+            });
+            let error = error.unwrap_err().to_string();
+            assert!(error.starts_with("a.xmp: "), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            assert_eq!(sidecar::read_mark(&a).is_ok(), holds);
+            assert!(all(bin.path()).is_empty());
+        }
     }
 
     /// On a disk of its own, the photo is copied to the trash.
