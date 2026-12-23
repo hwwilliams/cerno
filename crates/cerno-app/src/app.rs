@@ -319,6 +319,7 @@ impl App {
         self.picture.clear();
         self.marks.clear();
         self.details.clear();
+        self.bursts = Bursts::default();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
@@ -1702,9 +1703,9 @@ fn photo_status(
     }
     if let Some(burst) = burst {
         // What follows stays put from frame to frame.
-        let place = burst.label();
+        let slot = slots::fit(ui, &burst.longest_label(), &font);
         line.text(DOT, &font, weak);
-        line.slot(&place, slots::fit(ui, &place, &font), &font, weak);
+        line.slot(&burst.label(), slot, &font, weak);
     }
     if let Some(mark) = mark {
         line.text(DOT, &font, weak);

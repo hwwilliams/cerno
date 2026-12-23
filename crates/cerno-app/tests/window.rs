@@ -4387,6 +4387,41 @@ fn the_frames_of_a_burst_share_a_line_and_the_status_bar_gives_their_place() {
 }
 
 #[test]
+fn the_text_after_a_burst_place_stays_put_from_frame_to_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let frames = numbered_frames(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    fs::rename(frames.path(), tmp.path().join("sub")).unwrap();
+    let mut harness = open(tmp.path());
+    harness.set_size(egui::vec2(1400.0, 700.0));
+    wait_for_label(&mut harness, "p0 · JPG only · Burst 1 of 10 · in sub");
+    let end = |harness: &Harness<'_, App>, place: &str| {
+        let label = format!(" · {place} · in sub");
+        harness.get_by_label_contains(&label).rect().right()
+    };
+    let first = end(&harness, "Burst 1 of 10");
+    press(&mut harness, egui::Key::End);
+    assert_eq!(end(&harness, "Burst 10 of 10"), first);
+}
+
+#[test]
+fn a_folder_opened_again_shows_no_burst_from_before() {
+    let tmp = numbered_frames(&[1, 2, 3]);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "p0 · JPG only · Burst 1 of 3");
+    let single_shots = numbered_frames(&[0, 0, 0]);
+    for name in ["p0.jpg", "p1.jpg", "p2.jpg"] {
+        fs::copy(single_shots.path().join(name), tmp.path().join(name)).unwrap();
+    }
+    harness.state_mut().open(tmp.path().to_path_buf());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !harness.state().has_all_details() || harness.query_by_label("p0 · JPG only").is_none() {
+        assert!(Instant::now() < deadline, "the folder never opened again");
+        harness.step();
+        assert_eq!(harness.query_all_by_label_contains("Burst").count(), 0);
+    }
+}
+
+#[test]
 fn a_burst_keeps_its_places_when_the_filter_hides_some_frames() {
     let tmp = numbered_frames(&[1, 2, 3, 4, 0]);
     for i in [1, 2, 4] {
