@@ -216,6 +216,7 @@ fn parse(xml: &str) -> io::Result<Doc> {
     if xml.starts_with(BOM) {
         return Err(invalid("it has a second byte order mark"));
     }
+    check_well_formed(xml)?;
     let mut reader = Reader::from_str(xml);
     let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
     // How deep the open elements are, and the depth of the `rdf:Description` being read.
@@ -301,6 +302,18 @@ fn parse(xml: &str) -> io::Result<Doc> {
         return Err(invalid("it has no rdf:Description"));
     }
     Ok(doc)
+}
+
+/// Refuses text that isn't well-formed XML. quick-xml reads some of it anyway, such as two
+/// attributes with no space between them, and Cerno's edit could then leave a file that no reader
+/// takes, Cerno included (#216). roxmltree is strict about XML, so the text has to pass it first.
+///
+/// It also refuses a DTD. The entities a DTD declares would expand for other readers, but not for
+/// Cerno's, so the two could read different fields.
+fn check_well_formed(xml: &str) -> io::Result<()> {
+    roxmltree::Document::parse(xml)
+        .map(drop)
+        .map_err(|e| invalid(format_args!("it isn't well-formed XML: {e}")))
 }
 
 /// The namespaces a start tag declares, as prefix and URI. The default namespace has an empty
@@ -974,10 +987,45 @@ mod tests {
         for xml in [xmlns, xml_bound, other, default] {
             let err = with_mark(Some(xml), Some(&Mark::Delete)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
-            assert!(err.to_string().contains("reserved"), "{err}");
         }
         let own = wrap(r#"xmlns:xml="http://www.w3.org/XML/1998/namespace""#, "");
         assert!(mark(&own).is_ok(), "xml may be bound to its own namespace");
+    }
+
+    #[test]
+    fn attributes_with_no_space_between_them_are_an_error() {
+        // Cerno wrote a sidecar it couldn't read back (#216).
+        let xml = wrap(r#"cerno:Created="True"xmp:Label="a""#, "");
+        let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("well-formed"), "{err}");
+    }
+
+    #[test]
+    fn xml_that_isnt_well_formed_is_an_error() {
+        for (what, attributes, content) in [
+            (
+                "a duplicate attribute",
+                r#"xmp:Label="a" xmp:Label="b""#,
+                "",
+            ),
+            ("an unclosed tag", "", "<xmp:Label>a"),
+            ("< in an attribute", r#"xmp:Label="a<b""#, ""),
+            ("an unknown entity", r#"xmp:Label="&bogus;""#, ""),
+            ("a bare &", "", "<xmp:Label>a & b</xmp:Label>"),
+            ("a control character", "", "<xmp:Label>&#1;</xmp:Label>"),
+            ("-- in a comment", "", "<!-- a -- b -->"),
+        ] {
+            let xml = wrap(attributes, content);
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+        }
+        let after = format!("{}<a/>", wrap("", ""));
+        let dtd = format!(r#"<!DOCTYPE x [<!ENTITY e "a">]>{}"#, wrap("", ""));
+        for xml in [after, dtd] {
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+        }
     }
 
     #[test]

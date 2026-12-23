@@ -65,7 +65,7 @@ A photo marked for target 1 with a crop:
 
 ## When Cerno reads it
 
-- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also can't read one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked or turned.
+- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked or turned.
 - **When its photo comes into view.** Cerno reads the mark and the turn in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
