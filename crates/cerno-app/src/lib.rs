@@ -4,6 +4,7 @@ pub mod app;
 pub mod apply_dialog;
 pub mod browse;
 pub mod bursts;
+pub mod clear_dialog;
 pub mod clipped;
 pub mod details;
 mod dialog;
