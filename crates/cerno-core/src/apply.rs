@@ -382,10 +382,8 @@ impl Going<'_> {
         hooks::after_check(self.sidecar.0);
         let mut left = Vec::new();
         for (file, original) in originals {
-            // Asked again once the original is hidden, since its copy may go until then.
-            let has_copy = || steps.refuse_replaced(file);
-            let removed = has_copy().and_then(|()| remove_when(file, original, |_| has_copy()));
-            match removed {
+            // Its copy is looked at once the original is hidden, since it may go until then.
+            match remove_when(file, original, |_| steps.refuse_replaced(file)) {
                 Ok(()) => gone = true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => gone = true,
                 Err(e) if !gone && all_there() => return Err(steps.undo(about(file, e))),
@@ -647,10 +645,14 @@ fn refuse_to_go(from: &Path, at: &Path, held: &Held, text: Option<&str>) -> io::
     Ok(())
 }
 
-/// Whether the new file at `at` is still as Cerno made it. For the sidecar, its `text` is compared too,
-/// since its time alone wouldn't tell on a disk that keeps it to the second.
+/// Whether the new file at `at` is still as Cerno made it. What it holds is compared too, since its time
+/// alone wouldn't tell on a disk that keeps it to the second. For the sidecar, that's its `text`.
 fn is_as_made(at: &Path, held: &Held, text: Option<&str>) -> io::Result<bool> {
-    Ok(has_text(at, text)? && held.is_at(at)?)
+    let same = match text {
+        Some(_) => has_text(at, text)?,
+        None => held.has_same_bytes(at)?,
+    };
+    Ok(same && held.is_at(at)?)
 }
 
 fn has_text(sidecar: &Path, text: Option<&str>) -> io::Result<bool> {
@@ -1353,6 +1355,23 @@ mod tests {
             assert_eq!(now, "EDITS");
             assert!(names(to.path()).is_empty());
         }
+    }
+
+    /// The copy is edited, and its size and time stay the same.
+    #[test]
+    fn an_edited_copy_keeps_the_original_and_the_other_copies() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let copy = to.path().join("a.raf");
+        hooks::on_check(move |_| save_with_the_old_time(&copy, "EDITS"));
+        let error = going(&a, to.path(), |going| going.copy().unwrap_err());
+        assert!(error.to_string().contains("a.raf"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("a.raf")).unwrap(),
+            "a.raf"
+        );
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
     }
 
     #[test]

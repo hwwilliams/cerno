@@ -553,24 +553,28 @@ fn link_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Wen
 fn copy_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Held>)> {
     let mut file = create_new(to, true)?;
     let own = Id::of_meta(&file.metadata()?);
-    let copied = copy_into(from, &mut file).and_then(|original| {
-        if only.is_some_and(|only| original.id().ok() != Some(only)) {
-            return Err(not_the_one());
-        }
-        let version = Version::from_meta(&file.metadata()?)?;
-        // Its name has to be safe too before the original goes.
-        sync_names(to)?;
-        let copy = Held {
-            version,
-            file,
-            sum: original.sum,
-            gone: false,
-        };
-        Ok((original, copy))
-    });
-    let (original, copy) = copied.inspect_err(|_| {
+    let undo = |e: io::Error| {
         let _ = remove_only(to, own);
-    })?;
+        e
+    };
+    let original = copy_into(from, &mut file).map_err(undo)?;
+    let safe = match only {
+        Some(only) if original.id().ok() != Some(only) => Err(not_the_one()),
+        // Its name has to be safe too before the original goes.
+        _ => sync_names(to),
+    };
+    // Once the original is gone, nothing is deleted any more. This may be the last copy.
+    if let Err(e) = safe
+        && !original.gone
+    {
+        return Err(undo(e));
+    }
+    let copy = Held {
+        version: Version::from_meta(&file.metadata()?)?,
+        file,
+        sum: original.sum,
+        gone: false,
+    };
     #[cfg(test)]
     hooks::after_copy(to);
     // Asked last, when another app can't reach the original any more.
@@ -1254,16 +1258,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
-        fs::write(&from, "the last one").unwrap();
-        hooks::on_read(|read| fs::remove_file(read).unwrap());
-        // Another app takes the name right after.
-        let theirs = from.clone();
-        hooks::on_copy(move |_| fs::write(&theirs, "another one").unwrap());
-        copy_then_remove(&from, &to).unwrap();
-        assert_eq!(fs::read_to_string(&from).unwrap(), "another one");
-        assert_eq!(fs::read_to_string(&to).unwrap(), "the last one");
+        for no_sync in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::write(&from, "the last one").unwrap();
+            hooks::NO_SYNC.set(no_sync);
+            hooks::on_read(|read| fs::remove_file(read).unwrap());
+            // Another app takes the name right after.
+            let theirs = from.clone();
+            hooks::on_copy(move |_| fs::write(&theirs, "another one").unwrap());
+            copy_then_remove(&from, &to).unwrap();
+            assert_eq!(fs::read_to_string(&from).unwrap(), "another one");
+            assert_eq!(fs::read_to_string(&to).unwrap(), "the last one");
+        }
     }
 
     #[test]
