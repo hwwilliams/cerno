@@ -24,10 +24,8 @@ fn check_in(dir: &std::path::Path, data: &[u8]) {
             .save(&path)
             .expect("the defaults save over a damaged file");
         assert_eq!(load(&path), defaults, "the defaults load back");
-        assert!(
-            dir.join("settings.toml.bak").exists(),
-            "the damaged file is kept"
-        );
+        let kept = std::fs::read(dir.join("settings.toml.bak"));
+        assert_eq!(kept.ok().as_deref(), Some(data), "the damaged file is kept");
         return;
     };
     loaded.save(&path).expect("settings that load also save");
