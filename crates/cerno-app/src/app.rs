@@ -681,30 +681,33 @@ impl App {
         let known = row.is_some_and(|row| self.marks.is_known(&row.key));
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
         let photos = self.show.photos().len();
-        let width = |job| ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x;
+        // Each of these parts of the bar is a dot and a text, with a gap after each.
+        let part = |text: f32| text + slots.dot + 2.0 * ui.spacing().item_spacing.x;
         // At its widest, so selecting another photo doesn't change the keys.
-        let selected = (!self.selection.is_empty())
-            .then(|| width(count_status(ui, &[(photos, SELECTED)])) + slots.dot);
-        let filter = self.filter_name(ui, FILTER_MAX);
-        let filter = filter.map(|name| name.size().x + slots.dot);
-        let parts: Vec<f32> = selected.into_iter().chain(filter).collect();
+        let selected_room = (!self.selection.is_empty())
+            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED)]))));
+        let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
+        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, &slots, photos, &parts);
+            let room = room_for_keys(ui, &slots, photos, parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
-            if !counts.is_empty() {
+            // Whether a part is shown, for the dot after it.
+            let mut shown = !counts.is_empty();
+            if shown {
                 ui.label(count_status(ui, &counts));
             }
-            let selected = self.selection.len();
-            if selected > 0 {
-                if !counts.is_empty() {
+            let count = self.selection.len();
+            if count > 0 {
+                if shown {
                     ui.weak("·");
                 }
-                ui.label(count_status(ui, &[(selected, SELECTED)]));
+                ui.label(count_status(ui, &[(count, SELECTED)]));
+                shown = true;
             }
-            if self.show.picked().is_some() && (!counts.is_empty() || selected > 0) {
+            if self.show.picked().is_some() && shown {
                 ui.weak("·");
             }
             // It gives way in a narrow window, where the title bar still has it.
@@ -2103,20 +2106,12 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the width of the other `parts` shown, such as
-/// the filter's name, each with the dot before it. So the keys stay as they are while stepping and
-/// marking.
-fn room_for_keys(
-    ui: &egui::Ui,
-    slots: &StatusSlots,
-    photos: usize,
-    parts: &[f32],
-) -> mark_keys::Room {
-    let counts = count_status(ui, &list::counts(photos, photos));
-    let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
-    // Each part is a dot and a text.
-    let gaps = (2 + 2 * parts.len()) as f32 * ui.spacing().item_spacing.x + KEYS_LEFT;
-    let room = ui.available_width() - counts - parts.iter().sum::<f32>() - gaps;
+/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
+/// such as the filter's name. So the keys stay as they are while stepping and marking.
+fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
+    let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
+    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - parts - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {
         0.0 => NAME_SLOT_MAX,
@@ -2127,6 +2122,11 @@ fn room_for_keys(
         short: room - name,
         lit_only: room,
     }
+}
+
+/// How wide `job` is, laid out on one line.
+fn job_width(ui: &egui::Ui, job: egui::text::LayoutJob) -> f32 {
+    ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x
 }
 
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
