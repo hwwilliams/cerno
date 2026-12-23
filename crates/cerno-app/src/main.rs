@@ -21,7 +21,7 @@ fn main() -> eframe::Result {
         .as_ref()
         .and_then(|loaded| loaded.as_ref().ok().cloned())
         .unwrap_or_default();
-    start_log(settings.log_level);
+    let log_folder = start_log(settings.log_level);
     log::info!(
         "Cerno {} on {} {}",
         env!("CARGO_PKG_VERSION"),
@@ -68,10 +68,14 @@ fn main() -> eframe::Result {
             }
             let app = App::new(&cc.egui_ctx, folder, cache);
             let app = app.with_settings(file, settings, cc.storage);
-            Ok(Box::new(app.with_places(Places {
+            let mut app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
-            })))
+            });
+            if let Some(folder) = log_folder {
+                app = app.with_log_folder(folder);
+            }
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = &result {
@@ -82,18 +86,18 @@ fn main() -> eframe::Result {
     result
 }
 
-/// Starts writing the log, in the system's folder for logs (D-140). With no home folder to hold
-/// it, warnings and errors go to the terminal instead.
-fn start_log(level: LevelFilter) {
-    let installed = match log_file::default_folder() {
-        Some(folder) => LogFile::start(folder, level, Homes::of_user())
+/// Starts writing the log, in the system's folder for logs (D-140), and gives that folder. With no
+/// home folder to hold it, warnings and errors go to the terminal instead.
+fn start_log(level: LevelFilter) -> Option<PathBuf> {
+    let installed = log_file::default_folder().and_then(|folder| {
+        LogFile::start(folder, level, Homes::of_user())
             .install()
-            .is_ok(),
-        None => false,
-    };
-    if !installed && log::set_logger(&Terminal).is_ok() {
+            .ok()
+    });
+    if installed.is_none() && log::set_logger(&Terminal).is_ok() {
         log::set_max_level(LevelFilter::Warn);
     }
+    installed.map(|log| log.folder().to_path_buf())
 }
 
 /// Writes warnings and errors to the terminal, for a Cerno with no log file.
