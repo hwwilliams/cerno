@@ -3,6 +3,8 @@
 
 use eframe::egui;
 
+use crate::key_list::COMMAND_ENTER;
+use crate::run::count;
 use crate::show::{Choice, Filter};
 use crate::{list, look};
 
@@ -20,6 +22,9 @@ const GAP: f32 = 8.0;
 
 /// How far the outline of the row with keyboard focus goes past its text on both sides.
 const FOCUS_SPACE: f32 = 4.0;
+
+/// The height of the line under the filters, with the button that applies the marks.
+pub const BUTTONS_HEIGHT: f32 = 36.0;
 
 /// The least height the section can be drawn in: its heading and one filter.
 pub const LEAST_HEIGHT: f32 = PADDING + 2.0 * ROW_HEIGHT;
@@ -68,6 +73,23 @@ pub fn show(ui: &mut egui::Ui, choices: &[Choice], picked: &Filter) -> Option<Fi
             .inner
     })
     .inner
+}
+
+/// Draws the button that opens the plan (D-112), in `ui`. `marked` photos are in it, and with `on` it can
+/// be clicked. Gives whether it was.
+pub fn apply_button(ui: &mut egui::Ui, marked: usize, on: bool) -> bool {
+    let text = match marked {
+        0 => "Apply marks".to_owned(),
+        n => format!("Apply {}", count(n, "mark")),
+    };
+    let button = ui.horizontal_centered(|ui| {
+        let button = look::finish_button(&text).truncate();
+        let response = ui.add_enabled(on, button);
+        // The dialog has a button with the same words, which moves the photos.
+        look::name_for_readers(&response, format!("{text}, shows the plan first"));
+        response
+    });
+    button.inner.on_hover_text(COMMAND_ENTER).clicked()
 }
 
 /// One filter: the key of its mark, its name and its count. The current one's row is lit, with a blue

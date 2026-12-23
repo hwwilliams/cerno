@@ -203,6 +203,8 @@ pub struct App {
     settings: SettingsDialog,
     key_list: KeyList,
     apply: ApplyDialog,
+    /// What `others_marked` gave last, and what it was worked out from.
+    others_marked: Option<((u64, Option<Instant>), bool)>,
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
@@ -254,6 +256,7 @@ impl App {
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
             apply: ApplyDialog::default(),
+            others_marked: None,
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
@@ -539,8 +542,15 @@ impl App {
         // Left out of a window too short for one filter.
         let most = above.height() * SHOW_SECTION_MAX;
         let has_filters = self.selected.is_some() && most >= filter_list::LEAST_HEIGHT;
+        // The button gives way next. Its key still works.
+        let has_button = most >= filter_list::LEAST_HEIGHT + filter_list::BUTTONS_HEIGHT;
+        let buttons = if has_button {
+            filter_list::BUTTONS_HEIGHT
+        } else {
+            0.0
+        };
         let height = if has_filters {
-            filter_list::height(self.show.choices().len()).min(most)
+            (filter_list::height(self.show.choices().len()) + buttons).min(most)
         } else {
             0.0
         };
@@ -551,8 +561,13 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
         if has_filters {
             // Its rows take the panel's whole width, and don't hold the panel at that width.
+            let (filters, button) = filters.split_top_bottom_at_y(filters.bottom() - buttons);
             let filters = egui::UiBuilder::new().id_salt("filters").max_rect(filters);
             self.filters(&mut ui.new_child(filters));
+            if has_button {
+                let button = egui::UiBuilder::new().id_salt("apply").max_rect(button);
+                self.apply_button(&mut ui.new_child(button));
+            }
         }
         if let Some(preview) = preview {
             // To the panel's edges, past its margin.
@@ -582,6 +597,41 @@ impl App {
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
         }
+    }
+
+    /// The button under the filters that opens the plan.
+    fn apply_button(&mut self, ui: &mut egui::Ui) {
+        let marks = &self.marks;
+        let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
+        let marked = marked.count();
+        let on = marked > 0 || self.others_marked();
+        if filter_list::apply_button(ui, marked, on) {
+            self.apply.open();
+        }
+    }
+
+    /// Whether the plan could have a photo from another folder. That holds too while their marks haven't
+    /// been read.
+    fn others_marked(&mut self) -> bool {
+        let (Some(scan), Some(root), Some(selected)) = (&self.scan, &self.root, &self.selected)
+        else {
+            return false;
+        };
+        if root == selected {
+            return false;
+        }
+        let from = (self.marks.version(), self.built_at);
+        if let Some((last, others)) = self.others_marked
+            && last == from
+        {
+            return others;
+        }
+        let rows = list::rows(scan.scanned(), root);
+        let mut others = rows.iter().filter(|row| !row.key.starts_with(selected));
+        let others =
+            others.any(|row| matches!(self.marks.known(&row.key), None | Some(Ok(Some(_)))));
+        self.others_marked = Some((from, others));
+        others
     }
 
     /// The Show section.

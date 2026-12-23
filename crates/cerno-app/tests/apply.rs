@@ -432,6 +432,45 @@ fn the_keyboard_stays_in_the_plan_when_apply_turns_off_and_on() {
 }
 
 #[test]
+fn the_button_under_the_filters_opens_the_plan() {
+    let shoot = shoot(&[
+        ("day1/a.jpg", None),
+        ("day1/b.jpg", None),
+        ("day2/c.jpg", delete()),
+    ]);
+    let mut harness = shoot.open();
+    let is_on = |harness: &Harness<'_, App>, label: &str| {
+        let label = format!("{label}, shows the plan first");
+        let button = harness.get_by_label(&label);
+        !button.accesskit_node().is_disabled()
+    };
+    wait_for(&mut harness, "Apply 1 mark, shows the plan first");
+    // The mark is in another folder.
+    harness.get_by_label("day1").click();
+    harness.run();
+    assert!(is_on(&harness, "Apply marks"));
+    harness.key_press(egui::Key::X);
+    harness.run();
+    let button = "Apply 1 mark, shows the plan first";
+    harness.get_by_label(button).click();
+    wait_for(&mut harness, "Apply 1 mark");
+    harness
+        .get_by_label("Include marks in other folders (1)")
+        .click();
+    wait_for(&mut harness, "Apply 2 marks");
+    // The dialog has another size now, and moves to the middle again.
+    harness.run();
+    harness.get_by_label("Apply 2 marks").click();
+    wait_for(&mut harness, "Done: 2 to the trash (2 files).");
+    // Now no photo has one.
+    wait(&mut harness, "no marks", |h| {
+        h.query_by_label("Apply marks, shows the plan first")
+            .is_some()
+            && !is_on(h, "Apply marks")
+    });
+}
+
+#[test]
 fn a_mark_made_just_before_is_in_the_plan() {
     let shoot = shoot(&[("a.jpg", None)]);
     let mut harness = shoot.open();
