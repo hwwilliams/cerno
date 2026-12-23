@@ -98,7 +98,16 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 - When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
 - No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
-Frames from one burst or bracket share a line under their thumbnails (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
+### Bursts and brackets
+
+Frames from one burst or bracket share a line under their thumbnails, in both layouts (D-99). The status bar shows a grouped frame's place after the exposure, such as "Burst 2 of 5".
+
+- The place counts the frames that are in the folder. When the second of three frames was deleted, the third is "Burst 2 of 2".
+- The filter doesn't change a group. The place still counts the hidden frames, and the line runs under the frames that show.
+- A group stays within one folder, so it's the same when a folder above is selected. There, a photo from another folder can come between two frames by its capture time. The line breaks at that photo.
+- One frame alone isn't a group. It has no line and no place.
+- A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
+- Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photo after them, so a group doesn't grow on screen as numbers come in. When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
 
 ### Marking
 
