@@ -699,9 +699,10 @@ impl App {
         })
     }
 
-    /// Whether the current photo has turned, and its picture is still the one from before.
+    /// Whether the current photo was turned, and its picture is still the one from before.
     fn is_turning(&self) -> bool {
-        (self.current.key()).is_some_and(|key| self.picture.is_outdated(key))
+        (self.current.key())
+            .is_some_and(|key| self.marks.is_turning(key) || self.picture.is_outdated(key))
     }
 
     /// Whether full view is zoomed, or will be once it's laid out.
@@ -1245,13 +1246,15 @@ impl App {
                 // The way out shows at first.
                 self.moved_at = ctx.input(|i| i.time);
             }
-            // Its turned picture is still to come, with the point somewhere else.
-            Act::ZoomToFocus if self.is_turning() => {}
-            Act::ZoomToFocus if let Some(at) = self.focus_point() => {
+            Act::ZoomToFocus
+                if !self.is_turning()
+                    && let Some(at) = self.focus_point() =>
+            {
                 self.zoom.centre_on(at.to_pos2());
                 self.zoom_key = false;
             }
-            // Its details or its picture are still loading, so there's nowhere to zoom to yet.
+            // Its details or its picture, or the turned one, are still to come, so there's nowhere to
+            // zoom to yet.
             Act::ZoomToFocus if !self.has_no_focus_point() => {}
             Act::Mark(key) => self.mark(key),
             Act::Undo => self.undo(),
