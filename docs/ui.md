@@ -87,11 +87,12 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 
 A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
-A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
+A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
-The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
+The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, the keys have no names. The lit mark's name then shows after the last key, and every key stays in its place whichever is lit.
 
 - A click on a key does what the key does.
+- Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
 - The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
 - In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
 - When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
@@ -155,13 +156,13 @@ The overlay is light text along the bottom of the picture, on a dark shade that 
 ### Focus and highlights
 
 These work in the browser view and in full view.
-- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). Shift+Z zooms to 100% centred on it. A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
 - **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
 
 ### Turning a photo
 
 [ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
-- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load.
+- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load. The focus point turns with them, and Shift+Z does nothing until the turned picture is there.
 - In full view, a zoomed photo goes back to fit as it turns.
 - On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
 - Undo takes back marks only. The other key turns the photo back.
@@ -271,7 +272,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
-| Shift+Z | Zoom to 100% centred on the focus point (D-98) |
+| Shift+Z | Zoom to 100% centred on the focus point (D-98). Without one, the same as Z |
 | H | Show or hide clipped highlights (D-100) |
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
@@ -281,7 +282,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
-| U / Shift+U | Next / previous unmarked photo (D-101) |
+| U / Shift+U | Next / previous unmarked photo, passing over duplicates, which can't be marked (D-101) |
 | [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
