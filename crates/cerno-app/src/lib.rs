@@ -16,6 +16,7 @@ pub mod focus;
 mod generations;
 #[cfg(test)]
 mod graphics_turn;
+pub mod installing;
 pub mod key_list;
 pub mod last_photos;
 pub mod list;
