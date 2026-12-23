@@ -29,6 +29,7 @@ pub mod photo_menu;
 pub mod picture;
 pub mod plan;
 pub mod run;
+pub mod selection;
 pub mod settings_dialog;
 pub mod show;
 pub mod slots;
