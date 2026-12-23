@@ -894,6 +894,30 @@ fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
     }
 }
 
+#[test]
+fn a_cut_name_after_the_last_mark_key_shows_whole_under_the_mouse() {
+    let tmp = numbered(1);
+    mark(
+        &tmp.path().join("p0000.jpg"),
+        cerno_core::Mark::Move("./a".into()),
+    );
+    let mut settings = with_targets(&["./a", "./b", "./c", "./d", "./e", "./f"]);
+    settings.targets[0].name = "A name too long to show in full".into();
+    let label = "1 A name too long to show in full";
+    let mut harness = open_to_mark(tmp.path(), settings);
+    wait_for_label(&mut harness, "1 to move");
+    let last = mark_keys(&harness).last().unwrap().rect;
+    // One is the key's own.
+    assert_eq!(harness.query_all_by_label(label).count(), 1);
+    harness.hover_at(last.right_center() + egui::vec2(30.0, 0.0));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.query_all_by_label(label).count() < 2 {
+        assert!(Instant::now() < deadline, "the whole name never showed");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Settings with these folders as move targets, for the keys from 1 on.
 fn with_targets(folders: &[&str]) -> cerno_core::Settings {
     let mut settings = cerno_core::Settings::default();
@@ -2441,17 +2465,13 @@ fn the_cross_has_a_dark_edge_on_a_white_photo() {
     // Straight down through both strokes. Each is red between two edges.
     let x = photo.left() + photo.width() * 0.25;
     let down = egui::Rect::from_x_y_ranges(x..=x + 1.0, photo.y_range().shrink(1.0));
-    let [red, edge] = [look::DELETE_CROSS, look::CROSS_EDGE].map(rgb);
-    // Where the red blends with the edge, it's neither.
-    let part = |px: &_| {
-        [red, edge]
-            .iter()
-            .position(|colour| is_near(px, *colour, 50))
-    };
+    let colours = [look::DELETE_CROSS, look::CROSS_EDGE, look::DIMMED].map(rgb);
+    // Where two of them blend, it may be none.
+    let part = |px: &_| (colours.iter()).position(|colour| is_near(px, *colour, 50));
     let mut seen: Vec<_> = pixels(&mut harness, down).iter().filter_map(part).collect();
     seen.dedup();
-    // The photo between the two strokes isn't noted.
-    assert_eq!(seen, [1, 0, 1, 0, 1], "0 is red, 1 the edge");
+    let expected = [2, 1, 0, 1, 2, 1, 0, 1, 2];
+    assert_eq!(seen, expected, "0 is red, 1 the edge, 2 the photo");
 }
 
 #[test]

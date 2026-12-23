@@ -119,9 +119,16 @@ impl Key {
     }
 
     /// Draws its name after what ends at `after`, which is the middle of that thing's right side.
-    fn paint_name(&self, painter: &egui::Painter, after: egui::Pos2, colour: egui::Color32) {
+    /// Gives where the name is.
+    fn paint_name(
+        &self,
+        painter: &egui::Painter,
+        after: egui::Pos2,
+        colour: egui::Color32,
+    ) -> egui::Rect {
         let at = after + egui::vec2(NAME_GAP, -self.name.size().y / 2.0);
         painter.galley(at, self.name.clone(), colour);
+        egui::Rect::from_min_size(at, self.name.size())
     }
 
     /// Adds it at `rect`, and gives whether it was clicked.
@@ -253,7 +260,12 @@ pub fn show(
                     && let Some(key) = lit_key
                 {
                     let after = egui::pos2(right, space.center().y);
-                    key.paint_name(ui.painter(), after, ui.visuals().text_color());
+                    let name = key.paint_name(ui.painter(), after, ui.visuals().text_color());
+                    if key.name.elided {
+                        let id = ui.scope_id().with("lit name");
+                        ui.interact(name, id, egui::Sense::hover())
+                            .on_hover_text(&key.label);
+                    }
                 }
             }
             Form::LitOnly | Form::LitCap => {
