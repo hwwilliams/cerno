@@ -271,6 +271,11 @@ impl SettingsDialog {
         (self.open.as_ref()).is_some_and(|open| open.is_changed() || open.saving.is_some())
     }
 
+    /// Whether the dialog shows a problem with reading the file or with the last save.
+    pub fn shows_problem(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.problem.is_some())
+    }
+
     pub fn close(&mut self) {
         self.open = None;
         if let Some(held) = &mut self.held {
