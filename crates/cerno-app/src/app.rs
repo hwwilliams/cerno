@@ -816,16 +816,8 @@ impl App {
                 ui.spinner();
                 ui.weak(text);
             }
-            if let (Some((done, total, stopping)), Some(bar)) = (exporting, export_bar) {
-                // With an id of its own, so it never takes the keyboard focus from the window.
-                let stop = ui.push_id("stop export", |ui| {
-                    let text = if stopping { STOPPING } else { "Stop" };
-                    ui.add_enabled(!stopping, egui::Button::new(text))
-                });
-                stop_export |= stop.inner.clicked();
-                let share = done as f32 / total.max(1) as f32;
-                let text = format!("Exporting {done} of {total}");
-                ui.add(egui::ProgressBar::new(share).text(text).desired_width(bar));
+            if let (Some(progress), Some(bar)) = (exporting, export_bar) {
+                stop_export |= export_part(ui, progress, bar);
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -2254,6 +2246,18 @@ impl eframe::App for App {
             });
         }
         if self.full_view {
+            // Under the picture, so it covers none of it (D-153).
+            if let Some(progress) = self.export.progress() {
+                let stop = egui::Panel::bottom("export").show(ui, |ui| {
+                    let from_right = egui::Layout::right_to_left(egui::Align::Center);
+                    let bar = export_bar_width(ui, progress.1);
+                    ui.with_layout(from_right, |ui| export_part(ui, progress, bar))
+                        .inner
+                });
+                if stop.inner {
+                    self.export.stop();
+                }
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
@@ -2390,6 +2394,20 @@ fn photo_status(
         line.text(&note, &font, weak);
     }
     line.finish()
+}
+
+/// The export's Stop button and its progress bar `bar` wide, from the right, for the export's
+/// `(done, total, stopping)`. Gives whether Stop was clicked.
+fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool), bar: f32) -> bool {
+    // With an id of its own, so it never takes the keyboard focus from the window.
+    let stop = ui.push_id("stop export", |ui| {
+        let text = if stopping { STOPPING } else { "Stop" };
+        ui.add_enabled(!stopping, egui::Button::new(text))
+    });
+    let share = done as f32 / total.max(1) as f32;
+    let text = format!("Exporting {done} of {total}");
+    ui.add(egui::ProgressBar::new(share).text(text).desired_width(bar));
+    stop.inner.clicked()
 }
 
 /// The width of the export's progress bar, for an export of `total` photos. It fits the text at its
@@ -3406,9 +3424,15 @@ mod tests {
         assert_eq!(files(), before);
     }
 
-    /// The export runs behind the window, with its progress and a Stop button in the status bar.
-    #[test]
-    fn the_status_bar_shows_the_exports_progress_and_stop_finishes_the_photo_its_at() {
+    /// A window on three photos, all selected, that exports them with each photo held at a gate
+    /// (`ExportRun::start_gated`). It gives the window once the export has started, and then the
+    /// gate's other end. Taken in that order, the gate's end is dropped first, so a failed test lets
+    /// the export end.
+    fn held_export() -> (
+        tempfile::TempDir,
+        Harness<'static, App>,
+        mpsc::SyncSender<()>,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["a", "b", "c"] {
             let jpeg = crate::thumbs::tests::jpeg(48, 32);
@@ -3421,7 +3445,6 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .build_eframe(|cc| styled(cc, app));
-        // After the window, so that it's dropped first and a failed test lets the export end.
         let (word, gate) = mpsc::sync_channel(0);
         harness.state_mut().export.gate = Some(gate);
         harness.key_press(egui::Key::E);
@@ -3434,18 +3457,48 @@ mod tests {
         step_until(&mut harness, |h| {
             h.query_by_label("Exporting 0 of 3").is_some()
         });
+        (tmp, harness, word)
+    }
+
+    /// Presses Stop while the first photo is at the gate, and lets it go on. Stop finishes it.
+    fn stop_at_the_first(harness: &mut Harness<'_, App>, word: &mpsc::SyncSender<()>) {
         // The first photo has come to the gate, so it's past the point where Stop would keep it.
         word.send(()).unwrap();
         harness.get_by_label("Stop").click();
-        step_until(&mut harness, |h| h.query_by_label("Stopping…").is_some());
+        step_until(harness, |h| h.query_by_label("Stopping…").is_some());
         let stopping = harness.get_by_label("Stopping…");
         assert!(stopping.accesskit_node().is_disabled());
         word.send(()).unwrap();
         let done = "Stopped. Exported 1 of 3 photos to ./export.";
-        step_until(&mut harness, |h| h.query_by_label(done).is_some());
+        step_until(harness, |h| h.query_by_label(done).is_some());
         assert!(harness.query_by_label_contains("Exporting").is_none());
+    }
+
+    /// The export runs behind the window, with its progress and a Stop button in the status bar.
+    #[test]
+    fn the_status_bar_shows_the_exports_progress_and_stop_finishes_the_photo_its_at() {
+        let (tmp, mut harness, word) = held_export();
+        stop_at_the_first(&mut harness, &word);
         let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
         assert_eq!(exported, 1);
+    }
+
+    /// Full view has no status bar, so a bar of its own shows the export, under the picture (D-153).
+    #[test]
+    fn full_view_shows_the_exports_progress_and_stop_while_it_runs() {
+        let (_tmp, mut harness, word) = held_export();
+        let open_folder = |h: &Harness<'_, App>| h.query_by_label("Open folder").is_some();
+        assert!(open_folder(&harness));
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |h| h.state().full_view && !open_folder(h));
+        let bar = harness.get_by_label("Exporting 0 of 3").rect();
+        let window = harness.ctx.content_rect();
+        assert!(
+            bar.bottom() <= window.bottom() && bar.top() > window.bottom() - 60.0,
+            "{bar:?}"
+        );
+        stop_at_the_first(&mut harness, &word);
+        assert!(harness.state().full_view);
     }
 
     #[test]
