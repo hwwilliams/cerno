@@ -146,10 +146,15 @@ fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
     wait(harness, label, |h| h.query_by_label(label).is_some());
 }
 
-/// Opens the plan, and waits until its button says `apply`.
+/// Opens the plan, and waits until its button says `apply`. The button is off while marks are read.
 fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
-    wait_for(harness, apply);
+    wait(harness, apply, |h| {
+        let button = h.query_by_label(apply);
+        button.is_some_and(|button| !button.accesskit_node().is_disabled())
+    });
+    // A click goes to where something was in the last frame, and the dialog still moves as it opens.
+    harness.run_steps(3);
 }
 
 fn is_open(harness: &Harness<'_, App>) -> bool {
@@ -209,7 +214,9 @@ fn apply_trashes_and_moves_the_photos_and_leaves_out_what_was_clicked() {
     assert_eq!(shoot.mark("picks/c.jpg"), None);
     // The list has the photos where they are now, and there's nothing of them to undo.
     wait_for(&mut harness, "c  ·  JPG only  ·  picks");
-    assert!(harness.query_by_label_contains("a  ·  RAF+JPG").is_none());
+    wait(&mut harness, "the list without a", |h| {
+        h.query_by_label_contains("a  ·  RAF+JPG").is_none()
+    });
 }
 
 #[test]
@@ -388,10 +395,9 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
         &mut harness,
         "Done: 2 to the trash (2 files). 1 still marked.",
     );
-    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
-    harness.run();
     // The one after those that went is current, and the folders that were opened still are.
-    harness.get_by_label("d · JPG only");
+    wait_for(&mut harness, "d · JPG only");
+    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.get_by_label("trip");
     assert_eq!(
         shoot.photos(),
