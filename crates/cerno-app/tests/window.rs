@@ -3915,6 +3915,36 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
 }
 
 #[test]
+fn a_photo_that_wont_load_doesnt_zoom_so_esc_leaves_full_view() {
+    let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
+    let tmp = in_order(&[("a.jpg", photo), ("b.jpg", b"not a photo".to_vec())]);
+    let mut harness = open(tmp.path());
+    let plain = |key| (key, egui::Modifiers::NONE);
+    let (z, esc) = (plain(egui::Key::Z), plain(egui::Key::Escape));
+    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
+    for keys in [
+        &[z, esc][..],
+        &[shift_z, esc],
+        &[plain(egui::Key::A), z, D, esc],
+    ] {
+        press(&mut harness, egui::Key::Home);
+        enter_full_view(&mut harness);
+        wait_for_label(&mut harness, "Picture of a");
+        press(&mut harness, egui::Key::D);
+        wait_for_label(&mut harness, "Can't show b");
+        press_in_one_frame(&mut harness, keys);
+        harness.run();
+        assert!(harness.query_by_label("Open folder").is_some(), "{keys:?}");
+    }
+    // Nor does it leave a zoom for the next photo.
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Can't show b");
+    press_in_one_frame(&mut harness, &[z, plain(egui::Key::A)]);
+    wait_for_label(&mut harness, FOCUS);
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
 fn esc_after_a_step_and_shift_z_in_one_frame_goes_back_to_fit() {
     // The first photo has no focus point, and the next one has.
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
