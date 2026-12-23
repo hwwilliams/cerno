@@ -113,7 +113,7 @@ fn jpeg_picture(jpeg: &Preview, export: &Export) -> io::Result<Rgb> {
     Ok(rgb)
 }
 
-/// `rgb` as a JPEG file at `export`'s quality, with `header` after the JPEG's start marker. The
+/// `rgb` as a JPEG file at `export`'s quality, with `header` after the JPEG's first blocks. The
 /// header is for blocks such as the metadata, which count toward the size. With a size limit, the
 /// quality goes down until the file fits (D-49). Gives the file and its quality. A file still too
 /// big at quality 50 is an error of the kind `FileTooLarge`, and nothing is given.
@@ -178,9 +178,15 @@ fn jpeg_at(rgb: &Rgb, quality: u8) -> io::Result<Vec<u8>> {
     c.compress_to_vec(image).map_err(failed)
 }
 
-/// `jpeg` with `header` after its start marker.
+/// `jpeg` with `header` after its start marker and the JFIF block that turbojpeg puts there. Some
+/// readers expect the JFIF block first.
 fn with_header(jpeg: &[u8], header: &[u8]) -> Vec<u8> {
-    [&jpeg[..2], header, &jpeg[2..]].concat()
+    let at = match jpeg.get(2..6) {
+        Some([0xFF, 0xE0, high, low]) => 4 + usize::from(u16::from_be_bytes([*high, *low])),
+        _ => 2,
+    };
+    let at = at.min(jpeg.len());
+    [&jpeg[..at], header, &jpeg[at..]].concat()
 }
 
 /// What to do when the export's file name is taken. Either way, a name of the photo's own files is
@@ -536,7 +542,10 @@ mod tests {
             // The highest quality that fits.
             let fitting = (50..=95u8).filter(|&q| sizes[usize::from(q - 50)] <= most);
             assert_eq!(Some(quality), fitting.max(), "{most}");
-            assert_eq!(&file[2..2 + header.len()], header);
+            // After the JFIF block.
+            assert_eq!(&file[2..4], [0xFF, 0xE0]);
+            let at = 4 + usize::from(u16::from_be_bytes([file[4], file[5]]));
+            assert_eq!(&file[at..at + header.len()], header);
             assert_eq!(decoded_size(&file), (120, 80));
         }
         let export = Export {
@@ -804,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn both_raf_sources_take_the_rafs_exif() {
+    fn a_pair_exported_from_its_raf_takes_the_rafs_exif() {
         let tmp = tempfile::tempdir().unwrap();
         let model = |name| jpeg_with(&solid_jpeg(600, 400, BLUE), &[(Tag::Model, ascii(name))]);
         let p = photo(

@@ -70,7 +70,18 @@ pub(crate) const SERIAL_NUMBER: u16 = 0x0010;
 
 /// The tags of the Fujifilm maker notes that give places on the picture as the camera stored it:
 /// the focus point and where faces are.
-pub(crate) const POSITIONS: [u16; 3] = [0x1023, 0x4103, 0x4203];
+pub(crate) const POSITIONS: [u16; 5] = [0x1023, 0x4103, 0x4104, 0x4203, 0x4204];
+
+/// The tags of the Fujifilm maker notes that name the camera's model.
+pub(crate) const CAMERA: [u16; 2] = [0x1447, 0x1448];
+
+/// The tags of the Fujifilm maker notes that describe the lens: its shortest and longest focal
+/// lengths, and its widest aperture at each.
+pub(crate) const LENS: [u16; 4] = [0x1404, 0x1405, 0x1406, 0x1407];
+
+/// The tag of the Fujifilm maker notes that holds the names and birthdays of the people the camera
+/// was taught to recognise. An export never copies it.
+pub(crate) const FACE_NAMES: u16 = 0x4282;
 
 /// One entry of the Fujifilm maker notes, with all of its value.
 struct Entry<'a> {
@@ -217,6 +228,11 @@ pub(crate) mod tests {
         note.extend(data);
         note.extend(extra);
         note
+    }
+
+    /// Whether the notes have an entry for `tag`.
+    pub(crate) fn has_tag(note: &[u8], tag: u16) -> bool {
+        entries(note).unwrap().iter().any(|e| e.tag == tag)
     }
 
     /// Each entry as the tag, the type, how many values and their bytes.
