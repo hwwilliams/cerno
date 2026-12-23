@@ -195,9 +195,13 @@ fn carry_out(
     act: impl Fn(&Job) -> io::Result<Option<String>>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
-    for job in jobs {
+    log::info!("Applying the marks of {}", count(jobs.len(), "photo"));
+    let total = jobs.len();
+    for (i, job) in jobs.into_iter().enumerate() {
         if progress.stop.load(Ordering::Relaxed) {
             outcome.stopped = true;
+            let left = count(total - i, "photo");
+            log::info!("Stopped applying the marks. {left} kept their marks");
             break;
         }
         // Also when it fails, since its files may not all be back.
@@ -205,8 +209,14 @@ fn carry_out(
         // A panic keeps this photo from being applied, and the others go on.
         let went = catch_unwind(AssertUnwindSafe(|| act(&job)))
             .unwrap_or_else(|_| Err(io::Error::other("Cerno ran into a problem of its own")));
+        // Each photo the log names, as its files without their extensions (D-143).
+        let photo = job.key.display();
         match went {
             Ok(left) => {
+                match job.folders.get(1) {
+                    Some(to) => log::info!("Moved {photo} to {}", to.display()),
+                    None => log::info!("Put {photo} in the trash"),
+                }
                 outcome.left.extend(left);
                 match job.to {
                     Some((to, name)) => outcome.moved.entry(to).or_insert((name, 0)).1 += 1,
@@ -218,6 +228,10 @@ fn carry_out(
                 outcome.gone.insert(job.key);
             }
             Err(error) => {
+                match job.folders.get(1) {
+                    Some(to) => log::warn!("Can't move {photo} to {}: {error}", to.display()),
+                    None => log::warn!("Can't put {photo} in the trash: {error}"),
+                }
                 let name = job.photo.base().to_string_lossy().into_owned();
                 outcome.failed.push((name, error));
             }

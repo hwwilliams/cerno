@@ -1939,6 +1939,8 @@ impl App {
         match outcome {
             Ok((outcome, still_marked)) => {
                 if let Some(done) = outcome.done(still_marked) {
+                    // The problems are warnings, which the log keeps too (D-143).
+                    log::info!("{done}");
                     self.notice.say(done);
                 }
                 for problem in outcome.problems() {
@@ -1969,6 +1971,7 @@ impl App {
         match self.export.poll() {
             Some(Ok(outcome)) => {
                 if let Some(done) = outcome.done() {
+                    log::info!("{done}");
                     self.notice.say(done);
                 }
                 for problem in outcome.problems() {
