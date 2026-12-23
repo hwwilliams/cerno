@@ -42,7 +42,7 @@ impl MetadataChoices {
     /// The artist name and copyright line made safe to write. Each run of control characters,
     /// with line breaks and NUL among them, becomes one space, and spaces at either end go. Text
     /// longer than `MOST_CREDIT_CHARS` is an error of the kind `InvalidInput`.
-    pub(crate) fn credits(&self) -> io::Result<Credits> {
+    pub fn credits(&self) -> io::Result<Credits> {
         Ok(Credits {
             artist: credit("artist name", &self.artist)?,
             copyright: credit("copyright line", &self.copyright)?,
@@ -58,7 +58,7 @@ impl Default for MetadataChoices {
 
 /// The artist name and copyright line as they go into a file, empty for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Credits {
+pub struct Credits {
     pub artist: String,
     pub copyright: String,
 }
