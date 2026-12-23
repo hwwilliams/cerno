@@ -118,6 +118,12 @@ impl Key {
         2.0 * PADDING + self.cap_width() + name
     }
 
+    /// Draws its name after what ends at `after`, which is the middle of that thing's right side.
+    fn paint_name(&self, painter: &egui::Painter, after: egui::Pos2, colour: egui::Color32) {
+        let at = after + egui::vec2(NAME_GAP, -self.name.size().y / 2.0);
+        painter.galley(at, self.name.clone(), colour);
+    }
+
     /// Adds it at `rect`, and gives whether it was clicked.
     fn show(&self, ui: &egui::Ui, rect: egui::Rect, lit: bool, named: bool) -> bool {
         let id = ui.scope_id().with(("mark key", self.label.as_str()));
@@ -150,9 +156,7 @@ impl Key {
             look.ink,
         );
         if named {
-            let top = rect.center().y - self.name.size().y / 2.0;
-            let at = egui::pos2(cap.right() + NAME_GAP, top);
-            painter.galley(at, self.name.clone(), name_ink);
+            self.paint_name(painter, cap.right_center(), name_ink);
         }
         let clicked = response.clicked();
         if !named || self.name.elided {
@@ -230,35 +234,34 @@ pub fn show(
     ui.add_enabled_ui(has_photo, |ui| {
         let size = egui::vec2(width, HEIGHT);
         let (space, _) = ui.allocate_exact_size(size, egui::Sense::empty());
-        let mut lit_name = None;
-        let alone = matches!(form, Form::LitOnly | Form::LitCap);
-        let mut left = space.left();
-        for key in &keys {
-            let is_lit = lit == Some(key.key);
-            if alone && !is_lit {
-                continue;
-            }
-            if is_lit {
-                lit_name = Some(&key.name);
-            }
-            let named = matches!(form, Form::Named | Form::LitOnly);
+        let lit_key = keys.iter().find(|key| lit == Some(key.key));
+        let mut show = |key: &Key, left: f32, named: bool| {
             let size = egui::vec2(key.width(named), HEIGHT);
-            if alone {
-                left = space.right() - size.x;
-            }
             let rect = egui::Rect::from_min_size(egui::pos2(left, space.top()), size);
-            if key.show(ui, rect, is_lit, named) {
+            if key.show(ui, rect, lit == Some(key.key), named) {
                 clicked = Some(key.key);
             }
-            left = rect.right() + KEY_GAP;
-        }
-        if form == Form::Short
-            && let Some(name) = lit_name
-        {
-            let top = space.center().y - name.size().y / 2.0;
-            let at = egui::pos2(left - KEY_GAP + NAME_GAP, top);
-            let colour = ui.visuals().text_color();
-            ui.painter().galley(at, name.clone(), colour);
+            rect.right()
+        };
+        match form {
+            Form::Named | Form::Short => {
+                let mut right = space.left() - KEY_GAP;
+                for key in &keys {
+                    right = show(key, right + KEY_GAP, form == Form::Named);
+                }
+                if form == Form::Short
+                    && let Some(key) = lit_key
+                {
+                    let after = egui::pos2(right, space.center().y);
+                    key.paint_name(ui.painter(), after, ui.visuals().text_color());
+                }
+            }
+            Form::LitOnly | Form::LitCap => {
+                if let Some(key) = lit_key {
+                    let named = form == Form::LitOnly;
+                    show(key, space.right() - key.width(named), named);
+                }
+            }
         }
     });
     clicked
