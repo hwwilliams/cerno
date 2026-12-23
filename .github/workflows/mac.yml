@@ -1,0 +1,43 @@
+# Runs the tests on a Mac (#26): on every push to main that can change them, and on a pull request
+# only while it has the `mac` label. GitHub has few Macs, and a job can wait a long time for one or
+# be cancelled before it starts. checks.yml checks the Mac app's code on Linux for every pull
+# request.
+name: Mac
+
+on:
+  # Without the label the job is skipped, which counts as passed. With it, the job has to pass on
+  # a Mac before a merge.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run for the push before it. On main, one run goes at a time
+# and only the newest push waits, since its run covers the pushes before it.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    # A merge to main needs the check of this name.
+    name: check (macos)
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'mac')
+    # Apple Silicon (D-15). The tests that draw use Metal.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Keeps the compiled dependencies between runs. Only a push to main saves them, and pull
+      # requests start from there. Copies from pull requests would fill GitHub's 10 GB limit and
+      # push main's out.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked
