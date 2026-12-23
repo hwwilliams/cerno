@@ -46,14 +46,19 @@ pub fn photo(dir: &str, files: &[(&str, &[u8])]) -> Photo {
 ///
 /// A panic counts as rawler's when rawler's code is on the stack. Where it was raised isn't
 /// enough, since rawler's calls into other crates, such as byteorder, panic in those. A frame
-/// that was inlined shows only its function's bare name, so rawler's source folder counts too.
+/// that was inlined shows only its function's bare name, so a line with rawler's source folder
+/// in Cargo's registry counts too. A checkout's own folder could be named `rawler-…`.
 pub fn crash_on_panics_outside_rawler() {
     static SET: Once = Once::new();
     SET.call_once(|| {
         let libfuzzer = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let stack = std::backtrace::Backtrace::force_capture().to_string();
-            if !stack.contains(" rawler::") && !stack.contains("/rawler-") {
+            let in_rawler = |line: &str| {
+                line.contains(" rawler::")
+                    || (line.contains("/registry/src/") && line.contains("/rawler-"))
+            };
+            if !stack.lines().any(in_rawler) {
                 libfuzzer(info);
             }
         }));
