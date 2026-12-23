@@ -51,15 +51,26 @@ fn members<'a>(
     frame: impl Fn(&Photo) -> Known,
 ) -> Vec<(Member<'a>, Known)> {
     let mut members: Vec<(Member, Known)> = Vec::new();
-    let mut original: Option<(&Photo, Known)> = None;
+    // The photos that the next one may be a copy of: the last that isn't a copy, and those after it that
+    // may not be one either.
+    let mut originals: Vec<(&Photo, Known)> = Vec::new();
     for photo in photos {
         let own = frame(photo);
-        let is_copy = match original {
-            Some((original, of)) if is_named_after(photo, original) => is_copy(of, own),
-            _ => Some(false),
-        };
+        let mut answers = originals.iter().map(|&(original, of)| {
+            if is_named_after(photo, original) {
+                is_copy(of, own)
+            } else {
+                Some(false)
+            }
+        });
+        let first = answers.next().unwrap_or(Some(false));
+        // It's known only when it's the same for each of them.
+        let is_copy = first.filter(|_| answers.all(|answer| answer == first));
         if is_copy == Some(false) {
-            original = Some((photo, own));
+            originals.clear();
+        }
+        if is_copy != Some(true) {
+            originals.push((photo, own));
         }
         let frame = match is_copy {
             Some(false) => own,
@@ -320,6 +331,26 @@ mod tests {
         assert_eq!(named(&photos(None, two)), ["?a1 a2 a2-edit a3"]);
         // One with no number is a copy, whatever the other has.
         assert_eq!(named(&photos(None, Some(None))), ["?a1 a2 a2-edit+ a3"]);
+    }
+
+    #[test]
+    fn a_photo_named_after_one_that_may_be_a_copy_leaves_its_burst_undecided() {
+        let [one, two] = [1, 2].map(|number| Some(frame(number, None)));
+        // "a-1" may be the frame that "a-1-edit" is a copy of.
+        let photos = |unread| {
+            [
+                ("a", Some(None)),
+                ("a-1", unread),
+                ("a-1-edit", one),
+                ("a-2", two),
+            ]
+        };
+        assert_eq!(named(&photos(None)), ["?a-1 a-1-edit a-2"]);
+        assert_eq!(named(&photos(one)), ["a-1 a-1-edit+ a-2"]);
+        // "a-bw" may be a frame, and "a-edit" is then no copy of "a".
+        let photos = |unread| [("a", one), ("a-bw", unread), ("a-edit", one), ("b", two)];
+        assert_eq!(named(&photos(None)), ["?a a-bw a-edit b"]);
+        assert_eq!(named(&photos(one)), ["a a-bw+ a-edit+ b"]);
     }
 
     /// Run with `cargo test -- --ignored`.
