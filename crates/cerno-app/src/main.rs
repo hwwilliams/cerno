@@ -14,7 +14,7 @@ use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
-use cerno_core::system_info::{CacheUse, Details, Latest};
+use cerno_core::system_info::{Details, Latest};
 use cerno_core::{Cache, Settings, Trash, settings};
 use log::LevelFilter;
 
@@ -109,7 +109,7 @@ fn main() -> eframe::Result {
                 .map(PathBuf::from);
             let cache = open_cache(&settings).map(Arc::new);
             if let Some(cache) = &cache {
-                count_cache(&details, cache.clone(), settings.cache_limit());
+                count_cache(&details, cache.clone());
             }
             let folder = given.or(last);
             match &folder {
@@ -320,11 +320,11 @@ fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
 
 /// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
 /// moment (D-162).
-fn count_cache(details: &Latest, cache: Arc<Cache>, limit: u64) {
+fn count_cache(details: &Latest, cache: Arc<Cache>) {
     let details = details.clone();
     let counting = std::thread::Builder::new()
         .name("cache count".into())
-        .spawn(move || details.set_cache(CacheUse::count(&cache, limit)));
+        .spawn(move || details.set_first_count(cache.size().ok()));
     if let Err(e) = counting {
         log::warn!("Can't count what the cache holds: {e}");
     }

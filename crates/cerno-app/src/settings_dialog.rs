@@ -105,6 +105,8 @@ pub struct SettingsDialog {
     pub(crate) logs_asked: bool,
     /// Whether Copy system info was clicked since the window last took this.
     pub(crate) copy_asked: bool,
+    /// Whether settings were saved since the window last took this.
+    pub(crate) saved: bool,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -238,6 +240,7 @@ impl SettingsDialog {
             log_folder: None,
             logs_asked: false,
             copy_asked: false,
+            saved: false,
             open: None,
             held: cache.map(Held::new),
         }
@@ -331,6 +334,7 @@ impl SettingsDialog {
         let saved = open.take_in_save();
         if saved {
             self.in_use.clone_from(&open.saved);
+            self.saved = true;
             // What's behind the dialog is drawn already, with the old settings.
             ctx.request_discard("settings were saved");
             if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
