@@ -13,7 +13,7 @@ pub struct Run<'a> {
 }
 
 /// The bursts among the `photos` of one folder, in the folder's order, and the photos that may be in
-/// one once more numbers are read. `number` gives a photo's `ShotDetails::sequence`, with a 0 for a
+/// one once more numbers are read. `number` gives a photo's `ShotDetails::frame` number, with a 0 for a
 /// photo that has none, or None when it hasn't been read yet.
 ///
 /// A frame numbered 1 starts a burst. The next photo joins it when its number is higher than the one
@@ -128,8 +128,10 @@ mod tests {
     #[ignore]
     fn the_bracketed_samples_form_bursts_and_single_shots_dont() {
         let photos = crate::details::tests::samples();
-        let number =
-            |photo: &Photo| Some(crate::shot_details(photo).unwrap().sequence.unwrap_or(0));
+        let number = |photo: &Photo| {
+            let frame = crate::shot_details(photo).unwrap().frame;
+            Some(frame.map_or(0, |frame| frame.number))
+        };
         let found: Vec<Vec<_>> = bursts(&photos, number)
             .iter()
             .map(|run| {
