@@ -8,15 +8,19 @@ use crate::develop::develop_raw;
 use crate::pairing::Photo;
 use crate::picture::{Size, invalid, is_bigger, picture, raw_size, size, upright};
 use crate::preview::{Preview, camera_orientation, raf_preview, whole_jpeg};
+use crate::settings::MB;
 use crate::sidecar::shown_orientation;
 use crate::thumb::Rgb;
+
+/// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
+pub const LOWEST_QUALITY: u8 = 50;
 
 /// How to export a photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Export {
     /// The long side in pixels, or None for full size. A smaller photo keeps its own size.
     pub long: Option<u32>,
-    /// The JPEG quality, from 50 to 100.
+    /// The JPEG quality, from 50 to 100. A quality outside that counts as the nearest one in it.
     pub quality: u8,
     /// The most bytes the file may hold, when there's a limit (D-49).
     pub most_bytes: Option<u64>,
@@ -79,6 +83,67 @@ fn jpeg_picture(jpeg: &Preview, export: &Export) -> io::Result<Rgb> {
     let mut rgb = picture(jpeg, export.size().long(full)).map_err(invalid)?;
     to_srgb(&mut rgb, &jpeg.jpeg);
     Ok(rgb)
+}
+
+/// `rgb` as a JPEG file at `export`'s quality, with `header` after the JPEG's start marker. The
+/// header is for blocks such as the metadata, which count toward the size. With a size limit, the
+/// quality goes down until the file fits (D-49). Gives the file and its quality. A file still too
+/// big at quality 50 is an error of the kind `FileTooLarge`, and nothing is given.
+pub fn encode(rgb: &Rgb, export: &Export, header: &[u8]) -> io::Result<(Vec<u8>, u8)> {
+    let quality = export.quality.clamp(LOWEST_QUALITY, 100);
+    let at = |quality| jpeg_file(rgb, quality, header);
+    let first = at(quality)?;
+    let Some(most) = export.most_bytes.filter(|&most| first.len() as u64 > most) else {
+        return Ok((first, quality));
+    };
+    let fits = |file: &Vec<u8>| file.len() as u64 <= most;
+    let lowest = at(LOWEST_QUALITY)?;
+    if !fits(&lowest) {
+        let mb = |bytes: u64| bytes as f64 / MB as f64;
+        let why = format!(
+            "it's {:.1} MB even at quality {LOWEST_QUALITY}, more than the {:.1} MB limit",
+            mb(lowest.len() as u64),
+            mb(most),
+        );
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, why));
+    }
+    // The highest quality that fits, halving the qualities left each time. The file grows with
+    // the quality.
+    let mut best = (lowest, LOWEST_QUALITY);
+    let (mut low, mut high) = (LOWEST_QUALITY + 1, quality - 1);
+    while low <= high {
+        let middle = low + (high - low) / 2;
+        let file = at(middle)?;
+        if fits(&file) {
+            best = (file, middle);
+            low = middle + 1;
+        } else {
+            high = middle - 1;
+        }
+    }
+    Ok(best)
+}
+
+/// `rgb` as a JPEG file at `quality`, with `header` after its start marker. The colours are
+/// halved across, as the camera's JPEGs have them.
+fn jpeg_file(rgb: &Rgb, quality: u8, header: &[u8]) -> io::Result<Vec<u8>> {
+    let failed = |e: turbojpeg::Error| io::Error::other(e);
+    let mut c = turbojpeg::Compressor::new().map_err(failed)?;
+    c.set_quality(i32::from(quality)).map_err(failed)?;
+    c.set_subsamp(turbojpeg::Subsamp::Sub2x1).map_err(failed)?;
+    c.set_optimize(true).map_err(failed)?;
+    let image = turbojpeg::Image {
+        pixels: rgb.pixels.as_slice(),
+        width: rgb.width as usize,
+        pitch: rgb.width as usize * 3,
+        height: rgb.height as usize,
+        format: turbojpeg::PixelFormat::RGB,
+    };
+    let jpeg = c.compress_to_vec(image).map_err(failed)?;
+    if header.is_empty() {
+        return Ok(jpeg);
+    }
+    Ok([&jpeg[..2], header, &jpeg[2..]].concat())
 }
 
 #[cfg(test)]
@@ -254,6 +319,75 @@ mod tests {
             let [r, g, b] = [0, 1, 2].map(|i| rgb.pixels[i]);
             assert!(r < 80 && g.abs_diff(150) < 8 && b < 45, "{r} {g} {b}");
         }
+    }
+
+    /// A picture with detail in it, so the quality changes the file's size.
+    fn noisy(width: u32, height: u32) -> Rgb {
+        let mut seed = 1u32;
+        let pixels = (0..width * height * 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        Rgb {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn decoded_size(jpeg: &[u8]) -> (usize, usize) {
+        let header = turbojpeg::read_header(jpeg).unwrap();
+        (header.width, header.height)
+    }
+
+    #[test]
+    fn a_picture_is_encoded_at_its_quality() {
+        let rgb = noisy(120, 80);
+        let export = |quality| Export {
+            quality,
+            ..sized(None, false)
+        };
+        let (high, q) = encode(&rgb, &export(95), &[]).unwrap();
+        assert_eq!(q, 95);
+        assert_eq!(decoded_size(&high), (120, 80));
+        let (low, _) = encode(&rgb, &export(60), &[]).unwrap();
+        assert!(low.len() < high.len());
+        // Qualities outside 50 to 100 count as the nearest one.
+        assert_eq!(encode(&rgb, &export(10), &[]).unwrap().1, 50);
+        assert_eq!(encode(&rgb, &export(150), &[]).unwrap().1, 100);
+    }
+
+    #[test]
+    fn a_size_limit_lowers_the_quality_until_the_file_fits() {
+        let rgb = noisy(120, 80);
+        let sizes: Vec<u64> = (50..=95)
+            .map(|q| jpeg_file(&rgb, q, &[]).unwrap().len() as u64)
+            .collect();
+        let header = vec![0xFF, 0xFE, 0, 10, 1, 2, 3, 4, 5, 6, 7, 8];
+        for most in [sizes[45], sizes[45] - 1, sizes[20] + 5, sizes[0]] {
+            let export = Export {
+                quality: 95,
+                most_bytes: Some(most + header.len() as u64),
+                ..sized(None, false)
+            };
+            let (file, quality) = encode(&rgb, &export, &header).unwrap();
+            assert!(file.len() as u64 <= most + header.len() as u64);
+            // The highest quality that fits.
+            let fitting = (50..=95u8).filter(|&q| sizes[usize::from(q - 50)] <= most);
+            assert_eq!(Some(quality), fitting.max(), "{most}");
+            assert_eq!(&file[2..2 + header.len()], header);
+            assert_eq!(decoded_size(&file), (120, 80));
+        }
+        let export = Export {
+            quality: 95,
+            most_bytes: Some(sizes[0] - 1),
+            ..sized(None, false)
+        };
+        let e = encode(&rgb, &export, &[]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+        assert!(e.to_string().contains("at quality 50"), "{e}");
     }
 
     #[test]
