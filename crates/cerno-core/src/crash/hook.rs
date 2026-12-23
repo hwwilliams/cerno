@@ -1,4 +1,4 @@
-//! The panic hook that writes the reports (D-153, D-154).
+//! The panic hook that writes the reports (D-154, D-155).
 
 use std::backtrace::Backtrace;
 use std::collections::HashSet;
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::log_file::{self, Homes};
 
-/// How long the failing thread waits for its report (D-154).
+/// How long the failing thread waits for its report (D-155).
 pub const WAIT: Duration = Duration::from_secs(2);
 
 /// The name of the thread that writes a report. A panic there writes no report, so a report that
@@ -42,13 +42,13 @@ pub struct Reports {
 /// What the hook keeps while Cerno runs.
 struct Hook {
     reports: Reports,
-    /// The places in the code that have written a report in this run (D-153).
+    /// The places in the code that have written a report in this run (D-154).
     places: Mutex<HashSet<String>>,
 }
 
 impl Reports {
     /// Writes a report for each panic on any thread from now on, one for each place in the code
-    /// (D-153). The usual message still goes to standard error first.
+    /// (D-154). The usual message still goes to standard error first.
     pub fn install(self) {
         let hook = Arc::new(Hook {
             reports: self,
@@ -118,7 +118,7 @@ impl Hook {
 
     /// Writes the report for `panic`. The parts go in one at a time, so a report that runs out of
     /// time still has the error, and then the backtrace. Then the error goes in the log, and this
-    /// waits for the log's thread to write it (D-154). The last lines of the log go at the end.
+    /// waits for the log's thread to write it (D-155). The last lines of the log go at the end.
     fn write(&self, panic: &Panic, backtrace: &Backtrace) {
         let reports = &self.reports;
         let now = Local::now();
