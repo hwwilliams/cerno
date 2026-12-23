@@ -7,7 +7,7 @@ use std::io;
 use exif::experimental::Writer;
 use exif::{Context, Exif, Field, In, Reader, Tag, Value};
 
-use crate::maker_notes::{self, POSITIONS, SERIAL_NUMBER};
+use crate::maker_notes::{self, CAMERA, FACE_NAMES, LENS, POSITIONS, SERIAL_NUMBER};
 use crate::settings::{Metadata, Settings};
 
 /// The most an EXIF block may hold, from its TIFF header on. Its JPEG segment also holds the
@@ -67,8 +67,8 @@ fn credit(what: &str, text: &str) -> io::Result<String> {
     let mut out = String::new();
     let mut gap = false;
     for c in text.chars() {
-        // XML can't hold these two either.
-        if c.is_control() || c == '\u{FFFE}' || c == '\u{FFFF}' {
+        // The line and paragraph separators break lines too, and XML can't hold the last two.
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{FFFE}' | '\u{FFFF}') {
             gap = true;
             continue;
         }
@@ -157,8 +157,8 @@ pub(crate) fn header(
 /// What becomes of a camera tag in an exported file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
-    /// Copied unless the user chose to remove it.
-    Removable(Metadata),
+    /// Copied unless the user chose to remove any of these.
+    Removable(&'static [Metadata]),
     /// Copied, since it describes the shot and stays true of the export.
     Kept,
     /// A place or measure on the picture as the camera stored it, copied only when the export is
@@ -172,18 +172,18 @@ enum Group {
 /// export changed what it says, or when it's none of these.
 fn group(tag: Tag) -> Option<Group> {
     use Group::Removable as R;
-    if tag.context() == Context::Gps {
-        return Some(R(Metadata::Gps));
-    }
     Some(match tag {
-        Tag::BodySerialNumber | Tag::LensSerialNumber => R(Metadata::SerialNumbers),
-        Tag::Make | Tag::Model | Tag::Software => R(Metadata::Camera),
+        // The GPS clock gives the time of the shot too.
+        Tag::GPSDateStamp | Tag::GPSTimeStamp => R(&[Metadata::Gps, Metadata::CaptureTime]),
+        _ if tag.context() == Context::Gps => R(&[Metadata::Gps]),
+        Tag::BodySerialNumber | Tag::LensSerialNumber => R(&[Metadata::SerialNumbers]),
+        Tag::Make | Tag::Model | Tag::Software => R(&[Metadata::Camera]),
         Tag::LensMake
         | Tag::LensModel
         | Tag::LensSpecification
         | Tag::MaxApertureValue
         | Tag::FocalLength
-        | Tag::FocalLengthIn35mmFilm => R(Metadata::Lens),
+        | Tag::FocalLengthIn35mmFilm => R(&[Metadata::Lens]),
         Tag::ExposureTime
         | Tag::FNumber
         | Tag::ShutterSpeedValue
@@ -197,7 +197,7 @@ fn group(tag: Tag) -> Option<Group> {
         | Tag::SensitivityType
         | Tag::StandardOutputSensitivity
         | Tag::RecommendedExposureIndex
-        | Tag::ISOSpeed => R(Metadata::Exposure),
+        | Tag::ISOSpeed => R(&[Metadata::Exposure]),
         Tag::DateTime
         | Tag::DateTimeOriginal
         | Tag::DateTimeDigitized
@@ -206,8 +206,8 @@ fn group(tag: Tag) -> Option<Group> {
         | Tag::OffsetTimeDigitized
         | Tag::SubSecTime
         | Tag::SubSecTimeOriginal
-        | Tag::SubSecTimeDigitized => R(Metadata::CaptureTime),
-        Tag::MakerNote => R(Metadata::MakerNotes),
+        | Tag::SubSecTimeDigitized => R(&[Metadata::CaptureTime]),
+        Tag::MakerNote => R(&[Metadata::MakerNotes]),
         Tag::XResolution
         | Tag::YResolution
         | Tag::ResolutionUnit
@@ -240,9 +240,9 @@ fn group(tag: Tag) -> Option<Group> {
     })
 }
 
-/// The camera's fields to copy into the export, as `group` sorts them. Maker notes that need
-/// changing are built again without what's removed. Notes that won't read are left out and named
-/// in `left_out`.
+/// The camera's fields to copy into the export, as `group` sorts them. A field whose type Cerno
+/// doesn't know is dropped, since it won't write. The maker notes are built again without what's
+/// removed. Notes that won't read are left out and named in `left_out`.
 fn copied_fields(
     exif: &Exif,
     shape: Shape,
@@ -254,7 +254,7 @@ fn copied_fields(
     let camera_size = side(Tag::PixelXDimension).zip(side(Tag::PixelYDimension));
     let same_picture = !shape.turned && camera_size == Some((shape.width, shape.height));
     let wanted = |field: &Field| match group(field.tag) {
-        Some(Group::Removable(m)) => !remove.contains(&m),
+        Some(Group::Removable(kinds)) => !kinds.iter().any(|m| remove.contains(m)),
         Some(Group::Kept) => true,
         Some(Group::Positions) => same_picture,
         Some(Group::Credit) => match field.tag {
@@ -267,15 +267,21 @@ fn copied_fields(
     // Only the main IFD. The next one holds the camera's thumbnail.
     for field in exif
         .fields()
-        .filter(|f| f.ifd_num == In::PRIMARY && wanted(f))
+        .filter(|f| f.ifd_num == In::PRIMARY && !matches!(f.value, Value::Unknown(..)) && wanted(f))
     {
         if field.tag != Tag::MakerNote {
             fields.push(field.clone());
             continue;
         }
-        let mut removed = Vec::new();
-        if remove.contains(&Metadata::SerialNumbers) {
-            removed.push(SERIAL_NUMBER);
+        let mut removed = vec![FACE_NAMES];
+        for (kind, tags) in [
+            (Metadata::SerialNumbers, &[SERIAL_NUMBER][..]),
+            (Metadata::Camera, &CAMERA),
+            (Metadata::Lens, &LENS),
+        ] {
+            if remove.contains(&kind) {
+                removed.extend(tags);
+            }
         }
         if !same_picture {
             removed.extend(POSITIONS);
@@ -339,7 +345,7 @@ mod tests {
     use crate::capture::text;
     use crate::details::tests::{ascii, rational};
     use crate::maker_notes::maker_notes as notes;
-    use crate::maker_notes::tests::notes_with;
+    use crate::maker_notes::tests::{has_tag, notes_with};
     use crate::preview::tests::holds;
 
     const BODY_SERIAL: &str = "BODY0123456789";
@@ -356,13 +362,17 @@ mod tests {
         }
     }
 
-    /// Fujifilm maker notes with a film mode, a focus point and a serial number.
+    /// Fujifilm maker notes with a film mode, a focus point, a serial number, the model, the lens's
+    /// shortest focal length and the names of faces.
     fn camera_notes() -> Vec<u8> {
         notes_with(
             &[
                 (FILM_MODE, 3, 1, &0x0600u16.to_le_bytes()),
                 (FOCUS_PIXEL, 3, 2, &[30, 0, 20, 0]),
                 (SERIAL_NUMBER, 2, NOTE_SERIAL.len() as u32, NOTE_SERIAL),
+                (CAMERA[0], 2, 7, b"X100VI\0"),
+                (LENS[0], 5, 1, &[23, 0, 0, 0, 1, 0, 0, 0]),
+                (FACE_NAMES, 7, 12, b"FACE-NAMES!!"),
             ],
             &[],
         )
@@ -395,6 +405,7 @@ mod tests {
                 Value::Rational(vec![(48, 1).into(), (51, 1).into(), (2959, 100).into()]),
             ),
             field(Tag::GPSLongitudeRef, ascii("E")),
+            field(Tag::GPSDateStamp, ascii("2026:12:20")),
         ]
     }
 
@@ -486,10 +497,18 @@ mod tests {
                     || has(exif, Tag::LensSerialNumber)
                     || notes(exif).is_some_and(|n| holds(n, b"FF02B4"))
             }
-            Metadata::Camera => has(exif, Tag::Make) || has(exif, Tag::Model),
-            Metadata::Lens => has(exif, Tag::LensModel),
+            Metadata::Camera => {
+                has(exif, Tag::Make)
+                    || has(exif, Tag::Model)
+                    || notes(exif).is_some_and(|n| has_tag(n, CAMERA[0]))
+            }
+            Metadata::Lens => {
+                has(exif, Tag::LensModel) || notes(exif).is_some_and(|n| has_tag(n, LENS[0]))
+            }
             Metadata::Exposure => has(exif, Tag::ExposureTime),
-            Metadata::CaptureTime => has(exif, Tag::DateTimeOriginal),
+            Metadata::CaptureTime => {
+                has(exif, Tag::DateTimeOriginal) || has(exif, Tag::GPSDateStamp)
+            }
             Metadata::MakerNotes => notes(exif).is_some(),
         };
         let camera = camera_block();
@@ -499,6 +518,10 @@ mod tests {
                 assert_eq!(shows(&exif, other), other != m, "removing {m:?}: {other:?}");
             }
             assert!(has(&exif, Tag::Flash), "{m:?}");
+            // Removing the capture time takes the GPS clock too, and leaves the location.
+            if m == Metadata::CaptureTime {
+                assert!(!has(&exif, Tag::GPSDateStamp) && has(&exif, Tag::GPSLatitude));
+            }
         }
         // With nothing removed, the maker notes keep their serial number and film mode.
         let (_, exif) = exported(&camera, SHRUNK, &removing(&[]));
@@ -569,6 +592,27 @@ mod tests {
                 Some(0x0600)
             );
         }
+    }
+
+    #[test]
+    fn the_names_of_faces_are_never_copied() {
+        let (block, exif) = exported(&camera_block(), SHRUNK, &removing(&[]));
+        assert!(!has_tag(notes(&exif).unwrap(), FACE_NAMES));
+        assert!(!holds(&block, b"FACE-NAMES"));
+    }
+
+    #[test]
+    fn a_field_of_a_type_cerno_doesnt_know_is_dropped_alone() {
+        let mut fields = camera_fields();
+        fields.push(field(Tag::GPSAltitude, rational(12345, 1)));
+        let mut camera = block_of(&fields);
+        // GPSAltitude's entry, as tag, type and count, given a type that no reader knows.
+        let entry = [6, 0, 5, 0, 1, 0, 0, 0];
+        let at = camera.windows(8).position(|w| w == entry).unwrap();
+        camera[at + 2] = 99;
+        let (_, exif) = exported(&camera, SHRUNK, &removing(&[]));
+        assert!(!has(&exif, Tag::GPSAltitude));
+        assert!(has(&exif, Tag::GPSLatitude) && has(&exif, Tag::Model));
     }
 
     #[test]
@@ -663,7 +707,7 @@ mod tests {
     #[test]
     fn control_characters_in_the_credits_become_spaces() {
         let choices = MetadataChoices {
-            artist: "\0 Ana\nLima\u{7}\r\n\u{FFFF} ".into(),
+            artist: "\0 Ana\u{2028}Lima\u{7}\r\n\u{FFFF} ".into(),
             copyright: "\t\u{85}© 2026\u{1b}[31m Ana\0".into(),
             ..MetadataChoices::default()
         };
