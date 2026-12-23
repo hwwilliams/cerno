@@ -7,11 +7,14 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use crate::file::hooks;
 use crate::file::{
-    self, Held, Id, Renamed, TempFile, Went, exists, folder_of, remove_when, rename_new,
-    rename_only,
+    self, Before, Copied, Held, Id, Renamed, TempFile, Went, copy_beside, exists, folder_of,
+    remove_when, rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
@@ -48,9 +51,14 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     let (sidecar_path, sidecar) = check(photo, &mark)?;
     // A link may hold a path that starts at its own folder, so it would lead nowhere from another.
     for path in photo.images().chain([sidecar_path.as_path()]) {
-        if fs::symlink_metadata(path)?.is_symlink() {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.is_symlink() {
             let why = "it's a link to another file, and Cerno doesn't move links";
             return Err(about(path, io::Error::new(io::ErrorKind::Unsupported, why)));
+        }
+        if is_locked(&meta) {
+            let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
+            return Err(about(path, why));
         }
     }
     if sidecar.permissions.readonly() {
@@ -66,6 +74,19 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar))
         .inspect_err(|_| remove_made(&made))?;
     Ok(Moved { folder, left })
+}
+
+/// Whether the file is locked in the Finder, so that it can be copied but not deleted.
+#[cfg(target_os = "macos")]
+fn is_locked(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    // `UF_IMMUTABLE` and `SF_IMMUTABLE`, set by the user and by the system.
+    meta.st_flags() & 0x0002_0002 != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_locked(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 /// Moves the photo to `folder`, which is there. Gives what couldn't be deleted from the old one.
@@ -93,7 +114,15 @@ fn move_into(
         sidecar,
         text: text.as_deref(),
     };
-    going.rename()
+    let disk = |folder: &Path| fs::metadata(folder).map(|meta| meta.dev());
+    if disk(folder)? == disk(folder_of(sidecar.0))? {
+        match going.rename() {
+            // One disk that is connected in two places can still refuse it.
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+            other => return other,
+        }
+    }
+    going.copy()
 }
 
 /// An error when `folder` has a file with the photo's base name, besides the photo's `own` ones there. It
@@ -151,6 +180,11 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
         Some(found) if xmp::mark(&found.1.text)?.as_ref() == Some(mark) => Ok(found),
         _ => Err(mark_changed()),
     }
+}
+
+fn changed(path: &Path) -> io::Error {
+    let why = "it changed while Cerno copied the photo";
+    about(path, io::Error::other(why))
 }
 
 fn mark_changed() -> io::Error {
@@ -231,9 +265,9 @@ struct Going<'a> {
 impl Going<'_> {
     /// Moves the photo within its disk. Gives what couldn't be deleted from the old folder.
     fn rename(&self) -> io::Result<Option<String>> {
-        let sidecar = self.new_sidecar()?;
+        let mut sidecar = self.new_sidecar()?;
         let mut steps = Steps::default();
-        let gone = (self.add_sidecar(&mut steps, sidecar))
+        let gone = (self.add_sidecar(&mut steps, &mut sidecar))
             .and_then(|()| {
                 (self.photo.images()).try_for_each(|file| steps.rename(file, &self.at(file)))
             })
@@ -243,7 +277,143 @@ impl Going<'_> {
             true => std::mem::take(&mut steps).stay(e, Vec::new()),
             false => steps.undo(e),
         })?;
-        Ok(self.remove_sidecar())
+        Ok(self.remove_sidecar(&steps))
+    }
+
+    /// Moves the photo to another disk. The copies are whole before the first one gets its name, and
+    /// every one has its name before the first original is deleted.
+    fn copy(&self) -> io::Result<Option<String>> {
+        let mut sidecar = self.new_sidecar()?;
+        let (mut copies, mut originals) = (Vec::new(), Vec::new());
+        let mut steps = Steps::default();
+        let copied = (self.copy_files(&mut copies, &mut originals))
+            .and_then(|()| self.add_sidecar(&mut steps, &mut sidecar))
+            .and_then(|()| self.place(&mut steps, &mut copies))
+            .and_then(|()| self.refuse_newcomers())
+            .and_then(|()| self.sync());
+        if let Err(e) = copied {
+            return Err(self.give_up(steps, sidecar, copies, &originals, e));
+        }
+        self.remove_originals(originals, steps)
+    }
+
+    /// Copies the photo's files to the new folder, under hidden names.
+    fn copy_files<'p>(
+        &'p self,
+        copies: &mut Vec<(&'p Path, TempFile)>,
+        originals: &mut Vec<(&'p Path, Held)>,
+    ) -> io::Result<()> {
+        // Before the first copy, so that a change to the JPEG while the RAF is copied shows too.
+        let files = (self.photo.images())
+            .map(|file| Ok((file, Before::of(file).map_err(|e| about(file, e))?)))
+            .collect::<io::Result<Vec<(&Path, Before)>>>()?;
+        for (file, before) in files {
+            let Copied { temp, original } =
+                copy_beside(file, self.folder).map_err(|e| about(file, e))?;
+            copies.push((file, temp));
+            let same = before.is(&original);
+            originals.push((file, original));
+            if !same.map_err(|e| about(file, e))? {
+                return Err(changed(file));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the copies their names. One that can't have its name stays in `copies`, with those after it.
+    fn place(&self, steps: &mut Steps, copies: &mut Vec<(&Path, TempFile)>) -> io::Result<()> {
+        while let Some((file, copy)) = copies.first_mut() {
+            steps.add(copy, file, &self.at(file), None)?;
+            copies.remove(0);
+        }
+        Ok(())
+    }
+
+    /// Ends a move that failed with `error` before every copy had its name. The copies are deleted. But
+    /// when one of the photo's originals is gone by now, its copy may be the last one, so then they all
+    /// stay, with the sidecar.
+    fn give_up(
+        &self,
+        mut steps: Steps,
+        mut sidecar: Option<TempFile>,
+        copies: Vec<(&Path, TempFile)>,
+        originals: &[(&Path, Held)],
+        error: io::Error,
+    ) -> io::Error {
+        let all_there = (copies.iter().map(|(file, _)| *file))
+            .chain(steps.copied())
+            .all(|file| exists(file).unwrap_or(false));
+        if all_there && !one_went(originals) {
+            return steps.undo(error);
+        }
+        let hidden =
+            |e: io::Error, copy: TempFile| format!("{e}, so its copy is {}", copy.keep().display());
+        let mut stuck = Vec::new();
+        if let Err(e) = self.add_sidecar(&mut steps, &mut sidecar) {
+            stuck.extend(sidecar.map(|copy| hidden(e, copy)));
+        }
+        for (file, mut copy) in copies {
+            if let Err(e) = steps.add(&mut copy, file, &self.at(file), None) {
+                stuck.push(hidden(e, copy));
+            }
+        }
+        steps.stay(error, stuck)
+    }
+
+    /// Deletes the files whose copies are in place (`steps`), and then the old sidecar. Gives what
+    /// couldn't be deleted.
+    ///
+    /// The copies are taken back only while every original is known to be there, the sidecar included.
+    /// When one is gone, or its disk doesn't answer, its copy may be the last one.
+    fn remove_originals(
+        &self,
+        originals: Vec<(&Path, Held)>,
+        mut steps: Steps,
+    ) -> io::Result<Option<String>> {
+        let files: Vec<&Path> = (originals.iter().map(|(file, _)| *file))
+            .chain([self.sidecar.0])
+            .collect();
+        let all_there = || files.iter().all(|file| exists(file).unwrap_or(false));
+        // Once one is gone, another app may still save a file under its name.
+        let mut gone = one_went(&originals);
+        // A copy takes a while, so another app may have saved something since.
+        if let Err(e) = self.refuse_changed(&originals) {
+            if !gone && e.kind() != io::ErrorKind::NotFound && all_there() {
+                return Err(steps.undo(e));
+            }
+            gone = true;
+        }
+        #[cfg(test)]
+        hooks::after_check(self.sidecar.0);
+        let mut left = Vec::new();
+        for (file, original) in originals {
+            // Its copy is looked at once the original is hidden, since it may go until then.
+            match remove_when(file, original, |_| steps.refuse_replaced(file)) {
+                Ok(()) => gone = true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => gone = true,
+                Err(e) if !gone && all_there() => return Err(steps.undo(about(file, e))),
+                Err(e) => left.push(about(file, e).to_string()),
+            }
+        }
+        left.extend(self.remove_sidecar(&steps));
+        Ok((!left.is_empty()).then(|| left.join("; ")))
+    }
+
+    /// An error when the sidecar or one of the photo's files isn't as it was when it was copied. It's
+    /// `NotFound` when one of them is gone, whatever happened to the others.
+    fn refuse_changed(&self, originals: &[(&Path, Held)]) -> io::Result<()> {
+        let (path, old) = self.sidecar;
+        let mut found = (!sidecar::unchanged(path, Some(old))?).then_some(path);
+        if found.is_some() && !exists(path)? {
+            return Err(about(path, io::ErrorKind::NotFound.into()));
+        }
+        for (n, (file, original)) in originals.iter().enumerate() {
+            // The bytes of the first one are compared as it's deleted, when the rest can still stay.
+            if !original.is_at(file)? || (n > 0 && !original.has_same_bytes(file)?) {
+                found = Some(file);
+            }
+        }
+        found.map_or(Ok(()), |path| Err(changed(path)))
     }
 
     /// Whether the files that haven't moved yet are all gone from the old folder, and the sidecar too.
@@ -293,18 +463,24 @@ impl Going<'_> {
 
     /// Gives the new sidecar its name. It comes first, so a photo never arrives without the crop or
     /// the turn in it.
-    fn add_sidecar(&self, steps: &mut Steps, new: Option<TempFile>) -> io::Result<()> {
-        match (new, self.text) {
-            (Some(new), Some(text)) => steps.add(new, &self.at(self.sidecar.0), text),
-            _ => Ok(()),
+    fn add_sidecar(&self, steps: &mut Steps, new: &mut Option<TempFile>) -> io::Result<()> {
+        if let (Some(file), Some(text)) = (new.as_mut(), self.text) {
+            let from = self.sidecar.0;
+            steps.add(file, from, &self.at(from), Some(text))?;
+            *new = None;
         }
+        Ok(())
     }
 
-    /// Deletes the old sidecar, now that the photo is elsewhere. Gives why when it can't.
-    fn remove_sidecar(&self) -> Option<String> {
+    /// Deletes the old sidecar, now that the photo is elsewhere (`steps`). Gives why when it can't. It
+    /// stays when the new one isn't there any more as it was made, since it may then be the last one.
+    fn remove_sidecar(&self, steps: &Steps) -> Option<String> {
         let (path, old) = self.sidecar;
-        let why = match sidecar::remove(path, old) {
+        let has_new = || steps.refuse_replaced(path);
+        let removed = has_new().and_then(|()| sidecar::remove_when(path, old, has_new));
+        let why = match removed {
             Ok(true) => return None,
+            Ok(false) if exists(path).is_ok_and(|there| !there) => return None,
             Ok(false) => io::Error::other("it changed while Cerno moved the photo"),
             Err(e) => e,
         };
@@ -312,6 +488,11 @@ impl Going<'_> {
         file::sync_folder(path);
         Some(about(path, why).to_string())
     }
+}
+
+/// Whether one of the photo's files was gone once it was copied.
+fn one_went(originals: &[(&Path, Held)]) -> bool {
+    originals.iter().any(|(_, original)| original.gone)
 }
 
 /// The files of one photo that are in their new place so far.
@@ -325,11 +506,12 @@ enum Step {
         file: Renamed,
         went: Went,
     },
-    /// The new sidecar, which holds `text`. The old one is still there.
+    /// A new file, made from the one at `from`. The sidecar comes with its `text`.
     Added {
+        from: PathBuf,
         at: PathBuf,
         held: Held,
-        text: String,
+        text: Option<String>,
     },
 }
 
@@ -345,13 +527,50 @@ impl Steps {
         Ok(())
     }
 
-    fn add(&mut self, new: TempFile, to: &Path, text: &str) -> io::Result<()> {
+    fn add(
+        &mut self,
+        new: &mut TempFile,
+        from: &Path,
+        to: &Path,
+        text: Option<&str>,
+    ) -> io::Result<()> {
         let held = new.place(to).map_err(|e| about(to, e))?;
         self.0.push(Step::Added {
+            from: from.to_owned(),
             at: to.to_owned(),
             held,
-            text: text.to_owned(),
+            text: text.map(str::to_owned),
         });
+        Ok(())
+    }
+
+    /// The photo's files whose copies are in place, by where they were.
+    fn copied(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().filter_map(|step| match step {
+            Step::Added {
+                from, text: None, ..
+            } => Some(from.as_path()),
+            _ => None,
+        })
+    }
+
+    /// An error when another app has replaced or changed the copy of `file`, so that the original may be
+    /// the last one.
+    fn refuse_replaced(&self, file: &Path) -> io::Result<()> {
+        for step in &self.0 {
+            if let Step::Added {
+                from,
+                at,
+                held,
+                text,
+            } = step
+                && from == file
+                && !is_as_made(at, held, text.as_deref()).unwrap_or(false)
+            {
+                let why = format!("another app changed its copy at {}", at.display());
+                return Err(io::Error::other(why));
+            }
+        }
         Ok(())
     }
 
@@ -376,7 +595,16 @@ impl Steps {
             return std::mem::take(self).stay(error, Vec::new());
         }
         let mut stuck = Vec::new();
-        let mut photo_stuck = false;
+        // Known before the first copy is deleted, since the photo's files stay together.
+        let mut photo_stuck = self.0.iter().any(|step| match step {
+            Step::Added {
+                from,
+                at,
+                held,
+                text: None,
+            } => refuse_to_go(from, at, held, None).is_err(),
+            _ => false,
+        });
         for step in self.0.drain(..).rev() {
             match step {
                 Step::Renamed { from, to, file, .. } => match rename_only(&to, &from, file.id) {
@@ -389,14 +617,26 @@ impl Steps {
                         stuck.push(format!("{} is left there: {e}", to.display()));
                     }
                 },
-                // The photo's file that is left there needs its crop and its turn.
-                Step::Added { at, .. } if photo_stuck => {
-                    stuck.push(format!("{} is left with it", at.display()));
+                Step::Added {
+                    from,
+                    at,
+                    held,
+                    text,
+                } => {
+                    let gone = refuse_to_go(&from, &at, &held, text.as_deref());
+                    // The photo's file that is left there needs its crop, its turn and its companions.
+                    if gone.is_ok() && photo_stuck {
+                        stuck.push(format!("{} is left with the photo", at.display()));
+                        continue;
+                    }
+                    match gone.and_then(|()| remove_added(&from, &at, held, text.as_deref())) {
+                        Ok(()) => file::sync_folder(&at),
+                        Err(e) => {
+                            photo_stuck = true;
+                            stuck.push(format!("{} is left there: {e}", at.display()));
+                        }
+                    }
                 }
-                Step::Added { at, held, text } => match remove_added(&at, held, &text) {
-                    Ok(()) => file::sync_folder(&at),
-                    Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
-                },
             }
         }
         with_stuck(error, &stuck)
@@ -411,15 +651,47 @@ fn with_stuck(error: io::Error, stuck: &[String]) -> io::Error {
     io::Error::other(format!("{error}. {}", stuck.join(". ")))
 }
 
-/// Deletes the new sidecar at `path`, as long as no other app has changed it. Its time alone wouldn't
-/// tell on a disk that keeps it to the second.
-fn remove_added(path: &Path, held: Held, text: &str) -> io::Result<()> {
-    let same = |path: &Path| match sidecar::read(path)? {
-        Some(now) if now.text != text => Err(io::Error::other("it changed in the meantime")),
-        _ => Ok(()),
+/// An error when the new file at `at` can't be deleted: the original at `from` is gone, so this may be
+/// the last one, or another app has changed it.
+fn refuse_to_go(from: &Path, at: &Path, held: &Held, text: Option<&str>) -> io::Result<()> {
+    if !exists(from)? {
+        return Err(io::Error::other("the original is gone"));
+    }
+    if !is_as_made(at, held, text)? {
+        return Err(io::Error::other("it changed in the meantime"));
+    }
+    Ok(())
+}
+
+/// Whether the new file at `at` is still as Cerno made it. What it holds is compared too, since its time
+/// alone wouldn't tell on a disk that keeps it to the second. For the sidecar, that's its `text`. It's only
+/// read once it's known to be that file, since reading something else, such as a pipe, may never end.
+fn is_as_made(at: &Path, held: &Held, text: Option<&str>) -> io::Result<bool> {
+    match text {
+        Some(_) => Ok(held.is_at(at)? && has_text(at, text)? && held.is_at(at)?),
+        None => held.is_whole_at(at),
+    }
+}
+
+fn has_text(sidecar: &Path, text: Option<&str>) -> io::Result<bool> {
+    let Some(text) = text else {
+        return Ok(true);
     };
-    same(path)?;
-    remove_when(path, held, same)
+    Ok(sidecar::read(sidecar)?.is_some_and(|now| now.text == text))
+}
+
+/// Deletes the new file at `at`, made from the one at `from`. What `refuse_to_go` looks at is looked at
+/// again once other apps can't reach the file.
+fn remove_added(from: &Path, at: &Path, held: Held, text: Option<&str>) -> io::Result<()> {
+    remove_when(at, held, |hidden| {
+        if !exists(from)? {
+            return Err(io::Error::other("the original is gone"));
+        }
+        if !has_text(hidden, text)? {
+            return Err(io::Error::other("it changed in the meantime"));
+        }
+        Ok(())
+    })
 }
 
 /// `error` with the name of the file it's about.
@@ -435,7 +707,7 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::hooks;
+    use crate::file::tests::save_with_the_old_time;
     use crate::sidecar::tests::{OTHER_APP, folder, names, photo};
     use crate::sidecar::write_mark;
 
@@ -734,6 +1006,26 @@ mod tests {
         fails(tmp.path(), duplicate, "./picks");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_keeps_the_photo_where_it_is() {
+        for locked in ["a.raf", "a.jpg", "a.xmp"] {
+            let (tmp, a) = marked("./picks");
+            let chflags = |flag: &str| {
+                let status = std::process::Command::new("chflags")
+                    .arg(flag)
+                    .arg(tmp.path().join(locked))
+                    .status();
+                assert!(status.unwrap().success());
+            };
+            chflags("uchg");
+            let error = fails(tmp.path(), &a, "./picks");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{locked}");
+            // So that the temp folder can be deleted.
+            chflags("nouchg");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_and_read_only_sidecars_stay() {
@@ -754,8 +1046,8 @@ mod tests {
 
     type Way = fn(&Going) -> io::Result<Option<String>>;
 
-    /// The ways a photo goes.
-    const WAYS: &[Way] = &[|going| going.rename()];
+    /// Both ways a photo goes: within a disk, and to another one.
+    const WAYS: &[Way] = &[|going| going.rename(), |going| going.copy()];
 
     #[test]
     fn each_way_moves_the_whole_photo() {
@@ -820,7 +1112,7 @@ mod tests {
         let error = going(&a, to.path(), |going| {
             let mut steps = Steps::default();
             going
-                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .add_sidecar(&mut steps, &mut going.new_sidecar().unwrap())
                 .unwrap();
             let raf = a.raf().unwrap();
             steps.rename(raf, &going.at(raf)).unwrap();
@@ -843,7 +1135,7 @@ mod tests {
         going(&photo(tmp.path(), "a"), to.path(), |going| {
             let mut steps = Steps::default();
             going
-                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .add_sidecar(&mut steps, &mut going.new_sidecar().unwrap())
                 .unwrap();
             // An edit of the same length, on a disk that doesn't tell the time apart.
             let path = to.path().join("a.xmp");
@@ -874,6 +1166,436 @@ mod tests {
         assert!(error.contains(new.to_str().unwrap()), "{error}");
         assert_eq!(fs::read_to_string(&old).unwrap(), "theirs");
         assert_eq!(fs::read_to_string(&new).unwrap(), "new");
+    }
+
+    /// Copies the photo to a new folder as `Going::copy` does, and runs `meanwhile` on its own folder
+    /// just before the originals go.
+    fn copied_while(
+        tmp: &Path,
+        a: &Photo,
+        meanwhile: impl FnOnce(&Path),
+    ) -> (tempfile::TempDir, io::Result<Option<String>>) {
+        let to = tempfile::tempdir().unwrap();
+        let result = going(a, to.path(), |going| {
+            let mut steps = Steps::default();
+            let mut sidecar = going.new_sidecar().unwrap();
+            going.add_sidecar(&mut steps, &mut sidecar).unwrap();
+            let mut originals = Vec::new();
+            for file in a.images() {
+                let mut copy = copy_beside(file, to.path()).unwrap();
+                steps
+                    .add(&mut copy.temp, file, &going.at(file), None)
+                    .unwrap();
+                originals.push((file, copy.original));
+            }
+            meanwhile(tmp);
+            going.remove_originals(originals, steps)
+        });
+        (to, result)
+    }
+
+    #[test]
+    fn a_photo_that_changed_during_its_copy_stays() {
+        for changed in ["a.raf", "a.jpg", "a.xmp"] {
+            let (tmp, a) = marked("./picks");
+            let (to, result) = copied_while(tmp.path(), &a, |dir| {
+                fs::write(dir.join(changed), "changed since").unwrap();
+            });
+            assert!(result.unwrap_err().to_string().contains(changed));
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            let now = fs::read_to_string(tmp.path().join(changed)).unwrap();
+            assert_eq!(now, "changed since");
+            assert!(names(to.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_jpeg_saved_while_the_raf_is_copied_keeps_the_photo() {
+        for (new_file, old_time) in [(false, false), (false, true), (true, true)] {
+            let (tmp, a) = marked("./picks");
+            let (to, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (jpg, new) = (tmp.path().join("a.jpg"), other.path().join("new"));
+            hooks::on_read(move |read| {
+                if read.extension().unwrap() != "raf" {
+                } else if new_file {
+                    // Another file, with the same size and time.
+                    let saved = fs::metadata(&jpg).unwrap().modified().unwrap();
+                    fs::write(&new, "other").unwrap();
+                    let file = fs::File::options().write(true).open(&new).unwrap();
+                    file.set_modified(saved).unwrap();
+                    fs::rename(&new, &jpg).unwrap();
+                } else if old_time {
+                    save_with_the_old_time(&jpg, "other");
+                } else {
+                    fs::write(&jpg, "changed since").unwrap();
+                }
+            });
+            let error = going(&a, to.path(), |going| going.copy()).unwrap_err();
+            assert!(error.to_string().contains("a.jpg"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            assert_ne!(fs::read_to_string(a.jpg().unwrap()).unwrap(), "a.jpg");
+            assert!(names(to.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_now_a_pipe_isnt_read() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let copy = to.path().join("a.raf");
+        let (done, ended) = std::sync::mpsc::channel();
+        // Reading the pipe would never end, so that happens in a thread of its own.
+        std::thread::spawn(move || {
+            hooks::on_hide(move |path| {
+                if path.ends_with("a.raf") && !path.starts_with(copy.parent().unwrap()) {
+                    fs::remove_file(&copy).unwrap();
+                    let made = std::process::Command::new("mkfifo").arg(&copy).status();
+                    assert!(made.unwrap().success());
+                }
+            });
+            let error = going(&a, to.path(), |going| going.copy()).unwrap_err();
+            done.send((to, error.to_string())).unwrap();
+        });
+        let (_to, error) =
+            (ended.recv_timeout(std::time::Duration::from_secs(20))).expect("the move ends");
+        assert!(error.contains("a.raf"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+    }
+
+    #[test]
+    fn a_copy_that_may_be_the_last_one_is_kept() {
+        let (tmp, a) = marked("./picks");
+        // Another app takes the RAF away, and saves the JPEG again.
+        let (to, result) = copied_while(tmp.path(), &a, |dir| {
+            fs::remove_file(dir.join("a.raf")).unwrap();
+            fs::write(dir.join("a.jpg"), "changed since").unwrap();
+        });
+        assert!(result.unwrap().unwrap().contains("a.jpg"));
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+    }
+
+    /// The pair `a` with a sidecar that keeps more than its mark, so it goes along.
+    fn marked_with_more() -> (tempfile::TempDir, Photo) {
+        let tmp = folder(&[
+            ("a.raf", "a.raf"),
+            ("a.jpg", "a.jpg"),
+            ("a.xmp", &OTHER_APP.replace("RATING", "2")),
+        ]);
+        mark(tmp.path(), "./picks");
+        let a = photo(tmp.path(), "a");
+        (tmp, a)
+    }
+
+    #[test]
+    fn the_last_copy_of_a_sidecar_is_kept() {
+        // Its original goes while the photo is copied. The photo then goes on to its new folder.
+        let (tmp, a) = marked_with_more();
+        let (to, result) = copied_while(tmp.path(), &a, |dir| {
+            fs::remove_file(dir.join("a.xmp")).unwrap();
+        });
+        assert_eq!(result.unwrap(), None);
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+
+        // It goes just before the move fails.
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        going(&a, to.path(), |going| {
+            let mut steps = Steps::default();
+            let mut sidecar = going.new_sidecar().unwrap();
+            going.add_sidecar(&mut steps, &mut sidecar).unwrap();
+            fs::remove_file(tmp.path().join("a.xmp")).unwrap();
+            let error = steps.undo(io::Error::other("no room")).to_string();
+            assert!(error.contains("a.xmp is left there"), "{error}");
+        });
+        assert_eq!(names(to.path()), ["a.xmp"]);
+    }
+
+    /// The new sidecar is edited in place, to a text that is as long, and its time is put back.
+    #[test]
+    fn a_sidecar_stays_when_its_new_one_was_edited() {
+        for way in WAYS {
+            let (tmp, a) = marked_with_more();
+            let to = tempfile::tempdir().unwrap();
+            let new = to.path().join("a.xmp");
+            let at = new.clone();
+            hooks::on_hide(move |path| {
+                if path.extension().is_some_and(|ext| ext == "xmp") {
+                    let saved = fs::metadata(&at).unwrap().modified().unwrap();
+                    let text = fs::read_to_string(&at).unwrap();
+                    fs::write(&at, text.replace("\"2\"", "\"4\"").replace(">2<", ">4<")).unwrap();
+                    let file = fs::File::options().write(true).open(&at).unwrap();
+                    file.set_modified(saved).unwrap();
+                }
+            });
+            let left = going(&a, to.path(), |going| way(&going).unwrap());
+            assert!(left.unwrap().starts_with("a.xmp: "));
+            assert_eq!(names(tmp.path()), ["a.xmp"]);
+            assert!(new.exists());
+        }
+    }
+
+    #[test]
+    fn a_copy_that_goes_as_its_original_is_deleted_keeps_the_original() {
+        for lost in ["a.raf", "a.jpg"] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let copy = to.path().join(lost);
+            hooks::on_hide(move |path| {
+                if path.file_name() == copy.file_name() {
+                    let _ = fs::remove_file(&copy);
+                }
+            });
+            // The RAF is the first to go, so the photo can still stay. After it, the JPEG is left.
+            let _ = going(&a, to.path(), |going| going.copy());
+            let kept = fs::read_to_string(tmp.path().join(lost));
+            assert_eq!(kept.unwrap(), lost);
+        }
+    }
+
+    #[test]
+    fn a_file_that_goes_and_comes_back_never_costs_its_last_copy() {
+        let (tmp, a) = marked("./picks");
+        let raf = a.raf().unwrap().to_owned();
+        let to = tempfile::tempdir().unwrap();
+        let gone = raf.clone();
+        going(&a, to.path(), |going| {
+            let (mut copies, mut originals) = (Vec::new(), Vec::new());
+            let mut steps = Steps::default();
+            going.copy_files(&mut copies, &mut originals).unwrap();
+            going.place(&mut steps, &mut copies).unwrap();
+            fs::remove_file(&gone).unwrap();
+            hooks::on_check(move |_| fs::write(&raf, "another one").unwrap());
+            let left = going.remove_originals(originals, steps).unwrap();
+            assert!(left.unwrap().starts_with("a.raf: "));
+        });
+        assert_eq!(names(tmp.path()), ["a.raf"]);
+        let copy = fs::read_to_string(to.path().join("a.raf")).unwrap();
+        assert_eq!(copy, "a.raf");
+    }
+
+    /// The file goes while it's copied, and has another one in its place before the next one is copied.
+    #[test]
+    fn a_file_that_comes_back_during_the_copy_never_costs_its_last_copy() {
+        for fails in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let raf = a.raf().unwrap().to_owned();
+            hooks::on_read(move |read| match read.extension().unwrap() == "raf" {
+                true => fs::remove_file(read).unwrap(),
+                false => fs::write(&raf, "another one").unwrap(),
+            });
+            hooks::NO_SYNC.set(fails);
+            let result = going(&a, to.path(), |going| going.copy());
+            assert_eq!(result.is_err(), fails);
+            let raf = fs::read_to_string(tmp.path().join("a.raf")).unwrap();
+            assert_eq!(raf, "another one");
+            assert_eq!(all(to.path())[1], ("a.raf".into(), "a.raf".into()));
+        }
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_size_and_the_time_keeps_the_photo() {
+        for changed in ["a.raf", "a.jpg"] {
+            let (tmp, a) = marked("./picks");
+            let (to, result) = copied_while(tmp.path(), &a, |dir| {
+                save_with_the_old_time(&dir.join(changed), "EDITS");
+            });
+            assert!(result.unwrap_err().to_string().contains(changed));
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            let now = fs::read_to_string(tmp.path().join(changed)).unwrap();
+            assert_eq!(now, "EDITS");
+            assert!(names(to.path()).is_empty());
+        }
+    }
+
+    /// The copy is edited, and its size and time stay the same.
+    #[test]
+    fn an_edited_copy_keeps_the_original_and_the_other_copies() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let copy = to.path().join("a.raf");
+        hooks::on_check(move |_| save_with_the_old_time(&copy, "EDITS"));
+        let error = going(&a, to.path(), |going| going.copy().unwrap_err());
+        assert!(error.to_string().contains("a.raf"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("a.raf")).unwrap(),
+            "a.raf"
+        );
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+    }
+
+    #[test]
+    fn a_folder_that_a_crash_could_lose_takes_no_copy() {
+        let (tmp, a) = marked_with_more();
+        let (to, before) = (tempfile::tempdir().unwrap(), all(tmp.path()));
+        hooks::NO_SYNC.set(true);
+        going(&a, to.path(), |going| going.copy().unwrap_err());
+        assert_eq!(all(tmp.path()), before);
+        assert!(names(to.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_stays_when_its_new_one_is_gone() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        going(&a, to.path(), |going| {
+            let (mut copies, mut originals) = (Vec::new(), Vec::new());
+            let mut steps = Steps::default();
+            going.copy_files(&mut copies, &mut originals).unwrap();
+            let mut sidecar = going.new_sidecar().unwrap();
+            going.add_sidecar(&mut steps, &mut sidecar).unwrap();
+            going.place(&mut steps, &mut copies).unwrap();
+            fs::remove_file(to.path().join("a.xmp")).unwrap();
+            let left = going.remove_originals(originals, steps).unwrap();
+            assert!(left.unwrap().starts_with("a.xmp: "));
+        });
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf"]);
+    }
+
+    #[test]
+    fn a_file_that_goes_while_its_copied_arrives_with_the_photo() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        hooks::on_read(|read| {
+            if read.extension().is_some_and(|ext| ext == "raf") {
+                fs::remove_file(read).unwrap();
+            }
+        });
+        let left = going(&a, to.path(), |going| going.copy().unwrap());
+        assert_eq!(left, None);
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+    }
+
+    #[test]
+    fn a_copy_that_cant_go_keeps_the_rest_of_the_photo_with_it() {
+        for edited in ["a.jpg", "a.raf"] {
+            let (tmp, a) = marked_with_more();
+            let before = all(tmp.path());
+            let to = tempfile::tempdir().unwrap();
+            going(&a, to.path(), |going| {
+                let mut steps = Steps::default();
+                let mut sidecar = going.new_sidecar().unwrap();
+                going.add_sidecar(&mut steps, &mut sidecar).unwrap();
+                for file in a.images() {
+                    let mut copy = copy_beside(file, to.path()).unwrap();
+                    steps
+                        .add(&mut copy.temp, file, &going.at(file), None)
+                        .unwrap();
+                }
+                fs::write(to.path().join(edited), "edited there").unwrap();
+                let error = steps.undo(io::Error::other("no room")).to_string();
+                assert!(
+                    error.contains(&format!("{edited} is left there")),
+                    "{error}"
+                );
+            });
+            assert_eq!(all(tmp.path()), before);
+            assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        }
+    }
+
+    /// Ends a move with an error once the photo's files are copied, but not named yet. `meanwhile` runs
+    /// just before, on the photo's own folder and the new one. Gives the new folder and the error.
+    fn given_up(
+        (tmp, a): &(tempfile::TempDir, Photo),
+        meanwhile: impl FnOnce(&Path, &Path),
+    ) -> (tempfile::TempDir, String) {
+        let to = tempfile::tempdir().unwrap();
+        let error = going(a, to.path(), |going| {
+            let (mut copies, mut originals) = (Vec::new(), Vec::new());
+            let sidecar = going.new_sidecar().unwrap();
+            going.copy_files(&mut copies, &mut originals).unwrap();
+            meanwhile(tmp.path(), to.path());
+            let error = io::Error::other("no room");
+            going.give_up(Steps::default(), sidecar, copies, &originals, error)
+        });
+        (to, error.to_string())
+    }
+
+    #[test]
+    fn copies_without_a_name_stay_only_when_one_may_be_the_last() {
+        let photo = marked_with_more();
+        let (to, error) = given_up(&photo, |_, _| ());
+        assert_eq!(error, "no room");
+        assert!(names(to.path()).is_empty());
+
+        let (to, error) = given_up(&photo, |from, _| {
+            fs::remove_file(from.join("a.raf")).unwrap();
+        });
+        assert!(error.contains("a.raf is left there"), "{error}");
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(names(photo.0.path()), ["a.jpg", "a.xmp"]);
+
+        // Its name is taken there, so it stays under the hidden one, which the error gives.
+        let photo = marked_with_more();
+        let (to, error) = given_up(&photo, |from, to| {
+            fs::remove_file(from.join("a.raf")).unwrap();
+            fs::write(to.join("a.raf"), "theirs").unwrap();
+        });
+        let hidden = names(to.path()).remove(0);
+        assert!(hidden.starts_with(".cerno-"), "{hidden}");
+        assert!(error.contains(&hidden), "{error}");
+        let kept = |name: &str| fs::read_to_string(to.path().join(name)).unwrap();
+        assert_eq!([kept(&hidden), kept("a.raf")], ["a.raf", "theirs"]);
+    }
+
+    #[test]
+    fn an_original_stays_when_its_copy_was_replaced() {
+        for also_gone in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let result = going(&a, to.path(), |going| {
+                let (mut copies, mut originals) = (Vec::new(), Vec::new());
+                let mut steps = Steps::default();
+                going.copy_files(&mut copies, &mut originals).unwrap();
+                going.place(&mut steps, &mut copies).unwrap();
+                fs::write(to.path().join("new"), "theirs").unwrap();
+                fs::rename(to.path().join("new"), to.path().join("a.raf")).unwrap();
+                if also_gone {
+                    fs::remove_file(tmp.path().join("a.jpg")).unwrap();
+                }
+                going.remove_originals(originals, steps)
+            });
+            let said = match result {
+                Ok(left) => left.unwrap(),
+                Err(e) => e.to_string(),
+            };
+            assert!(said.contains("a.raf"), "{said}");
+            let raf = |folder: &Path| fs::read_to_string(folder.join("a.raf")).unwrap();
+            assert_eq!([raf(tmp.path()), raf(to.path())], ["a.raf", "theirs"]);
+        }
+    }
+
+    /// Another app saves each file again as soon as it goes, so its name is there but not its bytes.
+    #[test]
+    fn copies_stay_once_an_original_is_deleted() {
+        for round in 0..200 {
+            let (tmp, a) = marked_with_more();
+            let raf = tmp.path().join("a.raf");
+            let done = std::sync::atomic::AtomicBool::new(false);
+            let (to, result) = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        if !raf.exists() {
+                            // The JPEG then can't go.
+                            let _ = fs::write(tmp.path().join("a.jpg"), "changed since");
+                            let _ = fs::write(&raf, "theirs");
+                            return;
+                        }
+                    }
+                });
+                let moved = copied_while(tmp.path(), &a, |_| ());
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                moved
+            });
+            let held = fs::read_to_string(to.path().join("a.raf"));
+            assert_eq!(held.unwrap(), "a.raf", "round {round}, {result:?}");
+        }
     }
 
     #[test]
@@ -946,17 +1668,108 @@ mod tests {
                 });
                 moves.map(|m| m.join().unwrap())
             });
-            // Either one may give way, but the photo is whole in one place, and only there.
+            // Either one may give way, but the photo is whole somewhere, and never split.
             let picks = tmp.path().join("picks");
             let places = [tmp.path(), &picks, to[0].path(), to[1].path()];
             let files = |dir: &Path| {
                 let both = ["a.raf", "a.jpg"].map(|f| dir.join(f));
                 both.into_iter().filter(|f| f.is_file()).count()
             };
-            let mut held: Vec<usize> = places.map(files).to_vec();
-            held.sort();
-            assert_eq!(held, [0, 0, 0, 2], "round {round}, {won:?}");
-            assert!(won.iter().filter(|won| **won).count() <= 1, "round {round}");
+            let held = places.map(files);
+            let whole = held.iter().filter(|held| **held == 2).count();
+            let what = format!("round {round}, {won:?}, {held:?}");
+            if round % 5 == 4 || (round & 3) == 0 {
+                // Only renames.
+                assert_eq!((whole, held.iter().sum()), (1, 2), "{what}");
+                assert!(won != [true, true], "{what}");
+            } else {
+                // One that copies can't tell whether the other took a file away or deleted it, so it
+                // keeps its copy. The photo may then be in both folders, or one of its files, which
+                // the error names. The one that renames puts its RAF back when the other one deleted
+                // the JPEG, so the old folder can keep a RAF too.
+                assert!(whole >= 1 && held[1] == 0, "{what}");
+                for (won, held) in won.iter().zip(&held[2..]) {
+                    assert!(held % 2 == 0 || !won, "{what}");
+                }
+            }
+        }
+    }
+
+    /// `/dev/shm` is in memory, so a temp folder is on another disk than it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_photo_moves_to_another_disk() {
+        let Ok(disk) = tempfile::tempdir_in("/dev/shm") else {
+            println!("skipped: there is no /dev/shm here");
+            return;
+        };
+        let to = disk.path().join("picks").to_str().unwrap().to_owned();
+        let (tmp, a) = marked(&to);
+        let dev = |path: &Path| fs::metadata(path).unwrap().dev();
+        if dev(tmp.path()) == dev(disk.path()) {
+            println!("skipped: the temp folder is on that disk too");
+            return;
+        }
+        // A rename alone can't do it, and says so in a way the move goes by.
+        let before = all(tmp.path());
+        let error = going(&a, disk.path(), |going| going.rename()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::CrossesDevices);
+        assert_eq!(all(tmp.path()), before);
+        assert_eq!(move_photo(&a, &to, None).unwrap().left, None);
+        assert!(names(tmp.path()).is_empty());
+        assert_eq!(paths(disk.path()), ["picks/a.jpg", "picks/a.raf"]);
+
+        let (tmp, a) = marked(&to);
+        let error = fails(tmp.path(), &a, &to);
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(names(&disk.path().join("picks")), ["a.jpg", "a.raf"]);
+    }
+
+    /// Runs `on_a_full_disk` again with a small disk of its own, which takes a user namespace. Some
+    /// systems don't allow one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_fills_up_partway_keeps_the_photo_where_it_was() {
+        use std::process::Command;
+        let disk = tempfile::tempdir().unwrap();
+        let mount = r#"mount -t tmpfs -o size=1m tmpfs "$CERNO_SMALL_DISK""#;
+        let run = |script: &str| {
+            Command::new("unshare")
+                .args(["-Urm", "sh", "-c", script])
+                .env("CERNO_SMALL_DISK", disk.path())
+                .env("CERNO_TESTS", std::env::current_exe().unwrap())
+                .output()
+        };
+        if !run(mount).is_ok_and(|output| output.status.success()) {
+            println!("skipped: this system can't give the test a small disk");
+            return;
+        }
+        let test = r#""$CERNO_TESTS" --exact apply::tests::on_a_full_disk --ignored --nocapture"#;
+        let output = run(&format!("{mount} && {test}")).unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed") && !said.contains("skipped"),
+            "{said}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by a_disk_that_fills_up_partway_keeps_the_photo_where_it_was"]
+    fn on_a_full_disk() {
+        let Some(disk) = std::env::var_os("CERNO_SMALL_DISK").map(PathBuf::from) else {
+            println!("skipped: only the test that makes a small disk runs this one");
+            return;
+        };
+        let to = disk.join("picks").to_str().unwrap().to_owned();
+        // The first fills it with the RAF, the second with the JPEG after the RAF fit.
+        for (raf, jpg) in [(1_500_000, 10), (700_000, 700_000)] {
+            let tmp = folder(&[("a.raf", &"r".repeat(raf)), ("a.jpg", &"j".repeat(jpg))]);
+            mark(tmp.path(), &to);
+            let error = fails(tmp.path(), &photo(tmp.path(), "a"), &to);
+            assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+            // The folder made for it is gone too.
+            assert!(names(&disk).is_empty());
         }
     }
 
@@ -1121,7 +1934,7 @@ mod tests {
         going(&a, to.path(), |going| {
             let mut steps = Steps::default();
             going
-                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .add_sidecar(&mut steps, &mut going.new_sidecar().unwrap())
                 .unwrap();
             // As long as before and with the same time, by an app that has the file open.
             let mut open = fs::File::options()
@@ -1155,7 +1968,7 @@ mod tests {
         going(&a, to.path(), |going| {
             let mut steps = Steps::default();
             going
-                .add_sidecar(&mut steps, going.new_sidecar().unwrap())
+                .add_sidecar(&mut steps, &mut going.new_sidecar().unwrap())
                 .unwrap();
             steps
                 .rename(a.raf().unwrap(), &going.at(a.raf().unwrap()))
