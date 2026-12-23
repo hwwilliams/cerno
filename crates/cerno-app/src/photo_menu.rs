@@ -7,7 +7,7 @@ use eframe::egui::{self, containers::menu::menu_style};
 
 use crate::app::display_name;
 use crate::look;
-use crate::other_apps::Action;
+use crate::other_apps::{Action, SHOW_IN_FOLDER};
 
 /// The widest the menu gets. A longer file name goes on to another line.
 const WIDTH: f32 = 280.0;
@@ -18,7 +18,7 @@ const PADDING: egui::Vec2 = egui::vec2(8.0, 4.0);
 /// The entries for each file, from the top.
 const ENTRIES: [(Action, &str); 2] = [
     (Action::Open, "Open with the default app"),
-    (Action::ShowInFolder, "Show in folder"),
+    (Action::ShowInFolder, SHOW_IN_FOLDER),
 ];
 
 /// The menu, open or closed. It's drawn apart from the photo it was opened on, so it stays as it is
