@@ -1,6 +1,7 @@
 //! The Export dialog: which photos to export, at what size, where to and under what names (D-44 to
 //! D-52). Export starts the export in the background, and the dialog closes.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -21,7 +22,7 @@ use crate::run::count;
 use crate::selection::Selection;
 use crate::settings_dialog::export::{FOLDER, PATTERN, folder_advice, pattern_advice};
 use crate::settings_dialog::metadata::line_name;
-use crate::settings_dialog::presets::{preset_advice, typed_preset};
+use crate::settings_dialog::presets::{preset_advice, typed_numbers, typed_preset};
 use crate::show::{Filter, Show};
 
 /// The most bytes a file name can have on most disks.
@@ -69,7 +70,10 @@ impl Window<'_> {
         if let Some(row) = self.current {
             choices.push((Which::This, format!("This photo ({})", row.name)));
         }
-        let selected = self.photos(&Which::Selected).len();
+        let in_view = self.show.photos().iter();
+        let selected = in_view
+            .filter(|row| self.selection.contains(&row.key))
+            .count();
         if selected > 0 {
             choices.push((Which::Selected, format!("Selected photos ({selected})")));
         }
@@ -94,7 +98,7 @@ impl Window<'_> {
     /// The choice the dialog starts with: the selection when there is one, then the group the filter
     /// shows, then the first choice.
     pub fn first_choice(&self, choices: &[(Which, String)]) -> Option<Which> {
-        let offered = |which: &Which| choices.iter().any(|(offered, _)| offered == which);
+        let offered = |which: &Which| offers(choices, which);
         let group = Which::Group(self.show.filter().clone());
         [Which::Selected, group]
             .into_iter()
@@ -116,6 +120,11 @@ impl Window<'_> {
             Which::All => in_view.collect(),
         }
     }
+}
+
+/// Whether `choices` has `which`.
+pub fn offers(choices: &[(Which, String)], which: &Which) -> bool {
+    choices.iter().any(|(offered, _)| offered == which)
 }
 
 /// The size an export is made at.
@@ -152,21 +161,14 @@ impl Picked {
             .first()
             .cloned()
             .unwrap_or_else(|| Preset::defaults().remove(0));
-        let max_mb = match custom.max_mb {
-            0 => String::new(),
-            mb => mb.to_string(),
-        };
         Picked {
             which: window.first_choice(&window.photo_choices()),
-            size: match presets.is_empty() {
-                true => SizeChoice::Custom,
-                false => SizeChoice::Preset(0),
+            size: if presets.is_empty() {
+                SizeChoice::Custom
+            } else {
+                SizeChoice::Preset(0)
             },
-            custom: [
-                custom.long_side.to_string(),
-                custom.quality.to_string(),
-                max_mb,
-            ],
+            custom: typed_numbers(&custom),
             from_raf: false,
             folder: settings.export_folder.clone(),
             pattern: settings.name_pattern.clone(),
@@ -255,8 +257,11 @@ impl<'a> Plan<'a> {
                     count(repeated, "file"),
                 ));
             }
-            let name = |named: &Named| file_name(&named.stem, named.number);
-            if let Some(long) = named.iter().map(name).find(|n| n.len() > MOST_NAME_BYTES) {
+            if let Some(long) = named
+                .iter()
+                .map(name_of)
+                .find(|n| n.len() > MOST_NAME_BYTES)
+            {
                 let long = long.to_string_lossy();
                 problems.push(format!(
                     "The file name {long} is too long. Shorten the pattern."
@@ -279,8 +284,8 @@ impl<'a> Plan<'a> {
     }
 
     /// The line that sums up the export: how many photos go where, at what size, how many are converted
-    /// from RAF, and the first file name (D-23). `folder` is the output folder as typed.
-    pub fn summary(&self, picked: &Picked, folder: &str) -> String {
+    /// from RAF, and the first file name (D-23).
+    pub fn summary(&self, picked: &Picked) -> String {
         let Ok(preset) = &self.preset else {
             return String::new();
         };
@@ -294,7 +299,7 @@ impl<'a> Plan<'a> {
         let mut text = format!(
             "{} to {}, {size}, {}.",
             list::photos(self.photos.len()),
-            folder_text(folder.trim()),
+            folder_text(picked.folder.trim()),
             quality(preset),
         );
         let converted = (self.photos.iter())
@@ -304,7 +309,7 @@ impl<'a> Plan<'a> {
             text += &format!(" {converted} converted from RAF.");
         }
         if let Some((named, _)) = &self.named {
-            let first = file_name(&named[0].stem, named[0].number);
+            let first = name_of(&named[0]);
             text += &format!(" First file: {}.", first.to_string_lossy());
             let repeated = repeats(named);
             if repeated > 0 {
@@ -353,6 +358,11 @@ impl<'a> Plan<'a> {
             protected,
         })
     }
+}
+
+/// The file name `named` gives.
+fn name_of(named: &Named) -> OsString {
+    file_name(&named.stem, named.number)
 }
 
 /// The output folder typed as `folder`, or what to do about it.
@@ -597,7 +607,7 @@ impl Open {
             look::Warning::new(ui, problem, width).show(ui);
         }
         if plan.problems.is_empty() {
-            ui.label(plan.summary(&self.picked, &self.picked.folder));
+            ui.label(plan.summary(&self.picked));
         }
         ui.separator();
         self.foot(ui, &plan, running)
@@ -797,7 +807,7 @@ mod tests {
         }
         let mut scan = Scan::start(root.clone(), || {});
         while scan.wait() {}
-        let rows = list::rows(scan.scanned(), &root, &ExportFolder::None);
+        let rows = list::rows(scan.scanned(), &root);
         let ctx = eframe::egui::Context::default();
         let mut read = Marks::new(&ctx);
         for (row, mark) in rows.iter().zip(marks) {
@@ -851,11 +861,8 @@ mod tests {
 
     fn file_names(plan: &Plan) -> Vec<String> {
         let (named, _) = plan.named.as_ref().unwrap();
-        let name = |named: &Named| file_name(&named.stem, named.number);
-        named
-            .iter()
-            .map(|named| name(named).to_string_lossy().into_owned())
-            .collect()
+        let name = |named: &Named| name_of(named).to_string_lossy().into_owned();
+        named.iter().map(name).collect()
     }
 
     #[test]
@@ -906,10 +913,7 @@ mod tests {
         assert_eq!(picked.which, None);
         let plan = Plan::new(&picked, &window);
         assert!(!plan.is_ready());
-        assert_eq!(
-            plan.summary(&picked, &picked.folder),
-            "No photos to export."
-        );
+        assert_eq!(plan.summary(&picked), "No photos to export.");
     }
 
     #[test]
@@ -928,7 +932,7 @@ mod tests {
             ["a_share.jpg", "b_share.jpg", "c_share.jpg"]
         );
         assert_eq!(
-            plan.summary(&picked, "./export"),
+            plan.summary(&picked),
             "3 photos to ./export, at most 2048 px on the long side, quality 85. First file: \
              a_share.jpg."
         );
@@ -939,7 +943,7 @@ mod tests {
         };
         let plan = Plan::new(&picked, &window);
         assert_eq!(
-            plan.summary(&picked, "./"),
+            plan.summary(&picked),
             "3 photos to each photo's own folder, full size, quality up to 95, lowered to fit \
              under 10 MB. First file: a_under-10-mb.jpg."
         );
@@ -960,7 +964,7 @@ mod tests {
             file_names(&plan),
             ["24-mp.jpg", "24-mp_2.jpg", "24-mp_3.jpg"]
         );
-        assert!(plan.summary(&picked, &picked.folder).ends_with(
+        assert!(plan.summary(&picked).ends_with(
             "First file: 24-mp.jpg. 2 files repeat a name, so a number is added to the end: _2, _3…"
         ));
 
@@ -1004,7 +1008,7 @@ mod tests {
                 "The artist name is longer than 1000 characters. Shorten it in Settings.",
             ]
         );
-        assert_eq!(plan.summary(&picked, &picked.folder), "");
+        assert_eq!(plan.summary(&picked), "");
     }
 
     #[test]
