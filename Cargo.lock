@@ -646,6 +646,7 @@ name = "cerno-app"
 version = "0.1.0"
 dependencies = [
  "cerno-core",
+ "cerno-mac-open",
  "eframe",
  "egui_kittest",
  "kamadak-exif",
