@@ -4,7 +4,7 @@
 use cerno_core::Metadata;
 use eframe::egui;
 
-use super::Open;
+use super::{Open, typed_field};
 use crate::look;
 
 /// The field for the artist's name.
@@ -53,21 +53,13 @@ impl Open {
         ui.label(look::bold_text("Add to exported files"));
         ui.weak("They take the place of what the camera wrote. Leave one empty to add nothing.");
         ui.add_space(8.0);
-        let width = ui.available_width().min(360.0);
+        let width = ui.available_width();
         for (label, text, hint) in [
             (ARTIST, &mut self.draft.artist, "Your name"),
             (COPYRIGHT, &mut self.draft.copyright, "© 2026 Your name"),
         ] {
-            let id = field_id(label);
-            let title = ui.label(label);
-            let field = egui::TextEdit::singleline(text)
-                .id(id)
-                .hint_text(hint)
-                .desired_width(width);
-            let field = look::text_box(ui, field).labelled_by(title.id);
-            if field.changed() {
-                self.typed.insert(id);
-            }
+            let ids = (ui.label(label).id, field_id(label));
+            typed_field(ui, &mut self.typed, ids, text, hint, width);
             ui.add_space(4.0);
         }
         ui.add_space(8.0);

@@ -5,7 +5,7 @@ use cerno_core::settings::TARGETS;
 use cerno_core::{DeleteMark, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
-use super::{BROWSE_WIDTH, Open, SettingsDialog};
+use super::{BROWSE_WIDTH, Open, SettingsDialog, pick_into};
 use crate::{list, look};
 
 /// The width of the column with the targets' keys.
@@ -32,13 +32,10 @@ pub(super) enum Click {
 impl SettingsDialog {
     pub(super) fn marking_clicked(&mut self, click: Click) {
         let Click::Browse(i) = click;
-        let Some(mut open) = self.open.take() else {
-            return;
-        };
-        if self.pick_into(&mut open.draft.targets[i].folder) {
+        let Some(open) = &mut self.open else { return };
+        if pick_into(&self.pick_folder, &mut open.draft.targets[i].folder) {
             open.typed.remove(&field_id(i, "folder"));
         }
-        self.open = Some(open);
     }
 }
 
@@ -70,11 +67,8 @@ impl Open {
     /// its own.
     pub(super) fn trim_typed(&self, targets: &mut [MoveTarget; TARGETS]) {
         for (i, target) in targets.iter_mut().enumerate() {
-            for (what, text) in [("name", &mut target.name), ("folder", &mut target.folder)] {
-                if self.typed.contains(&field_id(i, what)) {
-                    *text = text.trim().to_owned();
-                }
-            }
+            self.trim_if_typed(field_id(i, "name"), &mut target.name);
+            self.trim_if_typed(field_id(i, "folder"), &mut target.folder);
         }
     }
 
