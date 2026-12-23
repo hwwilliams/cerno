@@ -109,11 +109,18 @@ impl Open {
                 false => format!("Nothing is marked {place}."),
             };
         }
-        let place = match (filter, with_others) {
-            (Some(filter), false) => format!(" on the photos shown ({filter})"),
-            (Some(filter), true) => format!(" on the photos shown ({filter}) and in other folders"),
-            (None, true) => " here and in other folders".to_owned(),
-            (None, false) => String::new(),
+        let here = match with_others {
+            true => marks.saturating_sub(self.live.plan.others()) > 0,
+            false => true,
+        };
+        let place = match (filter, here, with_others) {
+            (_, false, _) => " in other folders".to_owned(),
+            (Some(filter), true, false) => format!(" on the photos shown ({filter})"),
+            (Some(filter), true, true) => {
+                format!(" on the photos shown ({filter}) and in other folders")
+            }
+            (None, true, true) => " here and in other folders".to_owned(),
+            (None, true, false) => String::new(),
         };
         let marks = count(marks, "mark");
         format!("This clears {marks}{place}. Crops stay. {COMMAND_Z} brings the marks back.")

@@ -3235,6 +3235,15 @@ mod tests {
         step_until(&mut harness, |harness| {
             harness.query_by_label(text).is_some()
         });
+        // With the box ticked, every mark it clears is in the other folders.
+        harness
+            .get_by_label("Include marks in other folders (1)")
+            .click();
+        step_until(&mut harness, |harness| {
+            harness
+                .query_by_label(&clears("1 mark in other folders"))
+                .is_some()
+        });
         harness.key_press(egui::Key::Escape);
         step_until(&mut harness, |harness| !harness.state().clear.is_open());
         assert!(tmp.path().join("day2/b.xmp").exists());
