@@ -2106,7 +2106,7 @@ fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
 fn may_have_more(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
     let outside = !folder.path().starts_with(selected);
     let counts = |photo: &Photo| {
-        list::key(photo).is_some_and(|key| match marks.known(key) {
+        photo.key().is_some_and(|key| match marks.known(key) {
             None => true,
             Some(mark) => outside && matches!(mark, Ok(Some(_))),
         })

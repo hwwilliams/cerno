@@ -34,7 +34,7 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
         .filter_map(|e| {
             let photo: &Photo = e.photo();
             Some(Row {
-                key: key(photo)?.to_path_buf(),
+                key: photo.key()?.to_path_buf(),
                 name: photo.base().to_string_lossy().into_owned(),
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
@@ -43,11 +43,6 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
             })
         })
         .collect()
-}
-
-/// What tells the photo's row apart from the others.
-pub fn key(photo: &Photo) -> Option<&Path> {
-    photo.jpg().or(photo.raf())
 }
 
 /// Every kind, for the space that the widest of their labels takes.
