@@ -371,6 +371,7 @@ mod tests {
 
     #[test]
     fn a_checkbox_has_an_outline() {
+        let _turn = crate::graphics_turn::wait();
         let (_tmp, _file, mut harness) = open("");
         let row = harness.get_by_label("Go to the next photo").rect();
         let image = harness.render().unwrap();
