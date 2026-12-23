@@ -274,7 +274,7 @@ pub(crate) mod tests {
         let source = env!("CARGO_MANIFEST_DIR");
         if let Some(folder) = child_folder() {
             let homes = Homes::new(std::slice::from_ref(&folder));
-            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes);
+            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes, None);
             log.install().unwrap();
             log::info!("Opened {}", folder.join("Photos").display());
             let mut reports = reports_in(&folder);
@@ -405,7 +405,7 @@ pub(crate) mod tests {
     fn a_place_writes_one_report_in_a_run_and_its_later_panics_go_to_the_log() {
         if let Some(folder) = child_folder() {
             let homes = Homes::new(std::slice::from_ref(&folder));
-            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes);
+            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes, None);
             log.install().unwrap();
             reports_in(&folder).install();
             let damaged = |n: u32| move || panic!("damaged file {n}");

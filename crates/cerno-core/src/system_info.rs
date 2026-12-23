@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::Cache;
-use crate::settings::MB;
+use crate::settings::megabytes;
 
 /// Whether this build is one of the Linux packages. #186 sets it from a compile-time flag.
 const PACKAGE: bool = false;
@@ -51,14 +51,24 @@ impl Latest {
         Latest(Arc::new(Mutex::new(details)))
     }
 
-    /// Changes the details with `change`.
-    pub fn update(&self, change: impl FnOnce(&mut Details)) {
-        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    /// Sets what the window draws with.
+    pub fn set_window(&self, window: Window) {
+        self.lock().window = Some(window);
+    }
+
+    /// Sets the cache's size and limit.
+    pub fn set_cache(&self, cache: CacheUse) {
+        self.lock().cache = Some(cache);
     }
 
     /// The details as text, as `Details::text` writes them.
     pub fn text(&self) -> String {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).text()
+        self.lock().text()
+    }
+
+    /// The details. Nothing that holds the lock can panic, so a crash report never waits for it.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Details> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -97,8 +107,8 @@ pub struct Window {
 pub struct Graphics {
     /// The card, such as "NVIDIA GeForce RTX 4070" or "Apple M2".
     pub name: String,
-    /// The driver and its version, such as "NVIDIA 565.77". Empty when wgpu doesn't say.
-    pub driver: String,
+    /// The driver and its version, such as "NVIDIA 565.77". None when wgpu doesn't say.
+    pub driver: Option<String>,
     /// The graphics API, such as Vulkan or Metal.
     pub api: String,
 }
@@ -148,7 +158,7 @@ impl Details {
             memory: memory(),
             desktop: (!macos).then(|| desktop_from(&var)),
             window: None,
-            language: language(),
+            language: LANGUAGE,
             cache: limit.map(|limit| CacheUse { size: None, limit }),
         }
     }
@@ -178,7 +188,8 @@ impl Details {
             let session = desktop.session.as_deref().unwrap_or("unknown");
             lines.push(format!("Desktop: {name}, session {session}"));
         }
-        lines.extend(self.window_lines());
+        lines.push(self.graphics_line());
+        lines.push(self.screens_line());
         lines.push(format!("Language: {}", self.language));
         lines.push(match self.cache {
             Some(CacheUse {
@@ -193,36 +204,38 @@ impl Details {
         lines.join("\n")
     }
 
-    /// The lines on the graphics card and the screens.
-    pub fn window_lines(&self) -> [String; 2] {
+    /// The line on the graphics card the window draws with.
+    pub fn graphics_line(&self) -> String {
         let Some(window) = &self.window else {
-            return [
-                format!("Graphics: {BEFORE_WINDOW}"),
-                format!("Screens: {BEFORE_WINDOW}"),
-            ];
+            return format!("Graphics: {BEFORE_WINDOW}");
         };
-        let graphics = match &window.graphics {
-            Some(g) if g.driver.is_empty() => format!("Graphics: {}, {}", g.name, g.api),
-            Some(g) => format!("Graphics: {}, driver {}, {}", g.name, g.driver, g.api),
+        match &window.graphics {
+            Some(Graphics {
+                name,
+                driver: Some(driver),
+                api,
+            }) => format!("Graphics: {name}, driver {driver}, {api}"),
+            Some(Graphics { name, api, .. }) => format!("Graphics: {name}, {api}"),
             None => "Graphics: unknown".to_owned(),
+        }
+    }
+
+    /// The line on the screens and the scale of each.
+    pub fn screens_line(&self) -> String {
+        let Some(window) = &self.window else {
+            return format!("Screens: {BEFORE_WINDOW}");
         };
-        let screens = match window.screens.as_deref() {
-            None | Some([]) => "Screens: unknown".to_owned(),
-            Some(scales) => {
-                let mut percents: Vec<String> = scales
-                    .iter()
-                    .map(|scale| format!("{:.0}%", scale * 100.0))
-                    .collect();
-                let last = percents.pop().unwrap_or_default();
-                let at = if percents.is_empty() {
-                    last
-                } else {
-                    format!("{} and {last}", percents.join(", "))
-                };
-                format!("Screens: {}, at {at}", scales.len())
-            }
+        let scales = window.screens.as_deref().unwrap_or_default();
+        let percents: Vec<String> = scales
+            .iter()
+            .map(|scale| format!("{:.0}%", scale * 100.0))
+            .collect();
+        let at = match percents.split_last() {
+            None => return "Screens: unknown".to_owned(),
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         };
-        [graphics, screens]
+        format!("Screens: {}, at {at}", scales.len())
     }
 }
 
@@ -290,17 +303,7 @@ fn one_line(value: &std::ffi::OsStr) -> Option<String> {
 }
 
 /// The language of Cerno's text (D-133). It has only English for now (#114).
-fn language() -> &'static str {
-    "English"
-}
-
-/// `bytes` in whole megabytes, as Settings gives the cache's limit.
-fn megabytes(bytes: u64) -> String {
-    match bytes {
-        1..MB => "less than 1 MB".to_owned(),
-        _ => format!("{} MB", bytes / MB),
-    }
-}
+const LANGUAGE: &str = "English";
 
 /// The system's memory in bytes.
 fn memory() -> Option<u64> {
@@ -370,6 +373,7 @@ mod tests {
 
     use super::*;
     use crate::folders::tests::vars;
+    use crate::settings::MB;
 
     /// Details with every fact known, on Linux.
     fn known() -> Details {
@@ -387,7 +391,7 @@ mod tests {
             window: Some(Window {
                 graphics: Some(Graphics {
                     name: "NVIDIA GeForce RTX 4070".into(),
-                    driver: "NVIDIA 565.77".into(),
+                    driver: Some("NVIDIA 565.77".into()),
                     api: "Vulkan".into(),
                 }),
                 screens: Some(vec![1.0, 1.5]),
@@ -468,7 +472,7 @@ mod tests {
         let screens = |screens: Option<Vec<f64>>| {
             let mut details = known();
             details.window.as_mut().unwrap().screens = screens;
-            details.window_lines()[1].clone()
+            details.screens_line()
         };
         assert_eq!(screens(Some(vec![2.0])), "Screens: 1, at 200%");
         assert_eq!(
@@ -480,18 +484,19 @@ mod tests {
         let mut details = known();
         details.window.as_mut().unwrap().graphics = Some(Graphics {
             name: "Apple M2".into(),
-            driver: String::new(),
+            driver: None,
             api: "Metal".into(),
         });
-        assert_eq!(details.window_lines()[0], "Graphics: Apple M2, Metal");
+        assert_eq!(details.graphics_line(), "Graphics: Apple M2, Metal");
         details.window.as_mut().unwrap().graphics = None;
-        assert_eq!(details.window_lines()[0], "Graphics: unknown");
+        assert_eq!(details.graphics_line(), "Graphics: unknown");
     }
 
     #[test]
     fn a_clone_of_the_latest_details_sees_each_change() {
         let latest = Latest::new(Details {
             window: None,
+            cache: None,
             ..known()
         });
         let shared = latest.clone();
@@ -500,7 +505,8 @@ mod tests {
                 .text()
                 .contains("Graphics: not known before the window opens")
         );
-        latest.update(|details| details.window = known().window);
+        latest.set_window(known().window.unwrap());
+        latest.set_cache(known().cache.unwrap());
         assert_eq!(shared.text(), known().text());
     }
 
