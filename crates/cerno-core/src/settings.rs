@@ -59,6 +59,9 @@
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
+//!
+//! [about]
+//! check_for_updates = true
 //! ```
 
 use std::borrow::Cow;
@@ -138,6 +141,8 @@ pub struct Settings {
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
+    /// Whether Cerno asks GitHub for a newer version when it starts (D-134).
+    pub check_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -158,6 +163,7 @@ impl Default for Settings {
             copyright: String::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
+            check_for_updates: true,
         }
     }
 }
@@ -253,6 +259,7 @@ impl Settings {
             copyright,
             cache_folder,
             cache_limit_mb,
+            check_for_updates,
         } = self;
         for ((target, before), now) in targets.iter().zip(&before.targets).zip(&mut now.targets) {
             let MoveTarget { name, folder } = target;
@@ -289,6 +296,11 @@ impl Settings {
             cache_limit_mb,
             &before.cache_limit_mb,
             &mut now.cache_limit_mb,
+        );
+        copy_change(
+            check_for_updates,
+            &before.check_for_updates,
+            &mut now.check_for_updates,
         );
     }
 
@@ -406,6 +418,9 @@ impl Settings {
             )
         })?;
         set(cache, "folder", folder);
+
+        let about = section(doc.as_table_mut(), "about");
+        set(about, "check_for_updates", self.check_for_updates);
         Ok(())
     }
 }
@@ -559,6 +574,11 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         settings.cache_folder = get(cache, "cache.folder", "text", Item::as_str)?
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from);
+    }
+    if let Some(about) = get(doc.as_table(), "about", "a table", Item::as_table_like)? {
+        if let Some(on) = switch(about, "about.check_for_updates")? {
+            settings.check_for_updates = on;
+        }
     }
     Ok(settings)
 }
@@ -1304,6 +1324,7 @@ mod tests {
         assert_eq!(settings.copyright, "");
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
+        assert!(settings.check_for_updates);
     }
 
     #[test]
@@ -1338,6 +1359,7 @@ mod tests {
             copyright: "© 2026 Ana Lima".into(),
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
+            check_for_updates: false,
             ..Settings::default()
         };
         settings.targets[0] = target("Picks", "./picks");
@@ -1467,6 +1489,9 @@ maker_notes = false
 [cache]
 limit_mb = 1000
 folder = ""
+
+[about]
+check_for_updates = true
 "#
         );
     }
@@ -1592,6 +1617,9 @@ lens = false
 exposure = false
 capture_time = false
 maker_notes = false
+
+[about]
+check_for_updates = true
 "#
         );
     }
@@ -1653,6 +1681,8 @@ maker_notes = false
             b"[metadata.remove]\ngps = 1",
             b"[cache]\nlimit_mb = -1",
             b"[cache]\nfolder = 1",
+            b"about = 1",
+            b"[about]\ncheck_for_updates = \"yes\"",
         ] {
             let (tmp, path) = file("");
             fs::write(&path, damaged).unwrap();
