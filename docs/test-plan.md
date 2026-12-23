@@ -19,6 +19,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are copies of the sample set, made in `target/`.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
+  - A RAF+JPG pair shot in Adobe RGB, to check that its export looks the same in another app as the camera JPEG (D-51).
   - A portrait photo with the focus point off centre, to check where its square goes (D-98).
   - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99). If it goes up by more, Cerno leaves the first frame out of the group.
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
@@ -61,6 +62,7 @@ Unit tests sit next to their code. They cover:
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). Moves are also tested with a file that can't follow the others, files changed since the plan, and two Cernos that move one photo at once. On Linux, they also cover a move to another disk and to one that fills up partway. The last one needs a system that lets the test mount a small disk, and is skipped elsewhere. These run on temp copies.
 - **The Apply marks dialog:** opening it, leaving out a photo or a group, adding the marks in other folders, and applying (#12). Holding the keys that open it must not apply the plan. These use a trash in a temp folder. An ignored test draws the dialog to `target/ui-shots`.
 - **Trash:** a photo in the trash with the note that says where it was, two files with one name, and a file that can't go back (#12). These use a trash in a temp folder, never the user's own. An ignored test has KDE's trash tool restore the files, and needs that tool installed.
+- **Export:** the file each photo kind starts from, the size, a turn in the sidecar, and conversion to sRGB from Adobe RGB or a built-in profile (#146). A size limit lowers the quality until the file fits, and the file is never bigger. An export never writes over the photo's own files, also through a link or another name for one, and a full disk leaves no file behind. The conversion is tested on made-up files, since no sample is shot in Adobe RGB. Ignored tests export the sample set, check portraits and turned photos are upright, and check that the photo's own files stay the same byte for byte.
 - **Clear marks:** the count in the dialog with a filter on and with other folders added, and clear then undo leaving every sidecar byte for byte (#13). That covers a sidecar Cerno deleted (D-42), one another app wrote (D-85), one with a turn, one reached through a link and one another app renamed. A clearing that partly fails gives one message, and its undo can be tried again.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.

@@ -698,6 +698,219 @@ mod tests {
         }
     }
 
+    /// The owner's sample photos, which aren't in git.
+    fn samples() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos")
+    }
+
+    /// A folder for files made from the samples, under `target/` on the disk, since the temp folder
+    /// may be held in memory.
+    fn on_disk() -> tempfile::TempDir {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&target).unwrap();
+        tempfile::tempdir_in(target).unwrap()
+    }
+
+    /// The sample photo `name` made of the files with these extensions.
+    fn sample(name: &str, extensions: &[&str]) -> Photo {
+        let files = extensions
+            .iter()
+            .map(|ext| samples().join(format!("{name}.{ext}")));
+        crate::pairing::pair(files).remove(0)
+    }
+
+    /// The JPEG at `path`, decoded whole.
+    fn decoded(path: &Path) -> Rgb {
+        let jpeg = fs::read(path).unwrap();
+        let preview = Preview {
+            jpeg,
+            shape: None,
+            orientation: 1,
+        };
+        picture(&preview, u32::MAX).unwrap()
+    }
+
+    /// How far apart two pictures of the same size are, as the mean difference of each colour.
+    fn difference(a: &Rgb, b: &Rgb) -> f64 {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let sum: u64 = (a.pixels.iter().zip(&b.pixels))
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum();
+        sum as f64 / a.pixels.len() as f64
+    }
+
+    #[test]
+    #[ignore]
+    fn each_sample_kind_exports_at_a_preset_and_at_full_size() {
+        let out = on_disk();
+        let kinds: [(&[&str], bool, [Source; 2]); 4] = [
+            (&["jpg"], false, [Source::Jpeg; 2]),
+            (&["raf"], false, [Source::RafPreview, Source::Raw]),
+            (&["raf", "jpg"], false, [Source::Jpeg; 2]),
+            (&["raf", "jpg"], true, [Source::RafPreview, Source::Raw]),
+        ];
+        for (n, (extensions, from_raf, sources)) in kinds.into_iter().enumerate() {
+            let p = sample("2026-12-20_0003", extensions);
+            for (long, size, source) in [(Some(2048), 2048, sources[0]), (None, 7728, sources[1])] {
+                let to = out.path().join(format!("{n}-{size}.jpg"));
+                let export = sized(long, from_raf);
+                let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+                let header = turbojpeg::read_header(&fs::read(&to).unwrap()).unwrap();
+                let what = format!("{extensions:?} from_raf {from_raf} at {long:?}");
+                let (w, h) = crate::thumb::fit(7728, 5152, size);
+                let expected = (w as usize, h as usize);
+                assert_eq!((header.width, header.height), expected, "{what}");
+                assert_eq!(saved.source, source, "{what}");
+                assert_eq!(saved.bytes, fs::metadata(&to).unwrap().len());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_pair_exported_from_its_jpeg_matches_that_jpeg() {
+        let out = on_disk();
+        let pair = sample("2026-12-20_0004", &["raf", "jpg"]);
+        let jpg = sample("2026-12-20_0004", &["jpg"]);
+        // Sizes the RAF's preview could fill, and the whole JPEG.
+        for long in [2048, 4416, 7728] {
+            let to = out.path().join(format!("{long}.jpg"));
+            let export = Export {
+                quality: 100,
+                ..sized(Some(long), false)
+            };
+            assert_eq!(
+                export_photo(&pair, &export, &to, IfTaken::Keep)
+                    .unwrap()
+                    .source,
+                Source::Jpeg
+            );
+            let camera = crate::load_picture(&jpg, Size::long_side(long))
+                .unwrap()
+                .rgb;
+            let d = difference(&decoded(&to), &camera);
+            assert!(d < 1.0, "{long}: {d:.2}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn sample_portraits_and_turned_photos_export_upright() {
+        let out = on_disk();
+        // The camera turned this one 90° to the left.
+        let pair = sample("2026-12-20_0001", &["raf", "jpg"]);
+        // As the browser shows it, upright: the camera JPEG, or the RAF's preview.
+        let jpg = sample("2026-12-20_0001", &["jpg"]);
+        let raf = sample("2026-12-20_0001", &["raf"]);
+        for (from_raf, shown) in [(false, jpg), (true, raf)] {
+            let to = out.path().join(format!("portrait-{from_raf}.jpg"));
+            export_photo(&pair, &sized(Some(2048), from_raf), &to, IfTaken::Keep).unwrap();
+            let exported = decoded(&to);
+            assert_eq!((exported.width, exported.height), (1365, 2048));
+            let shown = crate::load_picture(&shown, Size::long_side(2048))
+                .unwrap()
+                .rgb;
+            let d = difference(&exported, &shown);
+            // Saving it again as a JPEG changes it a little. Upside down would change it far more.
+            let (w, h, pixels) = crate::thumb::orient(shown.width, shown.height, shown.pixels, 3);
+            let flipped = Rgb {
+                width: w,
+                height: h,
+                pixels,
+            };
+            let upside_down = difference(&exported, &flipped);
+            assert!(
+                d < 4.0 && upside_down > 4.0 * d,
+                "from_raf {from_raf}: {d:.2}, {upside_down:.2}"
+            );
+        }
+        // A copy turned 90° to the right in its sidecar.
+        let copy = on_disk();
+        fs::copy(
+            samples().join("2026-12-20_0003.jpg"),
+            copy.path().join("a.jpg"),
+        )
+        .unwrap();
+        let p = crate::pairing::pair([copy.path().join("a.jpg")]).remove(0);
+        let before = out.path().join("before.jpg");
+        export_photo(&p, &sized(Some(2048), false), &before, IfTaken::Keep).unwrap();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let after = out.path().join("after.jpg");
+        export_photo(&p, &sized(Some(2048), false), &after, IfTaken::Keep).unwrap();
+        // Turned right, and for comparison turned left, which has the same size.
+        let [right, left] = [6, 8].map(|orientation| {
+            let Rgb {
+                width,
+                height,
+                pixels,
+            } = decoded(&before);
+            let (width, height, pixels) = crate::thumb::orient(width, height, pixels, orientation);
+            Rgb {
+                width,
+                height,
+                pixels,
+            }
+        });
+        let after = decoded(&after);
+        assert_eq!((after.width, after.height), (1365, 2048));
+        let [d, wrong] = [right, left].map(|turned| difference(&after, &turned));
+        assert!(d < 4.0 && wrong > 4.0 * d, "{d:.2}, {wrong:.2}");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_export_with_a_size_limit_is_never_bigger() {
+        let out = on_disk();
+        let p = sample("2026-12-20_0004", &["jpg"]);
+        for (long, most) in [(None, 10_000_000), (None, 3_000_000), (Some(2048), 300_000)] {
+            let to = out.path().join(format!("{most}.jpg"));
+            let export = Export {
+                quality: 95,
+                most_bytes: Some(most),
+                ..sized(long, false)
+            };
+            let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+            let bytes = fs::metadata(&to).unwrap().len();
+            assert!(bytes <= most, "{bytes} > {most}");
+            assert!(saved.quality >= LOWEST_QUALITY);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_pairs_files_stay_the_same_byte_for_byte() {
+        let dir = on_disk();
+        for ext in ["raf", "jpg"] {
+            let from = samples().join(format!("2026-12-20_0003.{ext}"));
+            fs::copy(from, dir.path().join(format!("a.{ext}"))).unwrap();
+        }
+        let files = ["a.raf", "a.jpg"].map(|n| dir.path().join(n));
+        let p = crate::pairing::pair(files.clone()).remove(0);
+        crate::turn_photo(&p, Turn::Left).unwrap();
+        let p = crate::pairing::pair(files.into_iter().chain([dir.path().join("a.xmp")])).remove(0);
+        let before = contents(dir.path());
+        // Into the photo's own folder, from each file, at a preset and at full size.
+        for (n, (long, from_raf)) in [
+            (Some(2048), false),
+            (None, false),
+            (Some(2048), true),
+            (None, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let to = dir.path().join(format!("export-{n}.jpg"));
+            export_photo(&p, &sized(long, from_raf), &to, IfTaken::Replace).unwrap();
+        }
+        for name in ["a.raf", "a.jpg", "a.xmp"] {
+            let to = dir.path().join(name);
+            assert!(export_photo(&p, &sized(None, false), &to, IfTaken::Replace).is_err());
+        }
+        let mut after = contents(dir.path());
+        after.retain(|(name, _)| !name.starts_with("export-"));
+        assert!(after == before, "the photo's files changed");
+    }
+
     #[test]
     fn a_file_that_wont_read_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
