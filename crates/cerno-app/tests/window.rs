@@ -3847,19 +3847,24 @@ fn the_overlays_shade_goes_down_to_the_edge_of_the_grids_preview() {
 /// `jpeg`, stored `width` × `height`, as a Fujifilm camera would write it: focused at this pixel, and
 /// turned by this EXIF orientation.
 fn focused(jpeg: &[u8], [width, height]: [u16; 2], [x, y]: [u16; 2], orientation: u16) -> Vec<u8> {
-    let mut notes = b"FUJIFILM".to_vec();
-    notes.extend(12u32.to_le_bytes());
-    // One entry: `FocusPixel`, as two shorts.
-    for short in [1, 0x1023, 3, 2, 0, x, y] {
-        notes.extend(u16::to_le_bytes(short));
-    }
     let fields = vec![
         (Tag::Orientation, Value::Short(vec![orientation])),
-        (Tag::MakerNote, Value::Undefined(notes, 0)),
+        // `FocusPixel`.
+        maker_notes(0x1023, 2, [x, y]),
         (Tag::PixelXDimension, Value::Short(vec![width])),
         (Tag::PixelYDimension, Value::Short(vec![height])),
     ];
     with_exif(jpeg, fields)
+}
+
+/// Fujifilm maker notes with one entry, of this many shorts.
+fn maker_notes(tag: u16, count: u16, [a, b]: [u16; 2]) -> (Tag, Value) {
+    let mut notes = b"FUJIFILM".to_vec();
+    notes.extend(12u32.to_le_bytes());
+    for short in [1, tag, 3, count, 0, a, b] {
+        notes.extend(u16::to_le_bytes(short));
+    }
+    (Tag::MakerNote, Value::Undefined(notes, 0))
 }
 
 const FOCUS: &str = "Focus point";
@@ -4320,4 +4325,81 @@ fn a_duplicate_says_why_it_cant_be_turned() {
     press(&mut harness, egui::Key::CloseBracket);
     harness.get_by_label_contains("a.jpg can't be turned.");
     assert!(sidecars(tmp.path()).is_empty());
+}
+
+/// A folder of photos p0 and on with these numbers in a burst, as a Fujifilm camera would write them. A
+/// single shot has a 0.
+fn numbered_frames(numbers: &[u16]) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, number) in numbers.iter().enumerate() {
+        // `SequenceNumber`.
+        let fields = vec![maker_notes(0x1101, 1, [*number, 0])];
+        let jpeg = with_exif(&jpeg(60, 40, [90; 3]), fields);
+        fs::write(tmp.path().join(format!("p{i}.jpg")), jpeg).unwrap();
+    }
+    tmp
+}
+
+/// Where the line of a burst runs under the photo with `label`: how far it is from each side of the
+/// cell, or None when there's no line.
+fn burst_line(harness: &mut Harness<'_, App>, label: &str) -> Option<[usize; 2]> {
+    let cell = harness.get_by_label_contains(label).rect();
+    let across = cell.with_min_y(cell.bottom() - 4.0);
+    let across = across.with_max_y(cell.bottom() - 3.0);
+    let line = pixels(harness, across);
+    let [r, ..] = rgb(look::BURST);
+    // The strip's content fades toward its ends, which dims a line there a little.
+    let on = |px: &[u8; 4]| px[..3].iter().all(|c| c.abs_diff(r) < 25);
+    let (first, last) = (line.iter().position(on)?, line.iter().rposition(on)?);
+    assert!(line[first..=last].iter().all(on), "a gap in the line");
+    Some([first, line.len() - 1 - last])
+}
+
+#[test]
+fn the_frames_of_a_burst_share_a_line_and_the_status_bar_gives_their_place() {
+    // More frames than those near the current photo. The grid has five photos to a row.
+    let tmp = numbered_frames(&[0, 1, 2, 3, 4, 5, 6, 0, 1]);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "p6  ·  JPG only  ·  Burst 6 of 6");
+    for grid in [false, true] {
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        press(&mut harness, egui::Key::Home);
+        harness.get_by_label("p0 · JPG only");
+        assert_eq!(burst_line(&mut harness, "p0  ·"), None);
+        assert_eq!(burst_line(&mut harness, "p1  ·"), Some([4, 0]));
+        for middle in ["p2  ·", "p3  ·", "p4  ·"] {
+            assert_eq!(burst_line(&mut harness, middle), Some([0, 0]), "{middle}");
+        }
+        press(&mut harness, egui::Key::D);
+        harness.get_by_label("p1 · JPG only · Burst 1 of 6");
+        for _ in 0..5 {
+            press(&mut harness, egui::Key::D);
+        }
+        harness.get_by_label("p6 · JPG only · Burst 6 of 6");
+        assert_eq!(burst_line(&mut harness, "p6  ·"), Some([0, 4]));
+        // A frame on its own isn't a burst.
+        press(&mut harness, egui::Key::End);
+        harness.get_by_label("p8 · JPG only");
+        assert_eq!(burst_line(&mut harness, "p8  ·"), None);
+    }
+}
+
+#[test]
+fn a_burst_keeps_its_places_when_the_filter_hides_some_frames() {
+    let tmp = numbered_frames(&[1, 2, 3, 4, 0]);
+    for i in [1, 2, 4] {
+        let photo = tmp.path().join(format!("p{i}.jpg"));
+        mark(&photo, cerno_core::Mark::Delete);
+    }
+    let mut harness = open(tmp.path());
+    pick_filter(&mut harness, "Show Unmarked, 2 photos");
+    wait_for_label(&mut harness, "p3  ·  JPG only  ·  Burst 4 of 4");
+    assert_eq!(cells(&harness), ["p0", "p3"]);
+    // The two are side by side now.
+    assert_eq!(burst_line(&mut harness, "p0  ·"), Some([4, 0]));
+    assert_eq!(burst_line(&mut harness, "p3  ·"), Some([0, 4]));
+    press(&mut harness, egui::Key::D);
+    harness.get_by_label("p3 · JPG only · Burst 4 of 4");
 }
