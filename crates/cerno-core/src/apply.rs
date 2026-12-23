@@ -71,12 +71,8 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
         return Err(missing_folder(&disk, "connected"));
     }
     let made = make_folder(&folder, to.starts_with("./"))?;
-    let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar)).inspect_err(|_| {
-        // Only empty ones go.
-        for folder in made.iter().rev() {
-            let _ = fs::remove_dir(folder);
-        }
-    })?;
+    let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar))
+        .inspect_err(|_| remove_made(&made))?;
     Ok(Moved { folder, left })
 }
 
@@ -229,15 +225,29 @@ fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
     }
     let mut made = Vec::new();
     for folder in missing.into_iter().rev() {
-        match fs::create_dir(folder) {
-            Ok(()) => made.push(folder.to_owned()),
+        let there = match fs::create_dir(folder) {
+            Ok(()) => {
+                made.push(folder.to_owned());
+                Ok(())
+            }
             // Another Cerno made it.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
-            Err(e) => return Err(about(folder, e)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => Ok(()),
+            Err(e) => Err(e),
+        };
+        // A crash could otherwise lose the folder, with the photo that is in it by then.
+        if let Err(e) = there.and_then(|()| file::sync_names(folder)) {
+            remove_made(&made);
+            return Err(about(folder, e));
         }
-        file::sync_folder(folder);
     }
     Ok(made)
+}
+
+/// Takes away the folders that `make_folder` made. Only empty ones go.
+fn remove_made(made: &[PathBuf]) {
+    for folder in made.iter().rev() {
+        let _ = fs::remove_dir(folder);
+    }
 }
 
 /// A photo on its way to a folder.
@@ -259,9 +269,9 @@ impl Going<'_> {
             .and_then(|()| {
                 (self.photo.images()).try_for_each(|file| steps.rename(file, &self.at(file)))
             })
-            .and_then(|()| self.refuse_newcomers());
+            .and_then(|()| self.refuse_newcomers())
+            .and_then(|()| self.sync());
         gone.map_err(|e| steps.undo(e))?;
-        file::sync_folder(&self.at(self.sidecar.0));
         Ok(self.remove_sidecar(&steps))
     }
 
@@ -274,11 +284,11 @@ impl Going<'_> {
         let copied = (self.copy_files(&mut copies, &mut originals))
             .and_then(|()| self.add_sidecar(&mut steps, &mut sidecar))
             .and_then(|()| self.place(&mut steps, &mut copies))
-            .and_then(|()| self.refuse_newcomers());
+            .and_then(|()| self.refuse_newcomers())
+            .and_then(|()| self.sync());
         if let Err(e) = copied {
             return Err(self.give_up(steps, sidecar, copies, e));
         }
-        file::sync_folder(&self.at(self.sidecar.0));
         self.remove_originals(originals, steps)
     }
 
@@ -408,6 +418,12 @@ impl Going<'_> {
             .map(|file| self.at(file))
             .collect();
         refuse_company(self.photo, self.folder, &own)
+    }
+
+    /// Makes sure the new folder keeps the photo through a crash, before anything of the old one is
+    /// deleted.
+    fn sync(&self) -> io::Result<()> {
+        file::sync_names(&self.at(self.sidecar.0)).map_err(|e| about(self.folder, e))
     }
 
     /// Where `file` goes: it keeps its name.
@@ -831,6 +847,20 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
         assert!(names(elsewhere.path()).is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_a_crash_could_lose_takes_no_photo() {
+        let (tmp, a) = marked("./picks");
+        hooks::NO_SYNC.set(true);
+        // One that Cerno makes, and one that's there.
+        let error = fails(tmp.path(), &a, "./picks").to_string();
+        assert!(error.starts_with("picks: "), "{error}");
+        make_folder(&tmp.path().join("picks"), true).unwrap_err();
+        assert!(!exists(&tmp.path().join("picks")).unwrap());
+        fs::create_dir(tmp.path().join("picks")).unwrap();
+        let error = fails(tmp.path(), &a, "./picks").to_string();
+        assert!(error.starts_with("picks: "), "{error}");
     }
 
     /// Two photos to Cerno (D-71), also on a disk that ignores letter case, where one's name finds the
