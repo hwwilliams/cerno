@@ -44,7 +44,6 @@ pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
 /// Does what `trash_photo` does, for a caller that holds the sidecar lock. `put` puts one file in the
 /// trash. Another Cerno doesn't share the lock.
 fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) -> io::Result<()> {
-    use io::ErrorKind::{NotFound, PermissionDenied};
     let (sidecar_path, _) = check(photo, &Mark::Delete)?;
     // The sidecar goes last, so a crash partway leaves the mark with what is still there.
     let files = || photo.images().chain([sidecar_path.as_path()]);
@@ -53,29 +52,72 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
     }
     // Before the first one goes. A link has none.
     let versions: Vec<_> = files().map(|path| Version::of(path).ok()).collect();
+    let link = fs::read_link(&sidecar_path).ok();
     let mut gone: Vec<Trashed> = Vec::new();
+    // As they reached the trash, since a copy's time may not be as exact there.
+    let mut arrived = Vec::new();
     for (path, version) in files().zip(versions) {
         // Another app may have changed the mark or a file while the last one was copied to the trash.
         let same = match path == sidecar_path {
             true => refuse_other_mark(path, &Mark::Delete),
             false if Version::of(path).ok() != version && exists(path).unwrap_or(true) => {
-                Err(io::Error::other("it changed while Cerno trashed the photo"))
+                return Err(put_back(&gone, trashed_changed(path)));
             }
             false => Ok(()),
         };
         match same.and_then(|()| put(path)) {
-            Ok(trashed) => gone.push(trashed),
+            Ok(trashed) => {
+                arrived.push(trashed.at().and_then(|at| Version::of(at).ok()));
+                gone.push(trashed);
+            }
             Err(e) => return Err(put_back(&gone, about(path, e))),
         }
     }
     // Another app may have replaced the sidecar after the check, until it went.
-    let trashed = gone.last().and_then(Trashed::at);
-    match trashed.map_or(Ok(()), |at| refuse_other_mark(at, &Mark::Delete)) {
-        // macOS may not let Cerno look into the trash, or the user has emptied it. The mark was
-        // right just before.
-        Err(e) if matches!(e.kind(), PermissionDenied | NotFound) => Ok(()),
-        Err(e) => Err(put_back(&gone, about(&sidecar_path, e))),
-        Ok(()) => Ok(()),
+    if let Some(at) = gone.last().and_then(Trashed::at)
+        && let Err(e) = refuse_other_sidecar(at, link.as_deref())
+    {
+        return Err(put_back(&gone, about(&sidecar_path, e)));
+    }
+    // One that still has a file open can change it in the trash. A file that can't be looked at there has
+    // been emptied from it, or macOS doesn't let Cerno in.
+    let changed = (gone.iter().zip(&arrived)).find(|(trashed, arrived)| {
+        let now = trashed.at().and_then(|at| Version::of(at).ok());
+        now.is_some() && now != **arrived
+    });
+    if let Some((trashed, _)) = changed {
+        return Err(put_back(&gone, trashed_changed(trashed.from())));
+    }
+    Ok(())
+}
+
+fn trashed_changed(path: &Path) -> io::Error {
+    about(
+        path,
+        io::Error::other("it changed while Cerno trashed the photo"),
+    )
+}
+
+/// An error when the sidecar at `at`, in the trash, isn't the one that was checked just before: one with a
+/// delete mark, or a link that leads to `link`. A link may lead nowhere from there.
+fn refuse_other_sidecar(at: &Path, link: Option<&Path>) -> io::Result<()> {
+    // The mark was right just before, so not being let in is no reason to bring the photo back.
+    let kept_out =
+        |e: &io::Error| cfg!(target_os = "macos") && e.kind() == io::ErrorKind::PermissionDenied;
+    let is_link = match fs::symlink_metadata(at) {
+        Ok(meta) => meta.is_symlink(),
+        // The user has emptied the trash.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || kept_out(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if is_link || link.is_some() {
+        let same = is_link && fs::read_link(at).ok().as_deref() == link;
+        return if same { Ok(()) } else { Err(mark_changed()) };
+    }
+    match refuse_other_mark(at, &Mark::Delete) {
+        Err(e) if kept_out(&e) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(at).unwrap_or(true) => Ok(()),
+        other => other,
     }
 }
 
@@ -1748,6 +1790,61 @@ mod tests {
         assert!(error.starts_with("a.jpg: it changed"), "{error}");
         assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
         assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_another_app_still_writes_in_the_trash_comes_back() {
+        use std::io::Write;
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        // An editor has the RAF open, and saves into it once it's in the trash.
+        let raf = a.raf().unwrap();
+        let mut open = fs::File::options().append(true).open(raf).unwrap();
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                open.write_all(b", edited").unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.raf: it changed"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(fs::read_to_string(raf).unwrap(), "a.raf, edited");
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_becomes_a_link_as_it_goes_brings_the_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path.extension().is_some_and(|ext| ext == "xmp") {
+                fs::remove_file(path).unwrap();
+                std::os::unix::fs::symlink("nowhere", path).unwrap();
+            }
+            trash.put(path)
+        });
+        assert!(error.unwrap_err().to_string().starts_with("a.xmp: "));
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_is_a_link_goes_to_the_trash_as_one() {
+        let (tmp, _, bin) = deleted();
+        let at = |name: &str| tmp.path().join(name);
+        fs::create_dir(at("sidecars")).unwrap();
+        fs::rename(at("a.xmp"), at("sidecars/a.xmp")).unwrap();
+        // From the trash, this leads nowhere.
+        std::os::unix::fs::symlink("sidecars/a.xmp", at("a.xmp")).unwrap();
+        let a = photo(tmp.path(), "a");
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap();
+        assert_eq!(names(tmp.path()), ["sidecars"]);
+        assert_eq!(
+            names(&bin.path().join("files")),
+            ["a.jpg", "a.raf", "a.xmp"]
+        );
+        assert!(at("sidecars/a.xmp").exists());
     }
 
     #[test]

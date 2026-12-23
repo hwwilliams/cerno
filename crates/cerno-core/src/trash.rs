@@ -504,6 +504,25 @@ mod tests {
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("a.raf"));
     }
 
+    /// Two parts of one disk that allow no rename between them are like two disks here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_that_another_app_changes_keeps_its_note() {
+        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
+            println!("skipped: there is no /dev/shm here");
+            return;
+        };
+        let file = tmp.path().join("a.raf");
+        fs::write(&file, "raf").unwrap();
+        let (bin, trash) = trash();
+        crate::file::hooks::on_copy(|copy| fs::write(copy, "changed").unwrap());
+        let error = trash.put(&file).unwrap_err().to_string();
+        assert!(error.contains("may be in the trash"), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
+        assert_eq!(names(&bin.path().join("Trash/files")), ["a.raf"]);
+        assert_eq!(names(&bin.path().join("Trash/info")), ["a.raf.trashinfo"]);
+    }
+
     #[test]
     fn a_copy_that_may_be_the_last_keeps_its_note() {
         let tmp = folder(&[("a.raf", "raf"), ("note", "")]);
