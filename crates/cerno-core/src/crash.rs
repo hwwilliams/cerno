@@ -1,4 +1,4 @@
-//! Crash reports (D-154 to D-158). A panic hook writes each panic to a report file, with the home
+//! Crash reports (D-154 to D-159). A panic hook writes each panic to a report file, with the home
 //! folder shown as `~`. The folder is always given, so tests write to a temp folder.
 
 use std::ffi::OsString;
