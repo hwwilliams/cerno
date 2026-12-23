@@ -65,8 +65,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
-| D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
-| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
+| D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB (full size, quality 95, at most 10 MB), 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
+| D-49 | A preset's JPEG quality is from 50 to 100. A preset can set a maximum file size. Export then lowers the quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
 | D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
