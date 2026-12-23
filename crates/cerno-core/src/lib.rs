@@ -10,6 +10,8 @@ mod develop;
 pub mod export;
 mod file;
 mod folders;
+#[cfg(target_os = "linux")]
+pub mod instance;
 mod maker_notes;
 pub mod metadata;
 mod mounts;
