@@ -37,14 +37,31 @@ impl Photo {
         self.jpg.as_deref()
     }
 
-    /// The photo's own files: the RAF, then the JPEG. The sidecar isn't one of them.
-    pub fn files(&self) -> impl Iterator<Item = &Path> {
+    /// The RAF, then the JPEG. `files` has the sidecar as well.
+    pub fn images(&self) -> impl Iterator<Item = &Path> {
         self.raf().into_iter().chain(self.jpg())
     }
 
     /// The sidecar, when one exists already.
     pub fn sidecar(&self) -> Option<&Path> {
         self.sidecar.as_deref()
+    }
+
+    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none.
+    pub fn key(&self) -> Option<&Path> {
+        self.jpg().or(self.raf())
+    }
+
+    /// Every file the photo has: its JPEG, its RAF and its sidecar.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        [self.jpg(), self.raf(), self.sidecar()]
+            .into_iter()
+            .flatten()
+    }
+
+    /// Whether `other` is this photo with the same RAF and JPEG. Their sidecars may differ.
+    pub(crate) fn has_same_files(&self, other: &Photo) -> bool {
+        (&self.raf, &self.jpg, self.duplicate) == (&other.raf, &other.jpg, other.duplicate)
     }
 
     /// True for a file that shares its base name with another file of the same kind in its
@@ -65,7 +82,7 @@ impl Photo {
 }
 
 #[derive(Clone, Copy)]
-enum FileType {
+pub(crate) enum FileType {
     Raf,
     Jpg,
     Xmp,
@@ -74,7 +91,7 @@ enum FileType {
 /// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70). Names that start with a
 /// dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
 /// are left out (D-73).
-fn file_type(path: &Path) -> Option<FileType> {
+pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     if path.file_name()?.as_encoded_bytes().starts_with(b".") {
         return None;
     }

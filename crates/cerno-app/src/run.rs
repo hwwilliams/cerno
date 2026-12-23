@@ -202,7 +202,7 @@ fn carry_out(
                     Some((to, name)) => outcome.moved.entry(to).or_insert((name, 0)).1 += 1,
                     None => {
                         outcome.trashed += 1;
-                        outcome.trashed_files += job.photo.files().count();
+                        outcome.trashed_files += job.photo.images().count();
                     }
                 }
                 outcome.gone.insert(job.key);
