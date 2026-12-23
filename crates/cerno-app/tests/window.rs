@@ -1105,6 +1105,200 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
     }
 }
 
+/// Five photos, of which the second and fourth are marked for delete and the third for `./picks`.
+fn five_with_marks() -> tempfile::TempDir {
+    let tmp = numbered(5);
+    for (i, to) in [
+        (1, cerno_core::Mark::Delete),
+        (2, cerno_core::Mark::Move("./picks".into())),
+        (3, cerno_core::Mark::Delete),
+    ] {
+        mark(&tmp.path().join(format!("p000{i}.jpg")), to);
+    }
+    tmp
+}
+
+/// Picks a filter in the Show section by its label, once it has the count that the label ends with.
+fn pick_filter(harness: &mut Harness<'_, App>, label: &str) {
+    wait_for_label(harness, label);
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+/// The names of the thumbnails on screen, in order.
+fn cells(harness: &Harness<'_, App>) -> Vec<String> {
+    let cells = harness.get_all_by_label_contains("  ·  ");
+    let labels = cells.map(|cell| cell.accesskit_node().label().unwrap_or_default());
+    let name = |label: String| label.split("  ·  ").next().unwrap().to_owned();
+    labels.map(name).collect()
+}
+
+#[test]
+fn a_filter_shows_its_photos_and_the_bars_name_it() {
+    for grid in [false, true] {
+        let tmp = five_with_marks();
+        let mut settings = with_targets(&["./picks", "~/family"]);
+        settings.targets[1].name = "Family".into();
+        let mut harness = open_to_mark(tmp.path(), settings);
+        if grid {
+            press(&mut harness, egui::Key::G);
+        }
+        assert!(harness.query_by_label_contains("Show: ").is_none());
+        pick_filter(&mut harness, "Show Delete, 2 photos");
+        assert_eq!(cells(&harness), ["p0001", "p0003"]);
+        // In the title bar and the status bar.
+        assert_eq!(harness.get_all_by_label("Show: Delete").count(), 2);
+        harness.get_by_label("(2 photos)");
+        // Keys and full view go only through these.
+        harness.get_by_label("p0001 · JPG only");
+        press(&mut harness, egui::Key::D);
+        harness.get_by_label("p0003 · JPG only");
+        press(&mut harness, egui::Key::Enter);
+        press(&mut harness, egui::Key::A);
+        harness.get_by_label("Can't show p0001");
+        press(&mut harness, egui::Key::Enter);
+        // Another mark changes the counts, and leaves the photo where it is.
+        press(&mut harness, egui::Key::Num1);
+        assert_eq!(cells(&harness), ["p0001", "p0003"]);
+        harness.get_by_label("Show Delete, 1 photo");
+        pick_filter(&mut harness, "Show 1 Target 1, 2 photos");
+        assert_eq!(cells(&harness), ["p0001", "p0002"]);
+        assert_eq!(harness.get_all_by_label("Show: 1 Target 1").count(), 2);
+        pick_filter(&mut harness, "Show Unmarked, 2 photos");
+        assert_eq!(cells(&harness), ["p0000", "p0004"]);
+        // None of them has this mark. The filters stay where they were.
+        let all = harness.get_by_label("Show All, 5 photos").rect();
+        pick_filter(&mut harness, "Show 2 Family, 0 photos");
+        harness.get_by_label(
+            "No photos here are marked for 2 Family. Pick All under Show to see every photo.",
+        );
+        assert_eq!(harness.get_by_label("Show All, 5 photos").rect(), all);
+        press(&mut harness, egui::Key::Enter);
+        harness.get_by_label_contains("No photos here are marked for 2 Family.");
+        press(&mut harness, egui::Key::Enter);
+        pick_filter(&mut harness, "Show All, 5 photos");
+        assert_eq!(cells(&harness).len(), 5);
+        assert!(harness.query_by_label_contains("Show: ").is_none());
+    }
+}
+
+#[test]
+fn the_current_filter_has_a_blue_bar_and_its_marks_colour() {
+    let tmp = five_with_marks();
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    pick_filter(&mut harness, "Show Delete, 2 photos");
+    // The mouse lights the row it's on.
+    harness.hover_at(egui::pos2(600.0, 300.0));
+    harness.run();
+    for (label, on, mark) in [
+        ("Show Delete, 2 photos", true, Some(look::DELETE)),
+        ("Show 1 Target 1, 1 photo", false, Some(look::MOVE)),
+        ("Show Unmarked, 2 photos", false, None),
+    ] {
+        let row = harness.get_by_label(label).rect();
+        let bar = row.with_min_x(0.0).with_max_x(3.0);
+        let blue = count_pixels(&mut harness, bar, rgb(look::HERE));
+        assert_eq!(blue > 60, on, "{label}: {blue} blue pixels");
+        for colour in [look::DELETE, look::MOVE] {
+            let found = count_pixels(&mut harness, row, rgb(colour)) > 100;
+            assert_eq!(found, mark == Some(colour), "{label}: {colour:?}");
+        }
+    }
+}
+
+#[test]
+fn the_filters_stay_in_view_and_scroll_only_in_a_short_window() {
+    let names: Vec<_> = (0..60).map(|i| format!("z{i:02}/q.jpg")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let tmp = shoot(&files);
+    let folders = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|name| format!("./{name}"));
+    let mut harness = open_to_mark(tmp.path(), with_targets(&folders.each_ref().map(|f| &**f)));
+    // More folders than fit, and nine targets.
+    for (height, all_fit) in [(700.0, true), (300.0, false)] {
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        let status = harness.get_by_label("q · JPG only · in z00").rect().top();
+        let last = harness.query_by_label("Show 9 Target 9, 0 photos");
+        let fits = last.is_some_and(|row| row.rect().bottom() <= status);
+        assert_eq!(fits, all_fit, "{height}");
+        let first = harness.get_by_label("Show All, 60 photos").rect();
+        assert!(first.bottom() <= status, "{first:?}");
+    }
+    // Tab goes on to the last filter, which scrolls into view.
+    let mut tabs = 0;
+    loop {
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        if let Some(last) = harness.query_by_label("Show 9 Target 9, 0 photos")
+            && last.is_focused()
+        {
+            let status = harness.get_by_label("q · JPG only · in z00").rect().top();
+            assert!(last.rect().bottom() <= status, "{:?}", last.rect());
+            break;
+        }
+        tabs += 1;
+        assert!(tabs < 100, "Tab never came to the last filter");
+    }
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    harness.get_by_label_contains("No photos here are marked for 9 Target 9.");
+    // Too short for a single filter, and then for anything.
+    for height in [120.0, 60.0, 10.0] {
+        harness.set_size(egui::vec2(1000.0, height));
+        harness.run();
+        assert!(harness.query_by_label("Show All, 60 photos").is_none());
+    }
+}
+
+#[test]
+fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
+    let tmp = five_with_marks();
+    let mut settings = with_targets(&["./picks"]);
+    settings.targets[0].name = "The best ones of the whole trip, to print for the family".into();
+    let mut harness = open_to_mark(tmp.path(), settings.clone());
+    let name = format!("1 {}", settings.targets[0].name);
+    pick_filter(&mut harness, &format!("Show {name}, 1 photo"));
+    harness.set_size(egui::vec2(700.0, 500.0));
+    harness.run();
+    let named: Vec<_> = harness
+        .get_all_by_label_contains("Show: 1 The best")
+        .map(|text| text.rect())
+        .collect();
+    assert_eq!(named.len(), 2);
+    for rect in named {
+        assert!(rect.right() < 700.0 && rect.width() <= 200.0, "{rect:?}");
+    }
+    let height = 500.0;
+    for (width, keys) in [(1200.0, 3), (700.0, 3), (400.0, 1), (330.0, 1)] {
+        harness.set_size(egui::vec2(width, height));
+        harness.run();
+        let count = harness.get_by_label("(1 photo)").rect();
+        assert!(count.right() < width, "{count:?}");
+        // In the status bar, the name gives way to the counts and the mark keys.
+        let shown = harness.get_all_by_label_contains("Show: 1 The best");
+        let name = (shown.map(|text| text.rect())).find(|rect| rect.top() > height / 2.0);
+        let counts = harness.get_by_label("1 to move").rect();
+        let shown = mark_keys(&harness);
+        assert_eq!(shown.len(), keys, "at {width}");
+        let name = name.unwrap();
+        assert!(name.left() >= 0.0, "at {width}: {name:?}");
+        assert!(name.right() <= counts.left(), "at {width}: {name:?}");
+        assert!(counts.right() <= shown[0].rect.left(), "at {width}");
+        assert!(shown[keys - 1].rect.right() <= width, "at {width}");
+    }
+    harness.set_size(egui::vec2(700.0, height));
+    harness.run();
+    // The whole name shows under the mouse.
+    assert!(harness.query_by_label(&settings.targets[0].name).is_none());
+    harness
+        .get_by_label(&format!("Show {name}, 1 photo"))
+        .hover();
+    harness.run();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    harness.run();
+    harness.get_by_label(&settings.targets[0].name);
+}
+
 /// A key, and what's held down with it.
 type Pressed = (egui::Key, egui::Modifiers);
 const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
