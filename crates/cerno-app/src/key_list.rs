@@ -27,6 +27,7 @@ const MAC: bool = cfg!(target_os = "macos");
 pub const COMMAND_Z: &str = if MAC { "Cmd+Z" } else { "Ctrl+Z" };
 pub const COMMAND_ENTER: &str = if MAC { "Cmd+Enter" } else { "Ctrl+Enter" };
 const COMMAND_SCROLL: &str = if MAC { "Cmd+scroll" } else { "Ctrl+scroll" };
+const COMMAND_CLICK: &str = if MAC { "Cmd+click" } else { "Ctrl+click" };
 
 /// The keys that work, in the order they're listed. A group with no keys yet doesn't show.
 const GROUPS: &[Group] = &[
@@ -38,6 +39,10 @@ const GROUPS: &[Group] = &[
             keys(&["Home", "End"], "First / last photo"),
             keys(&["U", "Shift+U"], "Next / previous unmarked photo"),
             keys(&["G"], "Strip or grid"),
+            keys(
+                &[COMMAND_CLICK],
+                "Select a photo, or take it out of the selection",
+            ),
         ],
     },
     Group {
@@ -60,7 +65,7 @@ const GROUPS: &[Group] = &[
             keys(&["Drag", "Middle drag"], "Pan when zoomed in"),
             keys(&["I"], "Show or hide the shot details"),
             keys(&["[", "]"], "Turn the photo left / right"),
-            keys(&["Esc"], "Leave zoom, then full view"),
+            keys(&["Esc"], "Leave zoom, then the selection, then full view"),
         ],
     },
     Group {
