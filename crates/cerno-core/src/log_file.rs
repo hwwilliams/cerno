@@ -1,12 +1,22 @@
 //! Cerno's log file (D-140 to D-145): one file a day, in the system's folder for logs.
+//!
+//! Lines are formatted where they're logged and written on a thread of their own, so a step
+//! never waits on the disk. Every line shows the home folder as `~`, from Cerno and from other
+//! libraries alike. The folder is always given, so tests write to a temp folder.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
+use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::cerno_folder;
 
@@ -15,6 +25,15 @@ pub const KEEP_DAYS: i64 = 14;
 
 /// How big all the log files together can grow, in bytes (D-141).
 pub const MOST_BYTES: u64 = 50_000_000;
+
+/// How many lines can wait for the disk before new ones are dropped (D-145).
+const QUEUE: usize = 10_000;
+
+/// Room kept below `MOST_BYTES` for the line that says the log is full.
+const NOTE_ROOM: u64 = 1_000;
+
+/// How long `flush` waits for the lines before it to be written.
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
 /// Where the logs go (D-140). That is `~/Library/Logs/Cerno` on macOS, and on Linux
 /// `$XDG_STATE_HOME/cerno/logs`, or `~/.local/state/cerno/logs` when that isn't set. None when
@@ -175,12 +194,276 @@ fn hide_home(text: &str, home: &str) -> String {
     out
 }
 
+/// Whether a line comes from Cerno, by its target. Others come from libraries.
+fn is_cerno(target: &str) -> bool {
+    target == "cerno"
+        || ["cerno::", "cerno_core", "cerno_app"]
+            .iter()
+            .any(|start| target.starts_with(start))
+}
+
+/// What goes to the thread that writes.
+enum Message {
+    Line(Line),
+    /// Answers once every line sent before it is written.
+    Flush(mpsc::Sender<()>),
+}
+
+/// A line, before the thread that writes adds the time and hides the home folder.
+struct Line {
+    time: DateTime<Local>,
+    level: Level,
+    /// The library's name, for a line that isn't Cerno's.
+    library: Option<String>,
+    text: String,
+}
+
+/// Cerno's log (D-142): Cerno's lines from `level` up, and other libraries' from `warn` up, or
+/// from `level` when that's higher. Install it once with `install`.
+pub struct LogFile {
+    folder: PathBuf,
+    level: LevelFilter,
+    send: SyncSender<Message>,
+    /// Lines dropped since the writer last said so.
+    dropped: Arc<AtomicU64>,
+}
+
+impl LogFile {
+    /// Starts the thread that writes to the log files in `folder`, after deleting the old ones
+    /// (D-141). Every line shows `homes` as `~`. Nothing is written until the first line.
+    pub fn start(folder: PathBuf, level: LevelFilter, homes: Homes) -> LogFile {
+        let (send, receive) = mpsc::sync_channel(QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let writer = Writer {
+            folder: folder.clone(),
+            homes,
+            dropped: dropped.clone(),
+            day: None,
+            file: None,
+            total: 0,
+            full: false,
+        };
+        let today = Local::now().date_naive();
+        thread::Builder::new()
+            .name("log".into())
+            .spawn(move || writer.run(receive, today))
+            .expect("a thread for the log");
+        LogFile {
+            folder,
+            level,
+            send,
+            dropped,
+        }
+    }
+
+    /// Makes this the log that `log::info!` and the rest write to, for as long as Cerno runs.
+    /// Fails when another log was installed first.
+    pub fn install(self) -> Result<&'static LogFile, log::SetLoggerError> {
+        let level = self.level;
+        let log: &'static LogFile = Box::leak(Box::new(self));
+        log::set_logger(log)?;
+        log::set_max_level(level);
+        Ok(log)
+    }
+
+    /// The folder the files are in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Hands a line to the thread that writes. When too many are waiting already, it's dropped
+    /// and counted, so the caller never waits.
+    fn send(&self, line: Line) {
+        match self.send.try_send(Message::Line(line)) {
+            Err(TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            // The thread stopped, which only a failed write can do. Nothing is left to tell.
+            Err(TrySendError::Disconnected(_)) | Ok(()) => {}
+        }
+    }
+}
+
+impl Log for LogFile {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        let most = if is_cerno(metadata.target()) {
+            self.level
+        } else {
+            self.level.min(LevelFilter::Warn)
+        };
+        metadata.level() <= most
+    }
+
+    fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let target = record.target();
+        self.send(Line {
+            time: Local::now(),
+            level: record.level(),
+            library: (!is_cerno(target)).then(|| target.to_owned()),
+            text: record.args().to_string(),
+        });
+    }
+
+    /// Waits until the lines logged so far are written, or for at most two seconds.
+    fn flush(&self) {
+        let (done, answer) = mpsc::channel();
+        let until = Instant::now() + FLUSH_WAIT;
+        let mut message = Message::Flush(done);
+        loop {
+            match self.send.try_send(message) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(back)) if Instant::now() < until => {
+                    message = back;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(TrySendError::Full(_)) => return,
+            }
+        }
+        let _ = answer.recv_timeout(until.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// The thread that writes.
+struct Writer {
+    folder: PathBuf,
+    homes: Homes,
+    dropped: Arc<AtomicU64>,
+    /// The day of the file lines go to now.
+    day: Option<NaiveDate>,
+    /// That file. None when it couldn't be opened, so the day's lines are lost.
+    file: Option<BufWriter<File>>,
+    /// How many bytes all the files hold.
+    total: u64,
+    /// Whether the day's file has reached the limit, so nothing more is written to it.
+    full: bool,
+}
+
+impl Writer {
+    /// Writes each line that comes, until the last `LogFile` is gone.
+    fn run(mut self, receive: Receiver<Message>, today: NaiveDate) {
+        self.total = self.clean(today, MOST_BYTES - 1);
+        while let Ok(message) = receive.recv() {
+            let mut answers = Vec::new();
+            // Writes all that's waiting, then saves it to the disk once.
+            for message in std::iter::once(message).chain(receive.try_iter()) {
+                match message {
+                    Message::Line(line) => self.write(&line),
+                    Message::Flush(answer) => answers.push(answer),
+                }
+            }
+            let dropped = self.dropped.swap(0, Ordering::Relaxed);
+            if dropped > 0 {
+                self.write(&Line {
+                    time: Local::now(),
+                    level: Level::Warn,
+                    library: None,
+                    text: format!("{dropped} lines were dropped because the disk fell behind"),
+                });
+            }
+            self.save();
+            for answer in answers {
+                let _ = answer.send(());
+            }
+        }
+    }
+
+    /// Deletes the old files until the rest hold at most `most` bytes, as `clean_to` does, and
+    /// gives how many bytes they hold. When the folder can't be read, nothing is deleted.
+    fn clean(&self, today: NaiveDate, most: u64) -> u64 {
+        match clean_to(&self.folder, today, most) {
+            Ok(total) => total,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => {
+                eprintln!("cerno: can't clean up the logs: {e}");
+                0
+            }
+        }
+    }
+
+    /// Adds `line` to the file for its day, opening that first when it isn't open.
+    fn write(&mut self, line: &Line) {
+        let day = line.time.date_naive();
+        if self.day != Some(day) {
+            self.open(day);
+        }
+        if self.full || self.file.is_none() {
+            return;
+        }
+        let mut text = self.format(line);
+        // The room left for lines, past the room kept for the note that the log is full.
+        let room = MOST_BYTES - NOTE_ROOM;
+        if self.total + text.len() as u64 > room {
+            // The older files go first, so only today's can be left.
+            self.save();
+            self.total = self.clean(day, room.saturating_sub(text.len() as u64));
+            if self.total + text.len() as u64 > room {
+                self.full = true;
+                text = self.format(&Line {
+                    time: line.time,
+                    level: Level::Warn,
+                    library: None,
+                    text: format!(
+                        "The log has reached {} MB, so nothing more is written to it today",
+                        MOST_BYTES / 1_000_000
+                    ),
+                });
+            }
+        }
+        if let Some(file) = &mut self.file
+            && file.write_all(text.as_bytes()).is_ok()
+        {
+            self.total += text.len() as u64;
+        }
+    }
+
+    /// Saves what's written to the disk.
+    fn save(&mut self) {
+        if let Some(file) = &mut self.file {
+            let _ = file.flush();
+        }
+    }
+
+    /// Opens the file for `day`, after deleting the files that are now too old. When it can't be
+    /// opened, the day's lines are lost.
+    fn open(&mut self, day: NaiveDate) {
+        self.save();
+        self.day = Some(day);
+        self.total = self.clean(day, MOST_BYTES - 1);
+        self.full = false;
+        let path = self.folder.join(file_name(day));
+        let opened = fs::create_dir_all(&self.folder)
+            .and_then(|()| OpenOptions::new().create(true).append(true).open(&path));
+        self.file = opened
+            .inspect_err(|e| eprintln!("cerno: can't write the log: {e}"))
+            .ok()
+            .map(BufWriter::new);
+    }
+
+    /// `line` as it goes in the file, ending with a line break. A message of several lines has
+    /// the ones after its first indented.
+    fn format(&self, line: &Line) -> String {
+        let time = line.time.format("%Y-%m-%d %H:%M:%S%.3f");
+        let level = line.level.as_str().to_ascii_lowercase();
+        let library = line
+            .library
+            .as_deref()
+            .map_or(String::new(), |name| format!("[{name}] "));
+        let text = self.homes.hide(&line.text);
+        let text = text.trim_end().replace('\n', "\n    ");
+        format!("{time} {level:<5} {library}{text}\n")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
 
     use crate::folders::tests::vars;
+    use chrono::NaiveDateTime;
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -297,5 +580,220 @@ mod tests {
         // A home inside another goes after it, so the longer one is never cut in half.
         let homes = Homes::new(&[PathBuf::from("/home"), PathBuf::from("/home/ana")]);
         assert_eq!(homes.hide("/home/ana/x and /home/bo"), "~/x and ~/bo");
+    }
+
+    /// A log at `level` in a new temp folder, with that folder as its home.
+    fn log_in(tmp: &Path, level: LevelFilter) -> LogFile {
+        LogFile::start(tmp.join("logs"), level, Homes::new(&[tmp.to_path_buf()]))
+    }
+
+    fn line(log: &LogFile, target: &str, level: Level, text: std::fmt::Arguments) {
+        log.log(
+            &Record::builder()
+                .target(target)
+                .level(level)
+                .args(text)
+                .build(),
+        );
+    }
+
+    /// What the log in `tmp` holds today.
+    fn written(tmp: &Path) -> String {
+        let file = tmp.join("logs").join(file_name(Local::now().date_naive()));
+        fs::read_to_string(file).unwrap_or_default()
+    }
+
+    #[test]
+    fn lines_have_the_time_the_level_and_the_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = log_in(tmp.path(), LevelFilter::Info);
+        line(
+            &log,
+            "cerno_core::apply",
+            Level::Info,
+            format_args!("Moved a.jpg"),
+        );
+        line(
+            &log,
+            "cerno_app",
+            Level::Error,
+            format_args!("Two\nlines\n"),
+        );
+        log.flush();
+        let text = written(tmp.path());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let time = &lines[0][..23];
+        NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S%.3f").unwrap();
+        assert_eq!(&lines[0][23..], " info  Moved a.jpg");
+        assert_eq!(&lines[1][23..], " error Two");
+        assert_eq!(lines[2], "    lines");
+    }
+
+    #[test]
+    fn cerno_keeps_its_level_and_other_libraries_keep_warn_and_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let info = log_in(tmp.path(), LevelFilter::Info);
+        let kept = |log: &LogFile, target, level| {
+            log.enabled(&Metadata::builder().target(target).level(level).build())
+        };
+        assert!(kept(&info, "cerno", Level::Info));
+        assert!(kept(&info, "cerno_core::cache", Level::Info));
+        assert!(!kept(&info, "cerno_app::picture", Level::Debug));
+        assert!(kept(&info, "wgpu_core", Level::Warn));
+        assert!(!kept(&info, "wgpu_core", Level::Info));
+        // A library whose name only starts like Cerno's is another library.
+        assert!(!kept(&info, "cernovich", Level::Info));
+
+        let debug = log_in(tmp.path(), LevelFilter::Debug);
+        assert!(kept(&debug, "cerno_app::picture", Level::Debug));
+        assert!(!kept(&debug, "wgpu_core", Level::Info));
+        let error = log_in(tmp.path(), LevelFilter::Error);
+        assert!(!kept(&error, "cerno", Level::Warn));
+        assert!(!kept(&error, "wgpu_core", Level::Warn));
+        assert!(kept(&error, "wgpu_core", Level::Error));
+
+        line(&info, "cerno_app", Level::Debug, format_args!("not kept"));
+        line(&info, "wgpu_core", Level::Info, format_args!("not kept"));
+        line(&info, "wgpu_core", Level::Warn, format_args!("No adapter"));
+        info.flush();
+        let text = written(tmp.path());
+        assert!(text.ends_with(" warn  [wgpu_core] No adapter\n"), "{text}");
+        assert!(!text.contains("not kept"), "{text}");
+    }
+
+    #[test]
+    fn no_line_holds_the_home_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let log = log_in(home, LevelFilter::Info);
+        // An error from the system that names a folder in the home folder.
+        let missing = home.join("Photos/missing");
+        let e = rusqlite::Connection::open(missing.join("cerno-cache.db")).unwrap_err();
+        assert!(e.to_string().contains(home.to_str().unwrap()), "{e}");
+        line(
+            &log,
+            "cerno_core::watch",
+            Level::Warn,
+            format_args!("Can't watch: {e}"),
+        );
+        line(
+            &log,
+            "notify",
+            Level::Error,
+            format_args!("{}", missing.display()),
+        );
+        line(
+            &log,
+            "cerno",
+            Level::Info,
+            format_args!("Opened {}", home.display()),
+        );
+        log.flush();
+
+        let text = written(home);
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(!text.contains(home.to_str().unwrap()), "{text}");
+        assert!(text.contains("~/Photos/missing"), "{text}");
+        assert!(text.contains("[notify] ~/Photos/missing\n"), "{text}");
+        assert!(text.ends_with("Opened ~\n"), "{text}");
+    }
+
+    /// A writer for `folder`, as `LogFile::start` makes it.
+    fn writer(folder: &Path) -> Writer {
+        Writer {
+            folder: folder.to_path_buf(),
+            homes: Homes::default(),
+            dropped: Arc::new(AtomicU64::new(0)),
+            day: None,
+            file: None,
+            total: 0,
+            full: false,
+        }
+    }
+
+    fn at(time: &str, text: &str) -> Line {
+        let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M").unwrap();
+        Line {
+            time: time.and_local_timezone(Local).earliest().unwrap(),
+            level: Level::Info,
+            library: None,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_new_day_starts_a_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut writer = writer(tmp.path());
+        writer.write(&at("2027-01-05 23:59", "late"));
+        writer.write(&at("2027-01-06 00:01", "early"));
+        writer.save();
+        let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
+        assert!(read("2027-01-05").ends_with(" info  late\n"));
+        assert!(read("2027-01-06").ends_with(" info  early\n"));
+    }
+
+    #[test]
+    fn a_full_day_says_so_and_then_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = MOST_BYTES - NOTE_ROOM - 40;
+        let path = log_of(tmp.path(), day("2027-01-05"), before);
+        let mut writer = writer(tmp.path());
+        writer.write(&at("2027-01-05 10:00", "fits"));
+        writer.write(&at("2027-01-05 10:01", "doesn't fit"));
+        writer.write(&at("2027-01-05 10:02", "after"));
+        writer.save();
+        let bytes = fs::read(&path).unwrap();
+        assert!((bytes.len() as u64) < MOST_BYTES, "{}", bytes.len());
+        let end = String::from_utf8(bytes[before as usize..].to_vec()).unwrap();
+        let lines: Vec<&str> = end.lines().map(|line| &line[24..]).collect();
+        assert_eq!(
+            lines,
+            [
+                "info  fits",
+                "warn  The log has reached 50 MB, so nothing more is written to it today"
+            ]
+        );
+        // The next day starts again.
+        writer.write(&at("2027-01-06 10:00", "next day"));
+        writer.save();
+        assert!(!path.exists());
+        assert!(tmp.path().join(file_name(day("2027-01-06"))).exists());
+    }
+
+    #[test]
+    fn dropped_lines_are_counted_in_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let writer = writer(tmp.path());
+        writer.dropped.store(3, Ordering::Relaxed);
+        let (send, receive) = mpsc::sync_channel(1);
+        let now = Local::now();
+        let line = Line {
+            time: now,
+            ..at("2027-01-05 10:00", "kept")
+        };
+        send.send(Message::Line(line)).unwrap();
+        drop(send);
+        let dropped = writer.dropped.clone();
+        writer.run(receive, now.date_naive());
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        let text = fs::read_to_string(tmp.path().join(file_name(now.date_naive()))).unwrap();
+        assert!(text.contains(" info  kept\n"), "{text}");
+        assert!(
+            text.contains(" warn  3 lines were dropped because the disk fell behind\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_made_loses_the_lines_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("file");
+        fs::write(&blocked, "").unwrap();
+        let log = LogFile::start(blocked.join("logs"), LevelFilter::Info, Homes::default());
+        line(&log, "cerno", Level::Info, format_args!("lost"));
+        log.flush();
+        assert!(blocked.is_file());
     }
 }
