@@ -138,14 +138,17 @@ pub struct Marks {
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
     generation: u64,
+    /// Goes up when what `known` gives may have changed.
+    version: u64,
     worker: Option<JoinHandle<()>>,
 }
 
 /// What a photo's sidecar holds: its mark, or none. An error when it can't be read.
 type Reading = Result<Option<Mark>, Unreadable>;
 
-#[derive(Debug, Clone, PartialEq)]
-struct Unreadable;
+/// A photo's sidecar can't be read, so its mark isn't known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unreadable;
 
 /// A photo's mark, as far as the window knows.
 struct Held {
@@ -289,6 +292,7 @@ impl Marks {
             turned: Vec::new(),
             old_writes: 0,
             generation: 0,
+            version: 0,
             worker: None,
         };
         (marks, send)
@@ -308,6 +312,7 @@ impl Marks {
                             self.marks.insert(key, Held { mark, write: 0 });
                         }
                     }
+                    self.version += 1;
                 }
                 Done::Read { .. } => {}
                 Done::Wrote {
@@ -318,8 +323,10 @@ impl Marks {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(&write.key)
                         && held.write == write.number
+                        && held.mark != holds
                     {
                         held.mark = holds;
+                        self.version += 1;
                     }
                     let photo = write.photo.clone();
                     if let Err(error) = settle(&mut self.changes, &write, result) {
@@ -404,6 +411,7 @@ impl Marks {
             write,
         };
         self.marks.insert(row.key.clone(), held);
+        self.version += 1;
         self.queue(Edit::Mark(Write {
             number: write,
             key: row.key.clone(),
@@ -421,9 +429,12 @@ impl Marks {
     /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
     /// the photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let held = self.marks.entry(row.key.clone()).or_insert_with(|| Held {
-            mark: read(&row.photo),
-            write: 0,
+        let held = self.marks.entry(row.key.clone()).or_insert_with(|| {
+            self.version += 1;
+            Held {
+                mark: read(&row.photo),
+                write: 0,
+            }
         });
         held.mark.clone().ok().flatten()
     }
@@ -439,6 +450,20 @@ impl Marks {
         self.marks.get(key).is_some_and(|held| held.mark.is_ok())
     }
 
+    /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
+    /// None when it hasn't been read yet, or not since the window last started over.
+    pub fn known(&self, key: &Path) -> Option<Result<Option<&Mark>, Unreadable>> {
+        let held = self.marks.get(key)?;
+        let read_since = held.write == 0 || held.write > self.old_writes;
+        let mark = held.mark.as_ref().map(Option::as_ref);
+        read_since.then_some(mark.map_err(|error| *error))
+    }
+
+    /// A number that goes up when what `known` gives may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
     /// still waiting go first, so the marks made show until they're read back. Undo doesn't go back
     /// past this.
@@ -448,6 +473,7 @@ impl Marks {
         self.marks.retain(|_, held| held.write > 0);
         self.old_writes = self.writes;
         self.generation += 1;
+        self.version += 1;
         let mut queue = lock(&self.shared);
         queue.reads.clear();
         queue.generation = self.generation;
@@ -662,11 +688,11 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One empty JPEG per name under `root`, as rows.
-    fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
+    pub fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
         names
             .iter()
             .map(|n| {
@@ -829,6 +855,62 @@ mod tests {
     }
 
     #[test]
+    fn no_mark_is_known_only_once_its_read_and_each_change_shows_in_the_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        let mut version = marks.version();
+        let mut changed = |marks: &Marks| {
+            let before = std::mem::replace(&mut version, marks.version());
+            marks.version() > before
+        };
+        let read = |marks: &Marks| Done::Read {
+            generation: marks.generation,
+            marks: vec![(rows[0].key.clone(), Ok(None))],
+        };
+        marks.want(&rows);
+        assert_eq!(marks.known(&rows[0].key), None);
+        assert!(!changed(&marks));
+        marks.send.send(read(&marks)).unwrap();
+        marks.poll();
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
+        assert!(changed(&marks));
+        marks.read_now(&rows[1]);
+        assert_eq!(marks.known(&rows[1].key), Some(Ok(None)));
+        assert!(changed(&marks));
+        marks.read_now(&rows[1]);
+        assert!(!changed(&marks), "it was read before");
+        marks.set(&rows[0], delete());
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(delete().as_ref())));
+        assert!(changed(&marks));
+        write_next(&marks, &mut writer, false);
+        marks.poll();
+        assert!(!changed(&marks), "the sidecar holds what already shows");
+        // The mark still shows in a folder opened again, but its sidecar may have changed since.
+        marks.clear();
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert_eq!(marks.known(&rows[0].key), None);
+        assert!(changed(&marks));
+        marks.send.send(read(&marks)).unwrap();
+        marks.poll();
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
+    }
+
+    #[test]
+    fn a_mark_that_goes_back_shows_in_the_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = photo_that_can_fail(tmp.path());
+        let (mut marks, _send) = Marks::without_worker();
+        marks.set(&row, delete());
+        let version = marks.version();
+        write_next(&marks, &mut Writer::default(), true);
+        assert_eq!(marks.poll().len(), 1);
+        assert_eq!(marks.known(&row.key), Some(Ok(None)));
+        assert!(marks.version() > version);
+    }
+
+    #[test]
     fn undo_takes_back_each_mark_in_turn_and_no_mark_too() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
@@ -889,13 +971,18 @@ mod tests {
     /// A photo whose sidecar, from another app, can be made read-only so writes to it fail.
     fn photo_that_can_fail(root: &Path) -> Row {
         let row = rows(root, &["a"]).remove(0);
-        // With a sidecar of another app, as only one that's there can be read-only.
+        // Only a sidecar that's there can be read-only.
+        write_other_sidecar(&row);
+        row
+    }
+
+    /// Gives `row`'s photo a sidecar from another app, with no mark.
+    pub fn write_other_sidecar(row: &Row) {
         write_mark(&row.photo, Some(&Mark::Delete)).unwrap();
-        let sidecar = root.join("a.xmp");
+        let sidecar = row.key.with_extension("xmp");
         let text = std::fs::read_to_string(&sidecar).unwrap();
         std::fs::write(&sidecar, text.replace("-1", "3")).unwrap();
-        assert!(holds(&row, None));
-        row
+        assert!(holds(row, None));
     }
 
     /// Takes the oldest write still waiting, of a mark.
@@ -972,7 +1059,7 @@ mod tests {
         Some(Mark::Delete)
     }
 
-    fn move_to(folder: &str) -> Option<Mark> {
+    pub fn move_to(folder: &str) -> Option<Mark> {
         Some(Mark::Move(folder.into()))
     }
 
