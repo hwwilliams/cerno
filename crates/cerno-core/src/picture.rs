@@ -139,16 +139,45 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 /// for more than the preview holds (`Picture::preview`).
 pub fn develop_picture(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> {
     let raf = (photo.raf()).ok_or_else(|| invalid("the photo has no RAF".into()))?;
-    let preview = raf_preview(raf)?.turned_by(shown_orientation(photo));
-    let (w, h) = size(&preview).map_err(invalid)?;
-    let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
-    let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
+    let RafSizes {
+        preview,
+        size: (w, h),
+        bigger,
+        full,
+    } = raf_sizes(raf, shown_orientation(photo))?;
     let rgb = develop_raw(raf, &preview, (w, h), wanted.long(full), sharpened)?;
     Ok(Picture {
         rgb,
         full,
         preview: bigger.map(|_| w.max(h)),
         orientation: preview.orientation,
+    })
+}
+
+/// A RAF's preview, and the sizes a picture of it can have.
+pub(crate) struct RafSizes {
+    /// The preview, turned by the orientation asked for or by its own.
+    pub preview: Preview,
+    /// The preview's width and height, as stored.
+    pub size: (u32, u32),
+    /// The raw's width and height as stored, when it's bigger than the preview and of a size a
+    /// picture can have.
+    pub bigger: Option<(u32, u32)>,
+    /// The biggest picture's width and height, upright: the raw's, or else the preview's.
+    pub full: (u32, u32),
+}
+
+/// The RAF's preview turned by `turned`, or by its own orientation, and its sizes.
+pub(crate) fn raf_sizes(raf: &Path, turned: Option<u16>) -> io::Result<RafSizes> {
+    let preview = raf_preview(raf)?.turned_by(turned);
+    let (w, h) = size(&preview).map_err(invalid)?;
+    let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
+    let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
+    Ok(RafSizes {
+        preview,
+        size: (w, h),
+        bigger,
+        full,
     })
 }
 
@@ -179,12 +208,12 @@ fn is_bigger((width, height): (u32, u32), preview: (u32, u32)) -> bool {
         && (width as usize).saturating_mul(height as usize) <= MOST_PIXELS
 }
 
-fn invalid(e: Error) -> io::Error {
+pub(crate) fn invalid(e: Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
 /// A width and height as stored, turned by an EXIF orientation.
-fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
+pub(crate) fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
     if (5..=8).contains(&orientation) {
         (h, w)
     } else {
@@ -193,12 +222,14 @@ fn upright((w, h): (u32, u32), orientation: u16) -> (u32, u32) {
 }
 
 /// A JPEG's width and height, as stored.
-fn size(preview: &Preview) -> Result<(u32, u32), Error> {
+pub(crate) fn size(preview: &Preview) -> Result<(u32, u32), Error> {
     let header = decompressor()?.read_header(&preview.jpeg)?;
     Ok((u32::try_from(header.width)?, u32::try_from(header.height)?))
 }
 
-fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
+/// The JPEG's picture, `long` px on its long side or its own size when smaller, turned upright by
+/// its orientation.
+pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     if header.width.saturating_mul(header.height) > MOST_JPEG_PIXELS {

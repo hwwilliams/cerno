@@ -141,6 +141,13 @@ pub(crate) fn exif_block(mut jpeg: &[u8]) -> Option<Vec<u8>> {
     Headers::read(&mut jpeg, false).ok()?.exif
 }
 
+/// A JPEG's EXIF block, as `exif_block` gives it, and the parts of its colour profile. Only the
+/// headers are read.
+pub(crate) fn colour_headers(mut jpeg: &[u8]) -> io::Result<(Option<Vec<u8>>, Vec<IccPart>)> {
+    let headers = Headers::read(&mut jpeg, false)?;
+    Ok((headers.exif, headers.icc))
+}
+
 /// The width and height the RAF's raw develops to, as stored before any turn, or None when the
 /// RAF doesn't give them. They're in the directory that the header points to with the offset and
 /// length at bytes 92 and 96, big-endian. The directory is a count, then for each entry a tag, a
@@ -249,7 +256,15 @@ struct Headers {
     flashpix: Vec<Vec<u8>>,
     /// The image's width and height, from its frame header.
     size: Option<(u32, u32)>,
+    /// Each part of the colour profile, after its `ICC_PROFILE\0` name.
+    icc: Vec<IccPart>,
 }
+
+/// A part of a JPEG's colour profile: its number from 1, how many parts there are, and its bytes.
+pub(crate) type IccPart = (u8, u8, Vec<u8>);
+
+/// What starts an APP2 block that holds a part of the colour profile.
+pub(crate) const ICC_NAME: &[u8] = b"ICC_PROFILE\0";
 
 impl Headers {
     /// Reads the headers, and the FlashPix blocks only when `flashpix` asks for them, since they
@@ -294,6 +309,13 @@ impl Headers {
                 0xE2 if len >= 5 => {
                     let name = read_n(r, 5)?;
                     let rest = usize::from(len) - 5;
+                    if name == ICC_NAME[..5] {
+                        let body = read_n(r, rest)?;
+                        if let Some([seq, count, data @ ..]) = body.strip_prefix(&ICC_NAME[5..]) {
+                            headers.icc.push((*seq, *count, data.to_vec()));
+                        }
+                        continue;
+                    }
                     flashpix_bytes += rest;
                     // Past the most a preview may hold, the blocks are a damaged file's.
                     if flashpix
@@ -528,7 +550,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
+    pub(crate) fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
         out.extend([0xFF, marker]);
         out.extend(((body.len() + 2) as u16).to_be_bytes());
         out.extend(body);
