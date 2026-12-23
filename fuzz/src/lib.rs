@@ -45,14 +45,15 @@ pub fn photo(dir: &str, files: &[(&str, &[u8])]) -> Photo {
 /// still aborts the run, even where Cerno catches it.
 ///
 /// A panic counts as rawler's when rawler's code is on the stack. Where it was raised isn't
-/// enough, since rawler's calls into other crates, such as byteorder, panic in those.
+/// enough, since rawler's calls into other crates, such as byteorder, panic in those. A frame
+/// that was inlined shows only its function's bare name, so rawler's source folder counts too.
 pub fn crash_on_panics_outside_rawler() {
     static SET: Once = Once::new();
     SET.call_once(|| {
         let libfuzzer = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let stack = std::backtrace::Backtrace::force_capture().to_string();
-            if !stack.contains(" rawler::") {
+            if !stack.contains(" rawler::") && !stack.contains("/rawler-") {
                 libfuzzer(info);
             }
         }));
