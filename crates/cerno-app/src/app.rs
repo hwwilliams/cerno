@@ -2043,21 +2043,20 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.asked_front = Some(now);
             if let Request::Open(folder) = request {
-                self.waiting = Some(folder);
                 if let Some(until) = self.busy() {
-                    let name = display_name(self.waiting.as_deref().unwrap_or(Path::new("")));
+                    let name = display_name(&folder);
                     self.notice.say(format!("{name} opens once {until}."));
                 }
+                self.waiting = Some(folder);
             }
         }
         self.ask_for_attention(ctx, now);
-        if self.waiting.is_none() || self.busy().is_some() {
-            return;
-        }
-        self.close_dialogs();
-        self.full_view = false;
-        self.zoom.fit();
-        if let Some(folder) = self.waiting.take() {
+        if self.busy().is_none()
+            && let Some(folder) = self.waiting.take()
+        {
+            self.close_dialogs();
+            self.full_view = false;
+            self.fit();
             self.open(folder);
         }
     }
@@ -2123,7 +2122,7 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.take_requests(&ui.ctx().clone());
+        self.take_requests(ui.ctx());
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
         self.poll_marks();
@@ -3408,7 +3407,7 @@ mod tests {
         viewports.flat_map(|v| &v.commands).any(|c| c == command)
     }
 
-    /// The window on `first`, taking what later starts ask from the mailbox it gives.
+    /// `app` in a window that takes what later starts ask from the mailbox it gives.
     fn taking_requests(app: App) -> (Mailbox, Harness<'static, App>) {
         let mailbox = Mailbox::default();
         let app = app.with_requests(mailbox.clone());
