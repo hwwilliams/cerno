@@ -3877,6 +3877,27 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
 }
 
 #[test]
+fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_point() {
+    let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
+    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
+    let esc = (egui::Key::Escape, egui::Modifiers::NONE);
+    let plain = exposed_jpeg((1, 250), 28, 400);
+    for (photo, loaded, zooms) in [
+        (photo, FOCUS, false),
+        (plain, "Shot details: photo, 1/250, f/2.8, ISO 400", true),
+    ] {
+        let (_tmp, mut harness) = open_full_photo(photo);
+        press(&mut harness, egui::Key::I);
+        wait_for_label(&mut harness, loaded);
+        // Esc leaves full view when Shift+Z did nothing, and goes back to fit when it zoomed.
+        press_in_one_frame(&mut harness, &[RIGHT, shift_z, esc]);
+        harness.run();
+        let left = harness.query_by_label("Open folder").is_some();
+        assert_eq!(left, !zooms);
+    }
+}
+
+#[test]
 fn a_zoomed_photo_turns_back_to_fit() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);
