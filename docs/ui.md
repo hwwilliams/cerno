@@ -155,13 +155,13 @@ The overlay is light text along the bottom of the picture, on a dark shade that 
 ### Focus and highlights
 
 These work in the browser view and in full view.
-- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). Shift+Z zooms to 100% centred on it. A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
 - **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
 
 ### Turning a photo
 
 [ turns the photo 90° to the left, and ] turns it 90° to the right (D-105). The turn is saved in the sidecar at once, and the photo files never change. The picture, the thumbnail and the export all show it. A saved crop turns with the photo.
-- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load.
+- The view stays on the photo. The picture and the thumbnail show the photo as it was until the turned ones load. The focus point turns with them, and Shift+Z does nothing until the turned picture is there.
 - In full view, a zoomed photo goes back to fit as it turns.
 - On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
 - Undo takes back marks only. The other key turns the photo back.
@@ -271,7 +271,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
-| Shift+Z | Zoom to 100% centred on the focus point (D-98) |
+| Shift+Z | Zoom to 100% centred on the focus point (D-98). Without one, the same as Z |
 | H | Show or hide clipped highlights (D-100) |
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
