@@ -32,6 +32,10 @@ unsafe_code = "forbid"
 debug-assertions = true
 overflow-checks = false
 
+# The same for the crate's own tests, as in the workspace.
+[profile.dev.package.rawler]
+overflow-checks = false
+
 [lib]
 path = "src/lib.rs"
 
