@@ -32,7 +32,7 @@ impl Filter {
         }
         known.map(|mark| match (self, mark) {
             (Filter::Unmarked, Ok(None)) | (Filter::Delete, Ok(Some(Mark::Delete))) => true,
-            (Filter::Target(folder), Ok(Some(Mark::Move(to)))) => *folder == list::full(to),
+            (Filter::Target(folder), Ok(Some(Mark::Move(to)))) => list::is_folder(folder, to),
             _ => false,
         })
     }
@@ -41,7 +41,7 @@ impl Filter {
     pub fn is_offered(&self, targets: &[MoveTarget]) -> bool {
         match self {
             Filter::Target(folder) => (targets.iter())
-                .any(|target| !target.folder.is_empty() && *folder == list::full(&target.folder)),
+                .any(|target| !target.folder.is_empty() && list::is_folder(folder, &target.folder)),
             _ => true,
         }
     }

@@ -331,6 +331,25 @@ fn photos_that_fail_stay_and_one_message_says_so() {
 }
 
 #[test]
+fn a_mark_another_app_changed_isnt_applied_and_shows_after_that() {
+    let shoot = shoot(&[("a.jpg", delete())]);
+    let mut harness = shoot.open();
+    wait_for(&mut harness, "Apply 1 mark, shows the plan first");
+    let a = pair([shoot.folder().join("a.jpg")]).remove(0);
+    write_mark(&a, move_to("./picks").as_ref()).unwrap();
+    open_plan(&mut harness, "Apply 1 mark");
+    harness.get_by_label("Move to the trash, 1 photo, 1 file");
+    harness.get_by_label("Apply 1 mark").click();
+    wait_for(
+        &mut harness,
+        "Can't apply the mark of a: its mark has changed",
+    );
+    assert_eq!(shoot.photos(), ["a.jpg"]);
+    open_plan(&mut harness, "Apply 1 mark");
+    wait_for(&mut harness, "Move to Target 1, ./picks, 1 photo, 1 file");
+}
+
+#[test]
 fn with_nothing_marked_the_plan_says_so() {
     let shoot = shoot(&[("a.jpg", None)]);
     let mut harness = shoot.open();

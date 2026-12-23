@@ -34,7 +34,7 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
         .filter_map(|e| {
             let photo: &Photo = e.photo();
             Some(Row {
-                key: photo.jpg().or(photo.raf())?.to_path_buf(),
+                key: key(photo)?.to_path_buf(),
                 name: photo.base().to_string_lossy().into_owned(),
                 kind: photo.kind(),
                 subfolder: view.subfolder_of(e).map(Path::to_path_buf),
@@ -43,6 +43,11 @@ pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
             })
         })
         .collect()
+}
+
+/// What tells the photo's row apart from the others.
+pub fn key(photo: &Photo) -> Option<&Path> {
+    photo.jpg().or(photo.raf())
 }
 
 /// Every kind, for the space that the widest of their labels takes.
@@ -80,25 +85,34 @@ pub fn kind_badge(kind: Kind) -> Option<&'static str> {
 
 /// The target with `folder`, and its key. The first one, when two have it.
 pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize, &'a MoveTarget)> {
+    let path = full(folder);
     // A target with no folder can't be moved to.
     (1..)
         .zip(targets)
-        .find(|(_, target)| !folder.is_empty() && same_folder(&target.folder, folder))
+        .find(|(_, target)| !folder.is_empty() && is_folder(&path, &target.folder))
 }
 
 /// Whether two move folders are the same path, though typed another way, as "./picks/" and
 /// "./picks" are, or "~/best" and "/home/u/best".
 pub fn same_folder(a: &str, b: &str) -> bool {
-    full(a) == full(b)
+    is_folder(&full(a), b)
+}
+
+/// Whether the move folder `folder` is the one at `path`, which `full` gave. It's asked for every photo
+/// with each filter, so it makes no path of its own.
+pub fn is_folder(path: &Path, folder: &str) -> bool {
+    match (folder.strip_prefix("~/"), home()) {
+        (Some(rest), Some(home)) => {
+            let rest = Path::new(rest.trim_start_matches('/'));
+            path.strip_prefix(home).is_ok_and(|inside| inside == rest)
+        }
+        _ => path == Path::new(folder),
+    }
 }
 
 /// The path of a move folder, with `~/` written out.
 pub fn full(folder: &str) -> Cow<'_, Path> {
-    match (folder.strip_prefix("~/"), home()) {
-        // A second `/` would make what's joined a full path of its own.
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')).into(),
-        _ => Path::new(folder).into(),
-    }
+    cerno_core::full_folder(folder, home())
 }
 
 /// The user's home folder, as it was when Cerno started. Only a full path counts.

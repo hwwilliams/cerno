@@ -8,7 +8,7 @@ use cerno_core::{MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
 use super::{Open, SettingsDialog};
-use crate::look;
+use crate::{list, look};
 
 /// The width of the column with the targets' keys.
 const KEY_WIDTH: f32 = 24.0;
@@ -46,7 +46,7 @@ impl SettingsDialog {
 
 /// Whether a target in `settings` can't be used.
 pub(super) fn has_problem(settings: &Settings) -> bool {
-    (0..TARGETS).any(|i| settings.target_problem(i).is_some())
+    (0..TARGETS).any(|i| settings.target_problem(i, list::home()).is_some())
 }
 
 /// What to do about `problem`.
@@ -172,7 +172,7 @@ impl Open {
                     clicked = Some(Click::Browse(i));
                 }
             });
-            if let Some(problem) = edited.target_problem(i) {
+            if let Some(problem) = edited.target_problem(i, list::home()) {
                 ui.horizontal(|ui| {
                     if side_by_side {
                         ui.add_space(KEY_WIDTH + name_width + 2.0 * gap);
@@ -431,7 +431,10 @@ mod tests {
         // The test's fonts have no sign for the part that isn't text, so it isn't drawn.
         harness.state_mut().marking_clicked(Click::Browse(0));
         let edited = harness.state().open.as_ref().unwrap().edited();
-        assert_eq!(edited.target_problem(0), Some(TargetProblem::BadCharacter));
+        assert_eq!(
+            edited.target_problem(0, None),
+            Some(TargetProblem::BadCharacter)
+        );
     }
 
     #[test]
