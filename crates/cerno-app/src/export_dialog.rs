@@ -115,17 +115,6 @@ impl Window<'_> {
             .or_else(|| choices.first().map(|(which, _)| which.clone()))
     }
 
-    /// The first photo that `which` takes.
-    pub fn first_photo(&self, which: &Which) -> Option<&Row> {
-        let mut in_view = self.show.photos().iter();
-        match which {
-            Which::This(key) => in_view.find(|row| row.key == *key),
-            Which::Selected => in_view.find(|row| self.selection.contains(&row.key)),
-            Which::Group(filter) => in_view.find(|row| filter.shows(self.marks, &row.key)),
-            Which::All => in_view.next(),
-        }
-    }
-
     /// The photos that `which` takes, in the order of the view.
     pub fn photos(&self, which: &Which) -> Vec<&Row> {
         let in_view = self.show.photos().iter();
@@ -581,6 +570,12 @@ struct Open {
     ask: bool,
     /// Export was off in the last frame, so Cancel may have the keyboard focus in its place.
     waiting: bool,
+    /// The photos were picked in the dialog. Until they are, they follow what the window offers first.
+    chosen: bool,
+    /// A text field had the keyboard focus last, and nothing else has had it since.
+    in_field: bool,
+    /// A text field has the keyboard focus this frame, or gave it up.
+    field_now: bool,
     /// The size of the first photo's picture, once it's been read.
     full: Option<FullSize>,
     names: NameCache,
@@ -636,6 +631,9 @@ impl ExportDialog {
                 picked,
                 ask: false,
                 waiting: false,
+                chosen: false,
+                in_field: false,
+                field_now: false,
                 full: None,
                 names: NameCache::default(),
             });
@@ -644,11 +642,14 @@ impl ExportDialog {
         let Some(open) = &mut self.open else { return };
         dialog::only_new_presses(ctx);
         let choices = window.photo_choices();
-        if !(open.picked.which.as_ref()).is_some_and(|which| offers(&choices, which)) {
-            // The photos it was on are gone, or no longer in the group.
+        if !open.chosen {
+            // A selection, or the filter's group once its marks are read (D-44).
             let first = window.first_choice(&choices);
             open.start.which.clone_from(&first);
             open.picked.which = first;
+        } else if !(open.picked.which.as_ref()).is_some_and(|which| offers(&choices, which)) {
+            // The photos picked are gone, or no longer in the group. Export is off until others are.
+            open.picked.which = None;
         }
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "export", |ui| {
@@ -656,6 +657,7 @@ impl ExportDialog {
         });
         let (outside, close) = (modal.backdrop_response.clicked(), modal.should_close());
         let (clicked, plan) = modal.inner;
+        open.chosen |= open.picked.which != open.start.which;
         let changed = open.picked != open.start;
         if !changed {
             open.ask = false;
@@ -694,30 +696,66 @@ impl Open {
         ui.heading("Export");
         ui.weak("Files are saved as sRGB JPEGs.");
         ui.add_space(8.0);
-        egui::ScrollArea::vertical()
-            .max_height((room.y - FOOT - 2.0 * ui.spacing().interact_size.y).max(0.0))
-            .show(ui, |ui| self.choices(ui, window, choices));
+        // Made before the choices are drawn, so they leave room for what it says under them. A choice
+        // changed this frame shows in the next one.
         let plan = Plan::new(&self.picked, window, &mut self.names);
-        ui.add_space(8.0);
         let width = ui.available_width();
-        for problem in &plan.problems {
-            look::Warning::new(ui, problem, width).show(ui);
+        let warnings: Vec<_> = (plan.problems.iter())
+            .map(|problem| look::Warning::new(ui, problem, width))
+            .collect();
+        let summary = plan.problems.is_empty().then(|| {
+            let text = egui::WidgetText::from(plan.summary(&self.picked));
+            text.into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                width,
+                egui::TextStyle::Body,
+            )
+        });
+        let gap = ui.spacing().item_spacing.y;
+        let heights = warnings
+            .iter()
+            .map(look::Warning::size)
+            .chain(summary.iter().map(|s| s.size()));
+        let under: f32 = heights.map(|size| size.y + gap).sum();
+        let used = ui.min_rect().height();
+        let before = self.picked.clone();
+        self.field_now = false;
+        egui::ScrollArea::vertical()
+            .max_height((room.y - used - under - FOOT).max(0.0))
+            .show(ui, |ui| self.choices(ui, window, choices, &plan));
+        if self.picked != before {
+            ui.ctx().request_repaint();
         }
-        if plan.problems.is_empty() {
-            ui.label(plan.summary(&self.picked));
+        ui.add_space(8.0);
+        for warning in &warnings {
+            warning.show(ui);
+        }
+        if let Some(summary) = summary {
+            ui.label(summary);
         }
         ui.separator();
         (self.foot(ui, &plan, running), plan)
     }
 
     /// The choices: the photos, the size, where the files go and what they're called.
-    fn choices(&mut self, ui: &mut egui::Ui, window: &Window, choices: &[(Which, String)]) {
+    fn choices(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: &Window,
+        choices: &[(Which, String)],
+        plan: &Plan,
+    ) {
         let picked = &mut self.picked;
         let title = ui.label(look::bold_text("Photos"));
         let chosen = choices
             .iter()
             .find(|(which, _)| Some(which) == picked.which.as_ref());
-        let text = chosen.map_or("No photos", |(_, label)| label.as_str());
+        let none = match choices.is_empty() {
+            true => "No photos",
+            false => "Pick the photos",
+        };
+        let text = chosen.map_or(none, |(_, label)| label.as_str());
         egui::ComboBox::from_id_salt("export photos")
             .selected_text(text)
             .width(ui.available_width().min(WIDTH))
@@ -731,10 +769,7 @@ impl Open {
 
         ui.add_space(12.0);
         ui.label(look::bold_text("Size"));
-        let first = picked
-            .which
-            .as_ref()
-            .and_then(|which| window.first_photo(which));
+        let first = plan.photos.first();
         let from_raf = picked.from_raf;
         let full = first.and_then(|row| {
             let known = (self.full.as_ref())
@@ -756,7 +791,12 @@ impl Open {
             };
             look::radio(ui, &mut picked.size, SizeChoice::Preset(i), &label);
         }
-        look::radio(ui, &mut picked.size, SizeChoice::Custom, CUSTOM);
+        let custom = typed_preset(CUSTOM, picked.custom.each_ref().map(String::as_str));
+        let label = match custom {
+            Ok(custom) => size_label(CUSTOM, &custom, full),
+            Err(_) => CUSTOM.to_owned(),
+        };
+        look::radio(ui, &mut picked.size, SizeChoice::Custom, &label);
         if picked.size == SizeChoice::Custom {
             ui.horizontal_wrapped(|ui| {
                 for ((title, hint), text) in CUSTOM_FIELDS.iter().zip(&mut picked.custom) {
@@ -764,9 +804,16 @@ impl Open {
                     let field = egui::TextEdit::singleline(text)
                         .hint_text(*hint)
                         .desired_width(64.0);
-                    look::text_box(ui, field).labelled_by(title.id);
+                    let field = look::text_box(ui, field).labelled_by(title.id);
+                    self.field_now |= field.has_focus() || field.lost_focus();
                 }
             });
+        }
+        if let (Some(first), Some(_), 2..) = (first, full, plan.photos.len()) {
+            ui.weak(format!(
+                "The sizes are those of {}, the first photo.",
+                first.name
+            ));
         }
 
         ui.add_space(12.0);
@@ -805,7 +852,8 @@ impl Open {
             let field = egui::TextEdit::singleline(text)
                 .hint_text(hint)
                 .desired_width(width);
-            look::text_box(ui, field).labelled_by(title.id);
+            let field = look::text_box(ui, field).labelled_by(title.id);
+            self.field_now |= field.has_focus() || field.lost_focus();
             ui.weak(note);
             ui.add_space(8.0);
         }
@@ -845,17 +893,32 @@ impl Open {
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
             }
-            dialog::focus_finish(ui, &mut self.waiting, ready, (&export, &cancel));
+            // Enter in a text field gives up its focus. While Export is off, the focus stays off Cancel
+            // then, so pressing Enter again doesn't throw the options away.
+            let focus = ui.ctx().memory(egui::Memory::focused);
+            if self.field_now {
+                self.in_field = true;
+            } else if focus.is_some() {
+                self.in_field = false;
+            }
+            if ready || !self.in_field {
+                dialog::focus_finish(ui, &mut self.waiting, ready, (&export, &cancel));
+            } else {
+                self.waiting = true;
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
-                if let Some(waiting) = plan.waiting {
+                if self.ask {
+                    let text = match ready {
+                        true => "You changed the options. Export, or Cancel.",
+                        false => "You changed the options. Cancel leaves without exporting.",
+                    };
+                    look::Warning::new(ui, text, f32::INFINITY).show(ui);
+                } else if let Some(waiting) = plan.waiting {
                     ui.spinner();
                     ui.weak(waiting);
                 } else if running {
                     ui.weak("An export is running. Export waits for it to end.");
-                } else if self.ask {
-                    let text = "You changed the options. Export, or Cancel.";
-                    look::Warning::new(ui, text, f32::INFINITY).show(ui);
                 }
             });
         });
