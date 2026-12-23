@@ -1,5 +1,5 @@
 # cargo-fuzz output: the build, the corpora that runs grow, crash files and coverage. None of it
-# goes in git, and the seeds come from `cargo run --bin seeds`.
+# goes in git, and the seeds come from the `seeds` example.
 /target
 /corpus
 /artifacts
