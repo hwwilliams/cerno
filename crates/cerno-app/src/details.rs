@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Photo, ShotDetails, shot_details};
+use cerno_core::{Cache, Frame, Photo, ShotDetails, shot_details};
 use eframe::egui;
 
 use crate::generations::Generations;
@@ -162,18 +162,12 @@ impl Details {
         self.loaded.get(key.as_os_str())?.details.as_ref()
     }
 
-    /// The photo's number in its burst or bracket, by its key, and 0 when it has none or its file can't
-    /// be read. None until that's known.
-    pub fn sequence(&self, key: &Path) -> Option<u32> {
+    /// The photo's frame in its burst or bracket, by its key. `Some(None)` when it has none or its file
+    /// can't be read, and None until that's known.
+    pub fn frame(&self, key: &Path) -> Option<Option<Frame>> {
         // One from before the photo changed may be of another photo.
         let loaded = self.up_to_date(key)?;
-        Some(
-            loaded
-                .details
-                .as_ref()
-                .and_then(|d| d.sequence)
-                .unwrap_or(0),
-        )
+        Some(loaded.details.as_ref().and_then(|d| d.frame))
     }
 
     /// Has the details of a photo that changed read again when they're next asked for. Those from
@@ -193,7 +187,7 @@ impl Details {
         (loaded.generation == self.generations.of(key)).then_some(loaded)
     }
 
-    /// A number that goes up when what `get` and `sequence` give may have changed.
+    /// A number that goes up when what `get` and `frame` give may have changed.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -288,7 +282,7 @@ mod tests {
         details.want(near);
         finish(&mut details);
         assert!(details.get(key(c)).is_some());
-        assert_eq!(details.sequence(key(a)), None);
+        assert_eq!(details.frame(key(a)), None);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !photos.iter().all(|p| details.is_done(key(p))) {
             assert!(Instant::now() < deadline, "the rest never came");
@@ -297,7 +291,7 @@ mod tests {
         }
         // One that can't be read has no number, rather than one to wait for.
         assert_eq!(details.get(key(d)), None);
-        assert_eq!(details.sequence(key(d)), Some(0));
+        assert_eq!(details.frame(key(d)), Some(None));
         details.want(near);
         assert!(details.loading.is_none(), "a photo was read twice");
         // Another folder's photos take the place of these.
@@ -339,9 +333,9 @@ mod tests {
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
         // The old ones show until the new ones come. They don't say what burst it's in now.
-        assert_eq!(details.sequence(key(&a)), Some(0));
+        assert_eq!(details.frame(key(&a)), Some(None));
         details.renew(key(&a));
-        assert_eq!(details.sequence(key(&a)), None);
+        assert_eq!(details.frame(key(&a)), None);
         assert!(want_a(&mut details));
         assert!(details.get(key(&a)).is_some());
         finish(&mut details);
@@ -409,7 +403,7 @@ mod tests {
         // It comes near and is left while another photo is read.
         details.want([(key(&b), &b)]);
         details.want([(key(&b), &b), (key(&a), &a)]);
-        assert_eq!(details.sequence(key(&a)), None);
+        assert_eq!(details.frame(key(&a)), None);
         assert_eq!(details.rest.len(), 2, "it's among the rest twice");
         details.want([(key(&b), &b)]);
         finish(&mut details);
