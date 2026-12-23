@@ -37,6 +37,7 @@ pub struct Details {
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
+    version: u64,
 }
 
 /// What reading a photo gave.
@@ -59,6 +60,7 @@ impl Details {
             rest: VecDeque::new(),
             loading: None,
             generations: Generations::default(),
+            version: 0,
         }
     }
 
@@ -74,6 +76,7 @@ impl Details {
                 self.loaded.insert(key, loaded);
             }
         }
+        self.version += 1;
     }
 
     /// Asks for the details of the current photo and the few near it, the one needed soonest first, and
@@ -85,6 +88,7 @@ impl Details {
             let comes_near = was.is_none() || i == 0 && was != Some(0);
             if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
                 self.loaded.remove(*key);
+                self.version += 1;
                 // It may be left again before its turn comes.
                 if self.rest.iter().all(|(rest, _)| rest != key) {
                     self.rest.push_back((key.to_path_buf(), (*photo).clone()));
@@ -158,8 +162,15 @@ impl Details {
     /// The photo's number in its burst or bracket, by its key, and 0 when it has none or its file can't
     /// be read. None until that's known.
     pub fn sequence(&self, key: &Path) -> Option<u32> {
-        let details = self.loaded.get(key)?.details.as_ref();
-        Some(details.and_then(|d| d.sequence).unwrap_or(0))
+        // One from before the photo changed may be of another photo.
+        let loaded = self.loaded.get(key).filter(|_| self.is_done(key))?;
+        Some(
+            loaded
+                .details
+                .as_ref()
+                .and_then(|d| d.sequence)
+                .unwrap_or(0),
+        )
     }
 
     /// Has the details of a photo that changed read again when they're next asked for. Those from
@@ -172,6 +183,11 @@ impl Details {
     /// `get` has all there is.
     pub fn is_done(&self, key: &Path) -> bool {
         (self.loaded.get(key)).is_some_and(|l| l.generation == self.generations.of(key))
+    }
+
+    /// A number that goes up when what `get` and `sequence` give may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Puts a loaded photo's focus point here.
@@ -187,6 +203,7 @@ impl Details {
         self.loaded.clear();
         self.rest.clear();
         self.generations.start_over();
+        self.version += 1;
     }
 }
 
@@ -310,8 +327,10 @@ mod tests {
         details.renew(key(&b));
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
-        // The old ones show until the new ones come.
+        // The old ones show until the new ones come. They don't say what burst it's in now.
+        assert_eq!(details.sequence(key(&a)), Some(0));
         details.renew(key(&a));
+        assert_eq!(details.sequence(key(&a)), None);
         assert!(want_a(&mut details));
         assert!(details.get(key(&a)).is_some());
         finish(&mut details);
