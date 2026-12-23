@@ -2762,6 +2762,42 @@ mod tests {
         }
     }
 
+    /// The window waits for its other threads as it closes, and no photo may go meanwhile.
+    #[test]
+    fn closing_the_window_keeps_the_photos_that_are_left() {
+        let (tmp, app) = deletes_shown();
+        let app = app.with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        let files = || {
+            let files = fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path());
+            let mut files: Vec<_> = files.map(|f| (fs::read(&f).unwrap(), f)).collect();
+            files.sort();
+            files
+        };
+        let before = files();
+        let mut harness = plan_open(app, "Apply 3 marks");
+        let (tell, written) = mpsc::channel();
+        let (say, stopped_first) = mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let stopping = app.apply.start_once(&ctx, written);
+        // It lasts until the run is told to stop, and only then may the first photo go.
+        app.details.keep_busy(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !stopping() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            say.send(stopping()).unwrap();
+            tell.send(()).unwrap();
+        });
+        drop(harness);
+        assert!(stopped_first.recv().unwrap());
+        // The sidecars hold the marks.
+        assert_eq!(files(), before);
+    }
+
     #[test]
     fn stop_keeps_the_photos_that_are_left_and_nothing_else_closes_the_dialog() {
         let (tmp, app) = deletes_shown();
@@ -2772,7 +2808,7 @@ mod tests {
         let mut harness = plan_open(app, "Apply 3 marks");
         let (tell, written) = std::sync::mpsc::channel();
         let ctx = harness.ctx.clone();
-        harness.state_mut().apply.start_once(&ctx, written);
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
         harness.step();
         harness.get_by_label("0 of 3");
         // A second Enter doesn't press Stop.
