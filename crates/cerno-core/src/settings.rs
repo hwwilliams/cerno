@@ -15,6 +15,7 @@
 //!
 //! [viewing]
 //! sharpen_raws = true
+//! copies_in_bursts = false
 //!
 //! [viewing.overlay]
 //! file_name = true
@@ -79,6 +80,8 @@ pub struct Settings {
     pub delete_mark: DeleteMark,
     /// Whether a developed raw is sharpened, on screen and at export (D-108).
     pub sharpen_raws: bool,
+    /// Whether an edited copy of a frame shows as part of the frame's burst (D-131).
+    pub copies_in_bursts: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
     /// The folder the cache is in. None for the default one (D-115).
@@ -94,6 +97,7 @@ impl Default for Settings {
             go_to_next: true,
             delete_mark: DeleteMark::Dot,
             sharpen_raws: true,
+            copies_in_bursts: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
@@ -169,6 +173,7 @@ impl Settings {
             go_to_next,
             delete_mark,
             sharpen_raws,
+            copies_in_bursts,
             overlay,
             cache_folder,
             cache_limit_mb,
@@ -181,6 +186,11 @@ impl Settings {
         copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
         copy_change(delete_mark, &before.delete_mark, &mut now.delete_mark);
         copy_change(sharpen_raws, &before.sharpen_raws, &mut now.sharpen_raws);
+        copy_change(
+            copies_in_bursts,
+            &before.copies_in_bursts,
+            &mut now.copies_in_bursts,
+        );
         for detail in overlay.symmetric_difference(&before.overlay) {
             if overlay.contains(detail) {
                 now.overlay.insert(*detail);
@@ -281,6 +291,7 @@ impl Settings {
 
         let viewing = section(doc.as_table_mut(), "viewing");
         set(viewing, "sharpen_raws", self.sharpen_raws);
+        set(viewing, "copies_in_bursts", self.copies_in_bursts);
         let overlay = section(viewing, "overlay");
         for detail in Detail::ALL {
             set(overlay, detail.key(), self.overlay.contains(&detail));
@@ -358,12 +369,7 @@ fn one_line(text: &str, e: &toml_edit::TomlError) -> String {
 fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     let mut settings = Settings::default();
     if let Some(marking) = get(doc.as_table(), "marking", "a table", Item::as_table_like)? {
-        if let Some(on) = get(
-            marking,
-            "marking.go_to_next",
-            "true or false",
-            Item::as_bool,
-        )? {
+        if let Some(on) = switch(marking, "marking.go_to_next")? {
             settings.go_to_next = on;
         }
         if let Some(shown) = get(
@@ -390,18 +396,16 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)? {
-        if let Some(on) = get(
-            viewing,
-            "viewing.sharpen_raws",
-            "true or false",
-            Item::as_bool,
-        )? {
+        if let Some(on) = switch(viewing, "viewing.sharpen_raws")? {
             settings.sharpen_raws = on;
+        }
+        if let Some(on) = switch(viewing, "viewing.copies_in_bursts")? {
+            settings.copies_in_bursts = on;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
             for detail in Detail::ALL {
                 let path = format!("viewing.overlay.{}", detail.key());
-                match get(overlay, &path, "true or false", Item::as_bool)? {
+                match switch(overlay, &path)? {
                     Some(true) => settings.overlay.insert(detail),
                     Some(false) => settings.overlay.remove(&detail),
                     None => continue,
@@ -437,6 +441,11 @@ fn get<'a, T>(
             .map(Some)
             .ok_or_else(|| format!("{path} should be {want}")),
     }
+}
+
+/// The setting at `path` that's on or off, as `get` reads it.
+fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
+    get(table, path, "true or false", Item::as_bool)
 }
 
 /// Why a save can count on each table being one: `parse` read the file, or it's a new one.
@@ -620,6 +629,7 @@ mod tests {
         assert!(settings.go_to_next);
         assert_eq!(settings.delete_mark, DeleteMark::Dot);
         assert!(settings.sharpen_raws);
+        assert!(!settings.copies_in_bursts);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
         assert_eq!(settings.cache_folder, None);
@@ -632,6 +642,7 @@ mod tests {
             go_to_next: false,
             delete_mark: DeleteMark::Cross,
             sharpen_raws: false,
+            copies_in_bursts: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
@@ -690,6 +701,7 @@ delete_mark = "dot"
 
 [viewing]
 sharpen_raws = true
+copies_in_bursts = false
 
 [viewing.overlay]
 file_name = true
@@ -768,6 +780,7 @@ crop_dim = 60
 sharpen_raws = false # softer than the JPEG
 # details
 overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
+copies_in_bursts = false
 
 [cache]
 # the fast SSD
@@ -806,6 +819,7 @@ limit_mb = 2000
             b"[marking.targets]\n10 = { name = \"a\" }",
             b"[marking.targets]\n1 = \"./picks\"",
             b"[viewing]\nsharpen_raws = 1",
+            b"[viewing]\ncopies_in_bursts = 1",
             b"[viewing]\noverlay = \"lens\"",
             b"[viewing.overlay]\nlens = 1",
             b"[cache]\nlimit_mb = -1",
