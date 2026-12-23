@@ -781,8 +781,7 @@ impl App {
         let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
         let exporting = self.export.progress();
         // At its widest for the export's count, so the keys don't change as it goes on.
-        let export_bar = exporting.map(|(_, total, _)| export_bar_width(ui, total));
-        let export_room = export_bar.map_or(0.0, |bar| export_width(ui, bar));
+        let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         let mut clicked = None;
         let mut stop_export = false;
@@ -816,16 +815,8 @@ impl App {
                 ui.spinner();
                 ui.weak(text);
             }
-            if let (Some((done, total, stopping)), Some(bar)) = (exporting, export_bar) {
-                // With an id of its own, so it never takes the keyboard focus from the window.
-                let stop = ui.push_id("stop export", |ui| {
-                    let text = if stopping { STOPPING } else { "Stop" };
-                    ui.add_enabled(!stopping, egui::Button::new(text))
-                });
-                stop_export |= stop.inner.clicked();
-                let share = done as f32 / total.max(1) as f32;
-                let text = format!("Exporting {done} of {total}");
-                ui.add(egui::ProgressBar::new(share).text(text).desired_width(bar));
+            if let Some(progress) = exporting {
+                stop_export = export_part(ui, progress);
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1169,6 +1160,22 @@ impl App {
         overlay::show(ui, space, &texts, tag);
     }
 
+    /// While an export runs in full view, a bar under the picture with its count and Stop, which the
+    /// status bar holds outside full view. It covers none of the picture (D-158).
+    fn export_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(progress) = self.export.progress() else {
+            return;
+        };
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        let stop = egui::Panel::bottom("export").show(ui, |ui| {
+            ui.with_layout(from_right, |ui| export_part(ui, progress))
+                .inner
+        });
+        if stop.inner {
+            self.export.stop();
+        }
+    }
+
     /// Full view: the current photo alone, filling the window, fit or zoomed.
     fn full_view(&mut self, ui: &mut egui::Ui) {
         if self.keys(&ui.ctx().clone()) {
@@ -1358,8 +1365,11 @@ impl App {
             ui.ctx()
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
-            // A dialog, over full view, needs the pointer.
-            if !self.dialog_open() {
+            // A dialog, over full view, needs the pointer, and so does the export's bar under the
+            // picture (D-158).
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            let under = pointer.is_some_and(|at| !space.contains(at));
+            if !self.dialog_open() && !under {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             }
             return false;
@@ -2254,6 +2264,7 @@ impl eframe::App for App {
             });
         }
         if self.full_view {
+            self.export_bar(ui);
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
@@ -2392,6 +2403,21 @@ fn photo_status(
     line.finish()
 }
 
+/// The export's Stop button and its progress bar, from the right, for the export's
+/// `(done, total, stopping)`. Gives whether Stop was clicked.
+fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool)) -> bool {
+    // With an id of its own, so it never takes the keyboard focus from the window.
+    let stop = ui.push_id("stop export", |ui| {
+        let text = if stopping { STOPPING } else { "Stop" };
+        ui.add_enabled(!stopping, egui::Button::new(text))
+    });
+    let share = done as f32 / total.max(1) as f32;
+    let text = format!("Exporting {done} of {total}");
+    let bar = egui::ProgressBar::new(share).text(text);
+    ui.add(bar.desired_width(export_bar_width(ui, total)));
+    stop.inner.clicked()
+}
+
 /// The width of the export's progress bar, for an export of `total` photos. It fits the text at its
 /// widest, with the bar's margin on each side.
 fn export_bar_width(ui: &egui::Ui, total: usize) -> f32 {
@@ -2400,10 +2426,11 @@ fn export_bar_width(ui: &egui::Ui, total: usize) -> f32 {
     (look::text_width(ui, text, egui::TextStyle::Button) + margins).max(EXPORT_BAR)
 }
 
-/// The width that the export's Stop button and a progress bar `bar` wide take in the status bar,
-/// with the gaps after them.
-fn export_width(ui: &egui::Ui, bar: f32) -> f32 {
-    look::button_width(ui, STOPPING) + bar + 2.0 * ui.spacing().item_spacing.x
+/// The width that the export's Stop button and progress bar take in the status bar, for an export
+/// of `total` photos, with the gaps after them.
+fn export_width(ui: &egui::Ui, total: usize) -> f32 {
+    let gaps = 2.0 * ui.spacing().item_spacing.x;
+    look::button_width(ui, STOPPING) + export_bar_width(ui, total) + gaps
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
@@ -3406,9 +3433,15 @@ mod tests {
         assert_eq!(files(), before);
     }
 
-    /// The export runs behind the window, with its progress and a Stop button in the status bar.
-    #[test]
-    fn the_status_bar_shows_the_exports_progress_and_stop_finishes_the_photo_its_at() {
+    /// A window on three photos, all selected, that exports them with each photo held at a gate
+    /// (`ExportRun::start_gated`). It gives the window once the export has started, and then the
+    /// gate's other end. Taken in that order, the gate's end is dropped first, so a failed test lets
+    /// the export end.
+    fn held_export() -> (
+        tempfile::TempDir,
+        Harness<'static, App>,
+        mpsc::SyncSender<()>,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["a", "b", "c"] {
             let jpeg = crate::thumbs::tests::jpeg(48, 32);
@@ -3421,7 +3454,6 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .build_eframe(|cc| styled(cc, app));
-        // After the window, so that it's dropped first and a failed test lets the export end.
         let (word, gate) = mpsc::sync_channel(0);
         harness.state_mut().export.gate = Some(gate);
         harness.key_press(egui::Key::E);
@@ -3434,18 +3466,60 @@ mod tests {
         step_until(&mut harness, |h| {
             h.query_by_label("Exporting 0 of 3").is_some()
         });
+        (tmp, harness, word)
+    }
+
+    /// Presses Stop while the first photo is at the gate, and lets it go on. Stop finishes it.
+    fn stop_at_the_first(harness: &mut Harness<'_, App>, word: &mpsc::SyncSender<()>) {
         // The first photo has come to the gate, so it's past the point where Stop would keep it.
         word.send(()).unwrap();
         harness.get_by_label("Stop").click();
-        step_until(&mut harness, |h| h.query_by_label("Stopping…").is_some());
+        step_until(harness, |h| h.query_by_label("Stopping…").is_some());
         let stopping = harness.get_by_label("Stopping…");
         assert!(stopping.accesskit_node().is_disabled());
         word.send(()).unwrap();
         let done = "Stopped. Exported 1 of 3 photos to ./export.";
-        step_until(&mut harness, |h| h.query_by_label(done).is_some());
+        step_until(harness, |h| h.query_by_label(done).is_some());
         assert!(harness.query_by_label_contains("Exporting").is_none());
+    }
+
+    /// The export runs behind the window, with its progress and a Stop button in the status bar.
+    #[test]
+    fn the_status_bar_shows_the_exports_progress_and_stop_finishes_the_photo_its_at() {
+        let (tmp, mut harness, word) = held_export();
+        stop_at_the_first(&mut harness, &word);
         let exported = fs::read_dir(tmp.path().join("export")).unwrap().count();
         assert_eq!(exported, 1);
+    }
+
+    /// Full view has no status bar, so a bar of its own shows the export, under the picture (D-158).
+    #[test]
+    fn full_view_shows_the_exports_progress_and_stop_while_it_runs() {
+        let (_tmp, mut harness, word) = held_export();
+        let open_folder = |h: &Harness<'_, App>| h.query_by_label("Open folder").is_some();
+        assert!(open_folder(&harness));
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |h| h.state().full_view && !open_folder(h));
+        let bar = harness.get_by_label("Exporting 0 of 3").rect();
+        let window = harness.ctx.content_rect();
+        assert!(
+            bar.bottom() <= window.bottom() && bar.top() > window.bottom() - 60.0,
+            "{bar:?}"
+        );
+        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        assert!(picture.bottom() <= bar.top(), "{picture:?} {bar:?}");
+        // The pointer hides when it rests on the picture, but not on Stop (D-62).
+        let rests = |harness: &mut Harness<'_, App>| {
+            let frames = ((HIDE_AFTER + 0.5) / harness.ctx.input(|i| i.stable_dt) as f64) as usize;
+            harness.run_steps(frames);
+            harness.output().platform_output.cursor_icon != egui::CursorIcon::None
+        };
+        harness.get_by_label("Stop").hover();
+        assert!(rests(&mut harness), "the pointer hid on Stop");
+        harness.get_by_role(egui::accesskit::Role::Image).hover();
+        assert!(!rests(&mut harness), "the pointer stayed on the picture");
+        stop_at_the_first(&mut harness, &word);
+        assert!(harness.state().full_view);
     }
 
     #[test]
