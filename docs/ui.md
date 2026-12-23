@@ -177,7 +177,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
 
-While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-153). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
+While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
 
 ### Shot details
 
