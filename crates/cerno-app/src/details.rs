@@ -162,13 +162,12 @@ impl Details {
         self.loaded.get(key.as_os_str())?.details.as_ref()
     }
 
-    /// The photo's frame in its burst or bracket, by its key, with a number of 0 when it has none or its
-    /// file can't be read. None until that's known.
-    pub fn frame(&self, key: &Path) -> Option<Frame> {
+    /// The photo's frame in its burst or bracket, by its key. `Some(None)` when it has none or its file
+    /// can't be read, and None until that's known.
+    pub fn frame(&self, key: &Path) -> Option<Option<Frame>> {
         // One from before the photo changed may be of another photo.
         let loaded = self.up_to_date(key)?;
-        let frame = loaded.details.as_ref().and_then(|d| d.frame);
-        Some(frame.unwrap_or_default())
+        Some(loaded.details.as_ref().and_then(|d| d.frame))
     }
 
     /// Has the details of a photo that changed read again when they're next asked for. Those from
@@ -292,7 +291,7 @@ mod tests {
         }
         // One that can't be read has no number, rather than one to wait for.
         assert_eq!(details.get(key(d)), None);
-        assert_eq!(details.frame(key(d)), Some(Frame::default()));
+        assert_eq!(details.frame(key(d)), Some(None));
         details.want(near);
         assert!(details.loading.is_none(), "a photo was read twice");
         // Another folder's photos take the place of these.
@@ -334,7 +333,7 @@ mod tests {
         finish(&mut details);
         assert!(details.get(key(&a)).is_some());
         // The old ones show until the new ones come. They don't say what burst it's in now.
-        assert_eq!(details.frame(key(&a)), Some(Frame::default()));
+        assert_eq!(details.frame(key(&a)), Some(None));
         details.renew(key(&a));
         assert_eq!(details.frame(key(&a)), None);
         assert!(want_a(&mut details));

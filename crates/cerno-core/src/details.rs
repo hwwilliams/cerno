@@ -50,16 +50,25 @@ pub struct ShotDetails {
 }
 
 /// A frame of a burst or bracket, as a Fujifilm camera numbers it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
-    /// Its number in the burst, from 1 on. A 0 stands for a single shot.
+    /// Its number in the burst, from 1 on.
     pub number: u32,
-    /// How many photos the camera had taken by then, which starts over after `IMAGE_COUNT_MAX`.
+    /// How many photos the camera had taken by then. It starts over after `IMAGE_COUNT_MAX`.
     pub image_count: Option<u32>,
 }
 
 /// The highest `Frame::image_count`. Some cameras set the bit above it, which exiftool leaves out too.
-pub const IMAGE_COUNT_MAX: u32 = 0x7fff;
+const IMAGE_COUNT_MAX: u32 = 0x7fff;
+
+impl Frame {
+    /// How many photos the camera took after `before`, up to this one. None when it doesn't write its
+    /// count.
+    pub(crate) fn taken_since(self, before: Frame) -> Option<u32> {
+        let (count, before) = (self.image_count?, before.image_count?);
+        Some(count.wrapping_sub(before) & IMAGE_COUNT_MAX)
+    }
+}
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
 /// none, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no details. When a

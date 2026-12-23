@@ -58,7 +58,7 @@ impl Bursts {
     /// the places they had `before`, so a burst shows whole or not at all.
     pub fn find(
         folder: &Folder,
-        frame_of: &impl Fn(&Path) -> Option<Frame>,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
         before: &Bursts,
     ) -> Bursts {
         let mut bursts = Bursts {
@@ -72,7 +72,7 @@ impl Bursts {
     fn add(
         &mut self,
         folder: &Folder,
-        frame_of: &impl Fn(&Path) -> Option<Frame>,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
         before: &Bursts,
     ) {
         for run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
@@ -165,11 +165,10 @@ mod tests {
                 let photo = key.strip_prefix(self.tmp.path()).unwrap();
                 let photo = photo.with_extension("");
                 let number = *self.numbers.get(photo.to_str().unwrap())?;
-                let image_count = None;
-                Some(Frame {
+                Some((number > 0).then_some(Frame {
                     number,
-                    image_count,
-                })
+                    image_count: None,
+                }))
             };
             self.bursts = Bursts::find(&folder, &frame, &self.bursts);
             photos.map(|photo| {
