@@ -1,5 +1,6 @@
 //! Cerno's log file (D-140 to D-145): one file a day, in the system's folder for logs.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -105,6 +106,75 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The home folders that a log line shows as `~` (D-144).
+#[derive(Debug, Clone, Default)]
+pub struct Homes {
+    /// Each as text, longest first, without a `/` at the end.
+    texts: Vec<String>,
+}
+
+impl Homes {
+    /// `folders` as homes. The root folder is left out, since every path is inside it.
+    pub fn new(folders: &[PathBuf]) -> Homes {
+        let mut texts: Vec<String> = folders
+            .iter()
+            .filter_map(|home| Some(home.to_str()?.trim_end_matches('/').to_owned()))
+            .filter(|home| !home.is_empty())
+            .collect();
+        texts.sort_by_key(|home| std::cmp::Reverse(home.len()));
+        texts.dedup();
+        Homes { texts }
+    }
+
+    /// The user's home folder, `$HOME`, and its real path when a link leads there. Empty
+    /// when there is no home folder.
+    pub fn of_user() -> Homes {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return Homes::default();
+        };
+        let real = fs::canonicalize(&home).ok().filter(|real| *real != home);
+        let folders: Vec<PathBuf> = std::iter::once(home).chain(real).collect();
+        Homes::new(&folders)
+    }
+
+    /// `text`, with each home shown as `~`. A home counts only as a whole name, so `/home/ana`
+    /// stays in `/home/anabel` and in `/mnt/home/ana`. The longest home goes first, so a home
+    /// inside another is never cut in half.
+    pub fn hide<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let mut text = Cow::Borrowed(text);
+        for home in &self.texts {
+            if text.contains(home.as_str()) {
+                text = Cow::Owned(hide_home(&text, home));
+            }
+        }
+        text
+    }
+}
+
+/// `text`, with `home` shown as `~` wherever it's a whole name.
+fn hide_home(text: &str, home: &str) -> String {
+    // A character that a name in a path can go on with, so a home next to one isn't whole.
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let (before, after) = (&rest[..at], &rest[at + home.len()..]);
+        let starts = before.chars().next_back().is_none_or(|c| !in_name(c));
+        // A full stop after it can end the sentence.
+        let mut next = after.chars();
+        let ends = match next.next() {
+            None | Some('/') => true,
+            Some('.') => next.next().is_none_or(|c| !in_name(c)),
+            Some(c) => !in_name(c),
+        };
+        out.push_str(before);
+        out.push_str(if starts && ends { "~" } else { home });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +278,24 @@ mod tests {
         let new = log_of(tmp.path(), day("2027-01-02"), 0);
         log_of(tmp.path(), day("2027-01-01"), 0);
         assert_eq!(newest(tmp.path()), Some(new));
+    }
+
+    #[test]
+    fn the_home_folder_shows_as_a_tilde_where_it_is_a_whole_name() {
+        let homes = Homes::new(&[PathBuf::from("/home/ana/"), PathBuf::from("/")]);
+        assert_eq!(homes.texts, ["/home/ana"]);
+        let hide = |text| homes.hide(text).into_owned();
+        assert_eq!(hide("Opened /home/ana/Photos"), "Opened ~/Photos");
+        assert_eq!(hide("/home/ana"), "~");
+        assert_eq!(hide("\"/home/ana/a b\", /home/ana."), "\"~/a b\", ~.");
+        assert_eq!(hide("[\"/home/ana/x\"]"), "[\"~/x\"]");
+        assert_eq!(hide("/home/anabel/x"), "/home/anabel/x");
+        assert_eq!(hide("/mnt/home/ana/x"), "/mnt/home/ana/x");
+        assert_eq!(hide("/home/anabel and /home/ana/x"), "/home/anabel and ~/x");
+        assert_eq!(hide("no home"), "no home");
+
+        // A home inside another goes after it, so the longer one is never cut in half.
+        let homes = Homes::new(&[PathBuf::from("/home"), PathBuf::from("/home/ana")]);
+        assert_eq!(homes.hide("/home/ana/x and /home/bo"), "~/x and ~/bo");
     }
 }
