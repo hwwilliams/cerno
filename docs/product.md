@@ -167,6 +167,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-151 | The path of the home folder shows as `~` in every line of the log. That holds for Cerno's own lines and other libraries' lines, error messages included. The log still names photos and folders, so the user can read it before sending it to anyone. |
 | D-152 | Lines go to the log file on a background thread, so culling never waits on the disk (D-09). A `debug` line costs next to nothing when the level is `info`. When the disk falls so far behind that the queue fills, new lines are dropped, and the file then says how many were lost. |
 | D-153 | Cerno doesn't pass on the Wayland activation token that a later start was given (user, 2026-12-23). winit can't bring a window that's already open to the front with a token from elsewhere, so Cerno would have to make the Wayland calls itself with unsafe code. Cerno waits for winit instead. Until then, the open window asks for attention, and the desktop decides whether it comes to the front (D-140). |
+| D-158 | While an export runs, a slim bar along the bottom of full view shows its count and a Stop button (user, 2026-12-23). The bar sits under the picture, and it goes away when the export ends. The user picked it over leaving full view as it was, and over a count with no Stop. |
 
 ## Scope
 
