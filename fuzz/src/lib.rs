@@ -11,6 +11,7 @@ use exif::{Field, In, Rational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
 pub mod read;
+pub mod sidecar;
 
 /// The folder this process writes its files to, under the crate's own `target`. Cerno's readers
 /// take paths, so each input goes to a file first. The folder is on disk, since `/tmp` may be
@@ -62,13 +63,18 @@ pub fn crash_on_panics_outside_rawler() {
 /// The files the fuzz tests start from, as the test, the file's name and its bytes. All are
 /// made here, and none comes from the sample photos (D-20).
 pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
-    vec![
+    let mut seeds = vec![
         ("jpeg", "plain.jpg", solid_jpeg(24, 16, [180, 90, 40])),
         ("jpeg", "camera.jpg", camera_jpeg()),
         ("raf", "preview.raf", raf(&camera_jpeg(), None)),
         ("raf", "claims-a-raw.raf", camera_raf()),
         ("develop", "x-t5.raf", developable_raf()),
-    ]
+    ];
+    // Each sidecar starts with the byte that picks the mark and the turn to write.
+    for (name, pick, xml) in sidecar::SEEDS {
+        seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));
+    }
+    seeds
 }
 
 /// A JPEG of `width` × `height` pixels, all one colour.

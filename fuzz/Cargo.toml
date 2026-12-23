@@ -58,3 +58,10 @@ path = "fuzz_targets/develop.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sidecar"
+path = "fuzz_targets/sidecar.rs"
+test = false
+doc = false
+bench = false
