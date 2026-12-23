@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cerno_core::Cache;
-use cerno_core::settings::{MB, megabytes};
+use cerno_core::settings::megabytes;
 use eframe::egui;
 
 use super::{Open, SettingsDialog};
