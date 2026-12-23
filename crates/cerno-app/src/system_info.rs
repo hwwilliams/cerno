@@ -16,7 +16,7 @@ pub fn window(adapter: Option<&wgpu::AdapterInfo>, screens: Vec<f64>) -> Window 
         graphics: adapter.map(|info| {
             let driver = format!("{} {}", info.driver.trim(), info.driver_info.trim());
             // Its debug form has the capitals, as in Vulkan.
-            graphics(&info.name, driver.trim(), &format!("{:?}", info.backend))
+            graphics(&info.name, &driver, &format!("{:?}", info.backend))
         }),
         screens,
     }
@@ -24,6 +24,7 @@ pub fn window(adapter: Option<&wgpu::AdapterInfo>, screens: Vec<f64>) -> Window 
 
 /// The card called `name`, with `driver` and the graphics API `api`. An empty driver is left out.
 fn graphics(name: &str, driver: &str, api: &str) -> Graphics {
+    let driver = driver.trim();
     Graphics {
         name: name.trim().to_owned(),
         driver: (!driver.is_empty()).then(|| driver.to_owned()),
@@ -49,8 +50,9 @@ mod tests {
         assert_eq!(card.driver.as_deref(), Some("NVIDIA 565.77"));
         assert_eq!(card.api, "Vulkan");
         let mac = graphics("Apple M2", "", "Metal");
-        assert_eq!(format!("{:?}", wgpu::Backend::Vulkan), "Vulkan");
         assert_eq!((mac.driver, mac.api.as_str()), (None, "Metal"));
+        // The window's API comes from the backend's debug form.
+        assert_eq!(format!("{:?}", wgpu::Backend::Vulkan), "Vulkan");
         let window = window(None, vec![1.0, 2.0]);
         assert_eq!((window.graphics, window.screens), (None, vec![1.0, 2.0]));
     }

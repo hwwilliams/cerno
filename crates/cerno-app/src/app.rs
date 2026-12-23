@@ -299,8 +299,9 @@ pub struct App {
     asked_front: Option<Instant>,
     /// The last warning page logged, so one that shows for many frames is logged once.
     page_logged: RefCell<Option<String>>,
-    /// Cerno's version and the system's details, which Settings › About copies (D-162).
-    system: Latest,
+    /// Cerno's version and the system's details, which Settings › About copies (D-162). They're
+    /// gathered at the first copy when `main` hasn't given them.
+    system: Option<Latest>,
     /// Gathers them for a copy, with what the cache holds.
     copying: Option<Task<String>>,
     /// Says in the log that Cerno closed. Last, so the lines that the fields above log as they go
@@ -397,10 +398,7 @@ impl App {
             waiting: None,
             asked_front: None,
             page_logged: RefCell::default(),
-            system: Latest::new(system_info::Details::gather(
-                crate::system_info::commit(),
-                None,
-            )),
+            system: None,
             copying: None,
             _closing: Closing,
         };
@@ -457,7 +455,7 @@ impl App {
     /// Copies `details` when Copy system info in Settings › About is clicked (D-162). The crash
     /// reports and the log share them.
     pub fn with_details(mut self, details: Latest) -> App {
-        self.system = details;
+        self.system = Some(details);
         self
     }
 
@@ -2002,17 +2000,15 @@ impl App {
         if !std::mem::take(&mut self.settings.copy_asked) || self.copying.is_some() {
             return;
         }
+        let system = self.system.get_or_insert_with(|| {
+            let commit = crate::system_info::commit();
+            Latest::new(system_info::Details::gather(commit, None))
+        });
         if let Some(window) = frame.winit_window() {
-            let screens = window.available_monitors();
-            let screens = screens.map(|monitor| monitor.scale_factor()).collect();
-            let mut window = self.system.details().window.unwrap_or(system_info::Window {
-                graphics: None,
-                screens: Vec::new(),
-            });
-            window.screens = screens;
-            self.system.set_window(window);
+            let monitors = window.available_monitors();
+            system.set_screens(monitors.map(|monitor| monitor.scale_factor()).collect());
         }
-        let system = self.system.clone();
+        let system = system.clone();
         let cache = self.settings.cache();
         let limit = self.settings.in_use.cache_limit();
         self.copying = Some(Task::start(ctx, "system info", move || {
@@ -2314,7 +2310,7 @@ impl eframe::App for App {
         self.update_rows();
         self.thumbs.poll();
         self.poll_picture();
-        self.copy_system_info(&ui.ctx().clone(), frame);
+        self.copy_system_info(ui.ctx(), frame);
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -5169,7 +5165,7 @@ mod tests {
     fn copy_system_info_copies_the_details_and_says_so() {
         let (tmp, mut harness, _asked) = with_menu(&["a.jpg"], false);
         let details = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), None));
-        harness.state_mut().system = details.clone();
+        harness.state_mut().system = Some(details.clone());
         harness.state_mut().settings.section = Section::About;
         harness.key_press(egui::Key::Comma);
         harness.run();
