@@ -205,7 +205,7 @@ mod tests {
         let folder = tmp.path().join("crashes");
         let marker = Marker::begin(&folder).unwrap();
         let name = format!(".running-{}", std::process::id());
-        assert_eq!(marker_names(&folder), [name.clone()]);
+        assert_eq!(marker_names(&folder), std::slice::from_ref(&name));
         // Another start, such as one with `--new-window`, finds it locked.
         assert_eq!(last_ending(&folder), None);
         marker.finish();
