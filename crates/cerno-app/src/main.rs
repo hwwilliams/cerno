@@ -76,7 +76,7 @@ fn main() -> eframe::Result {
     // What starts each log file and each crash report (D-162). The window adds to it once it opens.
     let has_cache = settings.cache_folder_or_default().is_some();
     let limit = has_cache.then(|| settings.cache_limit());
-    let details = Latest::new(Details::gather(None, limit));
+    let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
