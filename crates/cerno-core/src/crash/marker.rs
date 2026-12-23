@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 use super::report_key;
 
@@ -58,20 +58,15 @@ impl Ending {
 /// The marker of the Cerno that runs now.
 #[derive(Debug)]
 pub struct Marker {
-    path: PathBuf,
     /// Open while Cerno runs, with the lock on it.
     file: File,
-    /// The thread that began the marker, whose panic closes Cerno.
-    main: ThreadId,
-    wrote_report: AtomicBool,
-    main_panicked: AtomicBool,
     finished: AtomicBool,
 }
 
 impl Marker {
     /// Makes this Cerno's marker in `folder`, locked, and makes the folder first when it isn't
-    /// there. Call it on the main thread, after `last_ending`, which would take this Cerno's
-    /// marker for an old one with the same process ID.
+    /// there. Call it after `last_ending`, which would take this Cerno's marker for an old one
+    /// with the same process ID.
     pub fn begin(folder: &Path) -> io::Result<Marker> {
         fs::create_dir_all(folder)?;
         let id = std::process::id();
@@ -89,49 +84,34 @@ impl Marker {
             return Err(e);
         }
         Ok(Marker {
-            path,
             file,
-            main: thread::current().id(),
-            wrote_report: AtomicBool::new(false),
-            main_panicked: AtomicBool::new(false),
             finished: AtomicBool::new(false),
         })
     }
 
-    /// Notes a panic on the thread that calls this. A panic on the main thread closes Cerno, so a
-    /// close that may still follow it doesn't count as normal.
-    pub fn note_panic(&self) {
-        if thread::current().id() == self.main {
-            self.main_panicked.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Notes the report named `name`.
+    /// Notes the report named `name`. One noted after `finish` still counts.
     pub fn note_report(&self, name: &str) {
-        self.wrote_report.store(true, Ordering::Relaxed);
-        // A file opened to append takes each write whole, and needs no lock of Cerno's.
-        if let Err(e) = (&self.file).write_all(format!("{REPORT}{name}\n").as_bytes()) {
-            eprintln!("cerno: can't note the crash report in the marker: {e}");
+        self.write(&format!("{REPORT}{name}\n"));
+    }
+
+    /// Marks the marker closed, for a normal close (D-157). The next start deletes it. A second
+    /// call does nothing.
+    pub fn finish(&self) {
+        if !self.finished.swap(true, Ordering::Relaxed) {
+            self.write(&format!("{CLOSED}\n"));
         }
     }
 
-    /// Ends the marker for a normal close (D-157). It's deleted, or marked closed when it lists a
-    /// report. After a panic on the main thread it stays as it is. A second call does nothing.
-    pub fn finish(&self) {
-        if self.finished.swap(true, Ordering::Relaxed) || self.main_panicked.load(Ordering::Relaxed)
-        {
-            return;
-        }
-        let done = if self.wrote_report.load(Ordering::Relaxed) {
-            (&self.file).write_all(format!("{CLOSED}\n").as_bytes())
-        } else {
-            fs::remove_file(&self.path)
-        };
-        if let Err(e) = done {
-            eprintln!("cerno: can't end the marker, so the next start may warn: {e}");
+    fn write(&self, line: &str) {
+        // A file opened to append takes each write whole, and needs no lock of Cerno's.
+        if let Err(e) = (&self.file).write_all(line.as_bytes()) {
+            eprintln!("cerno: can't write to the marker, so the next start may warn wrongly: {e}");
         }
     }
 }
+
+/// How long a marker may stay half made before another start deletes it.
+const STALE: Duration = Duration::from_secs(60);
 
 /// How the Cernos whose markers are in `folder` ended, after reading and deleting each marker that
 /// no running Cerno holds (D-156). None when they all closed normally without an error. A marker
@@ -143,7 +123,13 @@ pub fn last_ending(folder: &Path) -> Option<Ending> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let marker = name.starts_with(RUNNING);
-        if !marker && !name.starts_with(STARTING) {
+        // A marker still being made may be another start's, which is about to lock it. One left
+        // for a minute belongs to a Cerno that ended before its window opened.
+        let stale = || {
+            let written = entry.metadata().and_then(|meta| meta.modified());
+            written.is_ok_and(|time| time.elapsed().is_ok_and(|age| age > STALE))
+        };
+        if !marker && !(name.starts_with(STARTING) && stale()) {
             continue;
         }
         let Ok(mut file) = File::open(entry.path()) else {
@@ -158,33 +144,30 @@ pub fn last_ending(folder: &Path) -> Option<Ending> {
             text.clear();
         }
         let _ = fs::remove_file(entry.path());
-        // A marker still being made belongs to a Cerno that ended before its window opened.
         if marker {
             endings.extend(ending(folder, &text));
         }
     }
-    // Of two with the same rank, the one with the newer report.
-    let newest = |ending: &Ending| {
-        let name = ending.report()?.file_name()?.to_str()?;
-        report_key(name)
+    // Of two with the same rank, the one with the report written last.
+    let written = |ending: &Ending| {
+        let meta = fs::metadata(ending.report()?).ok()?;
+        meta.modified().ok()
     };
     endings
         .into_iter()
-        .min_by_key(|ending| (ending.rank(), std::cmp::Reverse(newest(ending))))
+        .min_by_key(|ending| (ending.rank(), std::cmp::Reverse(written(ending))))
 }
 
-/// How the Cerno whose marker holds `text` ended. Its newest report that's still in `folder`
-/// stands for it.
+/// How the Cerno whose marker holds `text` ended. The last report it noted that's still in
+/// `folder` stands for it.
 fn ending(folder: &Path, text: &str) -> Option<Ending> {
     let closed = text.lines().any(|line| line == CLOSED);
     let report = text
         .lines()
         .filter_map(|line| line.strip_prefix(REPORT))
-        .filter_map(|name| Some((report_key(name)?, name)))
-        .map(|(key, name)| (key, folder.join(name)))
-        .filter(|(_, path)| path.is_file())
-        .max()
-        .map(|(_, path)| path);
+        .filter(|name| report_key(name).is_some())
+        .map(|name| folder.join(name))
+        .rfind(|path| path.is_file());
     match (closed, report) {
         (false, Some(report)) => Some(Ending::ClosedOnError(report)),
         (false, None) => Some(Ending::NotClosed),
@@ -198,8 +181,10 @@ mod tests {
     use super::*;
 
     use std::sync::Arc;
+    use std::thread;
+    use std::time::SystemTime;
 
-    use crate::crash::hook::tests::{child_folder, run_child};
+    use crate::crash::hook::tests::{child_folder, no_spawns, run_child};
     use crate::crash::{Reports, reports};
     use crate::log_file::Homes;
 
@@ -215,6 +200,7 @@ mod tests {
 
     #[test]
     fn a_running_cernos_marker_is_left_alone() {
+        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("crashes");
         let marker = Marker::begin(&folder).unwrap();
@@ -222,15 +208,19 @@ mod tests {
         assert_eq!(marker_names(&folder), [name.clone()]);
         // Another start, such as one with `--new-window`, finds it locked.
         assert_eq!(last_ending(&folder), None);
-        assert_eq!(marker_names(&folder), [name]);
         marker.finish();
-        assert!(marker_names(&folder).is_empty());
         marker.finish();
         assert_eq!(last_ending(&folder), None);
+        assert_eq!(marker_names(&folder), [name]);
+        // Once this Cerno has gone, the next start deletes the closed marker.
+        drop(marker);
+        assert_eq!(last_ending(&folder), None);
+        assert!(marker_names(&folder).is_empty());
     }
 
     #[test]
     fn a_marker_with_no_close_is_a_cerno_that_didnt_close_properly() {
+        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let marker = Marker::begin(tmp.path()).unwrap();
         // As the system does when the process ends.
@@ -249,31 +239,26 @@ mod tests {
 
     #[test]
     fn the_reports_a_marker_lists_say_how_it_ended() {
+        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
-        let (first, second) = (report(tmp.path(), 1), report(tmp.path(), 2));
+        // The second is named for an earlier time, as after the clocks go back.
+        let (first, second) = (report(tmp.path(), 2), report(tmp.path(), 1));
+        let last = tmp.path().join(&second);
 
-        let marker = Marker::begin(tmp.path()).unwrap();
-        thread::scope(|scope| {
-            scope.spawn(|| marker.note_panic());
-        });
-        marker.note_report(&second);
-        marker.note_report(&first);
-        marker.finish();
-        drop(marker);
-        let newest = tmp.path().join(&second);
-        assert_eq!(
-            last_ending(tmp.path()),
-            Some(Ending::HitError(newest.clone()))
-        );
-
-        // A panic on the main thread is no normal close, even when a close follows.
         let marker = Marker::begin(tmp.path()).unwrap();
         marker.note_report(&first);
         marker.note_report(&second);
-        marker.note_panic();
-        marker.finish();
         drop(marker);
-        assert_eq!(last_ending(tmp.path()), Some(Ending::ClosedOnError(newest)));
+        let ending = last_ending(tmp.path());
+        assert_eq!(ending, Some(Ending::ClosedOnError(last.clone())));
+
+        let marker = Marker::begin(tmp.path()).unwrap();
+        marker.note_report(&first);
+        marker.finish();
+        // A report written while Cerno closes still counts.
+        marker.note_report(&second);
+        drop(marker);
+        assert_eq!(last_ending(tmp.path()), Some(Ending::HitError(last)));
     }
 
     #[test]
@@ -287,24 +272,44 @@ mod tests {
 
     #[test]
     fn of_several_markers_the_worst_ending_wins() {
+        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let (first, second) = (report(tmp.path(), 1), report(tmp.path(), 2));
-        let write =
-            |id: u32, text: String| fs::write(tmp.path().join(format!(".running-{id}")), text);
-        write(1, format!("report {first}\nclosed\n")).unwrap();
-        write(2, String::new()).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(10);
+        let file = File::options().write(true).open(tmp.path().join(&first));
+        file.unwrap().set_modified(later).unwrap();
+        let write = |name: &str, text: String| fs::write(tmp.path().join(name), text).unwrap();
+        write(".running-1", format!("report {first}\nclosed\n"));
+        write(".running-2", String::new());
         assert_eq!(last_ending(tmp.path()), Some(Ending::NotClosed));
-        write(1, format!("report {first}\nclosed\n")).unwrap();
-        write(2, String::new()).unwrap();
-        write(3, format!("report {second}\n")).unwrap();
-        write(4, format!("report {first}\n")).unwrap();
-        let worst = Ending::ClosedOnError(tmp.path().join(&second));
+        write(".running-1", format!("report {first}\nclosed\n"));
+        write(".running-2", String::new());
+        write(".running-3", format!("report {second}\n"));
+        write(".running-4", format!("report {first}\n"));
+        // Of two that closed on an error, the one whose report was written last.
+        let worst = Ending::ClosedOnError(tmp.path().join(&first));
         assert_eq!(last_ending(tmp.path()), Some(worst));
         assert!(marker_names(tmp.path()).is_empty());
-        // A marker that was never locked and named is deleted, and counts for nothing.
-        fs::write(tmp.path().join(".starting-4"), "").unwrap();
+    }
+
+    #[test]
+    fn a_half_made_marker_is_deleted_only_once_it_is_stale() {
+        let _quiet = no_spawns();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".starting-4");
+        fs::write(&path, "").unwrap();
+        // Another start may be about to lock it.
         assert_eq!(last_ending(tmp.path()), None);
-        assert!(marker_names(tmp.path()).is_empty());
+        assert!(path.exists());
+        let old = SystemTime::now() - STALE * 2;
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(last_ending(tmp.path()), None);
+        assert!(!path.exists());
         assert_eq!(last_ending(&tmp.path().join("gone")), None);
     }
 
@@ -312,8 +317,9 @@ mod tests {
     fn a_cerno_that_is_killed_leaves_its_marker() {
         if let Some(folder) = child_folder() {
             let _marker = Marker::begin(&folder.join("crashes")).unwrap();
-            // As `kill -9` would, with nothing run on the way out.
-            std::process::abort();
+            // As `kill -9` does, with nothing run on the way out and no core dump.
+            let me = rustix::process::getpid();
+            rustix::process::kill_process(me, rustix::process::Signal::KILL).unwrap();
         }
         let tmp = tempfile::tempdir().unwrap();
         let ended = run_child(
@@ -321,7 +327,7 @@ mod tests {
             "a_cerno_that_is_killed_leaves_its_marker",
             tmp.path(),
         );
-        assert!(!ended.success);
+        assert_eq!(ended.signal, Some(9));
         let folder = tmp.path().join("crashes");
         assert_eq!(last_ending(&folder), Some(Ending::NotClosed));
     }
@@ -340,13 +346,9 @@ mod tests {
             }
             .install();
             let loader = thread::Builder::new().name("loader".into());
-            assert!(
-                loader
-                    .spawn(|| panic!("on a loader"))
-                    .unwrap()
-                    .join()
-                    .is_err()
-            );
+            let ended = loader.spawn(|| panic!("on a loader")).unwrap().join();
+            assert!(ended.is_err());
+            // A panic that isn't caught ends Cerno before anything calls `finish`.
             if folder.join(".main").exists() {
                 panic!("on the main thread");
             }
