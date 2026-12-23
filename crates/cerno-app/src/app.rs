@@ -452,7 +452,9 @@ impl App {
         let began = Instant::now();
         if let Some(selected) = &self.selected {
             let export = &self.export_folder.1;
-            let gone = (self.show).set_photos(list::rows(scan.scanned(), selected, export));
+            let gone =
+                self.show
+                    .set_photos(list::rows_leaving_out(scan.scanned(), selected, export));
             self.marks.forget(&gone);
             self.name_slot = None;
         }
@@ -465,8 +467,7 @@ impl App {
         if self.all_marks
             && let Some(root) = &self.root
         {
-            self.marks
-                .want(&list::rows(scan.scanned(), root, &ExportFolder::None));
+            self.marks.want(&list::rows(scan.scanned(), root));
         }
         self.want_all_details();
         self.bursts_found = None;
@@ -656,14 +657,11 @@ impl App {
             let Some(path) = &self.selected else {
                 return;
             };
+            let export = &self.export_folder.1;
             let text = match self.selected_folder() {
                 Some(folder) => {
-                    let export = &self.export_folder.1;
-                    let (photos, subfolders) = (
-                        folder.photos_in_view(export),
-                        folder.subfolders_in_view(export),
-                    );
-                    list::title(path, photos, subfolders)
+                    let subfolders = folder.subfolders_in_view(export);
+                    list::title(path, folder.photos_in_view(export), subfolders)
                 }
                 None => path.display().to_string(),
             };
@@ -1781,9 +1779,7 @@ impl App {
             // Its photos may be in several folders, so the view stays where it is (D-132).
             Some(ToUndo::Clearing) => {
                 let all = match (&self.scan, &self.root) {
-                    (Some(scan), Some(root)) => {
-                        list::rows(scan.scanned(), root, &ExportFolder::None)
-                    }
+                    (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
                     _ => Vec::new(),
                 };
                 // Each one may have got, lost or changed its JPEG since, and then its row has another key.
@@ -1892,7 +1888,7 @@ impl App {
         let window = Window {
             shown: &self.rows,
             in_view: self.show.photos(),
-            all: &|| list::rows(scanned, root, &ExportFolder::None),
+            all: &|| list::rows(scanned, root),
             built_at: self.built_at,
             // Also while capture times come in, since they still sort the photos again.
             looking: list::progress(scanned.is_listed(), scanned.is_done())
@@ -2727,7 +2723,7 @@ mod tests {
         settle(&mut app);
         let scan = app.scan.as_ref().unwrap();
         let tree = scan.scanned().tree().unwrap();
-        let rows = list::rows(scan.scanned(), tmp.path(), &ExportFolder::None);
+        let rows = list::rows(scan.scanned(), tmp.path());
         let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
         let mut marks = Marks::new(&ctx);
         let more = |selected: &Path, marks: &Marks| may_have_more(tree, selected, marks);
@@ -2753,11 +2749,7 @@ mod tests {
         app.select_folder(tmp.path().join("day1"));
         app.refresh();
         // As the plan does when it opens.
-        let rows = list::rows(
-            app.scan.as_ref().unwrap().scanned(),
-            tmp.path(),
-            &ExportFolder::None,
-        );
+        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
         for row in &rows {
             app.marks.read_now(row);
         }
