@@ -554,6 +554,10 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     if created && change.clears() && unspaced(&new) == unspaced(NEW_SIDECAR) {
         return Ok(None);
     }
+    // Removing a field joins the text on either side of it, and `]]` before it with `>` after it
+    // make `]]>`, which XML doesn't allow in text. Cerno leaves such a sidecar alone rather than
+    // write one it can't read back.
+    check_well_formed(&new).map_err(|e| invalid(format_args!("the edit would break it: {e}")))?;
     Ok(Some(format!("{bom}{new}")))
 }
 
@@ -967,17 +971,33 @@ mod tests {
     #[test]
     fn a_reserved_prefix_or_namespace_is_an_error() {
         // Cerno wrote a move mark as `xmlns:MoveTarget`, which reads as a declaration (#215).
-        let xmlns = r#"<a xmlns:xmlns="https://github.com/hwwilliams/cerno/xmp/1.0/"/>"#;
-        // A new rating didn't read back as one (#215).
-        let xml_bound = r#"<a xmlns:xml="http://ns.adobe.com/xap/1.0/"/>"#;
-        let other = r#"<a xmlns:p="http://www.w3.org/XML/1998/namespace"/>"#;
-        let default = r#"<a xmlns="http://www.w3.org/2000/xmlns/"/>"#;
-        for xml in [xmlns, xml_bound, other, default] {
-            let err = with_mark(Some(xml), Some(&Mark::Delete)).unwrap_err();
+        let xmlns = wrap(r#"xmlns:xmlns="https://example.com/a/""#, "");
+        let err = with_mark(Some(&xmlns), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("prefix xmlns"), "{err}");
+        // A new rating didn't read back as one (#215). roxmltree refuses these.
+        for declaration in [
+            r#"xmlns:xml="http://ns.adobe.com/xap/1.0/""#,
+            r#"xmlns:p="http://www.w3.org/XML/1998/namespace""#,
+            r#"xmlns:p="http://www.w3.org/2000/xmlns/""#,
+        ] {
+            let xml = wrap(declaration, "");
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+            assert!(err.to_string().contains("well-formed"), "{err}");
         }
         let own = wrap(r#"xmlns:xml="http://www.w3.org/XML/1998/namespace""#, "");
         assert!(mark(&own).is_ok(), "xml may be bound to its own namespace");
+    }
+
+    #[test]
+    fn an_edit_that_would_break_the_xml_is_refused() {
+        // Taking the rating out would join `]]` and `>` into `]]>`.
+        let xml = wrap("", "]]<xmp:Rating>-1</xmp:Rating>>");
+        assert_eq!(mark_of(&xml), Some(Mark::Delete));
+        let err = with_mark(Some(&xml), moved("./picks").as_ref()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("the edit would break it"), "{err}");
     }
 
     #[test]
