@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
-use crate::file::{Went, exists, folder_of, move_new, write_new};
+use crate::file::{Version, Went, exists, folder_of, move_new, write_new};
 
 /// Where deleted photos go.
 #[derive(Debug, Clone)]
@@ -32,6 +32,8 @@ pub(crate) struct Trashed {
     at: Option<PathBuf>,
     /// The note that says where it was, which the system keeps by itself on macOS.
     note: Option<PathBuf>,
+    /// The version that was copied, when the trash is on another disk.
+    copied: Option<Version>,
 }
 
 impl Trash {
@@ -80,6 +82,11 @@ impl Trashed {
         self.at.as_deref()
     }
 
+    /// The version that was copied, when the trash is on another disk.
+    pub(crate) fn copied(&self) -> Option<Version> {
+        self.copied
+    }
+
     /// Where the file was.
     pub(crate) fn from(&self) -> &Path {
         &self.from
@@ -104,6 +111,7 @@ fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
         at: at.map(PathBuf::from),
         from,
         note: None,
+        copied: None,
     })
 }
 
@@ -295,27 +303,33 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
             other => other?,
         }
         let at = files.join(&name);
-        match settle(move_new(&from, &at), &at, &note) {
+        let copied = match settle(move_new(&from, &at), &at, &note) {
             // A file without a note has the name. The next one may be free.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => other?,
-        }
+        };
         return Ok(Trashed {
             from,
             at: Some(at),
             note: Some(note),
+            copied,
         });
     }
     Err(io::Error::other("the trash has no name left for it"))
 }
 
 /// Ends a try to put a file in the trash as `at`, by how its move `went`. The note goes again after an
-/// error, unless `at` may hold a copy of the file, which no trash would show without it.
-fn settle(went: io::Result<Went>, at: &Path, note: &Path) -> io::Result<()> {
+/// error, unless `at` may hold a copy of the file, which no trash would show without it. Gives the version
+/// that was copied, when it was.
+fn settle(
+    went: io::Result<(Went, Option<Version>)>,
+    at: &Path,
+    note: &Path,
+) -> io::Result<Option<Version>> {
     let error = match went {
-        Ok(Went::Moved) => return Ok(()),
+        Ok((Went::Moved, copied)) => return Ok(copied),
         // It isn't Cerno's to put back, since the other app may have the photo's other files too.
-        Ok(Went::Doubled) => {
+        Ok((Went::Doubled, _)) => {
             io::Error::new(io::ErrorKind::NotFound, "another app took it just now")
         }
         Err(e) => e,
@@ -531,7 +545,9 @@ mod tests {
             Ok(Went::Doubled),
             Err(io::ErrorKind::PermissionDenied.into()),
         ] {
-            let error = settle(went, &at, &note).unwrap_err().to_string();
+            let error = settle(went.map(|went| (went, None)), &at, &note)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("may be in the trash"), "{error}");
             assert_eq!(names(tmp.path()), ["a.raf", "note"]);
         }
@@ -571,6 +587,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_macos_trash_takes_a_file_and_gives_it_back() {
+        use crate::file::Seen;
         if std::env::var_os("CI").is_none() {
             println!("skipped: this would use your own trash");
             return;
@@ -580,9 +597,12 @@ mod tests {
         let tmp = tempfile::tempdir_in(home).unwrap();
         let file = tmp.path().join("cerno test é.raf");
         fs::write(&file, "raf").unwrap();
+        let before = Seen::at(&file).unwrap();
         let trashed = Trash::system().put(&file).unwrap();
         assert!(!file.exists());
         let at = trashed.at.clone().expect("where it is");
+        // A photo that looks changed there is brought back.
+        assert_eq!(Seen::at(&at).unwrap(), before);
         assert_eq!(fs::read_to_string(&at).unwrap(), "raf");
         assert!(at.components().any(|part| part.as_os_str() == ".Trash"));
         trashed.put_back().unwrap();
