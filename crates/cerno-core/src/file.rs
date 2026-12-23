@@ -571,6 +571,15 @@ pub(crate) struct Renamed {
     _open: Option<File>,
 }
 
+impl Renamed {
+    /// The file that is at `path` now, after another way to rename it. None when Cerno can't look at it.
+    pub(crate) fn at(path: &Path) -> Option<Renamed> {
+        let id = Id::of_meta(&fs::symlink_metadata(path).ok()?);
+        let _open = hold_open(path);
+        Some(Renamed { id, _open })
+    }
+}
+
 /// Opens the file at `path`, if it can. It never waits, as a pipe would make it do, and follows no link.
 fn hold_open(path: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -653,7 +662,7 @@ fn rename(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<
 /// that one's exact time.
 pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<(Went, Option<Exact>)> {
     let went = match rename(from, to, None) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_across(from, to)?,
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_across(from, to, None)?,
         result => result.map(|(went, copy)| (went, copy.and_then(|(_, original)| original)))?,
     };
     sync_folder(to);
@@ -661,10 +670,27 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<(Went, Option<Exact
     Ok(went)
 }
 
+/// Does what `move_new` does, but only with this very `file`, which `hold_open` keeps apart from later
+/// ones. Another one at `from` stays there.
+pub(crate) fn move_only(from: &Path, to: &Path, file: Id) -> io::Result<()> {
+    match rename_only(from, to, file) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            copy_across(from, to, Some(file))?;
+        }
+        result => result?,
+    }
+    sync_folder(to);
+    sync_folder(from);
+    Ok(())
+}
+
 /// Copies the file to another disk, where it gets its name once it's whole, and deletes the original. A
 /// link is made again there.
-fn copy_across(from: &Path, to: &Path) -> io::Result<(Went, Option<Exact>)> {
+fn copy_across(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Went, Option<Exact>)> {
     let meta = fs::symlink_metadata(from)?;
+    if only.is_some_and(|only| only != Id::of_meta(&meta)) {
+        return Err(not_the_one());
+    }
     if meta.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
         let new = Id::of_meta(&fs::symlink_metadata(to)?);
@@ -673,6 +699,9 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<(Went, Option<Exact>)> {
         return finish(remove_old, to, |path| new.is_at(path)).map(|went| (went, None));
     }
     let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
+    if only.is_some_and(|only| original.id().ok() != Some(only)) {
+        return Err(not_the_one());
+    }
     let copied = original.exact();
     let placed = match temp.place(to) {
         // Its name may be taken, but there is no original to try the next one with.
@@ -1110,7 +1139,7 @@ pub(crate) mod tests {
 
     /// Every way to rename without replacing.
     const RENAMES: [Rename; 4] = [rename, link_then_remove, copy_then_remove, |from, to| {
-        copy_across(from, to).map(|(went, _)| (went, None))
+        copy_across(from, to, None).map(|(went, _)| (went, None))
     }];
 
     #[test]
@@ -1379,7 +1408,7 @@ pub(crate) mod tests {
                 }
             });
             if across {
-                copy_across(&from, &to).unwrap_err();
+                copy_across(&from, &to, None).unwrap_err();
             } else {
                 copy_then_remove(&from, &to).unwrap_err();
             }
@@ -1450,7 +1479,7 @@ pub(crate) mod tests {
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
         std::os::unix::fs::symlink("elsewhere", &from).unwrap();
         hooks::NO_SYNC.set(true);
-        copy_across(&from, &to).unwrap_err();
+        copy_across(&from, &to, None).unwrap_err();
         assert_eq!(fs::read_link(&from).unwrap(), Path::new("elsewhere"));
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
@@ -1501,7 +1530,7 @@ pub(crate) mod tests {
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "mine").unwrap();
             if across {
-                copy_across(&from, &to).unwrap_err();
+                copy_across(&from, &to, None).unwrap_err();
             } else {
                 copy_then_remove(&from, &to).unwrap_err();
             }
@@ -1518,7 +1547,7 @@ pub(crate) mod tests {
         fs::write(&from, "the last one").unwrap();
         fs::write(&to, "taken").unwrap();
         hooks::on_read(|read| fs::remove_file(read).unwrap());
-        let error = copy_across(&from, &to).unwrap_err();
+        let error = copy_across(&from, &to, None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
         let error = error.to_string();
         let copy = error.split("its copy is ").nth(1).unwrap();
@@ -1533,7 +1562,7 @@ pub(crate) mod tests {
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
         fs::write(&from, "a").unwrap();
         hooks::ONLY_COPIES.set(true);
-        assert_eq!(copy_across(&from, &to).unwrap().0, Went::Moved);
+        assert_eq!(copy_across(&from, &to, None).unwrap().0, Went::Moved);
         assert_eq!(fs::read_to_string(&to).unwrap(), "a");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
