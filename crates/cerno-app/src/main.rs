@@ -44,11 +44,17 @@ fn main() -> eframe::Result {
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
             let file = settings::default_path();
-            let settings = load_settings(file.as_deref());
+            let loaded = load_settings(file.as_deref());
+            // Without the user's own settings, the switch for the check at start is unknown.
+            let check_at_start = loaded.is_some();
+            let settings = loaded.unwrap_or_default();
             let cache = open_cache(&settings).map(Arc::new);
             let app = App::new(&cc.egui_ctx, given.or(last), cache);
             let app = app.with_settings(file, settings, cc.storage);
-            let app = app.with_checker(update::github());
+            let mut app = app.with_checker(update::github());
+            if !check_at_start {
+                app = app.without_check_at_start();
+            }
             Ok(Box::new(app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
@@ -57,16 +63,14 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The settings from the last time (D-114), or the defaults when the file can't be used. The file
-/// stays as it is until the next save, which keeps a copy of it.
-fn load_settings(path: Option<&Path>) -> Settings {
-    let Some(path) = path else {
-        return Settings::default();
-    };
-    Settings::load(path).unwrap_or_else(|e| {
-        eprintln!("cerno: can't use the settings in {}: {e}", path.display());
-        Settings::default()
-    })
+/// The settings from the last time (D-114), or None when there's no file to keep them in or it
+/// can't be used. Cerno then runs with the defaults. The file stays as it is until the next save,
+/// which keeps a copy of it.
+fn load_settings(path: Option<&Path>) -> Option<Settings> {
+    let path = path?;
+    Settings::load(path)
+        .inspect_err(|e| eprintln!("cerno: can't use the settings in {}: {e}", path.display()))
+        .ok()
 }
 
 /// The thumbnail cache, in the folder and with the limit that `settings` give (D-115). When the
@@ -133,6 +137,21 @@ mod tests {
         assert!(open_cache(&settings).unwrap().size().unwrap() > 0);
         settings.cache_limit_mb = 0;
         assert_eq!(open_cache(&settings).unwrap().size().unwrap(), 0);
+    }
+
+    #[test]
+    fn settings_that_cant_be_used_give_none_so_the_check_at_start_is_left_out() {
+        assert_eq!(load_settings(None), None);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.toml");
+        std::fs::write(
+            &file,
+            "[about]\ncheck_for_updates = false\n[cache]\nlimit_mb = -1\n",
+        )
+        .unwrap();
+        assert_eq!(load_settings(Some(&file)), None);
+        std::fs::write(&file, "[about]\ncheck_for_updates = false\n").unwrap();
+        assert!(!load_settings(Some(&file)).unwrap().check_for_updates);
     }
 
     #[test]

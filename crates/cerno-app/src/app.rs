@@ -375,6 +375,12 @@ impl App {
         self
     }
 
+    /// Leaves out the check for a newer version at start. Check now still works.
+    pub fn without_check_at_start(mut self) -> App {
+        self.updates.skip_check_at_start();
+        self
+    }
+
     /// Says where deleted photos go, and which folder a move target's `~/` stands for. Without it, no
     /// photo can be deleted, so a test never fills the user's own trash.
     pub fn with_places(mut self, places: Places) -> App {
@@ -5000,6 +5006,39 @@ mod tests {
             }
             assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
         }
+    }
+
+    #[test]
+    fn the_window_keeps_when_it_last_checked_so_the_next_start_waits_a_day() {
+        use crate::update::CHECKED_AT;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let checker: Checker = Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(cerno_update::Checked::UpToDate)
+        });
+        let an_hour_ago = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 3600;
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(CHECKED_AT, an_hour_ago.to_string());
+            let app = App::new(&cc.egui_ctx, None, None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            let mut app = app.with_checker(checker);
+            app.updates.start_after = Duration::ZERO;
+            app
+        });
+        for _ in 0..20 {
+            harness.step();
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        let mut saved = Memory::default();
+        eframe::App::save(harness.state_mut(), &mut saved);
+        assert_eq!(saved.get_string(CHECKED_AT), Some(an_hour_ago.to_string()));
     }
 
     #[test]
