@@ -680,18 +680,34 @@ impl App {
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
         let known = row.is_some_and(|row| self.marks.is_known(&row.key));
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
-        let filter = self.filter_name(ui, FILTER_MAX);
-        let filter = filter.map_or(0.0, |name| name.size().x + slots.dot);
+        let photos = self.show.photos().len();
+        // Each of these parts of the bar is a dot and a text, with a gap after each.
+        let part = |text: f32| text + slots.dot + 2.0 * ui.spacing().item_spacing.x;
+        // At its widest, so selecting another photo doesn't change the keys.
+        let selected_room = (!self.selection.is_empty())
+            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
+        let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
+        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, &slots, self.show.photos().len(), filter);
+            let room = room_for_keys(ui, &slots, photos, parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
-            if !counts.is_empty() {
+            // Whether a part is shown, for the dot after it.
+            let mut shown = !counts.is_empty();
+            if shown {
                 ui.label(count_status(ui, &counts));
             }
-            if self.show.picked().is_some() && !counts.is_empty() {
+            let count = self.selection.len();
+            if count > 0 {
+                if shown {
+                    ui.weak("·");
+                }
+                ui.label(count_status(ui, &[(count, SELECTED_WORD)]));
+                shown = true;
+            }
+            if self.show.picked().is_some() && shown {
                 ui.weak("·");
             }
             // It gives way in a narrow window, where the title bar still has it.
@@ -1269,6 +1285,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -1307,6 +1324,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -1346,6 +1364,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
         let salt = ("grid", self.picks);
@@ -1385,6 +1404,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -2014,6 +2034,9 @@ struct StatusSlots {
 /// What stands between the parts of the status bar's text.
 const DOT: &str = " · ";
 
+/// After the number of photos selected, in the status bar.
+const SELECTED_WORD: &str = "selected";
+
 impl StatusSlots {
     fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -2083,19 +2106,12 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the width of the `filter`'s name, so the keys
-/// stay as they are while stepping and marking.
-fn room_for_keys(
-    ui: &egui::Ui,
-    slots: &StatusSlots,
-    photos: usize,
-    filter: f32,
-) -> mark_keys::Room {
-    let counts = count_status(ui, &list::counts(photos, photos));
-    let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
-    let gaps = if filter > 0.0 { 4.0 } else { 2.0 };
-    let gaps = gaps * ui.spacing().item_spacing.x + KEYS_LEFT;
-    let room = ui.available_width() - counts - filter - gaps;
+/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
+/// such as the filter's name. So the keys stay as they are while stepping and marking.
+fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
+    let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
+    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - parts - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {
         0.0 => NAME_SLOT_MAX,
@@ -2106,6 +2122,11 @@ fn room_for_keys(
         short: room - name,
         lit_only: room,
     }
+}
+
+/// How wide `job` is, laid out on one line.
+fn job_width(ui: &egui::Ui, job: egui::text::LayoutJob) -> f32 {
+    ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x
 }
 
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
@@ -2161,11 +2182,13 @@ struct Cell<'a> {
     burst: Option<(Place, Line)>,
     /// It's the current photo.
     on: bool,
+    /// It's one of the photos selected.
+    selected: bool,
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
-/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, for
-/// screen readers.
+/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, and
+/// says whether it's selected, for screen readers.
 fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -2178,6 +2201,7 @@ fn photo_cell(
         mark,
         burst,
         on,
+        selected,
     } = cell;
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
@@ -2229,23 +2253,22 @@ fn photo_cell(
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
-    // (D-119). It fits in the cell's margin.
-    let outline = if on {
-        Some((3.0, look::HERE))
-    } else if response.hovered() {
-        Some((1.0, look::EDGE))
-    } else {
-        None
+    // (D-119). Each ring's width and colour, from the photo out. They fit in the cell's margin.
+    let rings: &[(f32, egui::Color32)] = match (on, selected) {
+        (true, true) => &[(2.0, look::HERE), (1.0, look::SELECTED)],
+        (true, false) => &[(3.0, look::HERE)],
+        (false, true) => &[(2.0, look::SELECTED)],
+        (false, false) if response.hovered() => &[(1.0, look::EDGE)],
+        (false, false) => &[],
     };
-    if let Some(stroke) = outline
-        && photo.is_positive()
-    {
-        ui.painter().rect_stroke(
-            photo.expand(OUTLINE_GAP),
-            0.0,
-            stroke,
-            egui::StrokeKind::Outside,
-        );
+    if photo.is_positive() {
+        let mut edge = photo.expand(OUTLINE_GAP);
+        for &(width, colour) in rings {
+            let stroke = egui::Stroke::new(width, colour);
+            ui.painter()
+                .rect_stroke(edge, 0.0, stroke, egui::StrokeKind::Outside);
+            edge = edge.expand(width);
+        }
     }
     if mark == Some(&Mark::Delete) && photo.is_positive() {
         match settings.delete_mark {
@@ -2357,10 +2380,15 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder, place in its burst and mark, as a screen reader says them.
+/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's selected, as a
+/// screen reader says them.
 fn label(cell: Cell<'_>) -> String {
     let Cell {
-        row, mark, burst, ..
+        row,
+        mark,
+        burst,
+        selected,
+        ..
     } = cell;
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
     if let Some(sub) = &row.subfolder {
@@ -2371,6 +2399,9 @@ fn label(cell: Cell<'_>) -> String {
     }
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
+    }
+    if selected {
+        text.push_str("  ·  Selected");
     }
     text
 }
