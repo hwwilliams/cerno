@@ -4616,7 +4616,7 @@ mod tests {
         harness.state_mut().other_apps =
             OtherApps::with_run(|_, _| Err(std::io::Error::other("why")));
         harness.get_by_label("Show logs").click();
-        let message = "Can't open the folder logs: why";
+        let message = "Can't open the folder /state/cerno/logs: why";
         let deadline = Instant::now() + Duration::from_secs(10);
         while harness.query_by_label(message).is_none() {
             assert!(Instant::now() < deadline, "no message came");

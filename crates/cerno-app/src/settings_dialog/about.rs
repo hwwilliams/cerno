@@ -26,9 +26,11 @@ impl Open {
         ui.horizontal(|ui| {
             ui.label(look::bold_text(VERSION));
             ui.add_space(8.0);
-            let show_logs = ui
-                .add_enabled(self.has_logs, egui::Button::new(SHOW_LOGS))
-                .on_disabled_hover_text("Cerno has no log folder to show.");
+            let mut show_logs = ui.add_enabled(self.has_logs, egui::Button::new(SHOW_LOGS));
+            // While a save runs, the button is off for that reason instead.
+            if !self.has_logs {
+                show_logs = show_logs.on_disabled_hover_text("Cerno has no log folder to show.");
+            }
             show_logs.clicked().then_some(Click::ShowLogs)
         })
         .inner
