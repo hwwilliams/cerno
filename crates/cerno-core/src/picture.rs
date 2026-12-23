@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Instant;
 
 use fast_image_resize::images::Image as Pixels;
 use fast_image_resize::{PixelType, Resizer};
@@ -81,6 +82,10 @@ pub struct Picture {
 /// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
 /// filter.
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+    timed(photo, "load", || load(photo, wanted))
+}
+
+fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
         return whole(
@@ -138,6 +143,33 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 /// `load_picture` turns its preview, and `sharpened` or not (D-108). It takes about a second, and is
 /// for more than the preview holds (`Picture::preview`).
 pub fn develop_picture(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> {
+    timed(photo, "develop", || develop(photo, wanted, sharpened))
+}
+
+/// Gives what `work` gives, and logs how long it took at `debug` (D-143). `doing` is what it does
+/// to `photo`, as a verb. The clock is read only when the log keeps `debug` lines (D-145).
+fn timed(
+    photo: &Photo,
+    doing: &str,
+    work: impl FnOnce() -> io::Result<Picture>,
+) -> io::Result<Picture> {
+    let started = log::log_enabled!(log::Level::Debug).then(Instant::now);
+    let picture = work();
+    if let Some(started) = started {
+        let name = photo.key().unwrap_or(Path::new("")).display();
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        match &picture {
+            Ok(p) => log::debug!(
+                "Took {ms:.1} ms to {doing} {name} at {} px",
+                p.rgb.width.max(p.rgb.height)
+            ),
+            Err(e) => log::debug!("Took {ms:.1} ms to fail to {doing} {name}: {e}"),
+        }
+    }
+    picture
+}
+
+fn develop(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> {
     let raf = (photo.raf()).ok_or_else(|| invalid("the photo has no RAF".into()))?;
     let RafSizes {
         preview,
