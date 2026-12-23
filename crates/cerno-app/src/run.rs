@@ -344,7 +344,9 @@ mod tests {
 
     #[test]
     fn a_run_waits_for_the_marks_to_be_written() {
-        let (tmp, _marks, plan) = planned(&[Some(Mark::Delete)]);
+        let (tmp, marks, plan) = planned(&[Some(Mark::Delete)]);
+        let wait = Duration::from_secs(10);
+        marks.when_written().recv_timeout(wait).unwrap();
         let (tell, written) = mpsc::channel();
         let ctx = egui::Context::default();
         let mut run = Run::start(&ctx, &plan, places(tmp.path()), written);
