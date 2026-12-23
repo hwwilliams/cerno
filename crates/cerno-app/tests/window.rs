@@ -2253,8 +2253,15 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         for _ in 0..2 {
             for name in marked {
                 let [dot_red, cross_red] = reds(&mut harness, name);
-                assert_eq!(dot_red > 10, !cross, "{name} {choice}: {dot_red}");
-                assert_eq!(cross_red > 40, cross, "{name} {choice}: {cross_red}");
+                // Where the cross's red blends with its edge, it's near the dot's.
+                let (more, less) = match cross {
+                    true => (cross_red, dot_red),
+                    false => (dot_red, cross_red),
+                };
+                assert!(
+                    more > 10 && more > 2 * less,
+                    "{name} {choice}: {more}, {less}"
+                );
             }
             assert_eq!(reds(&mut harness, "keep"), [0; 2]);
             press(&mut harness, egui::Key::G);
@@ -2416,6 +2423,33 @@ fn the_cross_can_be_seen_on_a_thin_panorama() {
     let red = pixels.iter().filter(|px| px[0] > px[1].saturating_add(60));
     let red = red.count();
     assert!(red > 100, "{red} red pixels");
+}
+
+#[test]
+fn the_cross_has_a_dark_edge_on_a_white_photo() {
+    let tmp = in_order(&[("snow.jpg", jpeg(300, 200, WHITE))]);
+    mark(&tmp.path().join("snow.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "snow  ·  JPG only  ·  marked for delete");
+    let photo = thumbnail(&harness, "snow  ·");
+    let above = (photo.center().x, photo.top() + 10.0);
+    wait_for_pixels(&mut harness, &[(above, rgb(look::DIMMED))], |_| true);
+    // Straight down through both strokes. Each is red between two edges.
+    let x = photo.left() + photo.width() * 0.25;
+    let down = egui::Rect::from_x_y_ranges(x..=x + 1.0, photo.y_range().shrink(1.0));
+    let [red, edge] = [look::DELETE_CROSS, look::CROSS_EDGE].map(rgb);
+    let near = |px: &[u8; 4], colour: [u8; 3]| (0..3).all(|i| px[i].abs_diff(colour[i]) < 50);
+    let mut seen = Vec::new();
+    for px in pixels(&mut harness, down) {
+        let part = [red, edge].into_iter().position(|colour| near(&px, colour));
+        if let Some(part) = part
+            && seen.last() != Some(&part)
+        {
+            seen.push(part);
+        }
+    }
+    // The photo between the two strokes isn't noted.
+    assert_eq!(seen, [1, 0, 1, 0, 1], "0 is red, 1 the edge");
 }
 
 #[test]

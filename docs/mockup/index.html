@@ -212,6 +212,7 @@ body.strip .im{height:var(--th)}
 .t.cmp .fr{outline:2px dashed var(--acc);outline-offset:1px}
 .xx{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--red);stroke-width:4;stroke-linecap:round;overflow:visible}
 .xx path{vector-effect:non-scaling-stroke}
+.xx .edge{stroke:var(--film);stroke-width:6}
 .reb{position:relative;display:flex;align-items:center;gap:6px;height:var(--reb);flex:none;font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap}
 .reb i{font-style:normal;display:none}
 .t.on .no{color:#fff}
@@ -631,7 +632,7 @@ function renderTree(){
 const burst=f=>{const l=ALL.filter(x=>x.scene===f.scene&&x.fd===f.fd);return l.length>1?{n:l.length,i:l.indexOf(f)}:null};
 const key=m=>`<kbd class="mk1 ${m==='x'?'x':'m'}">${m==='x'?'X':m}</kbd>`;
 // Settings picks how a photo marked for delete shows: a red dot in its corner, or a red cross over it.
-const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/></svg>':'<span class="b x">✕</span>';
+const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/><path d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/></svg>':'<span class="b x">✕</span>';
 // The picture carries only the delete mark. The line under it holds the number, the kind, the edits and the move target.
 function thumb(f,i){
  const b=burst(f),x=f.mark==='x';
