@@ -273,7 +273,6 @@ mod tests {
             all: &rows,
             marks: &held,
             targets: &[],
-            home: None,
             with_others: false,
         });
         (tmp, held, plan)

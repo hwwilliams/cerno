@@ -1,8 +1,10 @@
 //! What the window shows for the selected folder, as plain text: the photo list's rows, the
 //! title bar and the status bar. Kept apart from egui so it can be tested.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails};
 use unicode_segmentation::UnicodeSegmentation;
@@ -85,9 +87,27 @@ pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize,
 }
 
 /// Whether two move folders are the same path, though typed another way, as "./picks/" and
-/// "./picks" are.
+/// "./picks" are, or "~/best" and "/home/u/best".
 pub fn same_folder(a: &str, b: &str) -> bool {
-    Path::new(a) == Path::new(b)
+    full(a) == full(b)
+}
+
+/// The path of a move folder, with `~/` written out.
+pub fn full(folder: &str) -> Cow<'_, Path> {
+    match (folder.strip_prefix("~/"), home()) {
+        // A second `/` would make what's joined a full path of its own.
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')).into(),
+        _ => Path::new(folder).into(),
+    }
+}
+
+/// The user's home folder, as it was when Cerno started. Only a full path counts.
+pub fn home() -> Option<&'static Path> {
+    static HOME: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        home.filter(|home| home.is_absolute())
+    });
+    HOME.as_deref()
 }
 
 /// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
@@ -460,6 +480,21 @@ mod tests {
         assert_eq!(first("./gone"), "./gone");
         assert_eq!(first(""), "");
         assert!(tag_texts(&Mark::Delete, &all).is_none());
+    }
+
+    #[test]
+    fn a_folder_in_the_home_folder_is_the_same_however_its_written() {
+        let home = home().unwrap().to_str().unwrap();
+        for (a, b, same) in [
+            ("~/best", format!("{home}/best"), true),
+            ("~//best/", format!("{home}/best"), true),
+            ("./picks", "./picks/".to_owned(), true),
+            ("~/best", "./best".to_owned(), false),
+            ("~/best", format!("{home}/other"), false),
+        ] {
+            assert_eq!(same_folder(a, &b), same, "{a} and {b}");
+            assert_eq!(same_folder(&b, a), same, "{b} and {a}");
+        }
     }
 
     #[test]
