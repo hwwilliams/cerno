@@ -500,14 +500,14 @@ impl Inner {
                 "DROP TABLE IF EXISTS thumbs;
                  DROP TABLE IF EXISTS views;
                  DROP TABLE IF EXISTS last_photos;
-                 DROP TABLE IF EXISTS details_2;",
+                 DROP TABLE IF EXISTS details_3;",
             )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         // Run for a cache that's laid out too, since one from an earlier Cerno may lack the last
         // photos, the shot details or the turns. Adding a table or a column leaves SCHEMA as it is, so
         // that Cerno can still use the cache. To keep other details, or read them another way, name the
-        // table details_3 and so on, and drop all those before it.
+        // table details_4 and so on, and drop all those before it.
         //
         // The JPEG comes after the columns that are read without it. Views have a table of
         // their own, so a view doesn't write the whole thumbnail again. A row of the last photos or
@@ -515,6 +515,7 @@ impl Inner {
         // file, and `photo` is the path of their photo's thumbnail, which may be of its other file.
         tx.execute_batch(
             "DROP TABLE IF EXISTS details;
+             DROP TABLE IF EXISTS details_2;
              CREATE TABLE IF NOT EXISTS thumbs (
                  path BLOB PRIMARY KEY,
                  size INTEGER NOT NULL,
@@ -535,7 +536,7 @@ impl Inner {
                  folder BLOB PRIMARY KEY,
                  photo BLOB NOT NULL
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS details_2 (
+             CREATE TABLE IF NOT EXISTS details_3 (
                  path BLOB PRIMARY KEY,
                  photo BLOB NOT NULL,
                  size INTEGER NOT NULL,
@@ -548,7 +549,8 @@ impl Inner {
                  film_simulation TEXT,
                  taken INTEGER,
                  focus_x REAL,
-                 focus_y REAL
+                 focus_y REAL,
+                 sequence INTEGER
              ) WITHOUT ROWID;",
         )?;
         // Thumbnails from before Cerno read the turn have none, which is right for most of them. The
@@ -677,7 +679,7 @@ impl Inner {
 
     /// Drops the details kept for the file at `path`.
     fn forget_details(&mut self, path: &[u8]) -> rusqlite::Result<()> {
-        let mut delete = (self.db).prepare_cached("DELETE FROM details_2 WHERE path = ?1")?;
+        let mut delete = (self.db).prepare_cached("DELETE FROM details_3 WHERE path = ?1")?;
         delete.execute([path])?;
         Ok(())
     }
@@ -686,8 +688,8 @@ impl Inner {
         self.db
             .prepare_cached(
                 "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken,
-                     focus_x, focus_y
-                 FROM details_2 WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                     focus_x, focus_y, sequence
+                 FROM details_3 WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?
             .query_row(params![stamp.path, stamp.size, stamp.modified], |r| {
                 let taken: Option<i64> = r.get(6)?;
@@ -703,6 +705,7 @@ impl Inner {
                         .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
                         .map(|at| at.naive_utc()),
                     focus: x.zip(y).map(<[f64; 2]>::from),
+                    sequence: r.get(9)?,
                 })
             })
             .optional()
@@ -717,9 +720,10 @@ impl Inner {
     ) -> rusqlite::Result<()> {
         self.db
             .prepare_cached(
-                "INSERT OR REPLACE INTO details_2 (path, photo, size, modified, shutter, aperture,
-                     iso, focal_length, lens, film_simulation, taken, focus_x, focus_y)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT OR REPLACE INTO details_3 (path, photo, size, modified, shutter, aperture,
+                     iso, focal_length, lens, film_simulation, taken, focus_x, focus_y,
+                     sequence)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?
             .execute(params![
                 stamp.path,
@@ -736,6 +740,7 @@ impl Inner {
                 details.taken.map(|at| at.and_utc().timestamp()),
                 details.focus.map(|[x, _]| x),
                 details.focus.map(|[_, y]| y),
+                details.sequence,
             ])?;
         Ok(())
     }
@@ -772,7 +777,7 @@ impl Inner {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
-            "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details_2; DELETE FROM last_photos;",
+            "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details_3; DELETE FROM last_photos;",
         )?;
         tx.commit()?;
         self.shrink()
@@ -800,7 +805,7 @@ impl Inner {
         )?;
         tx.execute_batch(
             "DELETE FROM views WHERE path NOT IN (SELECT path FROM thumbs);
-             DELETE FROM details_2 WHERE photo NOT IN (SELECT path FROM thumbs);",
+             DELETE FROM details_3 WHERE photo NOT IN (SELECT path FROM thumbs);",
         )?;
         tx.commit()?;
         self.views.clear();
@@ -1213,7 +1218,7 @@ mod tests {
     /// The paths and shutter speeds of the details kept.
     fn kept_details(cache: &Cache) -> Vec<(Vec<u8>, Option<f64>)> {
         with(cache, |i| {
-            let mut select = i.db.prepare("SELECT path, shutter FROM details_2").unwrap();
+            let mut select = i.db.prepare("SELECT path, shutter FROM details_3").unwrap();
             let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
             rows.unwrap().map(Result::unwrap).collect()
         })
@@ -1232,7 +1237,7 @@ mod tests {
 
         // Changed in the cache alone, to tell where they come from after reopening.
         let cache = open(tmp.path());
-        with(&cache, |i| i.db.execute("UPDATE details_2 SET iso = 1", [])).unwrap();
+        with(&cache, |i| i.db.execute("UPDATE details_3 SET iso = 1", [])).unwrap();
         assert_eq!(cache.details(&p).unwrap().iso, Some(1));
 
         // A file that changed is read again, in the place of the old one.
@@ -1370,14 +1375,16 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_from_before_the_focus_points_keeps_its_thumbnails() {
+    fn a_cache_with_older_details_keeps_its_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
         let made = {
             let cache = open(tmp.path());
             let made = cache.thumbnail(&p).unwrap();
-            // As the first Cerno that kept the details laid them out.
-            let old = "DROP TABLE details_2; CREATE TABLE details (path BLOB PRIMARY KEY);";
+            // As the Cernos before kept them, without the focus points and the burst numbers.
+            let old = "DROP TABLE details_3;
+                 CREATE TABLE details (path BLOB PRIMARY KEY);
+                 CREATE TABLE details_2 (path BLOB PRIMARY KEY);";
             with(&cache, |i| i.db.execute_batch(old)).unwrap();
             made
         };
@@ -1385,8 +1392,11 @@ mod tests {
         assert_eq!(cache.get(&p).unwrap(), Some(made));
         cache.details(&p).unwrap();
         assert_eq!(kept_details(&cache).len(), 1);
-        let old = with(&cache, |i| i.db.prepare("SELECT * FROM details").is_err());
-        assert!(old, "the old table stayed");
+        for old in ["details", "details_2"] {
+            let select = format!("SELECT * FROM {old}");
+            let gone = with(&cache, |i| i.db.prepare(&select).is_err());
+            assert!(gone, "{old} stayed");
+        }
     }
 
     #[test]
@@ -1506,7 +1516,7 @@ mod tests {
             db.execute_batch(
                 "CREATE TABLE thumbs (path TEXT PRIMARY KEY, picture BLOB);
                  INSERT INTO thumbs VALUES ('a', x'00');
-                 CREATE TABLE details_2 (path TEXT PRIMARY KEY);
+                 CREATE TABLE details_3 (path TEXT PRIMARY KEY);
                  CREATE TABLE last_photos (name TEXT);
                  INSERT INTO last_photos VALUES ('a');
                  PRAGMA user_version = 99;",

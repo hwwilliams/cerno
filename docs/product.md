@@ -128,8 +128,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-108 | Settings has a "Sharpen developed raws" switch under Viewing, on by default. It sharpens a developed raw (D-67) both on screen and at export. A developed raw is otherwise softer than the camera JPEG at 100%. With the switch on or off, the missing colours of an X-Trans raw are filled in with Markesteijn's filter, which keeps fine detail that a simpler one loses. |
 | D-109 | Each colour has one meaning. Blue shows where you are, red marks a photo for delete, and yellow marks it for a move. Orange is for warnings, which also have a warning triangle. The rest of the window is a neutral grey with no tint. Text on red is white, so it stays readable. |
 | D-110 | The typeface is Atkinson Hyperlegible, in regular and bold. Border text (D-57) keeps its own typeface. |
-| D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot with a thin white ring, in the corner of a dimmed photo. Settings can show a red cross over the photo instead. |
-| D-112 | Apply marks and Clear all sit in the Show section, under the counts they act on. The status bar has a key with a name for each mark, and the current photo's is lit. |
+| D-111 | A line under each thumbnail holds the end of the file name, the badges, and the key and name of a move target. The thumbnail itself carries only the delete mark. By default that is a red dot with a thin white ring, in the corner of a dimmed photo. Settings can show a red cross with a thin dark edge over the photo instead. |
+| D-112 | Apply marks and Clear all sit in the Show section, under the counts they act on. The status bar has a key with a name for each mark, and the current photo's is lit. When the names don't all fit, every key keeps its place whichever is lit, and the lit mark's name shows after the last key. |
 | D-113 | No control or caption covers the photo while you crop, add a border or compare two photos. The crop bar and the border bar take the place of the strip, or of the grid. |
 | D-114 | Settings are kept in a text file, `settings.toml`, which can be read and edited by hand. It is in `~/.config/cerno` on Linux and `~/Library/Application Support/cerno` on macOS. Saving from Settings keeps the comments in it. A file Cerno can't read is copied to `settings.toml.bak` before a new one takes its place. When that name is taken, the copy is `settings.toml.bak2`, and so on. |
 | D-115 | Settings can put the cache (D-95) in another folder, and a button goes back to the default one. A change of folder starts a new cache there and deletes the old one. When Cerno can't use the new folder, it says why and keeps the cache where it was. |
@@ -231,6 +231,10 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - Four photos a second at 100%: 40 of 40 showed at full size in the first frame.
   - Holding →: 60 photos a second, on a test that draws 60 frames a second. None were skipped.
   - The pictures and thumbnails took 33 MB at most at fit, and 470 MB at 100%.
+- **Opening a folder** (the `open_speed` test on 2026-12-22, D-99): 3,000 photos in one folder, in the grid at 1400 × 900, five runs each. Nothing was drawn on a GPU. Cerno reads every photo's shot details in the background, which delays the first screen of thumbnails by a few milliseconds at most.
+  - With an empty cache and the files on the NVMe drive, the first screen showed in 71–78 ms, and in 66–70 ms without reading the details. The last photo's details came in 0.83–0.86 s.
+  - With an empty cache and the files in memory, the first screen showed in 68–71 ms, and in 65–73 ms without the details. The last photo's details came in about 0.2 s.
+  - With the cache filled, the first screen showed in 31–33 ms, and in 31–37 ms without the details. The last photo's details came in about 50 ms.
 - **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
   - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
   - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
@@ -264,6 +268,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - An editor can resize a JPEG and leave the maker notes as they were. ImageMagick does, and it writes the new size into the EXIF (checked on a copy of 2026-12-20_0003 on 2026-12-22). Nothing in the EXIF then shows that the point no longer fits, so Cerno puts it in the wrong place.
 - **Bursts and brackets:** read with exiftool on 2026-12-21 (D-99).
   - `SequenceNumber` reads 0 on a single shot. Through an auto bracket (`AutoBracketing` On) it counts 1, 2, 3. 2026-12-20_0022 and 0024 read 1 and 3, taken 0.44 s apart.
+  - 2026-12-20_0032 and 0034 also read 1 and 3. 2026-12-20_0037 and DSCF2446 read 1, and the sample set lacks the rest of their brackets (read again on 2026-12-22).
   - `DriveMode` reads Single on every sample, bracketed ones too.
   - None of the samples comes from continuous shooting. Testing D-99 on a burst needs such a sample.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:

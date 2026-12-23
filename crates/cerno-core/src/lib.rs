@@ -1,5 +1,6 @@
 //! Cerno's photo model and file handling. The UI lives in another crate and builds on this one.
 
+pub mod burst;
 pub mod cache;
 pub mod capture;
 pub mod details;
@@ -21,6 +22,7 @@ pub mod view;
 pub mod watch;
 pub mod xmp;
 
+pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
 pub use details::{ShotDetails, shot_details};

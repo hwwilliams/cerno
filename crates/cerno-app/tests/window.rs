@@ -597,10 +597,8 @@ fn wait_for_pixels(
     loop {
         harness.step();
         let image = harness.render().unwrap();
-        let near = |(x, y): (f32, f32), rgb: [u8; 3]| {
-            let px = image.get_pixel(x as u32, y as u32).0;
-            (0..3).all(|i| px[i].abs_diff(rgb[i]) < 30)
-        };
+        let near =
+            |(x, y): (f32, f32), rgb| is_near(&image.get_pixel(x as u32, y as u32).0, rgb, 30);
         if checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near) {
             return;
         }
@@ -1012,16 +1010,23 @@ fn the_mark_keys_leave_room_for_names_too_long_for_a_slot() {
     }
 }
 
-#[test]
-fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
+/// Four photos: one marked for delete, one for a move to `./picks`, one for a move to `./gone`, and
+/// one with no mark.
+fn four_with_marks() -> tempfile::TempDir {
     let tmp = numbered(4);
     let files = ["p0000.jpg", "p0001.jpg", "p0002.jpg"].map(|name| tmp.path().join(name));
     mark(&files[0], cerno_core::Mark::Delete);
     mark(&files[1], cerno_core::Mark::Move("./picks".into()));
     mark(&files[2], cerno_core::Mark::Move("./gone".into()));
+    tmp
+}
+
+#[test]
+fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
+    let tmp = four_with_marks();
     let mut settings = with_targets(&["./picks", "./family", "./prints"]);
-    settings.targets[0].name = "A name wider than the others".into();
-    // Every key has its name, then only the lit one, then that one is alone.
+    settings.targets[0].name = "A name too long to show in full, however wide the window is".into();
+    // Every key has its name, then only the lit one's shows, then that one is alone.
     for (width, keys) in [
         (1200.0, [5; 4]),
         (560.0, [5; 4]),
@@ -1045,11 +1050,67 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
         });
         for (counts, keys) in &seen {
             assert_eq!(counts, &seen[0].0, "at {width}");
-            if width == 1200.0 {
+            if keys.len() == 5 {
                 let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
                 assert_eq!(rects(keys), rects(&seen[0].1), "every key stays too");
             }
         }
+    }
+}
+
+#[test]
+fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
+    let tmp = four_with_marks();
+    // Too many for their names, in a wide window, and too narrow for them.
+    for (targets, width) in [(6, 1200.0), (3, 560.0)] {
+        let folders = ["./picks", "./b", "./c", "./d", "./e", "./f"];
+        let mut settings = with_targets(&folders[..targets]);
+        settings.targets[0].name = "A name too long to show in full ".repeat(3);
+        let mut harness = open_to_mark(tmp.path(), settings);
+        wait_for_label(&mut harness, "1 to delete · 2 to move");
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        // The space each photo's name for its mark takes after the last key, with its gap.
+        let [delete, long, gone, none] = [0; 4].map(|_| {
+            let keys = mark_keys(&harness);
+            assert_eq!(keys.len(), targets + 2);
+            let after = keys.last().unwrap().rect;
+            let after = after.with_min_x(after.right().ceil()).with_max_x(width);
+            let pixels = pixels(&mut harness, after);
+            press(&mut harness, egui::Key::D);
+            let across = after.width() as usize;
+            let bright = (pixels.iter().enumerate()).filter(|(_, px)| px[0] > 0x90);
+            bright.map(|(i, _)| i % across).max().unwrap_or(0)
+        });
+        assert_eq!(gone, 0, "it has no target");
+        // The widest a name gets is 120.
+        assert!((100..=126).contains(&long), "{long} at {width}");
+        assert!((20..80).contains(&delete), "{delete} at {width}");
+        assert!((20..80).contains(&none), "{none} at {width}");
+    }
+}
+
+#[test]
+fn a_cut_name_after_the_last_mark_key_shows_whole_under_the_mouse() {
+    let tmp = numbered(1);
+    mark(
+        &tmp.path().join("p0000.jpg"),
+        cerno_core::Mark::Move("./a".into()),
+    );
+    let mut settings = with_targets(&["./a", "./b", "./c", "./d", "./e", "./f"]);
+    settings.targets[0].name = "A name too long to show in full".into();
+    let label = "1 A name too long to show in full";
+    let mut harness = open_to_mark(tmp.path(), settings);
+    wait_for_label(&mut harness, "1 to move");
+    let last = mark_keys(&harness).last().unwrap().rect;
+    // One is the key's own.
+    assert_eq!(harness.query_all_by_label(label).count(), 1);
+    harness.hover_at(last.right_center() + egui::vec2(30.0, 0.0));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.query_all_by_label(label).count() < 2 {
+        assert!(Instant::now() < deadline, "the whole name never showed");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -2443,8 +2504,15 @@ fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
         for _ in 0..2 {
             for name in marked {
                 let [dot_red, cross_red] = reds(&mut harness, name);
-                assert_eq!(dot_red > 10, !cross, "{name} {choice}: {dot_red}");
-                assert_eq!(cross_red > 40, cross, "{name} {choice}: {cross_red}");
+                // Where the cross's red blends with its edge, it's near the dot's.
+                let (more, less) = match cross {
+                    true => (cross_red, dot_red),
+                    false => (dot_red, cross_red),
+                };
+                assert!(
+                    more > 10 && more > 2 * less,
+                    "{name} {choice}: {more}, {less}"
+                );
             }
             assert_eq!(reds(&mut harness, "keep"), [0; 2]);
             press(&mut harness, egui::Key::G);
@@ -2462,11 +2530,16 @@ fn a_tag_shows_the_end_of_a_long_folder_name() {
     assert_eq!(same(&one, &two), [false; 2], "both tags read the same");
 }
 
+/// Whether each part of the pixel's colour is less than `within` from that of `colour`.
+fn is_near(px: &[u8; 4], colour: [u8; 3], within: u8) -> bool {
+    (0..3).all(|i| px[i].abs_diff(colour[i]) < within)
+}
+
 /// How many of the pixels in `rect` have `colour`, about.
 fn count_pixels(harness: &mut Harness<'_, App>, rect: egui::Rect, colour: [u8; 3]) -> usize {
     pixels(harness, rect)
         .iter()
-        .filter(|px| (0..3).all(|i| px[i].abs_diff(colour[i]) < 30))
+        .filter(|px| is_near(px, colour, 30))
         .count()
 }
 
@@ -2606,6 +2679,27 @@ fn the_cross_can_be_seen_on_a_thin_panorama() {
     let red = pixels.iter().filter(|px| px[0] > px[1].saturating_add(60));
     let red = red.count();
     assert!(red > 100, "{red} red pixels");
+}
+
+#[test]
+fn the_cross_has_a_dark_edge_on_a_white_photo() {
+    let tmp = in_order(&[("snow.jpg", jpeg(300, 200, WHITE))]);
+    mark(&tmp.path().join("snow.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "snow  ·  JPG only  ·  marked for delete");
+    let photo = thumbnail(&harness, "snow  ·");
+    let above = (photo.center().x, photo.top() + 10.0);
+    wait_for_pixels(&mut harness, &[(above, rgb(look::DIMMED))], |_| true);
+    // Straight down through both strokes. Each is red between two edges.
+    let x = photo.left() + photo.width() * 0.25;
+    let down = egui::Rect::from_x_y_ranges(x..=x + 1.0, photo.y_range().shrink(1.0));
+    let colours = [look::DELETE_CROSS, look::CROSS_EDGE, look::DIMMED].map(rgb);
+    // Where two of them blend, it may be none.
+    let part = |px: &_| (colours.iter()).position(|colour| is_near(px, *colour, 50));
+    let mut seen: Vec<_> = pixels(&mut harness, down).iter().filter_map(part).collect();
+    seen.dedup();
+    let expected = [2, 1, 0, 1, 2, 1, 0, 1, 2];
+    assert_eq!(seen, expected, "0 is red, 1 the edge, 2 the photo");
 }
 
 #[test]
