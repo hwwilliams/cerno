@@ -361,3 +361,5 @@ Settings opens on the section used last. A list on the left switches between six
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
 
 A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Cerno makes a target's folder during a move when it isn't there (D-129). Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
+
+Size presets can be added, removed, and moved up or down. A preset with a long side of 0 keeps the photo's full size. An empty maximum file size means no limit.

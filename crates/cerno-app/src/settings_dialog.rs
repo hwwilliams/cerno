@@ -14,7 +14,10 @@ use crate::look;
 use crate::task::Task;
 
 mod cache;
+mod export;
 mod marking;
+mod metadata;
+mod presets;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
@@ -23,22 +26,38 @@ const SIZE: egui::Vec2 = egui::vec2(832.0, 600.0);
 /// The width of the list of sections.
 const LIST_WIDTH: f32 = 160.0;
 
+/// The width of a Browse… button, with room to spare.
+const BROWSE_WIDTH: f32 = 72.0;
+
+/// The widest a text field in a section gets.
+const FIELD_WIDTH: f32 = 360.0;
+
 /// The sections finished so far, in the order they're listed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
     Marking,
     Viewing,
+    Export,
+    Metadata,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::Marking, Section::Viewing, Section::Cache];
+    const ALL: [Section; 5] = [
+        Section::Marking,
+        Section::Viewing,
+        Section::Export,
+        Section::Metadata,
+        Section::Cache,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Section::Marking => "Marking",
             Section::Viewing => "Viewing",
+            Section::Export => "Export",
+            Section::Metadata => "Metadata",
             Section::Cache => "Cache",
         }
     }
@@ -48,6 +67,8 @@ impl Section {
         match self {
             Section::Marking => "marking",
             Section::Viewing => "viewing",
+            Section::Export => "export",
+            Section::Metadata => "metadata",
             Section::Cache => "cache",
         }
     }
@@ -80,6 +101,74 @@ pub struct SettingsDialog {
 
 pub(crate) type PickFolder = Box<dyn Fn(Option<&Path>) -> Option<PathBuf>>;
 
+/// Asks with `pick` for a folder in place of `folder`, written as a move target or the export
+/// folder has it. The picker starts at that folder when it's a full path. Gives whether one was
+/// picked.
+fn pick_into(pick: &PickFolder, folder: &mut String) -> bool {
+    let from = cerno_core::full_folder(folder.trim(), crate::list::home());
+    let from = Some(from.as_ref()).filter(|from| from.is_absolute());
+    let Some(picked) = pick(from) else {
+        return false;
+    };
+    // A name that isn't UTF-8 text gets a sign that the folder's problem check finds.
+    *folder = picked.to_string_lossy().into_owned();
+    true
+}
+
+/// A line of titles over the columns of a list, each as wide as its column.
+fn title_row<'a>(ui: &mut egui::Ui, titles: impl IntoIterator<Item = (&'a str, f32)>) {
+    ui.horizontal(|ui| {
+        for (title, width) in titles {
+            let size = egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body));
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, left, |ui| {
+                ui.set_min_width(width);
+                ui.weak(title);
+            });
+        }
+    });
+}
+
+/// A field in a list, which readers know by `name`. Typing in it adds its `id` to `typed`.
+fn list_field(
+    ui: &mut egui::Ui,
+    typed: &mut egui::IdSet,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    name: String,
+) {
+    let field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint)
+        .desired_width(width);
+    let field = look::text_box(ui, field);
+    look::name_for_readers(&field, name);
+    if field.changed() {
+        typed.insert(id);
+    }
+}
+
+/// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
+/// typed in, `id` goes in `typed`.
+fn typed_field(
+    ui: &mut egui::Ui,
+    typed: &mut egui::IdSet,
+    (title, id): (egui::Id, egui::Id),
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) {
+    let field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint)
+        .desired_width(width.min(FIELD_WIDTH));
+    if look::text_box(ui, field).labelled_by(title).changed() {
+        typed.insert(id);
+    }
+}
+
 /// What the dialog holds while it's open.
 struct Open {
     /// The settings as they are in the file.
@@ -88,10 +177,14 @@ struct Open {
     draft: Settings,
     /// The cache's size limit as typed, in megabytes.
     limit: String,
-    /// The fields typed in, of the move targets' names and folders.
+    /// The text fields typed in, whose text is saved without the spaces around it.
     typed: egui::IdSet,
     /// How many move targets the Marking section lists, from the first.
     targets_listed: usize,
+    /// The size presets, with their numbers as typed.
+    rows: Vec<presets::Row>,
+    /// The key the next row gets.
+    next_row: u64,
     /// What went wrong: with reading the file, and then with the last save.
     problem: Option<String>,
     /// A click outside found changes, so the dialog asks to save or cancel (D-39).
@@ -155,11 +248,14 @@ impl SettingsDialog {
                 Err(e) => (self.in_use.clone(), Some(cant_read(&e))),
             },
         };
-        self.open = Some(Open {
+        let presets = saved.presets.clone();
+        let open = self.open.insert(Open {
             draft: saved.clone(),
             limit: saved.cache_limit_mb.to_string(),
             typed: egui::IdSet::default(),
             targets_listed: 0,
+            rows: Vec::new(),
+            next_row: 0,
             saved,
             problem,
             ask: false,
@@ -167,6 +263,7 @@ impl SettingsDialog {
             counted: false,
             new: true,
         });
+        open.show_presets(&presets);
     }
 
     fn close(&mut self) {
@@ -265,6 +362,7 @@ impl SettingsDialog {
             }
             Some(Button::Cancel) => self.close(),
             Some(Button::Marking(click)) => self.marking_clicked(click),
+            Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
             None => {}
         }
@@ -278,6 +376,7 @@ enum Button {
     Save,
     Cancel,
     Marking(marking::Click),
+    Export(export::Click),
     Cache(cache::Click),
 }
 
@@ -297,6 +396,7 @@ impl Open {
             Ok(Saved::But(settings, why)) => {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
+                self.show_presets(&settings.presets);
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
@@ -314,10 +414,26 @@ impl Open {
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
+        edited.presets = self.presets();
+        self.trim_if_typed(export::field_id(export::FOLDER), &mut edited.export_folder);
+        self.trim_if_typed(export::field_id(export::PATTERN), &mut edited.name_pattern);
+        self.trim_if_typed(metadata::field_id(metadata::ARTIST), &mut edited.artist);
+        self.trim_if_typed(
+            metadata::field_id(metadata::COPYRIGHT),
+            &mut edited.copyright,
+        );
         if let Some(limit) = self.limit_mb() {
             edited.cache_limit_mb = limit;
         }
         edited
+    }
+
+    /// Drops the spaces around `text` when it was typed in the field `id`. Text picked, or written
+    /// by hand, keeps its own.
+    fn trim_if_typed(&self, id: egui::Id, text: &mut String) {
+        if self.typed.contains(&id) {
+            *text = text.trim().to_owned();
+        }
     }
 
     /// The settings to save, or None when something in them has to be corrected first.
@@ -330,14 +446,15 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
-            Section::Viewing => false,
+            Section::Viewing | Section::Metadata => false,
+            Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
 
     /// Whether something in the dialog differs from the file.
     fn is_changed(&self) -> bool {
-        self.limit_mb().is_none() || self.edited() != self.saved
+        self.limit_mb().is_none() || self.has_number_problem() || self.edited() != self.saved
     }
 
     /// Draws what's in the dialog, `size` big. Gives the button clicked.
@@ -399,6 +516,10 @@ impl Open {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
                         Section::Viewing => self.viewing_section(ui, can_save),
+                        Section::Export => {
+                            clicked = self.export_section(ui, can_save).map(Button::Export);
+                        }
+                        Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
@@ -562,6 +683,11 @@ impl Save {
                        changed by hand.";
             problems.push(why.to_owned());
         }
+        if export::has_problem(&now) {
+            let why = "The settings are saved, but a size preset, the export folder or the file \
+                       names can't be used, after they were changed by hand.";
+            problems.push(why.to_owned());
+        }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
             let why = "The settings are saved. Cerno uses the folder from its next start.";
             problems.push(why.to_owned());
@@ -669,6 +795,9 @@ mod tests {
     }
 
     pub(super) fn click(harness: &mut Harness<'_, SettingsDialog>, label: &str) {
+        // A control below the window's edge takes no click until it's scrolled into view.
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         // A save draws its spinner until it ends, so the frames may never settle.
         harness.run_ok();
@@ -676,7 +805,12 @@ mod tests {
 
     /// The size limit the field shows.
     pub(super) fn limit(harness: &Harness<'_, SettingsDialog>) -> String {
-        let field = harness.get_by_label("Size limit (MB)");
+        value(harness, "Size limit (MB)")
+    }
+
+    /// What the field called `label` holds.
+    pub(super) fn value(harness: &Harness<'_, SettingsDialog>, label: &str) -> String {
+        let field = harness.get_by_label(label);
         field.accesskit_node().value().unwrap_or_default()
     }
 
