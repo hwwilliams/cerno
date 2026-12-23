@@ -1594,10 +1594,11 @@ impl App {
         let Some(row) = self.marks.to_undo().cloned() else {
             return self.notice.say("Nothing to undo.");
         };
-        // It may have got or lost a JPEG since, and then its row has another key.
+        // It may have got, lost or changed its JPEG since, and then its row has another key.
         let row_now = |show: &Show| {
             let photos = show.photos();
-            Some(photos[browse::row_of(photos, &row.key)?].clone())
+            let found = browse::find_again(photos, &row);
+            Some(photos[found.or_else(|| browse::row_of(photos, &row.key))?].clone())
         };
         let mut now = row_now(&self.show);
         if now.is_none()

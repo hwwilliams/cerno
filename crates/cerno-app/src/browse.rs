@@ -228,11 +228,9 @@ impl Current {
         }
         let old = self.index.unwrap_or(0);
         let still = self.key.as_deref().and_then(|key| {
-            // By its files, since another photo can have its name.
-            let find = |file: &Path| rows.iter().position(|row| files(row).any(|f| f == file));
             match before.get(old).filter(|row| row.key == key) {
-                Some(was) => files(was).find_map(find),
-                None => find(key),
+                Some(was) => find_again(rows, was),
+                None => with_file(rows, key),
             }
         });
         let index = match still {
@@ -292,22 +290,29 @@ fn files(row: &Row) -> impl Iterator<Item = &Path> {
     [row.photo.raf(), row.photo.jpg()].into_iter().flatten()
 }
 
+/// The row of the photo that was `was`. It goes by its files, since another photo can have its name.
+pub fn find_again(rows: &[Row], was: &Row) -> Option<usize> {
+    files(was).find_map(|file| with_file(rows, file))
+}
+
+fn with_file(rows: &[Row], path: &Path) -> Option<usize> {
+    rows.iter()
+        .position(|row| files(row).any(|file| file == path))
+}
+
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
 /// other one, a RAF for a JPEG or a JPEG for a RAF, with the same base name (D-01). A second file of
 /// the same kind is another photo (D-72).
 pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
-    let has = |row: &Row| files(row).any(|file| file == path);
     let other = |row: &Row| {
         !row.duplicate
             && row.kind != Kind::RafJpg
             && row.kind != kind
             && (row.key.parent(), row.key.file_stem()) == wanted
     };
-    rows.iter()
-        .position(has)
-        .or_else(|| rows.iter().position(other))
+    with_file(rows, path).or_else(|| rows.iter().position(other))
 }
 
 #[cfg(test)]
