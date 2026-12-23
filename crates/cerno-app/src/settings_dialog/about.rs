@@ -1,5 +1,5 @@
-//! The About section of the Settings dialog: the version of Cerno in use, and a button that opens
-//! the log folder (D-147).
+//! The About section of the Settings dialog: the version of Cerno in use, a button that opens the
+//! log folder (D-147), and one that copies the details for a bug report (D-162).
 
 use eframe::egui;
 
@@ -9,6 +9,9 @@ use crate::look;
 /// The button that opens the log folder.
 const SHOW_LOGS: &str = "Show logs";
 
+/// The button that copies Cerno's version and the system's details.
+const COPY_SYSTEM_INFO: &str = "Copy system info";
+
 /// The version of Cerno in use.
 const VERSION: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
 
@@ -17,6 +20,8 @@ const VERSION: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
 pub(super) enum Click {
     /// Opens the log folder in the file manager.
     ShowLogs,
+    /// Copies Cerno's version and the system's details.
+    CopySystemInfo,
 }
 
 impl Open {
@@ -31,7 +36,12 @@ impl Open {
             if !self.has_logs {
                 show_logs = show_logs.on_disabled_hover_text("Cerno has no log folder to show.");
             }
-            show_logs.clicked().then_some(Click::ShowLogs)
+            let copy = ui.button(COPY_SYSTEM_INFO).on_hover_text(
+                "Copies Cerno's version and details of this computer for a bug report. They hold \
+                 no folder or file names.",
+            );
+            (show_logs.clicked().then_some(Click::ShowLogs))
+                .or_else(|| copy.clicked().then_some(Click::CopySystemInfo))
         })
         .inner
     }
@@ -70,6 +80,16 @@ mod tests {
         // Clicked once, asked once.
         harness.run();
         assert!(!harness.state().logs_asked);
+    }
+
+    #[test]
+    fn copy_system_info_asks_the_window_to_copy_them() {
+        let (_tmp, _file, mut harness) = open_at(Section::About, "");
+        assert!(!harness.state().copy_asked);
+        click(&mut harness, COPY_SYSTEM_INFO);
+        assert!(std::mem::take(&mut harness.state_mut().copy_asked));
+        harness.run();
+        assert!(!harness.state().copy_asked);
     }
 
     #[test]
