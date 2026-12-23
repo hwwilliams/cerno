@@ -133,9 +133,9 @@ impl ExportRun {
         let total = order.jobs.len();
         let progress = Arc::new(Progress::default());
         let task = {
-            let (progress, ctx) = (progress.clone(), ctx.clone());
-            Task::start(&ctx.clone(), "export", move || {
-                carry_out(order, &progress, || ctx.request_repaint(), export_photo)
+            let (progress, wake) = (progress.clone(), ctx.clone());
+            Task::start(ctx, "export", move || {
+                carry_out(order, &progress, || wake.request_repaint(), export_photo)
             })
         };
         ExportRun {
@@ -200,13 +200,16 @@ impl Folders {
         photo_folder: &Path,
         output: &OutputFolder,
     ) -> io::Result<PathBuf> {
-        let ready = self.ready.entry(folder.to_owned()).or_insert_with(|| {
+        if !self.ready.contains_key(folder) {
             let made = output
                 .make(folder, photo_folder)
                 .and_then(|()| check_writable(folder));
-            made.map(|()| real_folder(folder))
-                .map_err(|e| (e.kind(), e.to_string()))
-        });
+            let ready = made
+                .map(|()| real_folder(folder))
+                .map_err(|e| (e.kind(), e.to_string()));
+            self.ready.insert(folder.to_owned(), ready);
+        }
+        let ready = &self.ready[folder];
         ready
             .clone()
             .map_err(|(kind, why)| io::Error::new(kind, why))
@@ -299,27 +302,22 @@ fn export_one(
     for _ in 0..MOST_NUMBERS {
         let name = file_name(stem, number);
         let to = folder.join(&name);
-        let protected = order.protected.has(&real, &name);
-        let exists = protected || fs::symlink_metadata(&to).is_ok();
         let taken = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists;
-        match order.if_exists {
-            IfExists::Number if exists => {}
-            IfExists::Number => match export(photo, settings, metadata, &to, IfTaken::Keep) {
-                Err(e) if taken(&e) => {}
-                done => return done.map(Done::Exported),
-            },
-            IfExists::Skip if exists => return Ok(Done::Skipped),
-            IfExists::Skip => {
-                return match export(photo, settings, metadata, &to, IfTaken::Keep) {
-                    Err(e) if taken(&e) => Ok(Done::Skipped),
-                    done => done.map(Done::Exported),
-                };
+        // `export` tells whether a file has the name before it makes any picture.
+        let tried = match (order.if_exists, order.protected.has(&real, &name)) {
+            (IfExists::Replace, true) => return Err(another_photos_name()),
+            (IfExists::Skip, true) => return Ok(Done::Skipped),
+            (IfExists::Number, true) => None,
+            (IfExists::Replace, false) => {
+                Some(export(photo, settings, metadata, &to, IfTaken::Replace))
             }
-            IfExists::Replace if protected => return Err(another_photos_name()),
-            IfExists::Replace => {
-                return export(photo, settings, metadata, &to, IfTaken::Replace)
-                    .map(Done::Exported);
-            }
+            (_, false) => Some(export(photo, settings, metadata, &to, IfTaken::Keep)),
+        };
+        match (order.if_exists, tried) {
+            (_, None) => {}
+            (IfExists::Number, Some(Err(e))) if taken(&e) => {}
+            (IfExists::Skip, Some(Err(e))) if taken(&e) => return Ok(Done::Skipped),
+            (_, Some(done)) => return done.map(Done::Exported),
         }
         number = order.names.give(folder, stem, number + 1);
     }
