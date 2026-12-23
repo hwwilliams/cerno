@@ -14,6 +14,7 @@ use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
+use cerno_core::system_info::{Details, Latest};
 use cerno_core::{Cache, Settings, Trash, settings};
 use log::LevelFilter;
 
@@ -288,7 +289,7 @@ fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<A
         folder,
         log_folder,
         homes: Homes::of_user(),
-        system: cerno_core::system_info::Details::gather(None, None).text(),
+        system: Latest::new(Details::gather(None, None)),
         marker: marker.clone(),
     }
     .install();

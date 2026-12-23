@@ -16,6 +16,7 @@ use super::{
     Marker, Panic, backtrace_section, keep_newest, log_section, report_text, write_report,
 };
 use crate::log_file::{self, Homes};
+use crate::system_info::Latest;
 
 /// How long the failing thread waits for its report (D-155).
 pub const WAIT: Duration = Duration::from_secs(2);
@@ -33,8 +34,9 @@ pub struct Reports {
     pub log_folder: Option<PathBuf>,
     /// The home folders that a report shows as `~`.
     pub homes: Homes,
-    /// What starts each report, as `system_info::Details::text` gives it.
-    pub system: String,
+    /// What starts each report: Cerno's version and the system's details, as they are when the
+    /// report is written.
+    pub system: Latest,
     /// The marker of the Cerno that runs, which lists the reports it writes (D-156).
     pub marker: Option<Arc<Marker>>,
 }
@@ -119,7 +121,7 @@ impl Hook {
     fn write(&self, panic: &Panic, backtrace: &Backtrace) {
         let reports = &self.reports;
         let now = Local::now();
-        let text = report_text(&reports.system, panic, now, &reports.homes);
+        let text = report_text(&reports.system.text(), panic, now, &reports.homes);
         let path = match write_report(&reports.folder, now.naive_local(), &text) {
             Ok(path) => path,
             Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
@@ -261,7 +263,7 @@ pub(crate) mod tests {
             folder: folder.join("crashes"),
             log_folder: Some(folder.join("logs")),
             homes: Homes::new(&[folder.to_path_buf()]),
-            system: crate::system_info::Details::gather(None, None).text(),
+            system: Latest::new(crate::system_info::Details::gather(None, None)),
             marker: None,
         }
     }
