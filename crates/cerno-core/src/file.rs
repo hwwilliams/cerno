@@ -439,8 +439,9 @@ pub(crate) fn remove_when(
     }
     // It's closed before the delete. An NFS disk would keep a file that is open.
     or_changed(remove_if(path, move |hidden| {
-        let same = held.is_whole_at(hidden)?;
-        may_go(hidden).map(|()| same)
+        may_go(hidden)?;
+        // Last, since an app that still has the file open can write to it while `may_go` looks elsewhere.
+        held.is_whole_at(hidden)
     }))
 }
 
@@ -1087,6 +1088,23 @@ pub(crate) mod tests {
             assert_eq!(fs::read_to_string(&to).unwrap(), "ours");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn an_edit_while_the_copy_is_looked_at_isnt_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let held = hold(&file);
+        let saved = held.version.modified;
+        // An app that has had it open since before the delete.
+        let mut open = File::options().write(true).open(&file).unwrap();
+        let look = |_: &Path| {
+            open.write_all(b"ours")?;
+            open.set_modified(saved)
+        };
+        remove_when(&file, held, look).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
     }
 
     #[test]
