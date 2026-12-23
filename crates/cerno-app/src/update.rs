@@ -122,10 +122,15 @@ impl Updates {
         let recent = self
             .checked_at
             .is_some_and(|time| time <= now && now - time < DAY);
-        // Check now may have started one already.
-        if wanted && !recent && self.running.is_none() {
+        // Check now has taken its place, when it was pressed first.
+        if wanted && !recent && self.line.is_none() {
             self.start(ctx);
         }
+    }
+
+    /// Leaves out the check at start, for when Cerno can't tell whether it's wanted (D-134).
+    pub fn skip_check_at_start(&mut self) {
+        self.started = true;
     }
 
     /// Checks now, for the Check now button. A check already running is shown when it ends.
@@ -161,20 +166,18 @@ impl Updates {
             return;
         };
         self.running = None;
+        if matches!(result, Ok(Ok(_) | Err(Error::Answer(_)))) {
+            self.checked_at = Some((self.clock)());
+        }
         let line = match result {
-            Ok(Ok(checked)) => {
-                self.checked_at = Some((self.clock)());
-                match checked {
-                    Checked::Newer(release) => {
-                        let line = Line::Newer(release.version);
-                        self.newer = Some(release);
-                        line
-                    }
-                    Checked::UpToDate => {
-                        self.newer = None;
-                        Line::UpToDate
-                    }
-                }
+            Ok(Ok(Checked::Newer(release))) => {
+                let line = Line::Newer(release.version);
+                self.newer = Some(release);
+                line
+            }
+            Ok(Ok(Checked::UpToDate)) => {
+                self.newer = None;
+                Line::UpToDate
             }
             Ok(Err(e)) => Line::Failed(e.to_string()),
             Err(_) => Line::Failed("the check stopped partway".into()),
@@ -232,6 +235,10 @@ mod tests {
 
     fn offline() -> Result<Checked, Error> {
         Err(Error::Unreachable("no network".into()))
+    }
+
+    fn refused() -> Result<Checked, Error> {
+        Err(Error::Answer("the server answered 403".into()))
     }
 
     const NOW: u64 = 1_800_000_000;
@@ -343,6 +350,44 @@ mod tests {
         assert_eq!(updates.line(), None);
         assert_eq!(updates.newer(), None);
         assert_eq!(updates.checked_at, None);
+    }
+
+    #[test]
+    fn an_answer_that_cant_be_used_still_counts_as_the_check_of_the_day() {
+        let (checker, _) = checker(refused);
+        let mut updates = updates(checker);
+        settle(&mut updates, &egui::Context::default(), true);
+        assert_eq!(updates.checked_at, Some(NOW));
+        assert_eq!(updates.line(), None);
+    }
+
+    #[test]
+    fn check_now_pressed_before_the_check_at_start_takes_its_place() {
+        let (checker, asked) = checker(offline);
+        let mut updates = Updates {
+            start_after: Duration::from_secs(3600),
+            ..updates(checker)
+        };
+        let ctx = egui::Context::default();
+        updates.check_now(&ctx);
+        settle(&mut updates, &ctx, true);
+        updates.start_after = Duration::ZERO;
+        settle(&mut updates, &ctx, true);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        assert!(matches!(updates.line(), Some(Line::Failed(_))));
+    }
+
+    #[test]
+    fn a_skipped_check_at_start_leaves_check_now_working() {
+        let (checker, asked) = checker(up_to_date);
+        let mut updates = updates(checker);
+        updates.skip_check_at_start();
+        let ctx = egui::Context::default();
+        settle(&mut updates, &ctx, true);
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        updates.check_now(&ctx);
+        settle(&mut updates, &ctx, true);
+        assert_eq!(updates.line(), Some(&Line::UpToDate));
     }
 
     #[test]
