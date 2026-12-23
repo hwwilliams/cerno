@@ -83,7 +83,6 @@ pub struct Source<'a> {
     pub all: &'a [Row],
     pub marks: &'a Marks,
     pub targets: &'a [MoveTarget],
-    pub home: Option<&'a Path>,
     /// Whether the photos in other folders join the plan (D-21).
     pub with_others: bool,
 }
@@ -94,11 +93,7 @@ impl Source<'_> {
         let Mark::Move(folder) = mark else {
             return (Place::Trash, Action::Trash);
         };
-        let path = full(folder, self.home);
-        let target = (1..).zip(self.targets).find(|(_, target)| {
-            !target.folder.is_empty() && full(&target.folder, self.home) == path
-        });
-        match target {
+        match list::target_for(self.targets, folder) {
             Some((key, target)) => (
                 Place::Target(key),
                 Action::Move {
@@ -107,22 +102,13 @@ impl Source<'_> {
                 },
             ),
             None => (
-                Place::Folder(path),
+                Place::Folder(list::full(folder).into_owned()),
                 Action::Move {
                     folder: folder.clone(),
                     target: None,
                 },
             ),
         }
-    }
-}
-
-/// A move folder with `~/` written out, so that two ways to write one folder give one path.
-fn full(folder: &str, home: Option<&Path>) -> PathBuf {
-    match (folder.strip_prefix("~/"), home) {
-        // A second `/` would make what's joined a full path of its own.
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
-        _ => folder.into(),
     }
 }
 
@@ -337,7 +323,6 @@ mod tests {
                 all: &self.rows,
                 marks: &self.marks,
                 targets: &self.targets,
-                home: Some(Path::new("/home/u")),
                 with_others: self.with_others,
             });
         }
@@ -378,7 +363,8 @@ mod tests {
             Some(Mark::Delete),
             None,
         ];
-        let targets = [("", "./picks"), ("", ""), ("Family", "/home/u/family/")];
+        let family = format!("{}/family/", list::home().unwrap().display());
+        let targets = [("", "./picks"), ("", ""), ("Family", &*family)];
         let mut shoot = shoot(&marks, &targets);
         shoot.update("abcdef", "abcdef");
         assert_eq!(
@@ -401,7 +387,8 @@ mod tests {
 
     #[test]
     fn one_folder_written_two_ways_is_one_group() {
-        let marks = [move_to("~/best"), None, move_to("/home/u/best/")];
+        let best = format!("{}/best/", list::home().unwrap().display());
+        let marks = [move_to("~/best"), None, move_to(&best)];
         let mut shoot = shoot(&marks, &[]);
         shoot.update("abc", "abc");
         assert_eq!(shoot.groups(), ["day1: ~/best: ac"]);

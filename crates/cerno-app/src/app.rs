@@ -244,6 +244,10 @@ pub struct App {
     settings: SettingsDialog,
     key_list: KeyList,
     apply: ApplyDialog,
+    /// What `more_marked` gave last, and what it was worked out from.
+    more_marked: Option<((u64, Option<Instant>), bool)>,
+    /// The marks in every folder are read as photos come and go, since the plan was opened.
+    all_marks: bool,
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
@@ -301,6 +305,8 @@ impl App {
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
             apply: ApplyDialog::default(),
+            more_marked: None,
+            all_marks: false,
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
@@ -344,6 +350,7 @@ impl App {
         self.scan = Some(Scan::watch(folder.clone(), move || wake.request_repaint()));
         self.show_folder(folder.clone());
         self.root = Some(folder);
+        self.all_marks = false;
         self.stale = false;
         // The cache may still have what was made before these changed.
         for key in self.changed.drain() {
@@ -434,6 +441,11 @@ impl App {
             self.details.renew(&key);
         }
         self.marks.want(self.show.photos());
+        if self.all_marks
+            && let Some(root) = &self.root
+        {
+            self.marks.want(&list::rows(scan.scanned(), root));
+        }
         self.want_all_details();
         self.bursts_found = None;
         self.stale = false;
@@ -722,8 +734,15 @@ impl App {
         // Left out of a window too short for one filter.
         let most = above.height() * SHOW_SECTION_MAX;
         let has_filters = self.selected.is_some() && most >= filter_list::LEAST_HEIGHT;
+        // The button gives way next. Its key still works.
+        let has_button = most >= filter_list::LEAST_HEIGHT + filter_list::BUTTONS_HEIGHT;
+        let buttons = if has_button {
+            filter_list::BUTTONS_HEIGHT
+        } else {
+            0.0
+        };
         let height = if has_filters {
-            filter_list::height(self.show.choices().len()).min(most)
+            (filter_list::height(self.show.choices().len()) + buttons).min(most)
         } else {
             0.0
         };
@@ -734,8 +753,13 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree), |ui| self.tree(ui));
         if has_filters {
             // Its rows take the panel's whole width, and don't hold the panel at that width.
+            let (filters, button) = filters.split_top_bottom_at_y(filters.bottom() - buttons);
             let filters = egui::UiBuilder::new().id_salt("filters").max_rect(filters);
             self.filters(&mut ui.new_child(filters));
+            if has_button {
+                let button = egui::UiBuilder::new().id_salt("apply").max_rect(button);
+                self.apply_button(&mut ui.new_child(button));
+            }
         }
         if let Some(preview) = preview {
             // To the panel's edges, past its margin.
@@ -768,6 +792,38 @@ impl App {
             // Draw this frame again, so the view doesn't show the old folder's photos for a frame.
             ui.ctx().request_discard("a folder was picked");
         }
+    }
+
+    /// The button under the filters that opens the plan.
+    fn apply_button(&mut self, ui: &mut egui::Ui) {
+        let marks = &self.marks;
+        let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
+        let marked = marked.count();
+        let on = marked > 0 || self.more_marked();
+        if filter_list::apply_button(ui, marked, on) {
+            self.apply.open();
+        }
+    }
+
+    /// Whether the plan could have a photo besides those shown: one in another folder, or one whose mark
+    /// hasn't been read.
+    fn more_marked(&mut self) -> bool {
+        let (Some(scan), Some(selected)) = (&self.scan, &self.selected) else {
+            return false;
+        };
+        let from = (self.marks.version(), self.built_at);
+        if let Some((last, more)) = self.more_marked
+            && last == from
+        {
+            return more;
+        }
+        let scanned = scan.scanned();
+        // A scan that failed is done, though it never listed the folders.
+        let listing = !(scanned.is_listed() || scanned.is_done());
+        let more = listing
+            || (scanned.tree()).is_some_and(|tree| may_have_more(tree, selected, &self.marks));
+        self.more_marked = Some((from, more));
+        more
     }
 
     /// The Show section.
@@ -1567,7 +1623,7 @@ impl App {
                 return self.notice.say(text);
             }
             // One typed into the settings file by hand.
-            MarkKey::Target(i) if settings.target_problem(i).is_some() => {
+            MarkKey::Target(i) if settings.target_problem(i, list::home()).is_some() => {
                 let n = i + 1;
                 let text = format!("Move target {n} can't be used. Press , to correct it.");
                 return self.notice.warn(text);
@@ -1732,13 +1788,16 @@ impl App {
             all: &|| list::rows(scanned, root),
             built_at: self.built_at,
             // Also while capture times come in, since they still sort the photos again.
-            is_looking: self.stale || !scanned.is_done(),
+            looking: list::progress(scanned.is_listed(), scanned.is_done())
+                .or(self.stale.then_some("Looking for photos…")),
             filter: self.show.picked().map(Choice::label),
             root,
             marks: &mut self.marks,
             targets: &self.settings.in_use.targets,
             thumbs: &mut self.thumbs,
         };
+        // The dialog asks for those there are now.
+        self.all_marks |= self.apply.is_open();
         let Some(outcome) = self.apply.show(ctx, window) else {
             return;
         };
@@ -2311,6 +2370,20 @@ fn thumb_of<'a>(thumbs: &'a mut Thumbs, changing: Changing<'_>, row: &Row) -> Th
     }
 }
 
+/// Whether `folder` has a photo that the plan could have besides those shown: one whose mark hasn't been
+/// read, or a marked one outside of `selected`.
+fn may_have_more(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
+    let outside = !folder.path().starts_with(selected);
+    let counts = |photo: &Photo| {
+        photo.key().is_some_and(|key| match marks.known(key) {
+            None => true,
+            Some(mark) => outside && matches!(mark, Ok(Some(_))),
+        })
+    };
+    folder.photos().iter().any(counts)
+        || (folder.children().iter()).any(|child| may_have_more(child, selected, marks))
+}
+
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
 /// subfolders under it. The top folder starts open. The selected folder's row is lit, with a
 /// blue bar on its left (D-119). `show` opens the folders it's in and scrolls to it, until the whole
@@ -2462,6 +2535,65 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         app.refresh();
+    }
+
+    #[test]
+    fn a_photo_whose_mark_isnt_read_may_be_one_for_the_plan() {
+        let tmp = shoot(&["a.jpg", "day1/b.jpg", "day2/c.jpg"]);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        let scan = app.scan.as_ref().unwrap();
+        let tree = scan.scanned().tree().unwrap();
+        let rows = list::rows(scan.scanned(), tmp.path());
+        let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
+        let mut marks = Marks::new(&ctx);
+        let more = |selected: &Path, marks: &Marks| may_have_more(tree, selected, marks);
+        // Nothing is read, wherever the photo is.
+        assert!(more(tmp.path(), &marks) && more(&day1, &marks));
+        cerno_core::write_mark(&rows.last().unwrap().photo, Some(&Mark::Delete)).unwrap();
+        for row in &rows {
+            assert!(more(tmp.path(), &marks));
+            marks.read_now(row);
+        }
+        // Only the one in day2 has a mark, which counts when that folder isn't the one shown.
+        assert!(!more(tmp.path(), &marks));
+        assert!(more(&day1, &marks));
+        assert!(!more(&day2, &marks));
+    }
+
+    #[test]
+    fn photos_and_marks_that_come_to_another_folder_are_read_after_the_plan_was_open() {
+        let tmp = shoot(&["day1/b.jpg", "day2/c.jpg"]);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        app.select_folder(tmp.path().join("day1"));
+        app.refresh();
+        // As the plan does when it opens.
+        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
+        for row in &rows {
+            app.marks.read_now(row);
+        }
+        app.all_marks = true;
+        assert!(!app.more_marked());
+        let wait = |app: &mut App, what: &str, done: &dyn Fn(&mut App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "{what} never came");
+                std::thread::sleep(Duration::from_millis(1));
+                app.refresh();
+                app.marks.poll();
+            }
+        };
+        let new = tmp.path().join("day2/d.jpg");
+        std::fs::copy(tmp.path().join("day2/c.jpg"), &new).unwrap();
+        let folders = vec![tmp.path().join("day2")];
+        app.scan.as_ref().unwrap().read_again(folders);
+        wait(&mut app, "the new photo", &|app| app.marks.is_known(&new));
+        assert!(!app.more_marked());
+        cerno_core::write_mark(&rows[1].photo, Some(&Mark::Delete)).unwrap();
+        wait(&mut app, "the new mark", &App::more_marked);
     }
 
     fn names(app: &App) -> Vec<&str> {
@@ -2834,6 +2966,36 @@ mod tests {
             said.is_some()
         });
         step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
+    }
+
+    #[test]
+    fn a_mark_another_app_changed_isnt_applied_and_shows_after_that() {
+        let tmp = shoot(&["a.jpg"]);
+        mark_deletes(tmp.path(), &["a"]);
+        let mut app = with_picks(tmp.path()).with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        read_marks(&mut app);
+        let mut harness = plan_open(app, "Apply 1 mark");
+        // The plan is made by now, and nothing has gone yet.
+        let (tell, written) = std::sync::mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        cerno_core::write_mark(&a, Some(&Mark::Move("./picks".into()))).unwrap();
+        tell.send(()).unwrap();
+        step_until(&mut harness, |harness| {
+            let problem = "Can't apply the mark of a: its mark has changed";
+            harness.query_by_label(problem).is_some()
+        });
+        assert!(tmp.path().join("a.jpg").exists());
+        assert!(!tmp.path().join("Trash").exists());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        step_until(&mut harness, |harness| {
+            let group = "Move to Target 1, ./picks, 1 photo, 1 file";
+            harness.query_by_label(group).is_some()
+        });
     }
 
     #[test]
