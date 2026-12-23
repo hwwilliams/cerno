@@ -17,7 +17,8 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::NSApplicationWillFinishLaunchingNotification;
 use objc2_core_services::{kAEOpenDocuments, kCoreEventClass, keyDirectObject};
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
+    NSAppleEventDescriptor, NSAppleEventManager, NSDictionary, NSNotification,
+    NSNotificationCenter, NSString, NSUserDefaults,
 };
 
 /// Calls `on_open` with the paths of each Open Documents event, in the order the system gives
@@ -29,6 +30,13 @@ pub fn listen(on_open: impl Fn(Vec<PathBuf>) + 'static) {
     let Some(main) = MainThreadMarker::new() else {
         return;
     };
+    // AppKit would otherwise send the command line's arguments as files to open too, though Cerno
+    // reads its command line itself (D-77). Registered defaults aren't saved.
+    let key = NSString::from_str("NSTreatUnknownArgumentsAsOpen");
+    let no = NSString::from_str("NO");
+    let defaults = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[no.as_ref()]);
+    // SAFETY: the dictionary holds what the defaults hold, a string for each key.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
     let opener = Opener::new(main, Box::new(on_open));
     let center = NSNotificationCenter::defaultCenter();
     // SAFETY: `opener` has the method that the selector names, and it takes the notification. The
