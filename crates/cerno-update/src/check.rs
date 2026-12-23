@@ -1,6 +1,8 @@
 //! Asks GitHub for the latest published release and says whether it's newer than this Cerno
 //! (D-134).
 
+use std::time::Duration;
+
 use crate::http::{self, Client};
 use crate::{Error, Release, Version};
 
@@ -9,6 +11,9 @@ pub const LATEST: &str = "https://api.github.com/repos/hwwilliams/cerno/releases
 
 /// The most of GitHub's answer that's read. A release's description runs to a few kilobytes.
 const MOST: u64 = 1 << 20;
+
+/// The longest a check may take, the answer included.
+const TOTAL: Duration = Duration::from_secs(60);
 
 /// What a check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +28,7 @@ pub enum Checked {
 /// `current`.
 pub fn check(client: &Client, url: &str, current: Version) -> Result<Checked, Error> {
     // GitHub answers 404 when the repository has no published release.
-    let Some(mut response) = client.get(url, "application/vnd.github+json")? else {
+    let Some(mut response) = client.get(url, "application/vnd.github+json", Some(TOTAL))? else {
         return Ok(Checked::UpToDate);
     };
     let release = Release::from_json(&http::read_small(&mut response, MOST)?)?;
@@ -133,7 +138,10 @@ mod tests {
 
     #[test]
     fn a_huge_answer_isnt_read() {
-        let answer = Answer::ok(vec![b' '; MOST as usize + 1]);
+        // A newer release, padded past the limit with spaces that JSON allows.
+        let mut json = release_json("v0.2.0", &[]).into_bytes();
+        json.resize(MOST as usize + 1, b' ');
+        let answer = Answer::ok(json);
         let checked = check_from_0_1(&server_answering(answer));
         assert!(matches!(checked, Err(Error::Answer(_))), "{checked:?}");
     }
@@ -144,6 +152,15 @@ mod tests {
         let checked = check(&Client::new(), &server.url(PATH), v("0.1.0"));
         assert!(matches!(checked, Err(Error::Answer(_))), "{checked:?}");
         assert!(server.asked().is_empty());
+    }
+
+    #[test]
+    fn the_real_client_talks_tls() {
+        // The server speaks plain HTTP, so the handshake fails after rustls and the system's
+        // certificates are set up.
+        let server = server_with("v0.2.0");
+        let url = server.url(PATH).replace("http://", "https://");
+        assert_unreachable(check(&Client::new(), &url, v("0.1.0")));
     }
 
     #[test]
@@ -164,7 +181,7 @@ mod tests {
             [
                 "accept: application/vnd.github+json".to_owned(),
                 format!("host: {host}"),
-                format!("user-agent: Cerno/{}", Version::current()),
+                "user-agent: Cerno".to_owned(),
             ]
         );
     }

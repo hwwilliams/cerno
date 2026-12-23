@@ -1,21 +1,21 @@
 //! Cerno's HTTPS client. It tells the server only what a request has to: the computer's address,
-//! and "Cerno" with its version as the program asking (D-134).
+//! and "Cerno" as the program asking, which GitHub requires (D-134).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-use crate::{Error, Version};
+use crate::Error;
 
-/// The longest a connection may take to open, the name lookup included.
+/// The longest the name lookup may take, and then the longest the connection may take to open.
 const CONNECT: Duration = Duration::from_secs(10);
 
 /// The longest the server may go quiet while it answers.
 const QUIET: Duration = Duration::from_secs(20);
 
-/// Makes requests for the update steps. Building one reads the system's certificates, so make it
-/// where the request is made, off the window's thread, and drop it after.
+/// Makes requests for the update steps. Its first HTTPS request reads the system's certificates,
+/// so make requests off the window's thread.
 #[derive(Debug, Clone)]
 pub struct Client {
     agent: ureq::Agent,
@@ -27,12 +27,19 @@ impl Client {
         Client::with(true)
     }
 
-    /// A client that also talks plain HTTP, for tests against a server on this computer.
+    /// A client that also talks plain HTTP, for tests against a server on this computer. It never
+    /// goes through a proxy, so a test's requests stay on this computer.
     pub fn plain() -> Client {
         Client::with(false)
     }
 
     fn with(https_only: bool) -> Client {
+        // A proxy set in the environment is used, as ureq does by default.
+        let proxy = if https_only {
+            ureq::Proxy::try_from_env()
+        } else {
+            None
+        };
         // rustls marks ring as deprecated because it has no post-quantum key exchange. Its other
         // provider, aws-lc, has a licence that can't be combined with GPL-3.0 (D-124). Nothing
         // sent or fetched here is secret, and each download's signature is checked on top.
@@ -46,7 +53,8 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .tls_config(tls)
             .https_only(https_only)
-            .user_agent(format!("Cerno/{}", Version::current()))
+            .proxy(proxy)
+            .user_agent("Cerno")
             .timeout_resolve(Some(CONNECT))
             .timeout_connect(Some(CONNECT))
             .timeout_recv_response(Some(QUIET))
@@ -59,9 +67,16 @@ impl Client {
     }
 
     /// The answer to a GET of `url`, sent with `accept` as the kind of answer wanted. None when
-    /// the server says there's nothing there (404).
-    pub(crate) fn get(&self, url: &str, accept: &str) -> Result<Option<Response>, Error> {
-        match self.agent.get(url).header("Accept", accept).call() {
+    /// the server says there's nothing there (404). `total` limits the time for the whole
+    /// request, the answer's body included.
+    pub(crate) fn get(
+        &self,
+        url: &str,
+        accept: &str,
+        total: Option<Duration>,
+    ) -> Result<Option<Response>, Error> {
+        let request = self.agent.get(url).config().timeout_global(total).build();
+        match request.header("Accept", accept).call() {
             Ok(response) => Ok(Some(response)),
             Err(ureq::Error::StatusCode(404)) => Ok(None),
             Err(e) => Err(error(e)),
