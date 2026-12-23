@@ -215,18 +215,6 @@ impl Settings {
             .map(TargetProblem::SameAs)
     }
 
-    /// Why preset `i`, counted from 0, can't be used. None when it can.
-    pub fn preset_problem(&self, i: usize) -> Option<PresetProblem> {
-        let preset = &self.presets[i];
-        if preset.name.trim().is_empty() {
-            Some(PresetProblem::NoName)
-        } else if !QUALITIES.contains(&preset.quality) {
-            Some(PresetProblem::Quality)
-        } else {
-            None
-        }
-    }
-
     /// Why the export folder can't be used. None when it can. `./` alone is each photo's own
     /// folder.
     pub fn export_folder_problem(&self) -> Option<FolderProblem> {
@@ -600,15 +588,14 @@ fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
 
 /// The presets in `item`, a list of tables. A value a preset leaves out is 0, or empty text.
 fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
-    let tables: Vec<&dyn TableLike> = match item {
-        Item::ArrayOfTables(tables) => tables.iter().map(|t| t as &dyn TableLike).collect(),
-        Item::Value(Value::Array(values)) => values
-            .iter()
-            .map(|value| value.as_inline_table().map(|t| t as &dyn TableLike))
-            .collect::<Option<_>>()
-            .ok_or("export.presets should be a list of tables")?,
-        _ => return Err("export.presets should be a list of tables".to_owned()),
+    let tables: Option<Vec<&dyn TableLike>> = match item.as_array_of_tables() {
+        Some(tables) => Some(tables.iter().map(|t| t as _).collect()),
+        None => item.as_array().and_then(|values| {
+            let tables = values.iter();
+            tables.map(|v| Some(v.as_inline_table()? as _)).collect()
+        }),
     };
+    let tables = tables.ok_or("export.presets should be a list of tables")?;
     let presets = tables.into_iter().enumerate();
     presets.map(|(i, table)| preset_in(table, i)).collect()
 }
@@ -616,18 +603,19 @@ fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
 /// The preset in `table`, the one at `i` in the list, counted from 0.
 fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
     let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
-    let number = |key| {
-        let whole = |item: &Item| u32::try_from(item.as_integer()?).ok();
-        get(table, &path(key), "a whole number", whole).map(Option::unwrap_or_default)
-    };
     let name = get(table, &path("name"), "text", Item::as_str)?;
-    let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
     Ok(Preset {
         name: name.unwrap_or_default().to_owned(),
-        long_side: number("long_side")?,
-        quality: number("quality")?,
-        max_mb: get(table, &path("max_mb"), "a whole number", megabytes)?.unwrap_or_default(),
+        long_side: whole_number(table, &path("long_side"))?,
+        quality: whole_number(table, &path("quality"))?,
+        max_mb: whole_number(table, &path("max_mb"))?,
     })
+}
+
+/// The whole number at `path`, as `get` reads it, or 0 when it isn't there.
+fn whole_number<T: TryFrom<i64> + Default>(table: &dyn TableLike, path: &str) -> Result<T, String> {
+    let whole = |item: &Item| T::try_from(item.as_integer()?).ok();
+    get(table, path, "a whole number", whole).map(Option::unwrap_or_default)
 }
 
 /// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
@@ -638,69 +626,78 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
     let slot = export.entry("presets").or_insert(Item::None);
     let old = std::mem::take(slot);
     // A list written on one line stays so, unless it's empty.
-    let one_line = inline || matches!(&old, Item::Value(Value::Array(a)) if !a.is_empty());
+    let one_line = inline || old.as_array().is_some_and(|values| !values.is_empty());
     *slot = if one_line {
-        let mut values = match old {
+        let values = match old {
             Item::Value(Value::Array(values)) => values,
             _ => toml_edit::Array::new(),
         };
-        // Cleared, so that the list keeps the space and comma at its end.
-        let old: Vec<Value> = values.iter().cloned().collect();
-        values.clear();
-        let tables = old
-            .iter()
-            .map(|v| Some(v.as_inline_table()? as &dyn TableLike));
-        let taken = match_presets(tables, presets);
-        let spaces: Vec<_> = old.iter().map(|v| bare_space(v.decor())).collect();
-        let mut old: Vec<_> = old.into_iter().map(Some).collect();
-        for (i, (preset, taken)) in presets.iter().zip(taken).enumerate() {
-            let mut value = taken
-                .and_then(|j| old[j].take())
-                .unwrap_or_else(|| Value::InlineTable(InlineTable::new()));
-            // A comment moves with its value. Without one, the space stays in its place.
-            if !has_comment(value.decor())
-                && let Some(Some(space)) = spaces.get(i)
-            {
-                value.decor_mut().set_prefix(space.as_str());
-            }
-            preset.write(value.as_inline_table_mut().expect(CHECKED));
-            // Pushed as it is, so that it keeps its comment.
-            values.push_formatted(value);
-        }
-        toml_edit::value(values)
+        toml_edit::value(presets_on_one_line(values, presets))
     } else if presets.is_empty() {
         // A list of tables with none in it would leave nothing in the file.
         toml_edit::value(toml_edit::Array::new())
     } else {
-        let old: Vec<Table> = match old {
-            Item::ArrayOfTables(tables) => tables.into_iter().collect(),
-            _ => Vec::new(),
-        };
-        let taken = match_presets(old.iter().map(|t| Some(t as &dyn TableLike)), presets);
-        // The file lists tables by their place in it, so the tables kept swap places too. A new
-        // one follows the one before it.
-        let mut places: Vec<isize> = taken
-            .iter()
-            .flatten()
-            .filter_map(|j| old[*j].position())
-            .collect();
-        places.sort_unstable();
-        let mut places = places.into_iter();
-        let mut old: Vec<_> = old.into_iter().map(Some).collect();
-        let mut tables = toml_edit::ArrayOfTables::new();
-        for (preset, taken) in presets.iter().zip(taken) {
-            let mut table = match taken.and_then(|j| old[j].take()) {
-                Some(mut table) => {
-                    table.set_position(places.next());
-                    table
-                }
-                None => Table::new(),
-            };
-            preset.write(&mut table);
-            tables.push(table);
-        }
-        Item::ArrayOfTables(tables)
+        let tables = old.into_array_of_tables().unwrap_or_default();
+        Item::ArrayOfTables(preset_tables(tables, presets))
     };
+}
+
+/// `presets` as a list on one line, from `values`, the one already there.
+fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml_edit::Array {
+    // Cleared, so that the list keeps the space and comma at its end.
+    let old: Vec<Value> = values.iter().cloned().collect();
+    values.clear();
+    let tables = old.iter().map(|v| Some(v.as_inline_table()? as _));
+    let taken = match_presets(tables, presets);
+    let spaces: Vec<_> = old.iter().map(|v| bare_space(v.decor())).collect();
+    let kept = take_entries(old, &taken);
+    for (i, (preset, kept)) in presets.iter().zip(kept).enumerate() {
+        let mut value = kept.unwrap_or_else(|| Value::InlineTable(InlineTable::new()));
+        // A comment moves with its value. Without one, the space stays in its place.
+        if !has_comment(value.decor())
+            && let Some(Some(space)) = spaces.get(i)
+        {
+            value.decor_mut().set_prefix(space.as_str());
+        }
+        preset.write(value.as_inline_table_mut().expect(CHECKED));
+        // Pushed as it is, so that it keeps its comment.
+        values.push_formatted(value);
+    }
+    values
+}
+
+/// `presets` as a list of tables, from `tables`, the one already there.
+fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_edit::ArrayOfTables {
+    let old: Vec<Table> = tables.into_iter().collect();
+    let taken = match_presets(old.iter().map(|t| Some(t as _)), presets);
+    let kept = take_entries(old, &taken);
+    // The file lists tables by their place in it, so the tables kept swap places too. A new one
+    // follows the one before it.
+    let mut places: Vec<isize> = kept.iter().flatten().filter_map(Table::position).collect();
+    places.sort_unstable();
+    let mut places = places.into_iter();
+    let mut tables = toml_edit::ArrayOfTables::new();
+    for (preset, kept) in presets.iter().zip(kept) {
+        let mut table = match kept {
+            Some(mut table) => {
+                table.set_position(places.next());
+                table
+            }
+            None => Table::new(),
+        };
+        preset.write(&mut table);
+        tables.push(table);
+    }
+    tables
+}
+
+/// The entry of `old` that each preset takes, given where `match_presets` found it.
+fn take_entries<T>(old: Vec<T>, taken: &[Option<usize>]) -> Vec<Option<T>> {
+    let mut old: Vec<Option<T>> = old.into_iter().map(Some).collect();
+    taken
+        .iter()
+        .map(|j| j.and_then(|j| old[j].take()))
+        .collect()
 }
 
 /// Whether the space before a value has a comment in it.
@@ -976,22 +973,36 @@ pub struct Preset {
 }
 
 impl Preset {
-    /// The presets Settings starts with (D-48).
-    pub fn defaults() -> Vec<Preset> {
-        let preset = |name: &str, long_side, quality, max_mb| Preset {
+    pub fn new(name: &str, long_side: u32, quality: u32, max_mb: u64) -> Preset {
+        Preset {
             name: name.to_owned(),
             long_side,
             quality,
             max_mb,
-        };
+        }
+    }
+
+    /// The presets Settings starts with (D-48).
+    pub fn defaults() -> Vec<Preset> {
         vec![
-            preset("24 MP", 6000, 90, 0),
-            preset("Full size", 0, 85, 0),
-            preset("Under 10 MB", 0, 95, 10),
-            preset("4K", 3840, 90, 0),
-            preset("Share", 2048, 85, 0),
-            preset("Instagram", 1440, 90, 0),
+            Preset::new("24 MP", 6000, 90, 0),
+            Preset::new("Full size", 0, 85, 0),
+            Preset::new("Under 10 MB", 0, 95, 10),
+            Preset::new("4K", 3840, 90, 0),
+            Preset::new("Share", 2048, 85, 0),
+            Preset::new("Instagram", 1440, 90, 0),
         ]
+    }
+
+    /// Why the preset can't be used. None when it can.
+    pub fn problem(&self) -> Option<PresetProblem> {
+        if self.name.trim().is_empty() {
+            Some(PresetProblem::NoName)
+        } else if !QUALITIES.contains(&self.quality) {
+            Some(PresetProblem::Quality)
+        } else {
+            None
+        }
     }
 
     /// The long side in pixels. None for full size.
@@ -1206,7 +1217,7 @@ mod tests {
                 ("Instagram", Some(1440), 90, None),
             ]
         );
-        assert!((0..presets.len()).all(|i| settings.preset_problem(i).is_none()));
+        assert!(settings.presets.iter().all(|p| p.problem().is_none()));
         assert_eq!(settings.export_folder, "./export");
         assert_eq!(settings.name_pattern, "{name}_{preset}");
         assert!(settings.number_repeated_names);
@@ -1267,12 +1278,7 @@ mod tests {
     }
 
     fn preset(name: &str, long_side: u32, quality: u32, max_mb: u64) -> Preset {
-        Preset {
-            name: name.into(),
-            long_side,
-            quality,
-            max_mb,
-        }
+        Preset::new(name, long_side, quality, max_mb)
     }
 
     /// A temp folder, and the path of a settings file in it that holds `text`.
@@ -1850,10 +1856,7 @@ limit_mb = 500
             (preset("Web", 1200, 101, 0), Some(Quality)),
             (preset("", 1200, 101, 0), Some(NoName)),
         ] {
-            let mut settings = Settings::default();
-            settings.presets.insert(1, preset.clone());
-            assert_eq!(settings.preset_problem(1), problem, "{preset:?}");
-            assert_eq!(settings.preset_problem(0), None);
+            assert_eq!(preset.problem(), problem, "{preset:?}");
         }
     }
 
@@ -1862,7 +1865,7 @@ limit_mb = 500
         let (_tmp, path) = file("[[export.presets]]\nname = \"Web\"\nlong_side = 1200\n");
         let settings = Settings::load(&path).unwrap();
         assert_eq!(settings.presets, [preset("Web", 1200, 0, 0)]);
-        assert_eq!(settings.preset_problem(0), Some(PresetProblem::Quality));
+        assert_eq!(settings.presets[0].problem(), Some(PresetProblem::Quality));
         // An empty list stays empty.
         let (_tmp, path) = file("[export]\npresets = []\n");
         assert_eq!(Settings::load(&path).unwrap().presets, []);
