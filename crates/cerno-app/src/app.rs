@@ -248,7 +248,8 @@ pub struct App {
     clear: ClearDialog,
     /// What `more_marked` gave last, and what it was worked out from.
     more_marked: Option<((u64, Option<Instant>), bool)>,
-    /// The marks in every folder are read as photos come and go, since the plan was opened.
+    /// The marks in every folder are read as photos come and go, since Apply marks or Clear marks was
+    /// opened.
     all_marks: bool,
     notice: Notice,
     flash: Flash,
