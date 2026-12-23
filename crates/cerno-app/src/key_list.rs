@@ -34,6 +34,7 @@ const GROUPS: &[Group] = &[
             keys(&["←", "→", "A", "D"], "Previous / next photo"),
             keys(&["↑", "↓"], "Previous / next row in the grid"),
             keys(&["Home", "End"], "First / last photo"),
+            keys(&["U", "Shift+U"], "Next / previous unmarked photo"),
             keys(&["G"], "Strip or grid"),
         ],
     },
