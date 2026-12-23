@@ -262,7 +262,7 @@ A new border starts from the last one saved. A photo with a border has a small s
 
 ### After a crash
 
-When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-157). It has the warning triangle, and it stays until its × button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-153, D-154).
+When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-158). It has the warning triangle, and it stays until its × button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
 
 ### Dialogs
 
