@@ -1,0 +1,87 @@
+//! What the settings fuzz test checks: Cerno opens any text as `settings.toml`, saves it and opens it
+//! again, and gets back what it saved.
+
+use cerno_core::Settings;
+
+/// Checks a settings file holding `data`. Settings that load are saved as they are, then saved
+/// with changes, and each save loads back the same. A file that won't load is saved over with the
+/// defaults.
+pub fn check(data: &[u8]) {
+    // A folder for each thread, for the unit tests, which run at the same time.
+    let thread = format!("{:?}", std::thread::current().id());
+    let dir = crate::scratch()
+        .join("settings")
+        .join(thread.replace(|c: char| !c.is_ascii_alphanumeric(), ""));
+    // The copies Cerno keeps of damaged files would pile up.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the folder can be made");
+    let path = dir.join("settings.toml");
+    std::fs::write(&path, data).expect("the file can be written");
+
+    let Ok(loaded) = Settings::load(&path) else {
+        let defaults = Settings::default();
+        defaults
+            .save(&path)
+            .expect("the defaults save over a damaged file");
+        assert_eq!(load(&path), defaults, "the defaults load back");
+        assert!(
+            dir.join("settings.toml.bak").exists(),
+            "the damaged file is kept"
+        );
+        return;
+    };
+    loaded.save(&path).expect("settings that load also save");
+    assert_eq!(load(&path), loaded, "the saved settings load back");
+
+    let changed = changed(&loaded);
+    let saved = (changed.save_changes(&path, &loaded)).expect("a change saves");
+    assert_eq!(saved, changed, "the file had no other changes to keep");
+    assert_eq!(load(&path), saved, "the changes load back");
+}
+
+fn load(path: &std::path::Path) -> Settings {
+    Settings::load(path).expect("the settings Cerno saved load")
+}
+
+/// `settings` with a value of each kind changed, with characters TOML has to escape.
+fn changed(settings: &Settings) -> Settings {
+    let mut changed = settings.clone();
+    changed.go_to_next = !changed.go_to_next;
+    changed.artist = format!("{} \"Ana\" \\ é\t\n", changed.artist);
+    changed.targets[0].folder = "./picks 'one'".to_owned();
+    // A TOML number holds no more than `i64::MAX`.
+    changed.cache_limit_mb ^= 1;
+    changed
+}
+
+/// The settings files the fuzz test starts from, made here.
+pub(crate) const SEEDS: [(&str, &str); 2] = [
+    (
+        "comments.toml",
+        "# Kept through a save.\n[marking]\ngo_to_next = false # and this\n\n[marking.targets]\n1 = { name = \"Picks\", folder = \"./picks\" }\n\n[cache]\nlimit_mb = 2048\n",
+    ),
+    (
+        "inline.toml",
+        "export = { folder = \"~/out\", name_pattern = \"{name}\", presets = [] }\nmetadata = { artist = \"A\" }\n",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seeds_load_and_pass() {
+        for (name, text) in SEEDS {
+            let path = crate::scratch().join(name);
+            std::fs::write(&path, text).unwrap();
+            Settings::load(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            check(text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_file_that_isnt_toml_passes() {
+        check(b"go_to_next = [");
+    }
+}
