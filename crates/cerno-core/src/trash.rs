@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
-use crate::file::{Exact, Went, exists, folder_of, move_new, sync_names, write_new};
+use crate::file::{
+    Exact, Renamed, Went, exists, folder_of, move_new, move_only, sync_names, write_new,
+};
 
 /// Where deleted photos go.
 #[derive(Debug, Clone)]
@@ -30,6 +32,9 @@ pub(crate) struct Trashed {
     from: PathBuf,
     /// Where it's now. None when macOS didn't say.
     at: Option<PathBuf>,
+    /// Which file that is, since another one can have its place once the trash is emptied. None when
+    /// Cerno can't look at it there.
+    file: Option<Renamed>,
     /// The note that says where it was, which the system keeps by itself on macOS.
     note: Option<PathBuf>,
     /// The file that was copied, when the trash is on another disk.
@@ -69,7 +74,9 @@ impl Trashed {
     pub(crate) fn put_back(&self) -> io::Result<()> {
         let at = (self.at.as_ref())
             .ok_or_else(|| io::Error::other("the system didn't say where it put it"))?;
-        move_new(at, &self.from)?;
+        let file =
+            (self.file.as_ref()).ok_or_else(|| io::Error::other("Cerno can't look at it there"))?;
+        move_only(at, &self.from, file.id)?;
         if let Some(note) = &self.note {
             // Without its file, a note left behind does nothing.
             let _ = fs::remove_file(note);
@@ -107,8 +114,10 @@ fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
             .map_err(|e| io::Error::other(e.localizedDescription().to_string()))?;
         Ok::<_, io::Error>(at.and_then(|url| url.path()).map(|path| path.to_string()))
     })?;
+    let at = at.map(PathBuf::from);
     Ok(Trashed {
-        at: at.map(PathBuf::from),
+        file: at.as_deref().and_then(Renamed::at),
+        at,
         from,
         note: None,
         copied: None,
@@ -192,8 +201,7 @@ fn trash_for(
             let why = format!("the trash is on {}, which isn't connected", disk.display());
             return Err(io::Error::new(io::ErrorKind::NotFound, why));
         }
-        make_private(&trash)?;
-        return Ok((trash, None));
+        return Ok((own_trash(trash, user)?, None));
     };
     let trash = disk_trash(&top, user).map_err(|e| {
         let why = format!("there is no trash on the disk at {}: {e}", top.display());
@@ -205,30 +213,34 @@ fn trash_for(
 /// The user's trash at the top of a disk, made when it isn't there.
 #[cfg(not(target_os = "macos"))]
 fn disk_trash(top: &Path, user: u32) -> io::Result<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     // One that the system's owner made for everybody. It counts only when nobody can take away what
     // others put there.
     let shared = top.join(".Trash");
     let usable = fs::symlink_metadata(&shared)
         .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o1000 != 0);
-    let own = |trash: PathBuf| {
-        let made = make_private(&trash)?;
-        // Another user may have made it, to see what is deleted.
-        if fs::symlink_metadata(&trash)?.uid() != user {
-            if made {
-                // Next time, there would be no telling whose it is.
-                let _ = fs::remove_dir(&trash);
-                return Err(io::Error::other("the disk doesn't keep who owns a file"));
-            }
-            let why = format!("{} belongs to another user", trash.display());
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
-        }
-        Ok(trash)
-    };
-    if usable && let Ok(trash) = own(shared.join(user.to_string())) {
+    if usable && let Ok(trash) = own_trash(shared.join(user.to_string()), user) {
         return Ok(trash);
     }
-    own(top.join(format!(".Trash-{user}")))
+    own_trash(top.join(format!(".Trash-{user}")), user)
+}
+
+/// Gives the folder `trash`, made when it isn't there. It's an error when it isn't the user's own.
+#[cfg(not(target_os = "macos"))]
+fn own_trash(trash: PathBuf, user: u32) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let made = make_private(&trash)?;
+    // Another user may have made it, to see what is deleted.
+    if fs::symlink_metadata(&trash)?.uid() != user {
+        if made {
+            // Next time, there would be no telling whose it is.
+            let _ = fs::remove_dir(&trash);
+            return Err(io::Error::other("the disk doesn't keep who owns a file"));
+        }
+        let why = format!("{} belongs to another user", trash.display());
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
+    Ok(trash)
 }
 
 /// Makes a folder that only the user can look into, and says whether it did. False means that it was
@@ -327,6 +339,7 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
         };
         return Ok(Trashed {
             from,
+            file: Renamed::at(&at),
             at: Some(at),
             note: Some(note),
             copied,
@@ -486,6 +499,24 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
         assert_eq!(names(&bin.path().join("Trash/files")), ["a.raf"]);
+        assert_eq!(names(&bin.path().join("Trash/info")), ["a.raf.trashinfo"]);
+    }
+
+    /// The desktop empties the trash, and then another app trashes a file with the same name.
+    #[test]
+    fn another_file_in_the_trash_never_comes_back_for_the_users() {
+        let tmp = folder(&[("a.raf", "mine")]);
+        let (bin, trash) = trash();
+        let file = tmp.path().join("a.raf");
+        let trashed = trash.put(&file).unwrap();
+        fs::remove_file(bin.path().join("Trash/files/a.raf")).unwrap();
+        fs::remove_file(bin.path().join("Trash/info/a.raf.trashinfo")).unwrap();
+        let other = folder(&[("a.raf", "theirs")]);
+        trash.put(&other.path().join("a.raf")).unwrap();
+        trashed.put_back().unwrap_err();
+        assert!(names(tmp.path()).is_empty());
+        let theirs = fs::read_to_string(bin.path().join("Trash/files/a.raf"));
+        assert_eq!(theirs.unwrap(), "theirs");
         assert_eq!(names(&bin.path().join("Trash/info")), ["a.raf.trashinfo"]);
     }
 
@@ -910,6 +941,21 @@ mod tests {
                 fs::read_to_string(tmp.path().join("a b.raf")).unwrap(),
                 "raf"
             );
+        }
+
+        #[test]
+        fn another_users_home_trash_is_refused() {
+            let (_tmp, top, user) = disk();
+            let home = Home {
+                trash: top.join("data/Trash"),
+                folder: None,
+            };
+            fs::create_dir_all(&home.trash).unwrap();
+            let mounted = b"1 1 0:1 / / rw - ext4 a rw\n";
+            let find = |user| trash_for(&top.join("a.raf"), &home, (mounted, b""), |_| None, user);
+            assert_eq!(find(user).unwrap(), (home.trash.clone(), None));
+            let error = find(user + 1).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         }
 
         #[test]
