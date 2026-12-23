@@ -236,7 +236,7 @@ impl Write {
 
 /// The path of a row's photo without its extension, by the row's key. The key changes when the photo
 /// gets or loses its JPEG, and this stays, as its sidecar does.
-fn base(key: &Path) -> PathBuf {
+pub fn base(key: &Path) -> PathBuf {
     key.with_extension("")
 }
 
@@ -601,8 +601,10 @@ impl Marks {
     /// Forgets the photos with these rows' keys, which Cerno has moved or put in the trash. Undo skips
     /// them too.
     pub fn let_go(&mut self, keys: &HashSet<PathBuf>) {
+        // One may have been marked before it got its JPEG, and so another key.
+        let gone: HashSet<PathBuf> = keys.iter().map(|key| base(key)).collect();
         self.changes
-            .retain(|change| !keys.contains(&change.row.key));
+            .retain(|change| !gone.contains(&base(&change.row.key)));
         self.forget(keys);
     }
 
@@ -1031,6 +1033,21 @@ pub(crate) mod tests {
         marks.want(&rows);
         settle(&mut marks, &rows, 1);
         assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
+    }
+
+    #[test]
+    fn undo_skips_a_photo_that_got_its_jpeg_before_it_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut rows = rows(tmp.path(), &["a", "b"]);
+        let raf = tmp.path().join("b.raf");
+        std::fs::rename(&rows[1].key, &raf).unwrap();
+        let jpg = std::mem::replace(&mut rows[1].key, raf.clone());
+        rows[1].photo = cerno_core::pair([raf]).remove(0);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        marks.let_go(&HashSet::from([jpg]));
+        assert_eq!(undo(&mut marks).unwrap().key, rows[0].key);
     }
 
     #[test]
