@@ -3,9 +3,13 @@
 
 use std::fmt;
 
+pub mod check;
+mod http;
 pub mod release;
 mod version;
 
+pub use check::{Checked, LATEST, check};
+pub use http::Client;
 pub use release::{Asset, Download, Release, System};
 pub use version::Version;
 
