@@ -3057,8 +3057,11 @@ fn folder_of_file(path: &Path) -> Option<&Path> {
 }
 
 /// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
-/// (D-161). The key is the photo's JPEG when it has one, so the photo's other files are looked for.
+/// (D-161). Links are resolved first, as for a folder given on the command line, so the tree and the
+/// title show real names. The key is the photo's JPEG when it has one, so the photo's other files
+/// are looked for.
 fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
     let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
         return (path, None);
     };
@@ -3714,8 +3717,11 @@ mod tests {
         (mailbox, harness)
     }
 
+    /// Whether the window is open on `folder`, by its real path. The Mac's temporary folders are
+    /// under a link, which a folder from a later start or a drop resolves.
     fn is_open_on(harness: &Harness<'_, App>, folder: &Path) -> bool {
-        harness.state().root.as_deref() == Some(folder)
+        let real = |path: &Path| fs::canonicalize(path).ok();
+        harness.state().root.as_deref().and_then(real) == real(folder)
     }
 
     #[test]
@@ -3896,17 +3902,18 @@ mod tests {
         harness.step();
     }
 
+    /// Whether the window shows `photo`, by its real path, as `is_open_on` goes by.
     fn shows(harness: &Harness<'_, App>, photo: &Path) -> bool {
-        harness
-            .state()
-            .current_row()
-            .is_some_and(|row| row.photo.jpg() == Some(photo))
+        let real = fs::canonicalize(photo).ok();
+        let row = harness.state().current_row();
+        row.is_some_and(|row| row.photo.jpg().map(Path::to_path_buf) == real)
     }
 
     #[test]
     fn a_dropped_file_stands_for_its_folder_and_only_a_photo_is_shown() {
         let tmp = shoot(&["a.jpg", "a.RAF", "notes.txt", "day1/b.jpg"]);
-        let here = tmp.path();
+        // The temporary folder may itself be under a link, as on the Mac.
+        let here = &fs::canonicalize(tmp.path()).unwrap();
         let photo = |name: &str| folder_and_photo(here.join(name));
         assert_eq!(photo("day1"), (here.join("day1"), None));
         assert_eq!(photo("a.jpg"), (here.into(), Some(here.join("a.jpg"))));
@@ -3915,6 +3922,14 @@ mod tests {
         assert_eq!(photo("notes.txt"), (here.into(), None));
         // One that isn't there is left for the folder's own message.
         assert_eq!(photo("gone.jpg"), (here.join("gone.jpg"), None));
+        // A link goes by the real name.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(here.join("day1"), here.join("today")).unwrap();
+            assert_eq!(photo("today"), (here.join("day1"), None));
+            let b = here.join("day1/b.jpg");
+            assert_eq!(photo("today/b.jpg"), (here.join("day1"), Some(b)));
+        }
     }
 
     #[test]
