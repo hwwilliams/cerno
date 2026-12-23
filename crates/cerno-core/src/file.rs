@@ -7,7 +7,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
@@ -53,6 +53,92 @@ pub(crate) fn read(path: &Path, what: &str) -> io::Result<Option<(Vec<u8>, fs::P
     match read() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         other => other.map(Some),
+    }
+}
+
+/// What tells a file that changed from one that didn't, without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    size: u64,
+    modified: Option<SystemTime>,
+    /// Another file with the same name has another number.
+    #[cfg(unix)]
+    number: u64,
+}
+
+impl Stamp {
+    /// The stamp of the file at `path`, or of the one it links to. None when there's no file.
+    pub(crate) fn of(path: &Path) -> Option<Stamp> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Stamp {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            number: std::os::unix::fs::MetadataExt::ino(&meta),
+        })
+    }
+
+    /// Whether the file was saved less than `within` away from now. A network drive's clock may be
+    /// ahead.
+    pub(crate) fn is_recent(&self, within: Duration) -> bool {
+        self.modified.is_some_and(|saved| {
+            let since = SystemTime::now().duration_since(saved);
+            since.unwrap_or_else(|ahead| ahead.duration()) < within
+        })
+    }
+}
+
+/// Tells a file or folder from any other on this computer, by its drive's number and its own there.
+/// Another one put at the same path has another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Id {
+    pub(crate) drive: u64,
+    number: u64,
+}
+
+impl Id {
+    /// None when nothing is at `path`, or the system has no such numbers.
+    pub(crate) fn of(path: &Path) -> Option<Id> {
+        #[cfg(unix)]
+        {
+            Some(Id::of_meta(&fs::metadata(path).ok()?))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_meta(meta: &fs::Metadata) -> Id {
+        Id {
+            drive: meta.dev(),
+            number: meta.ino(),
+        }
+    }
+
+    /// Whether `path` itself is this one. A link to it isn't.
+    #[cfg(unix)]
+    fn is_at(self, path: &Path) -> io::Result<bool> {
+        Ok(Id::of_meta(&fs::symlink_metadata(path)?) == self)
+    }
+}
+
+/// Whether the file at `path` was written, renamed or put there at `time` or later. An app can set the
+/// time a file was saved, but not this one. True where the system doesn't keep it.
+pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let since = time.duration_since(SystemTime::UNIX_EPOCH);
+        let since = since.unwrap_or_default().as_secs() as i64;
+        fs::metadata(path).is_ok_and(|meta| meta.ctime() >= since)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = time;
+        exists(path).unwrap_or(false)
     }
 }
 
@@ -226,7 +312,7 @@ impl TempFile {
     /// the name is taken, the error is `AlreadyExists`, and the file keeps its hidden name.
     pub(crate) fn place(&mut self, path: &Path) -> io::Result<Held> {
         let held = Held {
-            stamp: Stamp::of(&self.path)?,
+            version: Version::of(&self.path)?,
             file: self.file.try_clone()?,
         };
         rename_new(&self.path, path)?;
@@ -251,23 +337,23 @@ impl Drop for TempFile {
 
 /// What tells whether a file has changed since Cerno looked at it: its size and the time saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp {
+pub(crate) struct Version {
     len: u64,
     modified: SystemTime,
 }
 
-impl Stamp {
-    /// The stamp of the file at `path`. A link or a folder is an error.
-    pub(crate) fn of(path: &Path) -> io::Result<Stamp> {
-        Stamp::from_meta(&fs::symlink_metadata(path)?)
+impl Version {
+    /// The version of the file at `path`. A link or a folder is an error.
+    pub(crate) fn of(path: &Path) -> io::Result<Version> {
+        Version::from_meta(&fs::symlink_metadata(path)?)
     }
 
-    fn from_meta(meta: &fs::Metadata) -> io::Result<Stamp> {
+    fn from_meta(meta: &fs::Metadata) -> io::Result<Version> {
         if !meta.is_file() {
             let why = "it isn't a file any more";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
-        Ok(Stamp {
+        Ok(Version {
             len: meta.len(),
             modified: meta.modified()?,
         })
@@ -292,7 +378,7 @@ pub(crate) fn copy_beside(from: &Path, folder: &Path) -> io::Result<Copied> {
 /// of a file that nobody has open to another one.
 #[derive(Debug)]
 pub(crate) struct Held {
-    pub(crate) stamp: Stamp,
+    pub(crate) version: Version,
     file: File,
 }
 
@@ -300,8 +386,8 @@ impl Held {
     /// Whether `path` is still this file, unchanged.
     pub(crate) fn is_at(&self, path: &Path) -> io::Result<bool> {
         let there = fs::symlink_metadata(path)?;
-        Ok(Identity::of(&there) == Identity::of(&self.file.metadata()?)
-            && Stamp::from_meta(&there).is_ok_and(|now| now == self.stamp))
+        Ok(Id::of_meta(&there) == Id::of_meta(&self.file.metadata()?)
+            && Version::from_meta(&there).is_ok_and(|now| now == self.version))
     }
 }
 
@@ -362,8 +448,8 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<Went> {
     let meta = fs::symlink_metadata(from)?;
     if meta.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
-        let new = Identity::of(&fs::symlink_metadata(to)?);
-        return finish(|| remove_only(from, Identity::of(&meta)), to, new);
+        let new = Id::of_meta(&fs::symlink_metadata(to)?);
+        return finish(|| remove_only(from, Id::of_meta(&meta)), to, new);
     }
     let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
     let placed = temp.place(to)?;
@@ -388,7 +474,7 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<Went> {
 /// Does what `rename_new` does, in two steps: the file gets its new name, and then loses the old one.
 /// A crash between the two leaves it under both.
 fn link_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
-    let file = Identity::of(&fs::symlink_metadata(from)?);
+    let file = Id::of_meta(&fs::symlink_metadata(from)?);
     if let Err(e) = fs::hard_link(from, to) {
         return match e.kind() {
             io::ErrorKind::AlreadyExists
@@ -406,7 +492,7 @@ fn link_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
 /// name.
 fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
     let mut file = create_new(to, true)?;
-    let own = Identity::of(&file.metadata()?);
+    let own = Id::of_meta(&file.metadata()?);
     match copy_into(from, &mut file) {
         Ok(original) => finish(|| remove_unchanged(from, original), to, own),
         Err(e) => {
@@ -419,11 +505,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Went> {
 /// Ends a rename that made the new name `to` for `file` first, by removing the old one. When another app
 /// has put a file of its own at `to`, the old one stays. When it can't be removed, the new name goes
 /// again. When it's gone already, the new one may be the last, so that stays.
-fn finish(
-    remove_old: impl FnOnce() -> io::Result<()>,
-    to: &Path,
-    file: Identity,
-) -> io::Result<Went> {
+fn finish(remove_old: impl FnOnce() -> io::Result<()>, to: &Path, file: Id) -> io::Result<Went> {
     if !file.is_at(to)? {
         return Err(name_taken());
     }
@@ -442,28 +524,8 @@ fn name_taken() -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, why)
 }
 
-/// Which file it is, whatever its names.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    disk: u64,
-    file: u64,
-}
-
-impl Identity {
-    fn of(meta: &fs::Metadata) -> Identity {
-        Identity {
-            disk: meta.dev(),
-            file: meta.ino(),
-        }
-    }
-
-    fn is_at(self, path: &Path) -> io::Result<bool> {
-        Ok(Identity::of(&fs::symlink_metadata(path)?) == self)
-    }
-}
-
 /// Deletes the name `path`, as long as it's still a name of `file`.
-fn remove_only(path: &Path, file: Identity) -> io::Result<()> {
+fn remove_only(path: &Path, file: Id) -> io::Result<()> {
     or_changed(remove_if(path, |hidden| file.is_at(hidden)))
 }
 
@@ -529,7 +591,7 @@ fn hidden_folder(folder: &Path) -> io::Result<PathBuf> {
 /// time it was saved and its attributes go along as far as the disk can keep them. A file that changes
 /// while it's copied is an error. Gives the original.
 fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
-    let stamp = Stamp::of(from)?;
+    let version = Version::of(from)?;
     let original = File::open(from)?;
     let permissions = original.metadata()?.permissions();
     // `fs::copy` would give up on a disk that can't keep the permissions. On macOS, it would also lock
@@ -538,13 +600,13 @@ fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
     // Before the permissions, since a read-only file takes no attributes.
     copy_attributes(&original, file);
     copy_permissions(file, &permissions);
-    let _ = file.set_modified(stamp.modified);
+    let _ = file.set_modified(version.modified);
     file.sync_all()?;
     let original = Held {
-        stamp,
+        version,
         file: original,
     };
-    if copied != stamp.len || file.metadata()?.len() != stamp.len || !original.is_at(from)? {
+    if copied != version.len || file.metadata()?.len() != version.len || !original.is_at(from)? {
         return Err(io::Error::other("it changed while Cerno copied it"));
     }
     Ok(original)
@@ -697,7 +759,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let to = tmp.path().join("b");
         fs::write(&to, "a").unwrap();
-        let file = Identity::of(&fs::metadata(&to).unwrap());
+        let file = Id::of_meta(&fs::metadata(&to).unwrap());
         let went = finish(|| Err(io::ErrorKind::NotFound.into()), &to, file).unwrap();
         assert_eq!(went, Went::Doubled);
         assert!(exists(&to).unwrap());
@@ -710,14 +772,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("a");
         fs::write(&file, "mine").unwrap();
-        let mine = Identity::of(&fs::metadata(&file).unwrap());
+        let mine = Id::of_meta(&fs::metadata(&file).unwrap());
         // Beside the first one, so the two can't get the same number.
         fs::write(tmp.path().join("b"), "theirs").unwrap();
         fs::rename(tmp.path().join("b"), &file).unwrap();
         remove_only(&file, mine).unwrap_err();
         assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
-        let theirs = Identity::of(&fs::metadata(&file).unwrap());
+        let theirs = Id::of_meta(&fs::metadata(&file).unwrap());
         remove_only(&file, theirs).unwrap();
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
@@ -768,7 +830,7 @@ mod tests {
 
     fn hold(path: &Path) -> Held {
         Held {
-            stamp: Stamp::of(path).unwrap(),
+            version: Version::of(path).unwrap(),
             file: File::open(path).unwrap(),
         }
     }
@@ -780,14 +842,14 @@ mod tests {
         fs::write(&file, "mine").unwrap();
         fs::write(&other, "ours").unwrap();
         let held = hold(&file);
-        let saved = held.stamp.modified;
+        let saved = held.version.modified;
         File::options()
             .write(true)
             .open(&other)
             .and_then(|other| other.set_modified(saved))
             .unwrap();
         fs::rename(&other, &file).unwrap();
-        assert_eq!(Stamp::of(&file).unwrap(), held.stamp);
+        assert_eq!(Version::of(&file).unwrap(), held.version);
         remove_unchanged(&file, held).unwrap_err();
         assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
     }
@@ -798,7 +860,7 @@ mod tests {
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
         fs::write(&from, "mine").unwrap();
         // What the copy had for a number, before the other app put its file there.
-        let own = Identity::of(&fs::metadata(&from).unwrap());
+        let own = Id::of_meta(&fs::metadata(&from).unwrap());
         fs::write(&to, "theirs").unwrap();
         let error = finish(|| fs::remove_file(&from), &to, own).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);

@@ -133,6 +133,8 @@ pub struct Marks {
     writes: u64,
     /// The marks made since the window last started over, oldest first, for undo.
     changes: Vec<Change>,
+    /// The photos with a turn still to be written, by their rows' keys, once for each turn.
+    turning: Vec<PathBuf>,
     /// The photos turned since `take_turned` last gave them, by their rows' keys.
     turned: Vec<PathBuf>,
     /// The last write before the window last started over. A mark read since then is newer.
@@ -156,6 +158,19 @@ struct Held {
     mark: Reading,
     /// The number of its last write, or 0 for a mark that was only read.
     write: u64,
+    /// That write isn't waiting any more, whether it worked or not.
+    done: bool,
+}
+
+impl Held {
+    /// A mark that was only read.
+    fn read(mark: Reading) -> Held {
+        Held {
+            mark,
+            write: 0,
+            done: false,
+        }
+    }
 }
 
 /// A mark made, for undo. The worker knows whether it was written, and what the sidecar held before.
@@ -295,6 +310,7 @@ impl Marks {
             marks: HashMap::new(),
             writes: 0,
             changes: Vec::new(),
+            turning: Vec::new(),
             turned: Vec::new(),
             old_writes: 0,
             generation: 0,
@@ -319,7 +335,7 @@ impl Marks {
                         let held = self.marks.get(&key);
                         // One made since it was read is newer.
                         if held.is_none_or(|held| held.write <= self.old_writes) {
-                            self.marks.insert(key, Held { mark, write: 0 });
+                            self.marks.insert(key, Held::read(mark));
                         }
                     }
                     self.version += 1;
@@ -333,10 +349,12 @@ impl Marks {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(&write.key)
                         && held.write == write.number
-                        && held.mark != holds
                     {
-                        held.mark = holds;
-                        self.version += 1;
+                        held.done = true;
+                        if held.mark != holds {
+                            held.mark = holds;
+                            self.version += 1;
+                        }
                     }
                     let photo = write.photo.clone();
                     if let Err(error) = settle(&mut self.changes, &write, result) {
@@ -347,14 +365,19 @@ impl Marks {
                         });
                     }
                 }
-                Done::Turned { key, photo, result } => match result {
-                    Ok(()) => self.turned.push(key),
-                    Err(error) => failures.push(Failed {
-                        photo,
-                        action: "turn",
-                        error,
-                    }),
-                },
+                Done::Turned { key, photo, result } => {
+                    if let Some(i) = self.turning.iter().position(|k| *k == key) {
+                        self.turning.swap_remove(i);
+                    }
+                    match result {
+                        Ok(()) => self.turned.push(key),
+                        Err(error) => failures.push(Failed {
+                            photo,
+                            action: "turn",
+                            error,
+                        }),
+                    }
+                }
             }
         }
         failures
@@ -401,11 +424,17 @@ impl Marks {
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
     /// `poll` says when it fails.
     pub fn turn(&mut self, row: &Row, turn: Turn) {
+        self.turning.push(row.key.clone());
         self.queue(Edit::Turn {
             key: row.key.clone(),
             photo: row.photo.clone(),
             turn,
         });
+    }
+
+    /// Whether a turn of the photo is still to be written, by its row's key.
+    pub fn is_turning(&self, key: &Path) -> bool {
+        self.turning.iter().any(|turning| turning == key)
     }
 
     /// The photos turned since the last call, by their rows' keys.
@@ -421,6 +450,7 @@ impl Marks {
         let held = Held {
             mark: Ok(mark),
             write,
+            done: false,
         };
         self.marks.insert(row.key.clone(), held);
         self.version += 1;
@@ -438,17 +468,17 @@ impl Marks {
         self.shared.wake.notify_one();
     }
 
-    /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
-    /// the photo has.
+    /// The mark of `row`'s photo, read now if it hasn't been yet, or not since the window last started
+    /// over. One still on its way to the sidecar counts as it is. For a key that acts on the mark the
+    /// photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let held = self.marks.entry(row.key.clone()).or_insert_with(|| {
+        let old = |held: &Held| held.done && held.write <= self.old_writes;
+        if self.marks.get(&row.key).is_none_or(old) {
+            let held = Held::read(read(&row.photo));
+            self.marks.insert(row.key.clone(), held);
             self.version += 1;
-            Held {
-                mark: read(&row.photo),
-                write: 0,
-            }
-        });
-        held.mark.clone().ok().flatten()
+        }
+        self.get(&row.key).cloned()
     }
 
     /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
@@ -1064,6 +1094,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_reads_a_mark_again_in_a_folder_opened_again_once_it_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.set(&rows[0], delete());
+        write_next(&marks, &mut Writer::default(), false);
+        marks.poll();
+        // Another app takes it away.
+        write_mark(&rows[0].photo, None).unwrap();
+        assert_eq!(marks.read_now(&rows[0]), delete());
+        marks.clear();
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert_eq!(marks.read_now(&rows[0]), None);
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
+    }
+
+    #[test]
     fn a_mark_that_goes_back_shows_in_the_version() {
         let tmp = tempfile::tempdir().unwrap();
         let row = photo_that_can_fail(tmp.path());
@@ -1101,6 +1148,30 @@ pub(crate) mod tests {
         assert!(holds(&rows[0], Some(&picks)));
         assert!(holds(&rows[1], None));
         assert!(!tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
+    fn a_photo_is_turning_until_each_of_its_turns_is_written_or_has_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        std::fs::write(&rows[0].key, crate::thumbs::tests::jpeg(30, 20)).unwrap();
+        // b isn't a JPEG, so it can't be turned.
+        std::fs::write(&rows[1].key, b"not a photo").unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.turn(&rows[0], Turn::Right);
+        marks.turn(&rows[0], Turn::Right);
+        marks.turn(&rows[1], Turn::Right);
+        assert!(rows.iter().all(|row| marks.is_turning(&row.key)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (mut turned, mut failed) = (0, 0);
+        while turned + failed < 3 {
+            assert!(Instant::now() < deadline, "the turns never ended");
+            failed += marks.poll().len();
+            turned += marks.take_turned().len();
+            assert_eq!(marks.is_turning(&rows[0].key), turned < 2);
+            assert_eq!(marks.is_turning(&rows[1].key), failed < 1);
+        }
+        assert_eq!((turned, failed), (2, 1));
     }
 
     #[test]

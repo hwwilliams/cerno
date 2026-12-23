@@ -217,7 +217,7 @@ impl Plan {
     pub fn count(&self, group: &Group) -> (usize, usize) {
         let photos = group.photos.iter().filter(|photo| self.has(photo));
         photos.fold((0, 0), |(photos, files), photo| {
-            (photos + 1, files + photo.row.photo.files().count())
+            (photos + 1, files + photo.row.photo.images().count())
         })
     }
 
