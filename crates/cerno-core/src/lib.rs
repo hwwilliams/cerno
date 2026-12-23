@@ -34,7 +34,7 @@ pub use file::touched;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
-pub use settings::{DeleteMark, Detail, MoveTarget, Settings, TargetProblem};
+pub use settings::{DeleteMark, Detail, MoveTarget, Settings, TargetProblem, full_folder};
 pub use sidecar::{
     read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo, write_mark,
 };

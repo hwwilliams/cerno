@@ -20,7 +20,7 @@ pub enum Filter {
     All,
     Unmarked,
     Delete,
-    /// Marked for the move target with this folder. As a path, so that "./picks/" is "./picks" too.
+    /// Marked for the move target with this folder. As a path with `~/` written out, so that two ways to write one folder give one filter.
     Target(PathBuf),
 }
 
@@ -33,7 +33,7 @@ impl Filter {
         }
         known.map(|mark| match (self, mark) {
             (Filter::Unmarked, Ok(None)) | (Filter::Delete, Ok(Some(Mark::Delete))) => true,
-            (Filter::Target(folder), Ok(Some(Mark::Move(to)))) => folder == Path::new(to),
+            (Filter::Target(folder), Ok(Some(Mark::Move(to)))) => list::is_folder(folder, to),
             _ => false,
         })
     }
@@ -42,7 +42,7 @@ impl Filter {
     pub fn is_offered(&self, targets: &[MoveTarget]) -> bool {
         match self {
             Filter::Target(folder) => (targets.iter())
-                .any(|target| !target.folder.is_empty() && *folder == Path::new(&target.folder)),
+                .any(|target| !target.folder.is_empty() && list::is_folder(folder, &target.folder)),
             _ => true,
         }
     }
@@ -83,7 +83,7 @@ fn choices(targets: &[MoveTarget]) -> Vec<Choice> {
         count: 0,
     };
     let targets = targets.map(|(key, target)| {
-        let filter = Filter::Target(target.folder.clone().into());
+        let filter = Filter::Target(list::full(&target.folder).into_owned());
         choice(filter, Some(key), list::target_name(key, target))
     });
     let marks = [
@@ -345,7 +345,7 @@ mod tests {
         let filters: Vec<_> = (folder.show.choices().iter())
             .map(|choice| choice.filter.clone())
             .collect();
-        let target = |folder: &str| Filter::Target(folder.into());
+        let target = |folder: &str| Filter::Target(list::full(folder).into_owned());
         assert_eq!(
             filters,
             [
@@ -537,6 +537,18 @@ mod tests {
         assert_eq!(folder.counts(), [2, 1, 1]);
         folder.pick(Filter::All);
         assert_eq!(folder.pick(Filter::Delete), "b");
+    }
+
+    #[test]
+    fn a_target_in_the_home_folder_takes_its_marks_however_theyre_written() {
+        let best = format!("{}/best", list::home().unwrap().display());
+        let marks = [move_to("~/best"), move_to(&best), move_to("./best")];
+        for target in ["~/best", &best] {
+            let mut folder = folder(&marks, &[target]);
+            folder.read_all();
+            assert_eq!(folder.pick(Filter::Target(best.clone().into())), "ab");
+            assert_eq!(folder.counts(), [3, 0, 0, 2]);
+        }
     }
 
     #[test]

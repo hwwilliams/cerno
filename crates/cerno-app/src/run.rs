@@ -12,6 +12,7 @@ use std::thread;
 use cerno_core::{Mark, Photo, Trash, move_photo, target_folder, trash_photo};
 use eframe::egui;
 
+use crate::list;
 use crate::plan::{Action, Plan};
 use crate::task::Task;
 
@@ -22,15 +23,25 @@ struct Job {
     mark: Mark,
     /// The folder its files are in, and the one its mark moves them to.
     folders: Vec<PathBuf>,
-    /// Where its group goes: the target's key and name, or the folder's. None for the trash.
-    to: Option<(usize, String)>,
+    /// Where its group goes, and what the message calls that. None for the trash.
+    to: Option<(To, String)>,
+}
+
+/// Where a group goes, in the order of the message.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum To {
+    /// The target with this key.
+    Target(usize),
+    /// A folder that no target has, as a full path, so that two ways to write one count as one.
+    Folder(PathBuf),
 }
 
 /// Where the photos go, apart from what their marks say.
 #[derive(Debug, Clone, Default)]
 pub struct Places {
     pub trash: Option<Trash>,
-    /// The user's home folder, for a target that starts with `~/`.
+    /// The user's home folder, for a target that starts with `~/`. The app gives `list::home()`, which
+    /// is also what the plan shows. A test gives another, so that no photo goes to the real one.
     pub home: Option<PathBuf>,
 }
 
@@ -60,7 +71,7 @@ pub struct Outcome {
     /// The RAFs and JPEGs in the trash, without the sidecars.
     trashed_files: usize,
     /// How many photos went to each target or folder, in the order of the plan's groups.
-    moved: BTreeMap<(usize, String), usize>,
+    moved: BTreeMap<To, (String, usize)>,
     /// Each photo that stayed, and why.
     failed: Vec<(String, io::Error)>,
     /// What was left behind in the old folders of photos that were moved.
@@ -140,9 +151,8 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
         let to = match &group.action {
             Action::Trash => None,
             Action::Move { folder, target } => Some(match target {
-                Some((key, name)) => (*key, name.clone()),
-                // After the targets.
-                None => (usize::MAX, folder.clone()),
+                Some((key, name)) => (To::Target(*key), name.clone()),
+                None => (To::Folder(list::full(folder).into_owned()), folder.clone()),
             }),
         };
         for photo in group.photos.iter().filter(|photo| plan.has(photo)) {
@@ -199,7 +209,7 @@ fn carry_out(
             Ok(left) => {
                 outcome.left.extend(left);
                 match job.to {
-                    Some(to) => *outcome.moved.entry(to).or_default() += 1,
+                    Some((to, name)) => outcome.moved.entry(to).or_insert((name, 0)).1 += 1,
                     None => {
                         outcome.trashed += 1;
                         outcome.trashed_files += job.photo.images().count();
@@ -231,7 +241,7 @@ impl Outcome {
             let files = count(self.trashed_files, "file");
             format!("{} to the trash ({files})", self.trashed)
         });
-        let moved = self.moved.iter().map(|((_, to), n)| format!("{n} to {to}"));
+        let moved = self.moved.values().map(|(to, n)| format!("{n} to {to}"));
         let parts: Vec<String> = trashed.into_iter().chain(moved).collect();
         if parts.is_empty() {
             return (self.stopped).then(|| "Stopped. No marks were applied.".to_owned());
@@ -289,7 +299,6 @@ mod tests {
             all: &rows,
             marks: &held,
             targets: &[],
-            home: None,
             with_others: false,
         });
         (tmp, held, plan)
@@ -365,6 +374,17 @@ mod tests {
         assert!(tmp.path().join("shoot/a.jpg").exists());
         tell.send(()).unwrap();
         assert_eq!(run.task.wait().unwrap().unwrap().gone.len(), 1);
+    }
+
+    #[test]
+    fn a_folder_written_two_ways_is_counted_once() {
+        let old = format!("{}/old", list::home().unwrap().display());
+        let (_tmp, _marks, plan) = planned(&[move_to("~/old"), move_to(&old)]);
+        // As from two groups, of photos in two folders.
+        let mut two = jobs(&plan, None);
+        two[1].to.as_mut().unwrap().1 = old;
+        let outcome = carry_out(two, &Progress::default(), || (), |_| Ok(None));
+        assert_eq!(outcome.done(0).as_deref(), Some("Done: 2 to ~/old."));
     }
 
     #[test]

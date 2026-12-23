@@ -63,8 +63,8 @@ pub struct Window<'a> {
     pub all: &'a dyn Fn() -> Vec<Row>,
     /// When the photos were last taken in from the scan.
     pub built_at: Option<Instant>,
-    /// The scan may still find photos.
-    pub is_looking: bool,
+    /// What to say while the scan may still find photos. None once it can't.
+    pub looking: Option<&'static str>,
     /// The name of the filter, when one is on.
     pub filter: Option<String>,
     /// The open folder.
@@ -149,14 +149,13 @@ impl ApplyDialog {
                     all: &open.all,
                     marks,
                     targets: window.targets,
-                    home: self.places.home.as_deref(),
                     with_others: open.with_others,
                 });
             }
         }
         let look = Look {
             root: window.root,
-            is_looking: window.is_looking,
+            looking: window.looking,
             filter: window.filter,
         };
         let room = dialog::room(ctx);
@@ -206,7 +205,7 @@ fn only_new_enters(ctx: &egui::Context) {
 /// What the dialog says that isn't in the plan.
 struct Look<'a> {
     root: &'a Path,
-    is_looking: bool,
+    looking: Option<&'static str>,
     filter: Option<String>,
 }
 
@@ -228,7 +227,7 @@ impl Open {
 
     /// Whether the plan can still change by itself, as photos are found and marks are read.
     fn is_waiting(&self, look: &Look) -> bool {
-        look.is_looking || self.plan.is_reading()
+        look.looking.is_some() || self.plan.is_reading()
     }
 
     /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked.
@@ -258,7 +257,10 @@ impl Open {
                 .fill(look::RAISED)
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| ui.label(text));
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(text)
+                });
         }
         let idle = self.run.is_none();
         let others = match self.plan.is_reading_others() {
@@ -493,10 +495,7 @@ impl Open {
                 ui.shrink_clip_rect(ui.max_rect());
                 if waiting {
                     ui.spinner();
-                    ui.weak(match look.is_looking {
-                        true => "Looking for photos…",
-                        false => "Reading marks…",
-                    });
+                    ui.weak(look.looking.unwrap_or("Reading marks…"));
                 } else if self.ask {
                     let text = "You changed the plan. Apply it, or press Back.";
                     let mut warning = look::Warning::new(ui, text, f32::INFINITY);

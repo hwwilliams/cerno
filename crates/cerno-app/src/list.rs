@@ -1,8 +1,10 @@
 //! What the window shows for the selected folder, as plain text: the photo list's rows, the
 //! title bar and the status bar. Kept apart from egui so it can be tested.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched};
 use unicode_segmentation::UnicodeSegmentation;
@@ -93,16 +95,45 @@ pub fn kind_badge(kind: Kind) -> Option<&'static str> {
 
 /// The target with `folder`, and its key. The first one, when two have it.
 pub fn target_for<'a>(targets: &'a [MoveTarget], folder: &str) -> Option<(usize, &'a MoveTarget)> {
+    let path = full(folder);
     // A target with no folder can't be moved to.
     (1..)
         .zip(targets)
-        .find(|(_, target)| !folder.is_empty() && same_folder(&target.folder, folder))
+        .find(|(_, target)| !folder.is_empty() && is_folder(&path, &target.folder))
 }
 
 /// Whether two move folders are the same path, though typed another way, as "./picks/" and
-/// "./picks" are.
+/// "./picks" are, or "~/best" and "/home/u/best".
 pub fn same_folder(a: &str, b: &str) -> bool {
-    Path::new(a) == Path::new(b)
+    is_folder(&full(a), b)
+}
+
+/// Whether the move folder `folder` is the one at `path`, which `full` gave. It's asked for every photo
+/// with each filter, so it makes no path of its own.
+pub fn is_folder(path: &Path, folder: &str) -> bool {
+    match (folder.strip_prefix("~/"), home()) {
+        (Some(rest), Some(home)) => {
+            // A `./` at the start of either is no part of the path.
+            let parts = |path| Path::components(path).filter(|part| *part != Component::CurDir);
+            let rest = Path::new(rest.trim_start_matches('/'));
+            (path.strip_prefix(home)).is_ok_and(|inside| parts(inside).eq(parts(rest)))
+        }
+        _ => path == Path::new(folder),
+    }
+}
+
+/// The path of a move folder, with `~/` written out.
+pub fn full(folder: &str) -> Cow<'_, Path> {
+    cerno_core::full_folder(folder, home())
+}
+
+/// The user's home folder, as it was when Cerno started. Only a full path counts.
+pub fn home() -> Option<&'static Path> {
+    static HOME: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        home.filter(|home| home.is_absolute())
+    });
+    HOME.as_deref()
 }
 
 /// The texts the tag of a photo marked for a move can show, longest first, for a tag to take the
@@ -483,6 +514,24 @@ mod tests {
         assert_eq!(first("./gone"), "./gone");
         assert_eq!(first(""), "");
         assert!(tag_texts(&Mark::Delete, &all).is_none());
+    }
+
+    #[test]
+    fn a_folder_in_the_home_folder_is_the_same_however_its_written() {
+        let home = home().unwrap().to_str().unwrap();
+        for (a, b, same) in [
+            ("~/best", format!("{home}/best"), true),
+            ("~//best/", format!("{home}/best"), true),
+            ("~/./best", format!("{home}/best"), true),
+            ("~/./best", "~/./best".to_owned(), true),
+            ("~/.", home.to_owned(), true),
+            ("./picks", "./picks/".to_owned(), true),
+            ("~/best", "./best".to_owned(), false),
+            ("~/best", format!("{home}/other"), false),
+        ] {
+            assert_eq!(same_folder(a, &b), same, "{a} and {b}");
+            assert_eq!(same_folder(&b, a), same, "{b} and {a}");
+        }
     }
 
     #[test]
