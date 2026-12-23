@@ -248,12 +248,18 @@ mod tests {
     fn a_photo_without_a_capture_time_takes_its_files_date() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(8, 8, [0; 3]))]);
+        let saved = Local::now() - chrono::TimeDelta::days(40);
+        std::fs::File::options()
+            .write(true)
+            .open(p.jpg().unwrap())
+            .unwrap()
+            .set_modified(saved.into())
+            .unwrap();
         let taken = NaiveDate::from_ymd_opt(2026, 1, 2)
             .unwrap()
             .and_hms_opt(23, 59, 0);
         assert_eq!(date_of(taken, &p), day("2026-01-02"));
-        let today = Local::now().date_naive();
-        assert_eq!(date_of(None, &p), Some(today));
+        assert_eq!(date_of(None, &p), Some(saved.date_naive()));
     }
 
     #[test]
