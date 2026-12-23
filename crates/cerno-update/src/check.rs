@@ -22,19 +22,11 @@ pub enum Checked {
 /// Asks `url`, GitHub's address for the latest release, whether there is one newer than
 /// `current`.
 pub fn check(client: &Client, url: &str, current: Version) -> Result<Checked, Error> {
-    let response = client.get(url, "application/vnd.github+json");
-    let mut response = match response {
-        // GitHub's answer when the repository has no published release.
-        Err(ureq::Error::StatusCode(404)) => return Ok(Checked::UpToDate),
-        result => result.map_err(http::error)?,
+    // GitHub answers 404 when the repository has no published release.
+    let Some(mut response) = client.get(url, "application/vnd.github+json")? else {
+        return Ok(Checked::UpToDate);
     };
-    let json = response
-        .body_mut()
-        .with_config()
-        .limit(MOST)
-        .read_to_vec()
-        .map_err(http::error)?;
-    let release = Release::from_json(&json)?;
+    let release = Release::from_json(&http::read_small(&mut response, MOST)?)?;
     Ok(if release.version > current {
         Checked::Newer(release)
     } else {
@@ -56,21 +48,36 @@ mod tests {
         Version::parse(text).unwrap()
     }
 
+    /// A server whose latest release is `tag`.
     fn server_with(tag: &str) -> Server {
+        server_answering(Answer::ok(release_json(tag, &[])))
+    }
+
+    fn server_answering(answer: Answer) -> Server {
         let server = Server::start();
-        server.answer(PATH, Answer::ok(release_json(tag, &[])));
+        server.answer(PATH, answer);
         server
+    }
+
+    /// What a check of `server` finds, from Cerno 0.1.0.
+    fn check_from_0_1(server: &Server) -> Result<Checked, Error> {
+        check(&Client::plain(), &server.url(PATH), v("0.1.0"))
+    }
+
+    #[track_caller]
+    fn assert_unreachable(checked: Result<Checked, Error>) {
+        assert!(matches!(checked, Err(Error::Unreachable(_))), "{checked:?}");
     }
 
     #[test]
     fn a_newer_release_is_offered() {
         let server = server_with("v0.2.0");
-        let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0")).unwrap();
+        let checked = check_from_0_1(&server).unwrap();
         let Checked::Newer(release) = checked else {
             panic!("{checked:?}");
         };
         assert_eq!(release.version, v("0.2.0"));
-        assert_eq!(server.asked(), [PATH]);
+        assert_eq!(server.paths(), [PATH]);
     }
 
     #[test]
@@ -84,32 +91,22 @@ mod tests {
 
     #[test]
     fn no_release_at_all_is_up_to_date() {
-        let server = Server::start();
-        let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0"));
+        let checked = check_from_0_1(&Server::start());
         assert_eq!(checked.unwrap(), Checked::UpToDate);
     }
 
     #[test]
-    fn a_pre_release_is_never_offered() {
-        let mut json: serde_json::Value =
-            serde_json::from_str(&release_json("v0.2.0", &[])).unwrap();
-        json["prerelease"] = true.into();
-        let server = Server::start();
-        server.answer(PATH, Answer::ok(json.to_string()));
-        let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0"));
+    fn an_answer_that_isnt_a_release_is_passed_on() {
+        let checked = check_from_0_1(&server_answering(Answer::ok("{}")));
         assert!(matches!(checked, Err(Error::Answer(_))), "{checked:?}");
     }
 
     #[test]
     fn a_server_that_refuses_or_fails_is_unreachable() {
         for status in [403, 500, 503] {
-            let server = Server::start();
-            server.answer(PATH, Answer::status(status, "no"));
-            let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0"));
-            assert!(
-                matches!(checked, Err(Error::Unreachable(_))),
-                "{status}: {checked:?}"
-            );
+            assert_unreachable(check_from_0_1(&server_answering(Answer::status(
+                status, "no",
+            ))));
         }
     }
 
@@ -121,30 +118,23 @@ mod tests {
             .unwrap()
             .port();
         let url = format!("http://127.0.0.1:{port}{PATH}");
-        let checked = check(&Client::plain(), &url, v("0.1.0"));
-        assert!(matches!(checked, Err(Error::Unreachable(_))), "{checked:?}");
+        assert_unreachable(check(&Client::plain(), &url, v("0.1.0")));
     }
 
     #[test]
     fn an_answer_cut_short_is_unreachable() {
-        let server = Server::start();
         let json = release_json("v0.2.0", &[]);
-        server.answer(
-            PATH,
-            Answer {
-                claimed_length: Some(json.len() + 100),
-                ..Answer::ok(json)
-            },
-        );
-        let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0"));
-        assert!(matches!(checked, Err(Error::Unreachable(_))), "{checked:?}");
+        let answer = Answer {
+            claimed_length: Some(json.len() + 100),
+            ..Answer::ok(json)
+        };
+        assert_unreachable(check_from_0_1(&server_answering(answer)));
     }
 
     #[test]
     fn a_huge_answer_isnt_read() {
-        let server = Server::start();
-        server.answer(PATH, Answer::ok(vec![b' '; MOST as usize + 1]));
-        let checked = check(&Client::plain(), &server.url(PATH), v("0.1.0"));
+        let answer = Answer::ok(vec![b' '; MOST as usize + 1]);
+        let checked = check_from_0_1(&server_answering(answer));
         assert!(matches!(checked, Err(Error::Answer(_))), "{checked:?}");
     }
 
@@ -158,41 +148,24 @@ mod tests {
 
     #[test]
     fn the_request_names_cerno_and_nothing_else() {
-        // The server records only paths, so this reads the request itself.
-        use std::io::{BufRead, BufReader, Write};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}{PATH}", listener.local_addr().unwrap());
-        let reader = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut lines = Vec::new();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                lines.push(line.trim_end().to_owned());
-            }
-            let mut stream = stream;
-            stream
-                .write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            lines
-        });
-        check(&Client::plain(), &url, v("0.1.0")).unwrap();
-        let mut lines = reader.join().unwrap();
-        lines.sort();
-        let host = url.split('/').nth(2).unwrap();
-        let mut want = vec![
-            format!("GET {PATH} HTTP/1.1"),
-            "accept: application/vnd.github+json".to_owned(),
-            format!("host: {host}"),
-            format!("user-agent: Cerno/{}", Version::current()),
-        ];
-        want.sort();
+        let server = Server::start();
+        check_from_0_1(&server).unwrap();
+        let [request] = &server.asked()[..] else {
+            panic!("{:?}", server.asked());
+        };
+        assert_eq!(request.line, format!("GET {PATH} HTTP/1.1"));
+        let mut headers = request.headers.clone();
         // ureq may name the encodings it takes, which tells nothing about the computer.
-        lines.retain(|line| !line.starts_with("accept-encoding:"));
-        assert_eq!(lines, want);
+        headers.retain(|header| !header.starts_with("accept-encoding:"));
+        headers.sort();
+        let host = server.url("").replace("http://", "");
+        assert_eq!(
+            headers,
+            [
+                "accept: application/vnd.github+json".to_owned(),
+                format!("host: {host}"),
+                format!("user-agent: Cerno/{}", Version::current()),
+            ]
+        );
     }
 }

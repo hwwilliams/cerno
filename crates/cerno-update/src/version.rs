@@ -25,7 +25,7 @@ impl Version {
             let plain = !part.is_empty()
                 && part.bytes().all(|b| b.is_ascii_digit())
                 && (part == "0" || !part.starts_with('0'));
-            plain.then(|| part.parse().ok()).flatten()
+            part.parse().ok().filter(|_| plain)
         });
         let version = Version {
             major: numbers.next()??,
