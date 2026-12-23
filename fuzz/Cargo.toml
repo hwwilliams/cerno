@@ -36,12 +36,8 @@ overflow-checks = false
 [profile.dev.package.rawler]
 overflow-checks = false
 
-[lib]
-path = "src/lib.rs"
-
 [[bin]]
 name = "seeds"
-path = "src/bin/seeds.rs"
 test = false
 doc = false
 
