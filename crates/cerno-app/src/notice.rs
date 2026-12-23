@@ -52,6 +52,11 @@ impl Notice {
         self.add(text.into(), false);
     }
 
+    /// Takes away the message with `text`, once what it said is over.
+    pub fn withdraw(&mut self, text: &str) {
+        self.shown.retain(|shown| shown.text != text);
+    }
+
     /// Says that something went wrong. It stays when another message comes.
     pub fn warn(&mut self, text: impl Into<String>) {
         let text = text.into();
