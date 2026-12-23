@@ -7,10 +7,12 @@ use std::sync::Arc;
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
+use cerno_app::installing::{self, Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_app::update;
 use cerno_core::{Cache, Settings, Trash, settings};
+use cerno_update::Place;
 
 fn main() -> eframe::Result {
     // The full path, with `..` and links resolved, so the tree and the title show real names.
@@ -33,6 +35,10 @@ fn main() -> eframe::Result {
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
+    let place = Place::of_this_copy();
+    let offer = Offer::at(&place, installing::PUBLIC_KEY);
+    let restart = Restart::default();
+    let asked = restart.clone();
     eframe::run_native(
         "Cerno",
         options,
@@ -51,7 +57,9 @@ fn main() -> eframe::Result {
             let cache = open_cache(&settings).map(Arc::new);
             let app = App::new(&cc.egui_ctx, given.or(last), cache);
             let app = app.with_settings(file, settings, cc.storage);
-            let mut app = app.with_checker(update::github());
+            let mut app = app
+                .with_checker(update::github())
+                .with_install(offer, asked);
             if !check_at_start {
                 app = app.without_check_at_start();
             }
@@ -60,7 +68,15 @@ fn main() -> eframe::Result {
                 home: list::home().map(Path::to_path_buf),
             })))
         }),
-    )
+    )?;
+    // Once the window has closed and its files are saved, the new version opens on the same folder
+    // (D-135).
+    if let Some(folder) = restart.take()
+        && let Err(e) = place.relaunch(folder.as_deref())
+    {
+        eprintln!("cerno: can't start the new version: {e}");
+    }
+    Ok(())
 }
 
 /// The settings from the last time (D-114), or None when there's no file to keep them in or it

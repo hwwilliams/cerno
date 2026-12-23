@@ -22,6 +22,7 @@ use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
 use crate::focus;
+use crate::installing::{Installing, Offer, Restart, State};
 use crate::key_list::{COMMAND_Z, KeyList};
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
@@ -40,6 +41,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::update::{Checker, Updates};
+use crate::update_dialog::{Asked, UpdateDialog};
 use crate::zoom::Zoom;
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
@@ -86,6 +88,9 @@ const OUTLINE_GAP: f32 = 1.0;
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
+
+/// The status bar's update button, once the newer version is in place.
+pub const RESTART: &str = "Restart to update";
 
 /// The widest that the current filter's name shows in the title bar and the status bar.
 const FILTER_MAX: f32 = 200.0;
@@ -279,6 +284,11 @@ pub struct App {
     export_folder: (String, ExportFolder),
     /// What's known about newer versions of Cerno (D-134).
     updates: Updates,
+    /// What the update dialog offers this copy of Cerno.
+    offer: Offer,
+    installing: Installing,
+    update_dialog: UpdateDialog,
+    restart: Restart,
 }
 
 impl App {
@@ -342,6 +352,10 @@ impl App {
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
             updates: Updates::default(),
+            offer: Offer::ReleasePage,
+            installing: Installing::default(),
+            update_dialog: UpdateDialog::default(),
+            restart: Restart::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -372,6 +386,13 @@ impl App {
     /// test never reaches GitHub.
     pub fn with_checker(mut self, checker: Checker) -> App {
         self.updates.set_checker(checker);
+        self
+    }
+
+    /// Offers `offer` in the update dialog, and leaves word of a restart in `restart` (D-135).
+    pub fn with_install(mut self, offer: Offer, restart: Restart) -> App {
+        self.offer = offer;
+        self.restart = restart;
         self
     }
 
@@ -752,7 +773,14 @@ impl App {
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         let mut clicked = None;
         let mut stop_export = false;
+        let update_text = self.update_text();
+        let mut update_clicked = false;
         let line = |ui: &mut egui::Ui| {
+            if let Some(text) = &update_text {
+                // With an id of its own, so it never takes the keyboard focus from the window.
+                let button = ui.push_id("update", |ui| ui.button(text));
+                update_clicked = button.inner.clicked();
+            }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
             let room = room_for_keys(ui, &slots, photos, parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
@@ -813,6 +841,9 @@ impl App {
         });
         if stop_export {
             self.export.stop();
+        }
+        if update_clicked {
+            self.update_clicked(ui.ctx());
         }
         if let Some(key) = clicked {
             self.mark(key);
@@ -1520,6 +1551,7 @@ impl App {
             || self.clear.is_open()
             || self.export.is_open()
             || self.menu.is_open()
+            || self.update_dialog.is_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -1922,6 +1954,7 @@ impl App {
         // After Settings, so a save shows at once.
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
+        self.show_update_dialog(ctx);
         self.show_mark_dialogs(ctx);
         self.show_export(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
@@ -1932,6 +1965,45 @@ impl App {
 
     /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
     /// the photos that went are let go of, the folders are read again, and a message says how it went.
+    fn show_update_dialog(&mut self, ctx: &egui::Context) {
+        self.installing.poll();
+        let Some(release) = self.updates.newer() else {
+            return;
+        };
+        let state = self.installing.state();
+        match self.update_dialog.show(ctx, release, &self.offer, &state) {
+            Some(Asked::Install) => {
+                if let Offer::Install(installer) = &self.offer {
+                    self.installing.start(ctx, installer, release);
+                }
+            }
+            Some(Asked::Stop) => self.installing.stop(),
+            None => {}
+        }
+    }
+
+    /// What the button at the right end of the status bar says, once a newer version is found
+    /// (D-134). None while there's no newer version.
+    fn update_text(&self) -> Option<String> {
+        if self.installing.state() == State::Done {
+            return Some(RESTART.to_owned());
+        }
+        let release = self.updates.newer()?;
+        Some(format!("Update to {}", release.version))
+    }
+
+    /// The status bar's update button opens the update dialog. Once the newer version is in place,
+    /// it restarts Cerno on it, closing the way closing the window does. Then main starts the new
+    /// version on the same folder.
+    fn update_clicked(&mut self, ctx: &egui::Context) {
+        if self.installing.state() == State::Done {
+            self.restart.ask(self.opened_root().map(Path::to_path_buf));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.update_dialog.open();
+        }
+    }
+
     fn show_mark_dialogs(&mut self, ctx: &egui::Context) {
         let (Some(scan), Some(root)) = (&self.scan, &self.root) else {
             return;
@@ -2043,6 +2115,8 @@ impl Drop for App {
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
+        // A download stops, and a file being put in place is finished as the install is dropped.
+        self.installing.stop();
         self.export.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
@@ -5039,6 +5113,43 @@ mod tests {
         let mut saved = Memory::default();
         eframe::App::save(harness.state_mut(), &mut saved);
         assert_eq!(saved.get_string(CHECKED_AT), Some(an_hour_ago.to_string()));
+    }
+
+    #[test]
+    fn a_newer_version_is_installed_from_the_status_bar_and_restarts_on_the_folder() {
+        use crate::installing::Installer;
+        use crate::update::FOUND;
+        let tmp = shoot(&["a.jpg"]);
+        let folder = tmp.path().to_path_buf();
+        let release = cerno_update::Release {
+            version: cerno_update::Version::parse("99.0.0").unwrap(),
+            page: "https://example.com/v99.0.0".into(),
+            notes: String::new(),
+            files: Vec::new(),
+        };
+        let json = release.to_json();
+        let installer: Installer = Arc::new(|_, _, _| Ok(()));
+        let restart = Restart::default();
+        let asked = restart.clone();
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(FOUND, json);
+            let app = App::new(&cc.egui_ctx, Some(folder), None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            app.with_install(Offer::Install(installer), asked)
+        });
+        harness.run_ok();
+        harness.get_by_label("Update to 99.0.0").click();
+        harness.run_ok();
+        harness.get_by_label(crate::update_dialog::INSTALL).click();
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(RESTART).is_some()
+        });
+        assert!(!harness.state().update_dialog.is_open());
+        assert_eq!(restart.take(), None, "not before the click");
+        harness.get_by_label(RESTART).click();
+        harness.run_ok();
+        assert_eq!(restart.take(), Some(Some(tmp.path().to_path_buf())));
     }
 
     #[test]
