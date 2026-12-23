@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
-use crate::file::{Version, Went, exists, folder_of, move_new, write_new};
+use crate::file::{Version, Went, exists, folder_of, move_new, sync_names, write_new};
 
 /// Where deleted photos go.
 #[derive(Debug, Clone)]
@@ -244,9 +244,22 @@ fn make_private(folder: &Path) -> io::Result<bool> {
         Err(e) => return Err(e),
     }
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)?;
+    let missing: Vec<&Path> = (folder.ancestors())
+        .take_while(|folder| !folder.is_dir())
+        .collect();
+    for folder in missing.into_iter().rev() {
+        match builder.create(folder) {
+            // Another app made it.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+            other => other?,
+        }
+        // A crash could otherwise lose the trash, with the photos that are in it by then. The folder goes
+        // again, since the next try would take one that's there for safe.
+        sync_names(folder).inspect_err(|_| {
+            let _ = fs::remove_dir(folder);
+        })?;
+    }
     Ok(true)
 }
 
@@ -535,6 +548,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
         assert_eq!(names(&bin.path().join("Trash/files")), ["a.raf"]);
         assert_eq!(names(&bin.path().join("Trash/info")), ["a.raf.trashinfo"]);
+    }
+
+    #[test]
+    fn a_trash_that_a_crash_could_lose_takes_nothing() {
+        let tmp = folder(&[("a.raf", "raf")]);
+        let bin = folder(&[]);
+        let trash = Trash::in_folder(bin.path().join("share/Trash"));
+        crate::file::hooks::NO_SYNC.set(true);
+        trash.put(&tmp.path().join("a.raf")).unwrap_err();
+        assert_eq!(names(tmp.path()), ["a.raf"]);
+        assert!(names(bin.path()).is_empty());
+        crate::file::hooks::NO_SYNC.set(false);
+        trash.put(&tmp.path().join("a.raf")).unwrap();
+        assert_eq!(names(&bin.path().join("share/Trash/files")), ["a.raf"]);
     }
 
     #[test]
