@@ -77,7 +77,7 @@ impl Hook {
             thread: thread::current().name().unwrap_or("unnamed").to_owned(),
         };
         if let Some(marker) = &self.reports.marker {
-            marker.note_panic(thread::current().id());
+            marker.note_panic();
         }
         if !self.first_at(&panic) {
             log::error!(

@@ -4,7 +4,7 @@
 //! system drops the lock when the process ends, so a marker that no one holds belongs to a Cerno
 //! that has gone.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,10 +83,7 @@ impl Marker {
             .append(true)
             .create_new(true)
             .open(&starting)?;
-        let locked = file.try_lock().map_err(|e| match e {
-            TryLockError::Error(e) => e,
-            TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
-        });
+        let locked = file.try_lock().map_err(io::Error::from);
         if let Err(e) = locked.and_then(|()| fs::rename(&starting, &path)) {
             let _ = fs::remove_file(&starting);
             return Err(e);
@@ -101,10 +98,10 @@ impl Marker {
         })
     }
 
-    /// Notes a panic on the thread `thread`. A panic on the main thread closes Cerno, so a close
-    /// that may still follow it doesn't count as normal.
-    pub fn note_panic(&self, thread: ThreadId) {
-        if thread == self.main {
+    /// Notes a panic on the thread that calls this. A panic on the main thread closes Cerno, so a
+    /// close that may still follow it doesn't count as normal.
+    pub fn note_panic(&self) {
+        if thread::current().id() == self.main {
             self.main_panicked.store(true, Ordering::Relaxed);
         }
     }
@@ -157,19 +154,19 @@ pub fn last_ending(folder: &Path) -> Option<Ending> {
             continue;
         }
         let mut text = String::new();
-        let read = file.read_to_string(&mut text);
+        if file.read_to_string(&mut text).is_err() {
+            text.clear();
+        }
         let _ = fs::remove_file(entry.path());
         // A marker still being made belongs to a Cerno that ended before its window opened.
         if marker {
-            let text = if read.is_ok() { text } else { String::new() };
             endings.extend(ending(folder, &text));
         }
     }
     // Of two with the same rank, the one with the newer report.
     let newest = |ending: &Ending| {
-        ending
-            .report()
-            .and_then(|path| report_key(&file_name(path)))
+        let name = ending.report()?.file_name()?.to_str()?;
+        report_key(name)
     };
     endings
         .into_iter()
@@ -178,13 +175,6 @@ pub fn last_ending(folder: &Path) -> Option<Ending> {
 
 /// How the Cerno whose marker holds `text` ended. Its newest report that's still in `folder`
 /// stands for it.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn ending(folder: &Path, text: &str) -> Option<Ending> {
     let closed = text.lines().any(|line| line == CLOSED);
     let report = text
@@ -261,10 +251,11 @@ mod tests {
     fn the_reports_a_marker_lists_say_how_it_ended() {
         let tmp = tempfile::tempdir().unwrap();
         let (first, second) = (report(tmp.path(), 1), report(tmp.path(), 2));
-        let other_thread = thread::spawn(|| thread::current().id()).join().unwrap();
 
         let marker = Marker::begin(tmp.path()).unwrap();
-        marker.note_panic(other_thread);
+        thread::scope(|scope| {
+            scope.spawn(|| marker.note_panic());
+        });
         marker.note_report(&second);
         marker.note_report(&first);
         marker.finish();
@@ -279,7 +270,7 @@ mod tests {
         let marker = Marker::begin(tmp.path()).unwrap();
         marker.note_report(&first);
         marker.note_report(&second);
-        marker.note_panic(thread::current().id());
+        marker.note_panic();
         marker.finish();
         drop(marker);
         assert_eq!(last_ending(tmp.path()), Some(Ending::ClosedOnError(newest)));
@@ -362,7 +353,7 @@ mod tests {
             marker.finish();
             return;
         }
-        for (main, ending) in [(false, "HitError"), (true, "ClosedOnError")] {
+        for main in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             if main {
                 fs::write(tmp.path().join(".main"), "").unwrap();
@@ -374,7 +365,11 @@ mod tests {
             let newest = reports(&crashes).unwrap().pop().unwrap();
             let found = last_ending(&crashes).unwrap();
             assert_eq!(found.report(), Some(newest.as_path()));
-            assert!(format!("{found:?}").starts_with(ending), "{found:?}");
+            match found {
+                Ending::HitError(_) => assert!(!main),
+                Ending::ClosedOnError(_) => assert!(main),
+                Ending::NotClosed => panic!("the marker lists no report"),
+            }
         }
     }
 }
