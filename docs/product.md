@@ -231,6 +231,10 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - Four photos a second at 100%: 40 of 40 showed at full size in the first frame.
   - Holding →: 60 photos a second, on a test that draws 60 frames a second. None were skipped.
   - The pictures and thumbnails took 33 MB at most at fit, and 470 MB at 100%.
+- **Opening a folder** (the `open_speed` test on 2026-12-22, D-99): 3,000 photos in one folder, in the grid at 1400 × 900, five runs each. Nothing was drawn on a GPU. Reading every photo's shot details in the background doesn't delay the thumbnails.
+  - With an empty cache and the files on the NVMe drive, the first screen of thumbnails showed in 83–90 ms, and in 80–92 ms without reading the details. The last photo's details came in 0.9–1.0 s.
+  - With an empty cache and the files in memory, the last photo's details came in about 0.25 s.
+  - With the cache filled, the first screen showed in 35–38 ms and the last photo's details came in about 50 ms.
 - **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
   - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
   - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.
@@ -264,6 +268,7 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - An editor can resize a JPEG and leave the maker notes as they were. ImageMagick does, and it writes the new size into the EXIF (checked on a copy of 2026-12-20_0003 on 2026-12-22). Nothing in the EXIF then shows that the point no longer fits, so Cerno puts it in the wrong place.
 - **Bursts and brackets:** read with exiftool on 2026-12-21 (D-99).
   - `SequenceNumber` reads 0 on a single shot. Through an auto bracket (`AutoBracketing` On) it counts 1, 2, 3. 2026-12-20_0022 and 0024 read 1 and 3, taken 0.44 s apart.
+  - 2026-12-20_0032 and 0034 also read 1 and 3. 2026-12-20_0037 and DSCF2446 read 1, and the sample set lacks the rest of their brackets (read again on 2026-12-22).
   - `DriveMode` reads Single on every sample, bracketed ones too.
   - None of the samples comes from continuous shooting. Testing D-99 on a burst needs such a sample.
 - **Export sizes:** three camera JPEGs (15.6, 25.5 and 26.1 MB) were resized with Pillow (Lanczos) and saved again on 2026-12-20. The results:

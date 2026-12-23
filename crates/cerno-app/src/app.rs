@@ -334,10 +334,17 @@ impl App {
             self.name_slot = None;
         }
         self.marks.want(self.show.photos());
+        self.want_all_details();
         self.stale = false;
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
         self.update_rows();
+    }
+
+    /// Asks for the shot details of every photo in the folder.
+    fn want_all_details(&mut self) {
+        let photos = self.show.photos().iter();
+        (self.details).want_all(photos.map(|row| (row.key.as_path(), &row.photo)));
     }
 
     /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
@@ -374,6 +381,12 @@ impl App {
     /// Whether a scan is still running.
     pub fn is_scanning(&self) -> bool {
         self.scan.as_ref().is_some_and(|s| !s.scanned().is_done())
+    }
+
+    /// Whether the shot details of every photo in the folder have been read.
+    pub fn has_all_details(&self) -> bool {
+        let photos = self.show.photos();
+        !self.is_scanning() && photos.iter().all(|row| self.details.is_done(&row.key))
     }
 
     fn select_folder(&mut self, folder: PathBuf) {
@@ -1471,11 +1484,12 @@ impl App {
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
-    /// the details of the photos near the current one, and has no last photos (D-104).
+    /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             self.details.clear();
+            self.want_all_details();
             self.last_photos.clear();
             self.current.forget_last();
             ctx.request_repaint();
@@ -2669,6 +2683,20 @@ mod tests {
         wait_for_details(&mut harness);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
+    }
+
+    #[test]
+    fn the_details_of_photos_far_from_the_current_one_load_too() {
+        let (_tmp, app) = open_jpegs(9);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !harness.state().has_all_details() {
+            assert!(Instant::now() < deadline, "the details never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

@@ -1,37 +1,50 @@
-//! Loads the shot details of the current photo and those near it, in the background and through the
-//! cache (D-55), so they're there when the photo is stepped to.
+//! Loads the shot details of the folder's photos, in the background and through the cache (D-55). Those
+//! of the current photo and the ones near it go first, so they're there when the photo is stepped to.
+//! The rest come in short batches, so the current photo never waits long. The groups under the
+//! thumbnails need them all (D-99).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cerno_core::{Cache, Photo, ShotDetails, shot_details};
 use eframe::egui;
 
+use crate::generations::Generations;
 use crate::task::Task;
 
-/// The shot details of the photos looked at since the top folder was opened.
+/// How long a batch of the rest is read for. A photo stepped to meanwhile waits for it to end.
+const BATCH: Duration = Duration::from_millis(20);
+
+/// The most photos in a batch, which is about what the cache gives in that time.
+const MOST_IN_BATCH: usize = 1000;
+
+/// The shot details of the photos read since the top folder was opened.
 pub struct Details {
     ctx: egui::Context,
     cache: Option<Arc<Cache>>,
     /// By the photo's key.
-    loaded: HashMap<PathBuf, ShotDetails>,
-    /// The keys of the photos whose file couldn't be read. Each is tried again when its photo becomes
-    /// the current one, or is asked for again after a while.
-    failed: HashSet<PathBuf>,
-    /// The key of the photo needed soonest, as last asked for.
-    current: Option<PathBuf>,
-    loading: Option<Loading>,
+    loaded: HashMap<PathBuf, Loaded>,
+    /// The keys of the current photo and those near it, as last asked for.
+    near: Vec<PathBuf>,
+    /// The other photos, by their keys. Those read since stay in it until they're at its front.
+    rest: VecDeque<(PathBuf, Photo)>,
+    /// The photos being read. The next ones start once it's done, so the photo that's current by then
+    /// comes first.
+    loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
+    /// Leaves out the details asked for before the window started over, and has a photo read again.
+    generations: Generations,
 }
 
-/// The one photo being read. The next one starts once it's done, so the photo that's current by then
-/// comes first.
-struct Loading {
-    key: PathBuf,
-    /// Gives None for a photo whose file can't be read.
-    task: Task<Option<ShotDetails>>,
-    /// Asked for before the window started over, so what it gives is left out.
-    old: bool,
+/// What reading a photo gave.
+struct Loaded {
+    /// None when its file couldn't be read. It's tried again when the photo becomes the current one, or
+    /// comes near it.
+    details: Option<ShotDetails>,
+    /// The generation it was asked for in.
+    generation: u64,
 }
 
 impl Details {
@@ -41,85 +54,135 @@ impl Details {
             ctx: ctx.clone(),
             cache,
             loaded: HashMap::new(),
-            failed: HashSet::new(),
-            current: None,
+            near: Vec::new(),
+            rest: VecDeque::new(),
             loading: None,
+            generations: Generations::default(),
         }
     }
 
     /// Takes in the details read since the last frame. Call it once a frame, before `want`.
     pub fn poll(&mut self) {
-        let Some(result) = self.loading.as_mut().and_then(|l| l.task.poll()) else {
+        let Some(read) = self.loading.as_mut().and_then(Task::poll) else {
             return;
         };
-        if let Some(Loading { key, old, .. }) = self.loading.take()
-            && !old
-        {
-            // A panic fails this photo alone.
-            match result.ok().flatten() {
-                Some(details) => _ = self.loaded.insert(key, details),
-                None => _ = self.failed.insert(key),
+        self.loading = None;
+        for (key, loaded) in read.unwrap_or_default() {
+            if loaded.generation == self.generations.of(&key) {
+                self.loaded.insert(key, loaded);
             }
         }
     }
 
-    /// Asks for the details of these few photos, the one needed soonest first. Call it once a frame.
-    pub fn want<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
-        let photos: Vec<_> = photos.into_iter().collect();
-        (self.failed).retain(|failed| photos.iter().any(|(key, _)| key == failed));
-        let current = photos.first().map(|(key, _)| *key);
-        if self.current.as_deref() != current {
-            self.current = current.map(Path::to_path_buf);
-            if let Some(current) = current {
-                self.failed.remove(current);
+    /// Asks for the details of the current photo and the few near it, the one needed soonest first, and
+    /// then for the rest. Call it once a frame.
+    pub fn want<'a>(&mut self, near: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
+        let near: Vec<_> = near.into_iter().collect();
+        for (i, (key, _)) in near.iter().enumerate() {
+            let was = self.near.iter().position(|near| near == key);
+            let comes_near = was.is_none() || i == 0 && was != Some(0);
+            if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
+                self.generations.change(key);
             }
+        }
+        if !near.iter().map(|(key, _)| *key).eq(&self.near) {
+            self.near = near.iter().map(|(key, _)| key.to_path_buf()).collect();
         }
         if self.loading.is_some() {
             return;
         }
-        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !self.is_done(key)) else {
-            return;
+        let next = near.into_iter().find(|(key, _)| !self.is_done(key));
+        let batch: Vec<_> = match next {
+            Some((key, photo)) => vec![(key.to_path_buf(), photo.clone())],
+            None => self.next_of_the_rest(),
         };
-        let (cache, photo) = (self.cache.clone(), photo.clone());
-        let task = Task::start(&self.ctx, "shot details", move || {
-            let details = match cache {
-                Some(cache) => cache.details(&photo),
-                None => shot_details(&photo),
-            };
-            details.ok()
-        });
-        self.loading = Some(Loading {
-            key: key.to_path_buf(),
-            task,
-            old: false,
-        });
+        if batch.is_empty() {
+            return;
+        }
+        let with_generation = |(key, photo): (PathBuf, Photo)| {
+            let generation = self.generations.of(&key);
+            (key, photo, generation)
+        };
+        let batch: Vec<_> = batch.into_iter().map(with_generation).collect();
+        let cache = self.cache.clone();
+        self.loading = Some(Task::start(&self.ctx, "shot details", move || {
+            let start = Instant::now();
+            let mut done = Vec::new();
+            for (key, photo, generation) in batch {
+                let details = read(cache.as_deref(), &photo);
+                let loaded = Loaded {
+                    details,
+                    generation,
+                };
+                done.push((key, loaded));
+                // What there's no time for is still in the rest.
+                if start.elapsed() >= BATCH {
+                    break;
+                }
+            }
+            done
+        }));
+    }
+
+    /// Asks for the details of all these photos, once those `want` was given have loaded. The ones asked
+    /// for before are left out from now on.
+    pub fn want_all<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Path, &'a Photo)>) {
+        let photos = photos.into_iter().filter(|(key, _)| !self.is_done(key));
+        self.rest = photos
+            .map(|(key, photo)| (key.to_path_buf(), photo.clone()))
+            .collect();
+    }
+
+    fn next_of_the_rest(&mut self) -> Vec<(PathBuf, Photo)> {
+        while let Some((key, _)) = self.rest.front()
+            && self.is_done(key)
+        {
+            self.rest.pop_front();
+        }
+        let left = self.rest.iter().filter(|(key, _)| !self.is_done(key));
+        left.take(MOST_IN_BATCH).cloned().collect()
     }
 
     /// The photo's details, by its key. None until they've loaded, and when its file can't be read.
     pub fn get(&self, key: &Path) -> Option<&ShotDetails> {
-        self.loaded.get(key)
+        self.loaded.get(key)?.details.as_ref()
+    }
+
+    /// The photo's number in its burst or bracket, by its key, and 0 when it has none or its file can't
+    /// be read. None until that's known.
+    pub fn sequence(&self, key: &Path) -> Option<u32> {
+        let details = self.loaded.get(key)?.details.as_ref();
+        Some(details.and_then(|d| d.sequence).unwrap_or(0))
     }
 
     /// Whether the photo's details, by its key, have loaded or can't be read, so `get` has all there is.
     pub fn is_done(&self, key: &Path) -> bool {
-        self.loaded.contains_key(key) || self.failed.contains(key)
+        (self.loaded.get(key)).is_some_and(|l| l.generation == self.generations.of(key))
     }
 
     /// Puts a loaded photo's focus point here.
     #[cfg(test)]
     pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
-        self.loaded.get_mut(key).expect("loaded details").focus = Some(focus);
+        let loaded = self.loaded.get_mut(key).and_then(|l| l.details.as_mut());
+        loaded.expect("loaded details").focus = Some(focus);
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed
     /// since are as it is now.
     pub fn clear(&mut self) {
         self.loaded.clear();
-        self.failed.clear();
-        if let Some(loading) = &mut self.loading {
-            loading.old = true;
-        }
+        self.rest.clear();
+        self.generations.start_over();
     }
+}
+
+/// Reads one photo's details. None when its file can't be read. A panic fails this photo alone.
+fn read(cache: Option<&Cache>, photo: &Photo) -> Option<ShotDetails> {
+    let read = || match cache {
+        Some(cache) => cache.details(photo),
+        None => shot_details(photo),
+    };
+    catch_unwind(AssertUnwindSafe(read)).ok()?.ok()
 }
 
 #[cfg(test)]
@@ -167,6 +230,36 @@ mod tests {
         }
         details.want([&c, &b].map(|p| (key(p), p)));
         assert!(details.loading.is_none(), "a photo was read twice");
+    }
+
+    #[test]
+    fn the_rest_load_after_those_near_and_only_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = ["a", "b", "c", "d"].map(|name| plain(tmp.path(), name));
+        let [a, _, c, d] = &photos;
+        std::fs::remove_file(key(d)).unwrap();
+        let mut details = Details::new(&egui::Context::default(), None);
+        let near = [(key(c), c)];
+        details.want_all(photos.iter().map(|p| (key(p), p)));
+        details.want(near);
+        finish(&mut details);
+        assert!(details.get(key(c)).is_some());
+        assert_eq!(details.sequence(key(a)), None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !photos.iter().all(|p| details.is_done(key(p))) {
+            assert!(Instant::now() < deadline, "the rest never came");
+            details.want(near);
+            finish(&mut details);
+        }
+        // One that can't be read has no number, rather than one to wait for.
+        assert_eq!(details.get(key(d)), None);
+        assert_eq!(details.sequence(key(d)), Some(0));
+        details.want(near);
+        assert!(details.loading.is_none(), "a photo was read twice");
+        // Another folder's photos take the place of these.
+        let other = plain(tmp.path(), "e");
+        details.want_all(photos.iter().chain([&other]).map(|p| (key(p), p)));
+        assert_eq!(details.rest.len(), 1);
     }
 
     #[test]
