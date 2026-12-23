@@ -511,11 +511,15 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     let doc = parse(body)?;
     let created = doc.flag(Field::Created);
     let new = edit(body, &doc, created, change);
-    if created && change.clears() {
-        let left = parse(&new)?;
-        if left.others == 0 && left.found.is_empty() {
-            return Ok(None);
-        }
+    // Nothing else is left only when the file is the one Cerno made, apart from white space. Another
+    // app's comment, attribute or element outside the properties keeps it.
+    let unspaced = |xml: &str| {
+        xml.chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect::<String>()
+    };
+    if created && change.clears() && unspaced(&new) == unspaced(NEW_SIDECAR) {
+        return Ok(None);
     }
     Ok(Some(format!("{bom}{new}")))
 }
@@ -948,6 +952,24 @@ mod tests {
         assert!(!cleared.contains("xmp:Rating"), "{cleared}");
         assert!(cleared.contains("Places/Harbour"), "{cleared}");
         assert_eq!(mark_of(&cleared), None);
+    }
+
+    #[test]
+    fn a_sidecar_cerno_made_stays_when_another_app_adds_outside_the_properties() {
+        let ours = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let added = [
+            ours.replace("<x:xmpmeta ", "<!-- theirs --><x:xmpmeta "),
+            ours.replace("<x:xmpmeta ", r#"<x:xmpmeta x:xmptk="Their Toolkit" "#),
+            ours.replace(" </rdf:RDF>", " </rdf:RDF>\n <theirs/>"),
+        ];
+        for theirs in added {
+            let cleared = set(&theirs, None).expect("the file stays");
+            assert_eq!(mark_of(&cleared), None);
+            assert!(
+                cleared.contains("theirs") || cleared.contains("Their"),
+                "{cleared}"
+            );
+        }
     }
 
     #[test]
