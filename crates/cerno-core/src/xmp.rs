@@ -315,9 +315,19 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
                 None => continue,
             },
         };
+        if key != "xmlns" && !is_name_part(prefix) {
+            return Err(invalid(format_args!("{key} declares no usable prefix")));
+        }
         out.push((prefix.to_owned(), value(&attr)?));
     }
     Ok(out)
+}
+
+/// Whether `part` can be a prefix or a local name: not empty, and with no colon in it. Cerno
+/// writes its fields with the prefix a sidecar declares, so a prefix like `a:b` would give it
+/// names it can't read back.
+fn is_name_part(part: &str) -> bool {
+    !part.is_empty() && !part.contains(':')
 }
 
 fn is_declaration(key: &str) -> bool {
@@ -348,7 +358,8 @@ fn resolve<'n>(
     element: bool,
 ) -> io::Result<(String, &'n str)> {
     let (prefix, local) = match name.split_once(':') {
-        Some(split) => split,
+        Some((prefix, local)) if is_name_part(prefix) && is_name_part(local) => (prefix, local),
+        Some(_) => return Err(invalid(format_args!("{name} isn't a usable name"))),
         None if element => ("", name),
         None => return Ok((String::new(), name)),
     };
@@ -359,7 +370,7 @@ fn resolve<'n>(
     match uri {
         Some((_, uri)) => Ok((uri.clone(), local)),
         // An element with no prefix and no default namespace has no namespace.
-        None if prefix.is_empty() && local == name => Ok((String::new(), local)),
+        None if prefix.is_empty() => Ok((String::new(), local)),
         None => Err(invalid(format_args!("the prefix of {name} isn't declared"))),
     }
 }
@@ -917,6 +928,20 @@ mod tests {
         let twice = format!("\u{feff}\u{feff}{BRIDGE}");
         let err = with_mark(Some(&twice), Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_name_with_two_colons_is_an_error() {
+        // Cerno wrote its fields with the prefix `tns:cerno`, which it couldn't read back (#156).
+        let declared = wrap(
+            r#"xmlns:tns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/""#,
+            "",
+        );
+        let used = wrap(r#"xmp:a:Rating="3""#, "");
+        for xml in [declared, used] {
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+        }
     }
 
     #[test]
