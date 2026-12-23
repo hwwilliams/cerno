@@ -101,9 +101,13 @@ struct Picture {
 /// The photo in full view. It counts as shown once its picture is as many px on its long side as
 /// `least` says, which holds a number for each photo and then starts over.
 fn picture(harness: &Harness<'_, App>, least: &[usize]) -> Picture {
-    let image = harness.get_by_role(egui::accesskit::Role::Image);
-    let node = image.accesskit_node();
-    let label = node.label().expect("the full-view picture has a label");
+    // The focus point is an image too (D-98), so the picture is found by its label.
+    let label = harness
+        .query_all_by_role(egui::accesskit::Role::Image)
+        .filter_map(|image| image.accesskit_node().label())
+        .find(|label| label.contains("icture of frame-"))
+        .expect("full view shows a picture");
+    let label = label.as_str();
     let (index, shown) = if let Some(index) = label.strip_prefix("Picture of frame-") {
         (index, true)
     } else if let Some(index) = label.strip_prefix("Loading the picture of frame-") {
