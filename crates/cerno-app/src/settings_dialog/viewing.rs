@@ -1,5 +1,5 @@
-//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), and
-//! whether developed raws are sharpened (D-108).
+//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), whether
+//! developed raws are sharpened (D-108), and whether edited copies show as part of a burst (D-131).
 
 use cerno_core::Detail;
 use eframe::egui;
@@ -9,6 +9,9 @@ use crate::look;
 
 /// The switch for sharpening.
 const SHARPEN: &str = "Sharpen developed raws";
+
+/// The switch for edited copies.
+const COPIES: &str = "Show edited copies as part of a burst";
 
 /// What the section calls `detail`.
 fn name(detail: Detail) -> &'static str {
@@ -47,6 +50,12 @@ impl Open {
         ui.weak("Sharpens the picture Cerno makes from a raw. Camera JPEGs stay as they are.");
         ui.add_space(8.0);
         look::checkbox(ui, &mut self.draft.sharpen_raws, SHARPEN);
+
+        ui.add_space(16.0);
+        ui.label(look::bold_text("Bursts"));
+        ui.weak("An edited copy has its photo's name and more, such as DSCF0002-edit.");
+        ui.add_space(8.0);
+        look::checkbox(ui, &mut self.draft.copies_in_bursts, COPIES);
     }
 }
 
@@ -90,18 +99,28 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sharpening_can_be_turned_off_and_on() {
+    /// The switch called `label` starts as `default`, and a save keeps each change to it.
+    fn switch_is_kept(label: &str, default: bool, saved: impl Fn(&Settings) -> bool) {
         let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
-        assert!(is_ticked(&harness, SHARPEN), "it's on by default");
-        for expected in [false, true] {
-            click(&mut harness, SHARPEN);
+        assert_eq!(is_ticked(&harness, label), default);
+        for expected in [!default, default] {
+            click(&mut harness, label);
             click_save(&mut harness);
-            assert_eq!(Settings::load(&file).unwrap().sharpen_raws, expected);
+            assert_eq!(saved(&Settings::load(&file).unwrap()), expected);
             harness.state_mut().open();
             harness.run();
-            assert_eq!(is_ticked(&harness, SHARPEN), expected);
+            assert_eq!(is_ticked(&harness, label), expected);
         }
+    }
+
+    #[test]
+    fn sharpening_can_be_turned_off_and_on() {
+        switch_is_kept(SHARPEN, true, |settings| settings.sharpen_raws);
+    }
+
+    #[test]
+    fn edited_copies_can_be_shown_as_part_of_a_burst() {
+        switch_is_kept(COPIES, false, |settings| settings.copies_in_bursts);
     }
 
     #[test]
@@ -123,5 +142,6 @@ mod tests {
             assert!(is_off(&harness, name(detail)), "{detail:?}");
         }
         assert!(is_off(&harness, SHARPEN));
+        assert!(is_off(&harness, COPIES));
     }
 }
