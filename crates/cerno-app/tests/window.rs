@@ -899,6 +899,129 @@ fn move_to(folder: &str) -> Option<cerno_core::Mark> {
     Some(cerno_core::Mark::Move(folder.into()))
 }
 
+/// The name of the photo in the picture, in the browser view or full view.
+fn pictured(harness: &Harness<'_, App>) -> String {
+    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    let label = picture.accesskit_node().label().unwrap();
+    label.split_whitespace().last().unwrap().to_owned()
+}
+
+#[test]
+fn u_skips_marked_photos_in_both_layouts_and_in_full_view() {
+    for opens in [None, Some(egui::Key::G), Some(egui::Key::Enter)] {
+        let tmp = numbered(8);
+        for (i, to) in [
+            (0, cerno_core::Mark::Delete),
+            (2, cerno_core::Mark::Delete),
+            (3, cerno_core::Mark::Move("./picks".into())),
+            (7, cerno_core::Mark::Delete),
+        ] {
+            mark(&tmp.path().join(format!("p000{i}.jpg")), to);
+        }
+        // Its mark can't be read, so it isn't known to be unmarked.
+        fs::write(tmp.path().join("p0006.xmp"), b"\xff\xfe").unwrap();
+        let mut harness = open(tmp.path());
+        if let Some(opens) = opens {
+            press(&mut harness, opens);
+        }
+        let (next, previous) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let after = "No unmarked photo after this one.";
+        let before = "No unmarked photo before this one.";
+        for (modifiers, name, message) in [
+            (next, "p0001", None),
+            (next, "p0004", None),
+            (next, "p0005", None),
+            (next, "p0005", Some(after)),
+            (previous, "p0004", None),
+            (previous, "p0001", None),
+            (previous, "p0001", Some(before)),
+        ] {
+            harness.key_press_modifiers(modifiers, egui::Key::U);
+            harness.run();
+            assert_eq!(pictured(&harness), name, "{opens:?}");
+            if let Some(text) = message {
+                assert!(harness.query_by_label(text).is_some(), "{opens:?}: {text}");
+            }
+        }
+        // The mark goes to the photo that U went to, even in the same frame.
+        press_in_one_frame(&mut harness, &[(egui::Key::U, next), X]);
+        harness.run();
+        wait_for_mark(
+            &tmp.path().join("p0004.jpg"),
+            Some(cerno_core::Mark::Delete),
+        );
+    }
+}
+
+#[test]
+fn u_with_no_unmarked_photo_left_leaves_a_scrolled_strip_where_it_is() {
+    let tmp = numbered(300);
+    for i in 1..300 {
+        mark(
+            &tmp.path().join(format!("p{i:04}.jpg")),
+            cerno_core::Mark::Delete,
+        );
+    }
+    let mut harness = open(tmp.path());
+    scroll_to_the_end(&mut harness, "p0000  ·");
+    press(&mut harness, egui::Key::U);
+    harness.get_by_label("No unmarked photo after this one.");
+    assert_eq!(pictured(&harness), "p0000");
+    assert!(harness.query_by_label_contains("p0000  ·").is_none());
+    // One that goes to a photo brings it into view.
+    press(&mut harness, egui::Key::End);
+    harness.run_steps(30);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::U);
+    harness.run_steps(30);
+    harness.get_by_label_contains("p0000  ·");
+}
+
+#[test]
+fn u_held_down_keeps_its_way_and_says_only_once_that_none_is_left() {
+    let tmp = numbered(4);
+    let mut harness = open(tmp.path());
+    // The grid doesn't wait for the pictures, which these photos don't have.
+    press(&mut harness, egui::Key::G);
+    press(&mut harness, egui::Key::End);
+    let hold = |harness: &mut Harness<'_, App>, modifiers| {
+        harness.event(key(egui::Key::U, true, modifiers));
+        harness.run_steps(2);
+    };
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    // Shift is let go first.
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::NONE);
+    hold(&mut harness, egui::Modifiers::NONE);
+    let message = |harness: &Harness<'_, App>| {
+        let message = harness.get_by_label("No unmarked photo before this one.");
+        message.accesskit_node().id()
+    };
+    let first = message(&harness);
+    hold(&mut harness, egui::Modifiers::NONE);
+    assert_eq!(message(&harness), first, "the same message still shows");
+    // Pressed once more with nothing left, let go, and then held the other way, all in one frame.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::End);
+    press_in_one_frame(&mut harness, &[(egui::Key::U, egui::Modifiers::NONE)]);
+    let back = key(egui::Key::U, true, egui::Modifiers::SHIFT);
+    harness.input_mut().events.push(back);
+    harness.run_steps(2);
+    assert_eq!(pictured(&harness), "p0002");
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    // Pressed again, it goes the other way.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::U);
+    assert_eq!(pictured(&harness), "p0001");
+    for modifiers in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        harness.key_press_modifiers(modifiers, egui::Key::U);
+        harness.run();
+        assert_eq!(pictured(&harness), "p0001");
+    }
+}
+
 /// The names of the sidecars in `folder`.
 fn sidecars(folder: &Path) -> Vec<String> {
     let files = fs::read_dir(folder).unwrap();
@@ -1820,7 +1943,10 @@ fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
 /// The box in the strip that holds the thumbnail of the photo with `label`.
 fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
-    egui::Rect::from_min_size(cell.min + egui::vec2(4.0, 4.0), egui::vec2(138.0, 92.0))
+    // Without the line under it. Its shape is 3:2.
+    let width = cell.width() - 8.0;
+    let size = egui::vec2(width, width / 1.5);
+    egui::Rect::from_min_size(cell.min + egui::vec2(4.0, 4.0), size)
 }
 
 /// The line under the thumbnail of the photo with `label`.
@@ -2027,20 +2153,75 @@ fn a_tag_has_the_targets_key_and_name_from_the_start_and_after_a_save() {
     // The file got the target after Cerno started. Saving puts it to use.
     let saved = tags("./f", none(), Some(file), |harness| {
         press(harness, egui::Key::Comma);
-        harness.get_by_label("Save").click();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.query_by_label("Save").is_some() {
-            assert!(Instant::now() < deadline, "the save never ended");
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        harness.run();
+        save_settings(harness);
     });
     assert_eq!(
         same(&saved, &family),
         [true; 2],
         "the save didn't reach the tag"
     );
+}
+
+/// Clicks Save in the open Settings, and waits until it has closed.
+fn save_settings(harness: &mut Harness<'_, App>) {
+    harness.get_by_label("Save").click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.query_by_label("Save").is_some() {
+        assert!(Instant::now() < deadline, "the save never ended");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn picking_another_delete_mark_changes_the_thumbnails_at_once() {
+    let tmp = in_order(&[
+        ("land.jpg", jpeg(300, 200, [200; 3])),
+        ("tall.jpg", jpeg(200, 300, [200; 3])),
+        ("pano.jpg", jpeg(600, 60, [200; 3])),
+        ("keep.jpg", jpeg(300, 200, [200; 3])),
+    ]);
+    let marked = ["land", "tall", "pano"];
+    for name in marked {
+        let photo = tmp.path().join(format!("{name}.jpg"));
+        mark(&photo, cerno_core::Mark::Delete);
+    }
+    let file = tmp.path().join("settings.toml");
+    let mut harness = open_with(tmp.path(), move |app| {
+        let settings = cerno_core::Settings::default();
+        app.with_settings(Some(file), settings, None)
+    });
+    wait_for_label(&mut harness, "3 to delete");
+    // Dimmed, once they are loaded.
+    let dimmed = marked.map(|name| {
+        let middle = thumbnail(&harness, &format!("{name}  ·")).center();
+        ((middle.x, middle.y), [78; 3])
+    });
+    wait_for_pixels(&mut harness, &dimmed, |_| true);
+    // How many pixels of a photo's thumbnail are the dot's red, and how many the cross's.
+    let reds = |harness: &mut Harness<'_, App>, name: &str| {
+        let photo = thumbnail(harness, &format!("{name}  ·"));
+        [look::DELETE, look::DELETE_CROSS].map(|red| count_pixels(harness, photo, rgb(red)))
+    };
+    for (choice, cross) in [
+        ("A red cross over the photo", true),
+        ("A red dot in its corner", false),
+    ] {
+        press(&mut harness, egui::Key::Comma);
+        harness.get_by_label(choice).click();
+        harness.run();
+        save_settings(&mut harness);
+        // In the strip and the grid, whichever is open first.
+        for _ in 0..2 {
+            for name in marked {
+                let [dot_red, cross_red] = reds(&mut harness, name);
+                assert_eq!(dot_red > 10, !cross, "{name} {choice}: {dot_red}");
+                assert_eq!(cross_red > 40, cross, "{name} {choice}: {cross_red}");
+            }
+            assert_eq!(reds(&mut harness, "keep"), [0; 2]);
+            press(&mut harness, egui::Key::G);
+        }
+    }
 }
 
 #[test]
@@ -2099,9 +2280,7 @@ fn a_photo_that_cant_be_read_has_a_warning_sign_for_its_thumbnail() {
     let mut harness = open(tmp.path());
     for layout in ["strip", "grid"] {
         let cell = harness.get_by_label("b  ·  JPG only").rect();
-        // The thumbnail's box, without the line under it. Its shape is 3:2.
-        let width = cell.width() - 8.0;
-        let middle = cell.center_top() + egui::vec2(0.0, 4.0 + width / 3.0);
+        let middle = thumbnail(&harness, "b  ·  JPG only").center();
         // Under the middle and left of the exclamation mark, the triangle is solid.
         let solid = (middle.x - 6.0, middle.y + 10.0);
         wait_for_pixels(&mut harness, &[(solid, rgb(look::WARNING))], |_| true);
@@ -2172,6 +2351,65 @@ fn the_delete_mark_shrinks_to_stay_on_a_thin_panorama() {
         // Just under the photo's top right corner, where a dot too big for it would reach.
         !near(at(132.0, 51.5), dot)
     });
+}
+
+/// Opens `folder` in a window whose settings show a cross on a photo marked for delete.
+fn open_with_crosses(folder: &Path) -> Harness<'static, App> {
+    open_with(folder, |app| {
+        let settings = cerno_core::Settings {
+            delete_mark: cerno_core::DeleteMark::Cross,
+            ..Default::default()
+        };
+        app.with_settings(None, settings, None)
+    })
+}
+
+#[test]
+fn the_cross_can_be_seen_on_a_thin_panorama() {
+    let tmp = in_order(&[("pano.jpg", jpeg(600, 20, [200; 3]))]);
+    mark(&tmp.path().join("pano.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "pano  ·  JPG only  ·  marked for delete");
+    let photo = thumbnail(&harness, "pano  ·");
+    // Above where the strokes meet, once the photo is loaded.
+    let grey = (photo.center().x, photo.center().y - 2.0);
+    wait_for_pixels(&mut harness, &[(grey, [78; 3])], |_| true);
+    let pixels = pixels(&mut harness, photo);
+    let red = pixels.iter().filter(|px| px[0] > px[1].saturating_add(60));
+    let red = red.count();
+    assert!(red > 100, "{red} red pixels");
+}
+
+#[test]
+fn the_cross_goes_behind_the_warning_sign_of_a_photo_that_cant_be_read() {
+    let tmp = in_order(&[("b.jpg", b"broken".to_vec())]);
+    mark(&tmp.path().join("b.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open_with_crosses(tmp.path());
+    wait_for_label(&mut harness, "b  ·  JPG only  ·  marked for delete");
+    let middle = thumbnail(&harness, "b  ·").center();
+    // The strokes meet at the exclamation mark, and the triangle is solid left of it.
+    let mark = ((middle.x, middle.y), rgb(look::ON_MOVE));
+    let triangle = ((middle.x - 5.0, middle.y + 3.0), rgb(look::WARNING));
+    wait_for_pixels(&mut harness, &[mark, triangle], |_| true);
+}
+
+#[test]
+fn the_folder_trees_arrows_are_dimmer_than_its_names() {
+    let tmp = shoot(&[("morning/a.jpg", 1), ("evening/early/b.jpg", 2)]);
+    let mut harness = open(tmp.path());
+    let brightest = |harness: &mut Harness<'_, App>, rect: egui::Rect| {
+        let pixels = pixels(harness, rect);
+        pixels.iter().map(|px| px[0]).max().unwrap()
+    };
+    let name = harness.get_by_label("evening").rect();
+    // Left of the name, without its own edge.
+    let arrow = name
+        .with_max_x(name.left() - 2.0)
+        .with_min_x(name.left() - 20.0);
+    let arrow = brightest(&mut harness, arrow);
+    let name = brightest(&mut harness, name);
+    assert!((0x98..0xc4).contains(&arrow), "{arrow}");
+    assert!(name > 0xd8, "{name}");
 }
 
 #[test]

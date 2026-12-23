@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
+use cerno_core::{Cache, DeleteMark, Folder, Mark, Scan, Settings, ShotDetails, Size, Turn};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::browse::{self, Current, Layout, Move};
@@ -97,6 +97,12 @@ const HIDE_AFTER: f64 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Move(Move),
+    /// U: the next unmarked photo, or with Shift the previous one.
+    Unmarked {
+        back: bool,
+        /// The key is held down from before.
+        repeat: bool,
+    },
     /// X, 1–9 and 0.
     Mark(MarkKey),
     /// Ctrl+Z, or Cmd+Z on a Mac.
@@ -116,6 +122,15 @@ enum Act {
     Details,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
+}
+
+/// U, from when it's pressed until it's let go.
+#[derive(Default)]
+struct HeldU {
+    /// Shift was down when it was pressed. Letting go of Shift first doesn't turn it round.
+    back: bool,
+    /// It found no more photos, and a message said so.
+    ended: bool,
 }
 
 /// A dialog that a key opens over the window.
@@ -200,6 +215,7 @@ pub struct App {
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
+    held_u: HeldU,
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
@@ -250,6 +266,7 @@ impl App {
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
+            held_u: HeldU::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
         };
@@ -560,6 +577,9 @@ impl App {
             .show(ui, |ui| {
                 // Long folder names are cut short, so they don't widen the panel.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                // The arrows are dimmer than the names, which take their own colour back.
+                let dim = ui.visuals().weak_text_color();
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
                 let show = &mut self.reveal_folder;
                 folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
             });
@@ -934,7 +954,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
@@ -974,7 +994,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -1008,7 +1028,7 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
-        let targets = &self.settings.in_use.targets;
+        let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
@@ -1049,7 +1069,7 @@ impl App {
                     rect,
                     row,
                     marks.get(&row.key),
-                    targets,
+                    settings,
                     current == Some(i),
                     thumbs,
                 );
@@ -1082,7 +1102,7 @@ impl App {
     /// each repeat. In the strip and in full view, a repeat steps only once the current photo's
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
-    /// The exceptions are ?, which counts with Shift too, [ and ], which count with Option on
+    /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
     /// a Mac, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key
     /// acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
@@ -1111,15 +1131,19 @@ impl App {
                 else {
                     return true;
                 };
-                // Many keyboards need Shift to type a ?.
+                // Many keyboards need Shift to type a ?. With U, it turns the way back.
+                let shift = *modifiers == egui::Modifiers::SHIFT;
                 let plain = modifiers.is_none()
-                    || *key == egui::Key::Questionmark && *modifiers == egui::Modifiers::SHIFT
+                    || shift && matches!(key, egui::Key::Questionmark | egui::Key::U)
                     || marks::typed_with_option(*key, *modifiers);
                 let undo =
                     *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
                 // A key pressed after the one that opens a dialog is for the dialog.
                 if dialog || !plain && !undo {
                     return true;
+                }
+                if *key == egui::Key::U && !*repeat {
+                    self.held_u.back = shift;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
                 let once = |act| (!*repeat).then_some(act);
@@ -1129,6 +1153,10 @@ impl App {
                 let act = match key {
                     _ if undo => once(Act::Undo),
                     _ if let Some(mark) = mark => once(Act::Mark(mark)),
+                    egui::Key::U => Some(Act::Unmarked {
+                        back: self.held_u.back,
+                        repeat: *repeat,
+                    }),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
                     egui::Key::H => once(Act::Clipped),
@@ -1147,7 +1175,7 @@ impl App {
                     _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
                     _ => Move::for_key(*key, layout).map(Act::Move),
                 };
-                if let Some(Act::Move(_)) = act {
+                if let Some(Act::Move(_) | Act::Unmarked { .. }) = act {
                     if *repeat && !drawn && (full_view || layout == Layout::Strip) {
                         // Still the view's key, though it doesn't act.
                         return false;
@@ -1190,9 +1218,14 @@ impl App {
         // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H and I, which change only the picture.
-        self.reveal |=
-            (steps.iter()).any(|step| !matches!(step, Act::Open(_) | Act::Clipped | Act::Details));
+        // leaves the view as it is, and so do H and I, which change only the picture. U moves the
+        // view only when it finds a photo.
+        self.reveal |= (steps.iter()).any(|step| {
+            !matches!(
+                step,
+                Act::Open(_) | Act::Clipped | Act::Details | Act::Unmarked { .. }
+            )
+        });
         for step in steps {
             match step {
                 // The current photo stays current, and the new layout scrolls to it.
@@ -1209,6 +1242,12 @@ impl App {
                     self.zoom_key = false;
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
+                }
+                Act::Unmarked { back, repeat } => {
+                    self.held_u.ended &= repeat;
+                    if !self.held_u.ended {
+                        self.go_to_unmarked(back);
+                    }
                 }
                 Act::Mark(key) => self.mark(key),
                 Act::Undo => self.undo(),
@@ -1233,6 +1272,32 @@ impl App {
             }
         }
         true
+    }
+
+    /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
+    /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
+    /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
+    /// that can't be read doesn't count as unmarked, as in the filter.
+    fn go_to_unmarked(&mut self, back: bool) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let unmarked =
+            |row: &Row| self.marks.read_now(row).is_none() && self.marks.is_known(&row.key);
+        if self.current.seek(&self.rows, back, unmarked) {
+            self.reveal = true;
+            return;
+        }
+        let way = if back { "before" } else { "after" };
+        // The Unmarked filter shows a photo only once its mark has been read.
+        let waiting = *self.show.filter() == Filter::Unmarked && self.show.is_reading();
+        let text = if waiting || self.is_scanning() {
+            format!("No unmarked photo {way} this one yet. Cerno is still reading the folder.")
+        } else {
+            format!("No unmarked photo {way} this one.")
+        };
+        self.notice.say(text);
+        self.held_u.ended = true;
     }
 
     /// Marks the current photo for what `key` stands for, and goes on to the next photo when Settings
@@ -1635,7 +1700,7 @@ fn photo_cell(
     rect: egui::Rect,
     row: &Row,
     mark: Option<&Mark>,
-    targets: &[MoveTarget],
+    settings: &Settings,
     on: bool,
     thumbs: &mut Thumbs,
 ) -> egui::Response {
@@ -1652,10 +1717,12 @@ fn photo_cell(
     let line = inside.with_max_y(rect.bottom() - LINE_BELOW);
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
-    let tag = mark.and_then(|mark| list::tag_texts(mark, targets));
+    let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
     photo_line(ui, line, row, tag, on);
-    // The delete mark goes on the photo's own corner, which for a portrait photo is inside the box.
-    let mut corner = frame;
+    // The photo itself, which the outline and the delete mark go on. A portrait photo is narrower
+    // than the box.
+    let mut photo = frame;
+    let mut failed_sign = None;
     match thumbs.get(&row.key) {
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
@@ -1663,7 +1730,7 @@ fn photo_cell(
                 Some(Mark::Delete) => egui::Color32::from_gray(100),
                 _ => egui::Color32::WHITE,
             };
-            corner = paint_fitted(ui, texture, frame, tint);
+            photo = paint_fitted(ui, texture, frame, tint);
         }
         // A box squeezed to nothing.
         _ if !frame.is_positive() => {}
@@ -1679,8 +1746,8 @@ fn photo_cell(
                 egui::StrokeKind::Inside,
             );
             let side = frame.size().min_elem().min(FAILED_SIGN);
-            let sign = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(side));
-            look::warning_sign(ui.painter(), sign);
+            let side = egui::Vec2::splat(side);
+            failed_sign = Some(egui::Rect::from_center_size(frame.center(), side));
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
@@ -1693,17 +1760,24 @@ fn photo_cell(
         None
     };
     if let Some(stroke) = outline
-        && corner.is_positive()
+        && photo.is_positive()
     {
         ui.painter().rect_stroke(
-            corner.expand(OUTLINE_GAP),
+            photo.expand(OUTLINE_GAP),
             0.0,
             stroke,
             egui::StrokeKind::Outside,
         );
     }
-    if mark == Some(&Mark::Delete) {
-        delete_mark(ui, corner);
+    if mark == Some(&Mark::Delete) && photo.is_positive() {
+        match settings.delete_mark {
+            DeleteMark::Dot => delete_dot(ui, photo),
+            DeleteMark::Cross => delete_cross(ui, photo),
+        }
+    }
+    // Over the cross, which meets in the same place.
+    if let Some(sign) = failed_sign {
+        look::warning_sign(ui.painter(), sign);
     }
     response.on_hover_text(&row.name)
 }
@@ -1745,10 +1819,7 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
 
 /// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
 /// right corner of `photo` (D-111). Drawn as lines, since the fonts have no such sign.
-fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
-    if !photo.is_positive() {
-        return;
-    }
+fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
     // The dot and its inset are 22 points across. On a photo too thin for that, such as a
     // panorama, all of it shrinks to fit the shorter side, so it stays on the photo.
     let scale = (photo.size().min_elem() / 22.0).min(1.0);
@@ -1763,6 +1834,31 @@ fn delete_mark(ui: &egui::Ui, photo: egui::Rect) {
     let d = radius * 0.45;
     for arm in [egui::vec2(d, d), egui::vec2(d, -d)] {
         painter.line_segment([centre - arm, centre + arm], stroke);
+    }
+}
+
+/// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
+/// slightly bent strokes.
+fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
+    // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
+    const STROKES: [[(f32, f32); 3]; 2] = [
+        [(0.07, 0.09), (0.55, 0.47), (0.93, 0.93)],
+        [(0.93, 0.07), (0.44, 0.55), (0.06, 0.91)],
+    ];
+    // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
+    let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
+    let painter = ui.painter();
+    for stroke in STROKES {
+        let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
+        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+            points,
+            false,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(width, look::DELETE_CROSS),
+        ));
+        for end in [points[0], points[2]] {
+            painter.circle_filled(end, width / 2.0, look::DELETE_CROSS);
+        }
     }
 }
 
@@ -1843,6 +1939,8 @@ fn folder_row(
                     ui.set_max_width((ui.available_width() - tail).max(40.0));
                     // The whole row is lit instead.
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+                    let text = ui.visuals().text_color();
+                    ui.visuals_mut().widgets.inactive.fg_stroke.color = text;
                     let mut name = egui::RichText::new(display_name(folder.path()));
                     if on {
                         name = name.family(look::bold());
@@ -1956,6 +2054,74 @@ mod tests {
 
     fn names(app: &App) -> Vec<&str> {
         app.rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn u_reads_the_marks_that_havent_come_in_yet() {
+        let (_tmp, mut app) = open_jpegs(4);
+        for row in &app.rows[1..3] {
+            cerno_core::write_mark(&row.photo, Some(&Mark::Delete)).unwrap();
+        }
+        // Nothing asks for them again until the rows are rebuilt.
+        app.marks.clear();
+        app.go_to_unmarked(false);
+        assert_eq!(app.current.index(), Some(3));
+        app.marks.clear();
+        app.go_to_unmarked(true);
+        assert_eq!(app.current.index(), Some(0));
+    }
+
+    #[test]
+    fn u_says_that_the_unmarked_filter_may_still_let_a_photo_in() {
+        for (filter, text) in [
+            (Filter::All, "No unmarked photo after this one."),
+            (
+                Filter::Unmarked,
+                "No unmarked photo after this one yet. Cerno is still reading the folder.",
+            ),
+        ] {
+            let (_tmp, mut app) = open_jpegs(1);
+            read_marks(&mut app);
+            app.pick_filter(filter);
+            // Nothing asks for them again until the rows are rebuilt.
+            app.marks.clear();
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(|cc| styled(cc, app));
+            harness.input_mut().events.push(key_down(egui::Key::U));
+            harness.run_steps(2);
+            harness.get_by_label(text);
+        }
+    }
+
+    #[test]
+    fn u_goes_through_the_photos_the_filter_shows() {
+        let (_tmp, mut app) = deletes_shown();
+        app.go_to_unmarked(false);
+        assert_eq!(shown(&app), "Bce", "d and f are hidden");
+        // One whose mark changed stays in view.
+        app.current.pick(&app.rows, 2);
+        app.mark(MarkKey::Clear);
+        app.current.pick(&app.rows, 0);
+        app.go_to_unmarked(false);
+        assert_eq!(shown(&app), "bcE");
+    }
+
+    #[test]
+    fn u_says_that_a_scan_may_still_find_an_unmarked_photo() {
+        let (tmp, app) = open_jpegs(1);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let app = harness.state_mut();
+        // It has ended only once a frame has taken in what it sent.
+        app.scan = Some(Scan::start(tmp.path().to_path_buf(), || {}));
+        app.go_to_unmarked(false);
+        // A message shows from the frame after its first.
+        harness.run_steps(2);
+        harness.get_by_label(
+            "No unmarked photo after this one yet. Cerno is still reading the folder.",
+        );
     }
 
     #[test]
@@ -2427,6 +2593,27 @@ mod tests {
                 at = now;
                 assert!(Instant::now() < deadline, "stuck at {at}");
                 std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn u_held_down_waits_for_the_picture_too() {
+        for full_view in [false, true] {
+            let (_tmp, app) = open_jpegs(5);
+            let mut harness = Harness::builder()
+                .with_size([600.0, 400.0])
+                .build_eframe(|cc| styled(cc, app));
+            let app = harness.state_mut();
+            app.full_view = full_view;
+            app.picture = Picture::with_workers(&app.ctx, Vec::new());
+            app.drawn = None;
+            harness.step();
+            for _ in 0..2 {
+                let presses = std::iter::repeat_n(key_down(egui::Key::U), 3);
+                harness.input_mut().events.extend(presses);
+                harness.step();
+                assert_eq!(harness.state().current.index(), Some(1));
             }
         }
     }
