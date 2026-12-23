@@ -18,7 +18,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
-use cerno_core::{Mark, Photo, Turn, read_sidecar, turn_photo, write_mark};
+use cerno_core::{
+    Before, Mark, Photo, Turn, put_back, read_sidecar, turn_photo, write_mark_keeping,
+};
 use eframe::egui;
 
 use crate::list::Row;
@@ -771,8 +773,9 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
 /// writes failed.
 #[derive(Default)]
 struct Writer {
-    /// By the number of the write that changed it: the photo's base path, and its mark before.
-    before: BTreeMap<u64, (PathBuf, Option<Mark>)>,
+    /// By the number of the write that changed it: the photo's base path, and what its sidecar held
+    /// before.
+    before: BTreeMap<u64, (PathBuf, Before)>,
 }
 
 impl Writer {
@@ -799,13 +802,13 @@ impl Writer {
 
     /// Gives what came of it, and the mark the photo has now.
     fn mark(&mut self, write: &Write, mark: Option<&Mark>) -> io::Result<(Written, Reading)> {
-        let before = write_now(&write.photo, mark)?;
-        if before.as_ref() == mark {
-            return Ok((Written::Same, Ok(before)));
+        let before = guarded("edit", || write_mark_keeping(&write.photo, mark))?;
+        let had = before.mark().cloned();
+        if had.as_ref() == mark {
+            return Ok((Written::Same, Ok(had)));
         }
-        let kept = (write.base(), before.clone());
-        self.before.insert(write.number, kept);
-        Ok((Written::Changed(before), Ok(mark.cloned())))
+        self.before.insert(write.number, (write.base(), before));
+        Ok((Written::Changed(had), Ok(mark.cloned())))
     }
 
     /// Gives what came of it, and the mark the photo has now.
@@ -817,11 +820,12 @@ impl Writer {
             return Ok((Written::Undone, read(&write.photo).mark));
         };
         let before = before.clone();
-        write_now(&write.photo, before.as_ref())?;
+        // Every byte comes back, unless another app has changed the sidecar since.
+        guarded("edit", || put_back(&write.photo, &before))?;
         // The photo's later changes went with it.
         self.before
             .retain(|&later, (of, _)| later < number || *of != base);
-        Ok((Written::Undone, Ok(before)))
+        Ok((Written::Undone, Ok(before.mark().cloned())))
     }
 }
 
@@ -848,11 +852,6 @@ pub fn try_read(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
     guarded("read", || read_sidecar(photo))
 }
 
-/// Writes the mark, and gives the one the photo had before.
-fn write_now(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
-    guarded("edit", || write_mark(photo, mark))
-}
-
 /// Does this to a sidecar: `verb` says what. A panic fails this one alone, and the worker goes on to
 /// the next.
 fn guarded<T>(verb: &str, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -871,6 +870,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Queue> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use cerno_core::write_mark;
 
     /// One empty JPEG per name under `root`, as rows.
     pub fn rows(root: &Path, names: &[&str]) -> Vec<Row> {
@@ -1254,6 +1254,38 @@ pub(crate) mod tests {
         assert!(holds(&rows[0], Some(&picks)));
         assert!(holds(&rows[1], None));
         assert!(!tmp.path().join("b.xmp").exists());
+    }
+
+    /// Another app's sidecar with a rating of -1 between its other fields, where Cerno would write
+    /// it back in another place.
+    pub const RATED_BETWEEN: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmp:Rating="-1"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    dc:format="image/jpeg"/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
+    #[test]
+    fn undo_puts_back_every_byte_of_another_apps_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = rows(tmp.path(), &["a"]).remove(0);
+        let sidecar = tmp.path().join("a.xmp");
+        std::fs::write(&sidecar, RATED_BETWEEN).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&row, None);
+        marks.when_written().recv().unwrap();
+        assert!(holds(&row, None));
+        // Writing the mark back by itself would put the rating in another place.
+        let plain = write_mark_keeping(&row.photo, Some(&Mark::Delete)).unwrap();
+        assert_ne!(std::fs::read_to_string(&sidecar).unwrap(), RATED_BETWEEN);
+        put_back(&row.photo, &plain).unwrap();
+        assert!(undo(&mut marks).is_some());
+        drop(marks);
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), RATED_BETWEEN);
     }
 
     #[test]
