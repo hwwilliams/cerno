@@ -40,18 +40,70 @@ pub struct ApplyDialog {
 /// What the dialog holds while it's open.
 #[derive(Default)]
 struct Open {
-    plan: Plan,
-    with_others: bool,
-    /// Every photo in the open folder and the folders in it, and when the list was built from them.
-    all: Vec<Row>,
-    built_at: Option<Instant>,
-    /// What the plan was made from: the marks' version, and `with_others`.
-    made_from: Option<(u64, bool)>,
+    live: LivePlan,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
     /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
     waiting: bool,
     run: Option<Run>,
+}
+
+/// A plan made again as the photos and marks change, for a dialog that acts on the marks in view.
+#[derive(Default)]
+pub struct LivePlan {
+    pub plan: Plan,
+    /// Whether the marks in other folders join the plan (D-21).
+    pub with_others: bool,
+    /// Every photo in the open folder and the folders in it, and when the list was built from them.
+    all: Vec<Row>,
+    built_at: Option<Instant>,
+    /// What the plan was made from: the marks' version, and `with_others`.
+    made_from: Option<(u64, bool)>,
+}
+
+impl LivePlan {
+    /// Makes the plan again when the window's photos, the marks or `with_others` changed since. Asks for
+    /// the marks of every photo in the open folder.
+    pub fn update(&mut self, window: &mut Window) {
+        let marks = &mut *window.marks;
+        if self.built_at != window.built_at || self.made_from.is_none() {
+            self.all = (window.all)();
+            self.built_at = window.built_at;
+            self.made_from = None;
+            marks.want(&self.all);
+        }
+        let from = (marks.version(), self.with_others);
+        if self.made_from.replace(from) != Some(from) {
+            self.plan.update(&Source {
+                shown: window.shown,
+                in_view: window.in_view,
+                all: &self.all,
+                marks,
+                targets: window.targets,
+                with_others: self.with_others,
+            });
+        }
+    }
+
+    /// Whether the plan can still change by itself, as photos are found and marks are read. `looking`
+    /// is what the window says while the scan may still find photos.
+    pub fn is_waiting(&self, looking: Option<&str>) -> bool {
+        looking.is_some() || self.plan.is_reading()
+    }
+
+    /// The checkbox that adds the marks in other folders, with their count. It's off when `enabled` is
+    /// false, and when no other folder has a mark.
+    pub fn others_checkbox(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let plan = &self.plan;
+        let others = match plan.is_reading_others() {
+            true => "Include marks in other folders (reading…)".to_owned(),
+            false => format!("Include marks in other folders ({})", plan.others()),
+        };
+        let some = self.with_others || plan.others() > 0 || plan.is_reading_others();
+        ui.add_enabled_ui(enabled && some, |ui| {
+            look::checkbox(ui, &mut self.with_others, &others);
+        });
+    }
 }
 
 /// What the dialog needs from the window.
@@ -71,7 +123,6 @@ pub struct Window<'a> {
     pub root: &'a Path,
     pub marks: &'a mut Marks,
     pub targets: &'a [MoveTarget],
-    pub thumbs: &'a mut Thumbs,
 }
 
 enum Click {
@@ -109,18 +160,19 @@ impl ApplyDialog {
         written: mpsc::Receiver<()>,
     ) -> impl Fn() -> bool + Send + 'static {
         let open = self.open.as_mut().unwrap();
-        let run = Run::start(ctx, &open.plan, self.places.clone(), written);
+        let run = Run::start(ctx, &open.live.plan, self.places.clone(), written);
         open.run.insert(run).stopping()
     }
 
-    /// Draws the dialog when it's open. Call it after the window, so it's over that. Gives what became
-    /// of the photos once the marks have been applied, and how many are still marked. An error means that
-    /// Cerno panicked partway.
+    /// Draws the dialog when it's open, with the photos' thumbnails from `thumbs`. Call it after the
+    /// window, so it's over that. Gives what became of the photos once the marks have been applied, and how
+    /// many are still marked. An error means that Cerno panicked partway.
     #[must_use]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        window: Window<'_>,
+        mut window: Window<'_>,
+        thumbs: &mut Thumbs,
     ) -> Option<thread::Result<(Outcome, usize)>> {
         let open = self.open.as_mut()?;
         if let Some(outcome) = open.run.as_mut().and_then(Run::poll) {
@@ -131,28 +183,12 @@ impl ApplyDialog {
             self.open = None;
             return Some(outcome);
         }
-        only_new_enters(ctx);
-        let (marks, thumbs) = (window.marks, window.thumbs);
+        dialog::only_new_presses(ctx);
         // While it runs, the plan stays as it was applied.
         if open.run.is_none() {
-            if open.built_at != window.built_at || open.made_from.is_none() {
-                open.all = (window.all)();
-                open.built_at = window.built_at;
-                open.made_from = None;
-                marks.want(&open.all);
-            }
-            let from = (marks.version(), open.with_others);
-            if open.made_from.replace(from) != Some(from) {
-                open.plan.update(&Source {
-                    shown: window.shown,
-                    in_view: window.in_view,
-                    all: &open.all,
-                    marks,
-                    targets: window.targets,
-                    with_others: open.with_others,
-                });
-            }
+            open.live.update(&mut window);
         }
+        let marks = window.marks;
         let look = Look {
             root: window.root,
             looking: window.looking,
@@ -162,7 +198,7 @@ impl ApplyDialog {
         let modal = dialog::show(ctx, "apply marks", |ui| {
             open.contents(ui, room, &look, thumbs)
         });
-        if !open.plan.is_changed() {
+        if !open.live.plan.is_changed() {
             open.ask = false;
         }
         match modal.inner {
@@ -170,13 +206,18 @@ impl ApplyDialog {
             Some(Click::Apply) => {
                 open.ask = false;
                 let places = self.places.clone();
-                open.run = Some(Run::start(ctx, &open.plan, places, marks.when_written()));
+                open.run = Some(Run::start(
+                    ctx,
+                    &open.live.plan,
+                    places,
+                    marks.when_written(),
+                ));
             }
             Some(Click::Back) => self.open = None,
             None if open.run.is_some() => {}
             None => {
                 let outside = modal.backdrop_response.clicked();
-                if outside && open.plan.is_changed() {
+                if outside && open.live.plan.is_changed() {
                     open.ask = true;
                 } else if modal.should_close() {
                     self.open = None;
@@ -185,21 +226,6 @@ impl ApplyDialog {
         }
         None
     }
-}
-
-/// Drops each Enter that repeats while the key is held, or that has another key with it. egui takes
-/// them all for a click on the button with the focus, so holding the keys that open the dialog would
-/// apply the plan before anybody has seen it.
-fn only_new_enters(ctx: &egui::Context) {
-    ctx.input_mut(|input| {
-        input.events.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. }
-                    if *repeat || modifiers.any()
-            )
-        });
-    });
 }
 
 /// What the dialog says that isn't in the plan.
@@ -215,6 +241,7 @@ impl Open {
     /// while a mark in another folder is still being read.
     fn still_marked(&self, outcome: &Outcome, marks: &Marks) -> usize {
         let stayed = self
+            .live
             .all
             .iter()
             .filter(|row| !outcome.gone.contains(&row.key));
@@ -227,7 +254,7 @@ impl Open {
 
     /// Whether the plan can still change by itself, as photos are found and marks are read.
     fn is_waiting(&self, look: &Look) -> bool {
-        look.looking.is_some() || self.plan.is_reading()
+        self.live.is_waiting(look.looking)
     }
 
     /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked.
@@ -246,7 +273,7 @@ impl Open {
              marks. Sidecar (.xmp) files go with their photos.",
         );
         if let Some(filter) = &look.filter {
-            let others = match self.with_others {
+            let others = match self.live.with_others {
                 true => ", and every mark in other folders",
                 false => "",
             };
@@ -263,14 +290,7 @@ impl Open {
                 });
         }
         let idle = self.run.is_none();
-        let others = match self.plan.is_reading_others() {
-            true => "Include marks in other folders (reading…)".to_owned(),
-            false => format!("Include marks in other folders ({})", self.plan.others()),
-        };
-        let some = self.with_others || self.plan.others() > 0 || self.plan.is_reading_others();
-        ui.add_enabled_ui(idle && some, |ui| {
-            look::checkbox(ui, &mut self.with_others, &others);
-        });
+        self.live.others_checkbox(ui, idle);
         ui.separator();
         // In a window too short for all of it, the groups scroll and the buttons stay in view.
         let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
@@ -287,8 +307,8 @@ impl Open {
             });
         for toggle in toggles {
             match toggle {
-                Toggle::Photo(key) => self.plan.toggle(&key),
-                Toggle::Group(group) => self.plan.toggle_group(group),
+                Toggle::Photo(key) => self.live.plan.toggle(&key),
+                Toggle::Group(group) => self.live.plan.toggle_group(group),
             }
         }
         ui.separator();
@@ -302,7 +322,7 @@ impl Open {
         thumbs: &mut Thumbs,
         toggles: &mut Vec<Toggle>,
     ) {
-        if self.plan.groups().is_empty() {
+        if self.live.plan.groups().is_empty() {
             // While it waits, the line at the foot says so.
             if !self.is_waiting(look) {
                 ui.weak(match look.filter.is_some() {
@@ -314,7 +334,7 @@ impl Open {
         }
         // The photos on screen, whose thumbnails load unless they're here already.
         let mut wanted = Vec::new();
-        for (i, group) in self.plan.groups().iter().enumerate() {
+        for (i, group) in self.live.plan.groups().iter().enumerate() {
             if i > 0 {
                 ui.separator();
             }
@@ -332,7 +352,7 @@ impl Open {
     /// The line over a group: its checkbox, what happens to it, and how many photos and files it has.
     /// Gives whether the checkbox was clicked.
     fn header(&self, ui: &mut egui::Ui, group: &Group, root: &Path) -> bool {
-        let (photos, files) = self.plan.count(group);
+        let (photos, files) = self.live.plan.count(group);
         let all = group.photos.len();
         let photos = match photos == all {
             true => count(all, "photo"),
@@ -351,13 +371,13 @@ impl Open {
             },
         };
         let mut about = Vec::new();
-        if self.plan.names_folders() {
+        if self.live.plan.names_folders() {
             about.push(folder_name(&group.folder, root));
         }
         about.extend(folder.cloned());
         let about = about.join("  ·  ");
 
-        let included = self.plan.included_of(group);
+        let included = self.live.plan.included_of(group);
         let mut on = included == Included::All;
         let mut clicked = false;
         ui.horizontal(|ui| {
@@ -419,7 +439,7 @@ impl Open {
             let (row, column) = (i / columns, i % columns);
             let at = space.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
             let rect = egui::Rect::from_min_size(at, cell);
-            let has = self.plan.has(photo);
+            let has = self.live.plan.has(photo);
             let response = ui.interact(
                 rect,
                 ui.scope_id().with(&photo.row.key),
@@ -467,7 +487,7 @@ impl Open {
                 ui.add(bar.desired_width(ui.available_width()));
                 return;
             }
-            let photos = self.plan.included().count();
+            let photos = self.live.plan.included().count();
             let waiting = self.is_waiting(look);
             let text = match photos {
                 0 => "Apply".to_owned(),
