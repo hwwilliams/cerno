@@ -210,6 +210,8 @@ impl SettingsDialog {
         let saved = open.take_in_save();
         if saved {
             self.in_use.clone_from(&open.saved);
+            // What's behind the dialog is drawn already, with the old settings.
+            ctx.request_discard("settings were saved");
             if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
                 && held.folder != folder
             {
@@ -676,6 +678,12 @@ mod tests {
     /// Whether the control called `label` is turned off.
     pub(super) fn is_off(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
         harness.get_by_label(label).accesskit_node().is_disabled()
+    }
+
+    /// Whether the checkbox or the choice called `label` is on.
+    pub(super) fn is_ticked(harness: &Harness<'_, SettingsDialog>, label: &str) -> bool {
+        let node = harness.get_by_label(label).accesskit_node();
+        node.toggled() == Some(egui::accesskit::Toggled::True)
     }
 
     pub(super) fn click(harness: &mut Harness<'_, SettingsDialog>, label: &str) {

@@ -13,6 +13,11 @@ use crate::{look, slots};
 /// the text covers less of it.
 const SMALL_BELOW: f32 = 400.0;
 
+/// Whether a picture in `space` gets the small sizes.
+pub fn is_small(space: egui::Rect) -> bool {
+    space.width() < SMALL_BELOW
+}
+
 /// The sizes the overlay is drawn at.
 struct Sizes {
     style: egui::TextStyle,
@@ -25,8 +30,8 @@ struct Sizes {
 }
 
 impl Sizes {
-    fn for_width(width: f32) -> Sizes {
-        if width < SMALL_BELOW {
+    fn for_space(space: egui::Rect) -> Sizes {
+        if is_small(space) {
             Sizes {
                 style: egui::TextStyle::Small,
                 margin: egui::vec2(8.0, 5.0),
@@ -69,7 +74,7 @@ struct Placed {
 /// they need. A detail too wide for a line is cut short, and lines the picture has no height for are
 /// left out.
 pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], tag: Option<Tag>) {
-    let sizes = Sizes::for_width(space.width());
+    let sizes = Sizes::for_space(space);
     let room = space.size() - 2.0 * sizes.margin;
     if room.x <= 0.0 {
         return;
