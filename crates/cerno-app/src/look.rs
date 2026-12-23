@@ -16,6 +16,10 @@ pub const ON_DELETE: Color32 = Color32::WHITE;
 /// The cross over a photo marked for delete (D-111). It's a lighter red, which shows better in thin
 /// lines on a dimmed photo.
 pub const DELETE_CROSS: Color32 = Color32::from_rgb(0xf4, 0x64, 0x4c);
+/// Around the cross, which would hardly show on a white photo without it, dimmed or not.
+pub const CROSS_EDGE: Color32 = FILM;
+/// Over the thumbnail of a photo marked for delete, to dim it. White becomes this grey.
+pub const DIMMED: Color32 = Color32::from_gray(100);
 
 /// A photo marked for a move. What's drawn on it is `ON_MOVE`.
 pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
@@ -443,6 +447,10 @@ mod tests {
             (HERE, ROW),
             (DELETE, FILM),
             (DELETE_CROSS, FILM),
+            (DELETE_CROSS, Color32::BLACK),
+            (DELETE_CROSS, CROSS_EDGE),
+            // The brightest a photo marked for delete gets.
+            (CROSS_EDGE, DIMMED),
             (MOVE, FILM),
         ] {
             let ratio = contrast(shape, behind);
