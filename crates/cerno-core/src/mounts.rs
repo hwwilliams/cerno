@@ -19,7 +19,6 @@ pub(crate) fn missing_disk(_folder: &Path, _from: &Path) -> Option<PathBuf> {
 }
 
 /// `folder` with its links followed, as far as it's there.
-#[cfg(target_os = "linux")]
 pub(crate) fn real(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().find_map(|there| {
         let real = std::fs::canonicalize(there).ok()?;

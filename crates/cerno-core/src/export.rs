@@ -5,14 +5,19 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::apply::make_folder;
+use crate::apply::{make_folder, missing_folder};
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
 use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
+use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
-use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
-use crate::preview::{Preview, camera_orientation, exif_block, jpeg_header, whole_jpeg};
+use crate::picture::{
+    RafSizes, Size, invalid, is_bigger, picture, raf_sizes, raw_size, size, upright,
+};
+use crate::preview::{
+    Preview, camera_orientation, exif_block, jpeg_header, raf_preview_header, whole_jpeg,
+};
 use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{shown_orientation, sidecar_path};
 use crate::thumb::{Rgb, fit};
@@ -64,26 +69,37 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
 /// That's its camera JPEG, or its RAF when `from_raf` says so or it has no JPEG. A RAF gives its raw's
 /// size, or its preview's when the header doesn't give the raw's. Only the files' headers are read.
 pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
-    let turned = shown_orientation(photo).or_else(|| camera_orientation(photo).ok());
-    let raf = photo.raf().filter(|_| from_raf || photo.jpg().is_none());
-    match (raf, photo.jpg()) {
-        (Some(raf), _) => Ok(raf_sizes(raf, turned)?.full),
-        (None, Some(jpg)) => {
-            let header = jpeg_header(jpg)?;
-            let size = header.size.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "the JPEG gives no size")
-            })?;
-            Ok(upright(size, turned.or(header.orientation).unwrap_or(1)))
-        }
-        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
-    }
+    let turned = turn_of(photo);
+    let (header, raf) = match start_raf(photo, from_raf) {
+        Some(raf) => (raf_preview_header(raf)?, Some(raf)),
+        None => (
+            jpeg_header(photo.jpg().expect("a photo has a RAF or a JPEG"))?,
+            None,
+        ),
+    };
+    let size = (header.size)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the JPEG gives no size"))?;
+    let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
+    let orientation = turned.or(header.orientation).unwrap_or(1);
+    Ok(upright(bigger.unwrap_or(size), orientation))
+}
+
+/// The RAF an export of `photo` starts from, when it starts from one: when `from_raf` says so, or when
+/// the photo has no JPEG (D-23).
+fn start_raf(photo: &Photo, from_raf: bool) -> Option<&Path> {
+    photo.raf().filter(|_| from_raf || photo.jpg().is_none())
+}
+
+/// The orientation an export turns the picture by: the one in the sidecar, or else the camera's
+/// (D-105). None leaves the picture's own.
+fn turn_of(photo: &Photo) -> Option<u16> {
+    shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
 /// The width and height of an export at most `long` px on its long side, of a picture `full` in size.
 /// None is full size. A smaller picture keeps its own size.
 pub fn exported_size(full: (u32, u32), long: Option<u32>) -> (u32, u32) {
-    let side = Size::long_side(long.unwrap_or(u32::MAX)).long(full);
-    fit(full.0, full.1, side)
+    fit(full.0, full.1, long.unwrap_or(u32::MAX))
 }
 
 /// Where the output folder set in Settings puts exports (D-45).
@@ -130,11 +146,20 @@ impl OutputFolder {
         }
     }
 
-    /// Makes the folder at `path`, which `for_photo` gave, when it isn't there. For one inside the
-    /// photo's folder, the folders between are made too. For any other, only the last folder is made,
-    /// so nothing is written where a disk that isn't connected would be (D-129).
-    pub fn make(&self, path: &Path) -> io::Result<()> {
-        make_folder(path, matches!(self, OutputFolder::Inside(_))).map(drop)
+    /// Makes the folder at `path`, which `for_photo` gave for a photo in `photo_folder`, when it isn't
+    /// there. For one inside the photo's folder, the folders between are made too, once the photo's
+    /// folder is there. Nothing is made on a disk that should be connected and isn't, where it would
+    /// land on another disk. For a full path, only the last folder is made, so nothing is written where
+    /// a disk that isn't connected would be (D-129).
+    pub fn make(&self, path: &Path, photo_folder: &Path) -> io::Result<()> {
+        let inside = matches!(self, OutputFolder::Inside(_));
+        if inside && !photo_folder.is_dir() {
+            return Err(missing_folder(photo_folder, "there"));
+        }
+        if let Some(disk) = missing_disk(path, photo_folder) {
+            return Err(missing_folder(&disk, "connected"));
+        }
+        make_folder(path, inside).map(drop)
     }
 }
 
@@ -150,10 +175,8 @@ struct Made {
 
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
-    let turned = shown_orientation(photo).or_else(|| camera_orientation(photo).ok());
-    let raf = photo
-        .raf()
-        .filter(|_| export.from_raf || photo.jpg().is_none());
+    let turned = turn_of(photo);
+    let raf = start_raf(photo, export.from_raf);
     let (rgb, source, jpeg) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?.turned_by(turned);
@@ -570,18 +593,25 @@ mod tests {
         // Inside the photo's folder, with the folders between.
         let inside = OutputFolder::new("./a/b", None).unwrap();
         let path = inside.for_photo(tmp.path());
-        inside.make(&path).unwrap();
+        inside.make(&path, tmp.path()).unwrap();
         assert!(path.is_dir());
-        inside.make(&path).unwrap();
+        inside.make(&path, tmp.path()).unwrap();
+        // Never once the photo's own folder has gone.
+        let gone = tmp.path().join("gone");
+        let e = inside.make(&inside.for_photo(&gone), &gone).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        assert!(!gone.exists());
         // Any other only has its last folder made.
         let far = tmp.path().join("gone").join("out");
         let output = OutputFolder::new(far.to_str().unwrap(), None).unwrap();
-        let e = output.make(&output.for_photo(tmp.path())).unwrap_err();
+        let e = (output.make(&output.for_photo(tmp.path()), tmp.path())).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
         assert!(!tmp.path().join("gone").exists());
         let near = tmp.path().join("out");
         let output = OutputFolder::new(near.to_str().unwrap(), None).unwrap();
-        output.make(&output.for_photo(tmp.path())).unwrap();
+        output
+            .make(&output.for_photo(tmp.path()), tmp.path())
+            .unwrap();
         assert!(near.is_dir());
     }
 

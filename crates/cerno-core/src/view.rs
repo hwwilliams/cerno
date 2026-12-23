@@ -1,10 +1,12 @@
 //! What a folder view shows: every photo in the folder and its subfolders, in order (D-31, D-32).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
 use crate::export::OutputFolder;
+use crate::mounts::real;
 use crate::pairing::Photo;
 use crate::scan::Folder;
 
@@ -29,41 +31,45 @@ impl ExportFolder {
             Ok(OutputFolder::Inside(inside)) if !inside.as_os_str().is_empty() => {
                 ExportFolder::Inside(inside)
             }
-            Ok(OutputFolder::At(at)) => ExportFolder::At(at),
+            // With its links followed, as the folder opened has them.
+            Ok(OutputFolder::At(at)) => ExportFolder::At(real(&at).unwrap_or(at)),
             _ => ExportFolder::None,
         }
     }
 
-    /// Whether the folder at `path`, a full path, is an export folder.
+    /// Whether the folder at `path`, a full path with no links in it, is an export folder. On macOS,
+    /// whose disks don't tell names apart by letter case, the case doesn't count.
     pub fn is(&self, path: &Path) -> bool {
+        let names = |path: &Path| path.components().count();
+        let same = |a: &Path, b: &Path| {
+            (a.components().rev().zip(b.components().rev()))
+                .all(|(a, b)| same_name(a.as_os_str(), b.as_os_str()))
+        };
         match self {
             ExportFolder::None => false,
             // Longer, so the folder it's inside is part of `path`.
-            ExportFolder::Inside(inside) => {
-                path.ends_with(inside) && path.as_os_str().len() > inside.as_os_str().len()
-            }
-            ExportFolder::At(at) => path == at,
+            ExportFolder::Inside(inside) => names(path) > names(inside) && same(path, inside),
+            ExportFolder::At(at) => names(path) == names(at) && same(path, at),
         }
     }
+}
+
+/// Whether two names in a path name the same file or folder.
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    a == b
+        || cfg!(target_os = "macos")
+            && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 impl Folder {
     /// The number of photos in this folder and every folder under it. The tree shows it (D-31).
     pub fn total_photos(&self) -> usize {
-        self.photos().len()
-            + self
-                .children()
-                .iter()
-                .map(Folder::total_photos)
-                .sum::<usize>()
+        self.photos_in_view(&ExportFolder::None)
     }
 
     /// The number of folders under this one, at any depth.
     pub fn total_subfolders(&self) -> usize {
-        self.children()
-            .iter()
-            .map(|c| 1 + c.total_subfolders())
-            .sum()
+        self.subfolders_in_view(&ExportFolder::None)
     }
 
     /// The number of photos a view of this folder shows. That's every photo in it and the folders
@@ -181,7 +187,7 @@ impl<'a> View<'a> {
 
 /// The photos of `folder` and every folder under it that isn't an export folder or inside one.
 /// Folders come in path order, so photos with the same time and name are already in folder order.
-/// Gives how many folders under `folder` it took photos from.
+/// Gives how many folders under `folder` it took in.
 fn collect<'a>(folder: &'a Folder, export: &ExportFolder, out: &mut Vec<Entry<'a>>) -> usize {
     out.extend(folder.photos().iter().map(|p| Entry {
         photo: p,
@@ -261,6 +267,8 @@ mod tests {
         assert!(is(&home_folder, "/home/u/exports"));
         assert!(!is(&home_folder, "/shoot/exports"));
         assert!(is(&export("/srv/out"), "/srv/out"));
+        assert!(!is(&export("/srv/out"), "/srv/out/more"));
+        assert!(!is(&export("/srv/out"), "/srv"));
         // The photo's own folder, and folders that can't be used, leave nothing out.
         for none in ["./", "./.", "export", "", "./../out"] {
             assert_eq!(export(none), ExportFolder::None, "{none:?}");
@@ -292,6 +300,18 @@ mod tests {
         assert_eq!(root.photos_in_view(&ExportFolder::None), 5);
         let at = ExportFolder::new(tmp.path().join("day").to_str().unwrap(), None);
         assert_eq!(root.photos_in_view(&at), 3);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_export_folder_reached_through_a_link_is_found_by_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir(real.join("pictures")).unwrap();
+        std::os::unix::fs::symlink(real.join("pictures"), real.join("link")).unwrap();
+        let through = real.join("link").join("out");
+        let export = ExportFolder::new(through.to_str().unwrap(), None);
+        assert!(export.is(&real.join("pictures").join("out")));
     }
 
     #[test]
