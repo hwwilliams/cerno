@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails};
@@ -103,8 +103,10 @@ pub fn same_folder(a: &str, b: &str) -> bool {
 pub fn is_folder(path: &Path, folder: &str) -> bool {
     match (folder.strip_prefix("~/"), home()) {
         (Some(rest), Some(home)) => {
+            // A `./` at the start of either is no part of the path.
+            let parts = |path| Path::components(path).filter(|part| *part != Component::CurDir);
             let rest = Path::new(rest.trim_start_matches('/'));
-            path.strip_prefix(home).is_ok_and(|inside| inside == rest)
+            (path.strip_prefix(home)).is_ok_and(|inside| parts(inside).eq(parts(rest)))
         }
         _ => path == Path::new(folder),
     }
@@ -502,6 +504,9 @@ mod tests {
         for (a, b, same) in [
             ("~/best", format!("{home}/best"), true),
             ("~//best/", format!("{home}/best"), true),
+            ("~/./best", format!("{home}/best"), true),
+            ("~/./best", "~/./best".to_owned(), true),
+            ("~/.", home.to_owned(), true),
             ("./picks", "./picks/".to_owned(), true),
             ("~/best", "./best".to_owned(), false),
             ("~/best", format!("{home}/other"), false),

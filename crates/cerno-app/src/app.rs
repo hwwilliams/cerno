@@ -203,8 +203,8 @@ pub struct App {
     settings: SettingsDialog,
     key_list: KeyList,
     apply: ApplyDialog,
-    /// What `others_marked` gave last, and what it was worked out from.
-    others_marked: Option<((u64, Option<Instant>), bool)>,
+    /// What `more_marked` gave last, and what it was worked out from.
+    more_marked: Option<((u64, Option<Instant>), bool)>,
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
@@ -256,7 +256,7 @@ impl App {
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
             apply: ApplyDialog::default(),
-            others_marked: None,
+            more_marked: None,
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
@@ -604,35 +604,31 @@ impl App {
         let marks = &self.marks;
         let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
         let marked = marked.count();
-        let on = marked > 0 || self.others_marked();
+        let on = marked > 0 || self.more_marked();
         if filter_list::apply_button(ui, marked, on) {
             self.apply.open();
         }
     }
 
-    /// Whether the plan could have a photo from another folder. That holds too while their marks haven't
-    /// been read.
-    fn others_marked(&mut self) -> bool {
-        let (Some(scan), Some(root), Some(selected)) = (&self.scan, &self.root, &self.selected)
-        else {
+    /// Whether the plan could have a photo besides those shown: one in another folder, or one whose mark
+    /// hasn't been read.
+    fn more_marked(&mut self) -> bool {
+        let (Some(scan), Some(selected)) = (&self.scan, &self.selected) else {
             return false;
         };
-        if root == selected {
-            return false;
-        }
         let from = (self.marks.version(), self.built_at);
-        if let Some((last, others)) = self.others_marked
+        if let Some((last, more)) = self.more_marked
             && last == from
         {
-            return others;
+            return more;
         }
         let scanned = scan.scanned();
         // A scan that failed is done, though it never listed the folders.
         let listing = !(scanned.is_listed() || scanned.is_done());
-        let others = listing
-            || (scanned.tree()).is_some_and(|tree| marked_outside(tree, selected, &self.marks));
-        self.others_marked = Some((from, others));
-        others
+        let more = listing
+            || (scanned.tree()).is_some_and(|tree| may_have_more(tree, selected, &self.marks));
+        self.more_marked = Some((from, more));
+        more
     }
 
     /// The Show section.
@@ -1957,16 +1953,18 @@ fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
     picked_folder || scan_done || since >= REBUILD_EVERY
 }
 
-/// Whether `folder` has a photo outside of `selected` that is marked, or whose mark hasn't been read.
-fn marked_outside(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
-    if folder.path() == selected {
-        return false;
-    }
-    let may_be_marked = |photo: &Photo| {
-        list::key(photo).is_some_and(|key| matches!(marks.known(key), None | Some(Ok(Some(_)))))
+/// Whether `folder` has a photo that the plan could have besides those shown: one whose mark hasn't been
+/// read, or a marked one outside of `selected`.
+fn may_have_more(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
+    let outside = !folder.path().starts_with(selected);
+    let counts = |photo: &Photo| {
+        list::key(photo).is_some_and(|key| match marks.known(key) {
+            None => true,
+            Some(mark) => outside && matches!(mark, Ok(Some(_))),
+        })
     };
-    folder.photos().iter().any(may_be_marked)
-        || (folder.children().iter()).any(|child| marked_outside(child, selected, marks))
+    folder.photos().iter().any(counts)
+        || (folder.children().iter()).any(|child| may_have_more(child, selected, marks))
 }
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
@@ -2118,6 +2116,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         app.refresh();
+    }
+
+    #[test]
+    fn a_photo_whose_mark_isnt_read_may_be_one_for_the_plan() {
+        let tmp = shoot(&["a.jpg", "day1/b.jpg", "day2/c.jpg"]);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        let scan = app.scan.as_ref().unwrap();
+        let tree = scan.scanned().tree().unwrap();
+        let rows = list::rows(scan.scanned(), tmp.path());
+        let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
+        let mut marks = Marks::new(&ctx);
+        let more = |selected: &Path, marks: &Marks| may_have_more(tree, selected, marks);
+        // Nothing is read, wherever the photo is.
+        assert!(more(tmp.path(), &marks) && more(&day1, &marks));
+        cerno_core::write_mark(&rows.last().unwrap().photo, Some(&Mark::Delete)).unwrap();
+        for row in &rows {
+            assert!(more(tmp.path(), &marks));
+            marks.read_now(row);
+        }
+        // Only the one in day2 has a mark, which counts when that folder isn't the one shown.
+        assert!(!more(tmp.path(), &marks));
+        assert!(more(&day1, &marks));
+        assert!(!more(&day2, &marks));
     }
 
     fn names(app: &App) -> Vec<&str> {
