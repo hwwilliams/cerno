@@ -1,4 +1,4 @@
-//! Cerno's log file (D-140 to D-145): one file a day, in the system's folder for logs.
+//! Cerno's log file (D-147 to D-152): one file a day, in the system's folder for logs.
 //!
 //! A message is formatted where it's logged. The rest of the line is added, and the line is
 //! written, on a thread of its own, so a step never waits on the disk. Every line shows the home folder as `~`, from Cerno and from other
@@ -20,13 +20,13 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::absolute;
 
-/// How many days of logs are kept, besides today's (D-141).
+/// How many days of logs are kept, besides today's (D-148).
 pub const KEEP_DAYS: i64 = 14;
 
-/// How big all the log files together can grow, in bytes (D-141).
+/// How big all the log files together can grow, in bytes (D-148).
 pub const MOST_BYTES: u64 = 50_000_000;
 
-/// How many lines can wait for the disk before new ones are dropped (D-145).
+/// How many lines can wait for the disk before new ones are dropped (D-152).
 const QUEUE: usize = 10_000;
 
 /// Room kept below `MOST_BYTES` for the line that says the log is full.
@@ -35,7 +35,7 @@ const NOTE_ROOM: u64 = 1_000;
 /// How long `flush` waits for the lines before it to be written.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
-/// Where the logs go (D-140). That is `~/Library/Logs/Cerno` on macOS, and on Linux
+/// Where the logs go (D-147). That is `~/Library/Logs/Cerno` on macOS, and on Linux
 /// `$XDG_STATE_HOME/cerno/logs`, or `~/.local/state/cerno/logs` when that isn't set. None when
 /// there is no home folder.
 pub fn default_folder() -> Option<PathBuf> {
@@ -92,7 +92,7 @@ pub fn newest(folder: &Path) -> Option<PathBuf> {
 
 /// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`, and those
 /// dated after it, which only a wrong clock can leave. Then deletes the oldest of the rest until
-/// all of them together are under `MOST_BYTES` (D-141). Today's file is never deleted. Gives how
+/// all of them together are under `MOST_BYTES` (D-148). Today's file is never deleted. Gives how
 /// many bytes the files left hold. A file that can't be deleted is passed over, and counts.
 pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
     clean_to(folder, today, MOST_BYTES)
@@ -133,7 +133,7 @@ fn remove(path: &Path) -> bool {
     }
 }
 
-/// The home folders that a log line shows as `~` (D-144).
+/// The home folders that a log line shows as `~` (D-151).
 #[derive(Debug, Clone, Default)]
 pub struct Homes {
     /// Each as text, longest first, without a `/` at the end.
@@ -242,7 +242,7 @@ impl Line {
     }
 }
 
-/// Cerno's log (D-142): Cerno's lines from `level` up, and other libraries' from `warn` up, or
+/// Cerno's log (D-149): Cerno's lines from `level` up, and other libraries' from `warn` up, or
 /// from `level` when that's higher. Install it once with `install`.
 pub struct LogFile {
     folder: PathBuf,
@@ -254,7 +254,7 @@ pub struct LogFile {
 
 impl LogFile {
     /// Starts the thread that writes to the log files in `folder`, after deleting the old ones
-    /// (D-141). Every line shows `homes` as `~`. Nothing is written until the first line.
+    /// (D-148). Every line shows `homes` as `~`. Nothing is written until the first line.
     pub fn start(folder: PathBuf, level: LevelFilter, homes: Homes) -> LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
         let writer = Writer::new(folder.clone(), homes);
