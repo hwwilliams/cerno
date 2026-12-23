@@ -156,6 +156,13 @@ fn is_open(harness: &Harness<'_, App>) -> bool {
     harness.query_by_label(PLAN).is_some()
 }
 
+fn click_at(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+}
+
 /// The names of the photos in the plan that shows, with those left out in brackets.
 fn planned(harness: &Harness<'_, App>) -> String {
     let photos = harness.get_all_by_role(egui::accesskit::Role::CheckBox);
@@ -244,20 +251,14 @@ fn a_click_outside_closes_the_plan_only_when_it_wasnt_changed() {
     let shoot = shoot(&[("a.jpg", delete()), ("b.jpg", delete())]);
     let mut harness = shoot.open();
     let outside = egui::pos2(5.0, 350.0);
-    let click = |harness: &mut Harness<'_, App>| {
-        harness.hover_at(outside);
-        harness.drag_at(outside);
-        harness.drop_at(outside);
-        harness.run();
-    };
     open_plan(&mut harness, "Apply 2 marks");
-    click(&mut harness);
+    click_at(&mut harness, outside);
     assert!(!is_open(&harness));
 
     open_plan(&mut harness, "Apply 2 marks");
     harness.get_by_label("a").click();
     harness.run();
-    click(&mut harness);
+    click_at(&mut harness, outside);
     let ask = "You changed the plan. Apply it, or press Back.";
     harness.get_by_label(ask);
     // Taken in again, nothing is changed.
@@ -349,6 +350,85 @@ fn with_no_folder_open_the_keys_go_on_working() {
     harness.key_press(egui::Key::Questionmark);
     harness.run();
     harness.get_by_label("This list");
+}
+
+#[test]
+fn after_apply_the_place_the_tree_and_undo_stay() {
+    let shoot = shoot(&[
+        ("2026/day1/a.jpg", None),
+        ("2026/day1/b.jpg", None),
+        ("2026/day1/c.jpg", None),
+        ("2026/day1/d.jpg", None),
+        ("2025/trip/e.jpg", None),
+    ]);
+    let mut harness = shoot.open();
+    // The arrow that opens a folder is just left of its name.
+    for folder in ["2025", "2026"] {
+        let arrow = harness.get_by_label(folder).rect().left_center() - egui::vec2(16.0, 0.0);
+        click_at(&mut harness, arrow);
+    }
+    harness.get_by_label("day1").click();
+    harness.run();
+    harness.get_by_label("a · JPG only");
+    // Marking a photo goes on to the next one.
+    harness.key_press(egui::Key::X);
+    harness.run();
+    harness.key_press(egui::Key::X);
+    harness.run();
+    harness.key_press(egui::Key::X);
+    harness.run();
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    harness.get_by_label("c · JPG only");
+    open_plan(&mut harness, "Apply 3 marks");
+    harness.get_by_label("a").click();
+    harness.run();
+    harness.get_by_label("Apply 2 marks").click();
+    wait_for(
+        &mut harness,
+        "Done: 2 to the trash (2 files). 1 still marked.",
+    );
+    wait(&mut harness, "the scan", |h| !h.state().is_scanning());
+    harness.run();
+    // The one after those that went is current, and the folders that were opened still are.
+    harness.get_by_label("d · JPG only");
+    harness.get_by_label("trip");
+    assert_eq!(
+        shoot.photos(),
+        ["2025/trip/e.jpg", "2026/day1/a.jpg", "2026/day1/d.jpg"]
+    );
+    // Undo still has the mark that was left out.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    wait(&mut harness, "the cleared mark", |_| {
+        shoot.mark("2026/day1/a.jpg").is_none()
+    });
+}
+
+#[test]
+fn the_plan_opens_in_full_view_too() {
+    let shoot = shoot(&[("a.jpg", delete())]);
+    let mut harness = shoot.open();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Open folder").is_none());
+    open_plan(&mut harness, "Apply 1 mark");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!is_open(&harness));
+    assert!(harness.query_by_label("Open folder").is_none());
+}
+
+#[test]
+fn the_keyboard_stays_in_the_plan_when_apply_turns_off_and_on() {
+    let shoot = shoot(&[("a.jpg", delete())]);
+    let mut harness = shoot.open();
+    open_plan(&mut harness, "Apply 1 mark");
+    for label in ["Back", "Apply 1 mark"] {
+        harness.get_by_label("a").click();
+        harness.run();
+        let button = harness.get_by_label(label);
+        assert!(button.accesskit_node().is_focused(), "{label}");
+    }
 }
 
 #[test]
