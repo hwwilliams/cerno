@@ -196,7 +196,17 @@ fn new_path(photo: &Photo) -> PathBuf {
 /// spellings of `xmp` take eight quick looks, where reading the folder would take far longer. A disk
 /// that ignores letter case may give another spelling than the file's own.
 pub(crate) fn any_case(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Option<PathBuf>> {
-    for spelling in 0..1u32 << ext.len() {
+    for path in spellings(folder, base, ext) {
+        if exists(&path)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// The file named `base` in `folder` with every way to write the extension `ext` in upper and lower case.
+pub(crate) fn spellings(folder: &Path, base: &OsStr, ext: &str) -> impl Iterator<Item = PathBuf> {
+    (0..1u32 << ext.len()).map(move |spelling| {
         let mut name = base.to_owned();
         name.push(".");
         for (i, c) in ext.chars().enumerate() {
@@ -207,12 +217,8 @@ pub(crate) fn any_case(folder: &Path, base: &OsStr, ext: &str) -> io::Result<Opt
             };
             name.push(c.encode_utf8(&mut [0; 4]));
         }
-        let path = folder.join(name);
-        if exists(&path)? {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
+        folder.join(name)
+    })
 }
 
 /// The sidecar a write goes to: the one the scan found, one that has appeared since with the
