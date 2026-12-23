@@ -19,11 +19,16 @@ Clicking a folder shows every photo in it and in all of its subfolders, sorted t
 The tree starts at a top folder picked with the Open folder button or given on the command line. Cerno reopens the last one at start (D-77). Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
+- The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
 - The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.
 - Marking, applying and clearing all work on the photos in view.
 - Selecting a folder returns to the photo last viewed in it (D-104).
 - Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
+  - A new photo joins once its file is whole. That is when the app copying it closes the file, or when the file hasn't changed for a second.
+  - When the current photo goes, the next one takes its place.
+  - When another app changes a photo's file, its picture, thumbnail and shot details load again. A photo that is zoomed in goes back to fit when its size changed.
+  - On a network drive, the system tells Cerno only what this computer changes. A message then says that changes from other computers may not show until the folder is opened again. A message also says when the system won't let Cerno watch a folder, and why.
 
 ### Show (filter)
 
@@ -35,7 +40,7 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 - The filter stays on when you pick another folder (D-127).
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
 - Navigation, side by side and full view step only through the photos shown.
-- A photo whose mark you change stays in view until you change the filter or the folder. That way a photo doesn't vanish while you're looking at it.
+- A photo whose mark changes stays in view until you change the filter or the folder, also when another app changed it. That way a photo doesn't vanish while you're looking at it.
 - A photo marked for a folder that no target has any more (D-121) shows only under All. So does one whose sidecar can't be read.
 - When the filter's target is removed or gets another folder in Settings, the filter goes back to All.
 - When the filter shows no photo, the window says so.
@@ -255,17 +260,17 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 E opens the export dialog. Nothing is written until Export is pressed.
 - **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
-  - The long side sets the resolution, which is how many pixels the photo has.
+  - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
-  - A preset can also set a maximum file size. Export then lowers the quality until the file fits (D-49).
+  - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
 - **Apply crops** and **Add borders** are on by default.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
-- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default (D-45).
+- **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47).
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. Export stays off until a running export finishes.
 
 ### Clear marks (dialog)
 

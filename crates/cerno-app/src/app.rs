@@ -1,12 +1,15 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, DeleteMark, Folder, Mark, Scan, Settings, ShotDetails, Size, Turn, orient_point,
+    Cache, Change, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn,
+    orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -27,7 +30,7 @@ use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
-use crate::picture::{Picture, Shown, Wanted};
+use crate::picture::{self, Picture, Shown, Wanted};
 use crate::run::Places;
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
@@ -41,8 +44,8 @@ pub const LAST_FOLDER: &str = "last_folder";
 /// The storage key for the section Settings showed last, so it opens there again (D-54).
 pub const LAST_SECTION: &str = "last_settings_section";
 
-/// While a scan streams in, the list is rebuilt at most this often, so a big tree doesn't keep
-/// the window busy rebuilding.
+/// While a scan streams in, or another app copies photos in, the list is rebuilt at most this often.
+/// In a big tree it's less often, so the window isn't kept busy rebuilding.
 const REBUILD_EVERY: Duration = Duration::from_millis(100);
 
 /// The long side thumbnails are loaded at, in points. Every layout draws them this size or
@@ -102,6 +105,9 @@ const KEYS_LEFT: f32 = 8.0;
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
+
+/// Shown in place of the photos of a folder that was there before.
+const FOLDER_GONE: &str = "This folder isn't there any more.";
 
 /// What a key does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -188,6 +194,8 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
+    /// The current photo's key, and its shape when its picture last loaded.
+    seen_shape: Option<(PathBuf, picture::Shape)>,
     /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
@@ -201,10 +209,15 @@ pub struct App {
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
     stale: bool,
+    /// The keys of the photos whose files changed since the rows were built. They load again once the
+    /// rows have them as they are now.
+    changed: HashSet<PathBuf>,
     /// Another folder was picked, so the rows must be rebuilt at once.
     picked_folder: bool,
     /// When the rows were last rebuilt.
     built_at: Option<Instant>,
+    /// How long the next rebuild waits after that.
+    rebuild_after: Duration,
     /// The window title last sent, so it is only sent when it changes.
     window_title: String,
     /// The top folder last written to storage.
@@ -260,14 +273,17 @@ impl App {
             in_view: true,
             full_view: false,
             zoom: Zoom::default(),
+            seen_shape: None,
             zoom_key: false,
             show_clipped: false,
             show_details: true,
             moved_at: 0.0,
             exit_hovered: false,
             stale: false,
+            changed: HashSet::new(),
             picked_folder: false,
             built_at: None,
+            rebuild_after: REBUILD_EVERY,
             window_title: String::new(),
             saved_root: None,
             opens: 0,
@@ -320,13 +336,19 @@ impl App {
         self
     }
 
-    /// Makes `folder` the top of the tree and starts scanning it. A scan already running stops.
+    /// Makes `folder` the top of the tree and starts scanning it. What other apps change in it later
+    /// shows too (D-103). A scan already running stops.
     pub fn open(&mut self, folder: PathBuf) {
         let wake = self.ctx.clone();
-        self.scan = Some(Scan::start(folder.clone(), move || wake.request_repaint()));
+        self.scan = Some(Scan::watch(folder.clone(), move || wake.request_repaint()));
         self.show_folder(folder.clone());
         self.root = Some(folder);
         self.stale = false;
+        // The cache may still have what was made before these changed.
+        for key in self.changed.drain() {
+            self.thumbs.renew(&key);
+            self.details.renew(&key);
+        }
         self.built_at = None;
         self.opens += 1;
         self.thumbs.clear();
@@ -336,34 +358,88 @@ impl App {
         self.bursts = Bursts::default();
     }
 
-    /// Takes in what the scan has sent, and rebuilds the list when something changed. While the
-    /// scan runs, rebuilds wait until `REBUILD_EVERY` has passed since the last one.
+    /// Takes in what the scan has sent, and rebuilds the list when something changed. Rebuilds wait
+    /// their turn after the last one.
     fn refresh(&mut self) {
         let Some(scan) = &mut self.scan else {
             return;
         };
+        let was_done = scan.scanned().is_done();
         if scan.poll() {
             self.stale = true;
+        }
+        // By the photo's key, the newest of each. Whole strings hash faster than paths.
+        let mut changes: HashMap<OsString, Change> = HashMap::new();
+        for mut change in scan.take_changes() {
+            let Some(key) = change.photo.key().map(OsString::from) else {
+                continue;
+            };
+            change.files |= changes.get(&key).is_some_and(|before| before.files);
+            changes.insert(key, change);
+        }
+        if !changes.is_empty() {
+            let files = changes.iter().filter(|(_, change)| change.files);
+            self.changed
+                .extend(files.map(|(key, _)| PathBuf::from(key)));
+            // The rows aren't built again for a sidecar, and one may have another now.
+            for row in self.show.photos_mut().iter_mut().chain(&mut self.rows) {
+                if let Some(change) = changes.get(row.key.as_os_str())
+                    && !change.files
+                {
+                    row.photo = change.photo.clone();
+                }
+            }
+            // One whose files changed may be another photo with the same name, which has a mark of its
+            // own. In view, it keeps the old one until that's read. Out of view, the old one would only
+            // mislead the filter.
+            for row in self.show.photos() {
+                if let Some(change) = changes.remove(row.key.as_os_str()) {
+                    self.marks.renew(row.key.clone(), change.photo);
+                }
+            }
+            let mut others = Vec::new();
+            for (key, change) in changes {
+                if change.files {
+                    others.push(PathBuf::from(key));
+                } else {
+                    self.marks.renew(key.into(), change.photo);
+                }
+            }
+            self.marks.forget(&others);
+        }
+        if let Some(why) = scan.take_unwatched() {
+            self.notice.warn(list::unwatched(&why));
         }
         if !self.stale && !self.picked_folder {
             return;
         }
-        let since = self.built_at.map_or(REBUILD_EVERY, |t| t.elapsed());
-        if !rebuild_now(self.picked_folder, scan.scanned().is_done(), since) {
-            self.ctx.request_repaint_after(REBUILD_EVERY - since);
+        let wait = (self.built_at).map_or(Duration::ZERO, |built| {
+            self.rebuild_after.saturating_sub(built.elapsed())
+        });
+        let done = scan.scanned().is_done();
+        if !rebuild_now(self.picked_folder, done && !was_done, wait) {
+            self.ctx.request_repaint_after(wait);
             return;
         }
+        let began = Instant::now();
         if let Some(selected) = &self.selected {
-            self.show.set_photos(list::rows(scan.scanned(), selected));
+            let gone = self.show.set_photos(list::rows(scan.scanned(), selected));
+            self.marks.forget(&gone);
             self.name_slot = None;
+        }
+        for key in self.changed.drain() {
+            self.thumbs.renew(&key);
+            self.picture.renew(&key);
+            self.details.renew(&key);
         }
         self.marks.want(self.show.photos());
         self.want_all_details();
         self.bursts_found = None;
         self.stale = false;
         self.picked_folder = false;
-        self.built_at = Some(Instant::now());
         self.update_rows();
+        self.built_at = Some(Instant::now());
+        self.rebuild_after = REBUILD_EVERY.max(4 * began.elapsed());
     }
 
     /// Asks for the shot details of every photo in the folder.
@@ -388,18 +464,45 @@ impl App {
     /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
     fn update_rows(&mut self) {
         let targets = &self.settings.in_use.targets;
-        let Some(rows) = self.show.update(&self.marks, targets) else {
-            return;
-        };
-        self.rows = rows;
-        let before = self.current.index();
-        self.current.find(&self.rows);
-        // The photo may have come into the rows only now, or moved as the scan sorts them. The view
-        // stays with it, unless it was scrolled away.
-        self.jump |= self.in_view && self.current.index() != before;
-        if self.rows.is_empty() {
-            // Nothing shows a picture, so nothing else lets go of the last one's.
-            self.picture.want(&[]);
+        if let Some(rows) = self.show.update(&self.marks, targets) {
+            let before = self.current.index();
+            let old = self.current.key().map(Path::to_path_buf);
+            let same = self.current.rebuilt(&self.rows, &rows);
+            self.rows = rows;
+            // A photo that got or lost its JPEG has another key. It's still zoomed as it was, and is
+            // still the one last viewed.
+            if let (Some(old), Some(key)) = (old, self.current.key())
+                && same
+                && old != key
+            {
+                if let Some((seen, _)) = &mut self.seen_shape
+                    && *seen == old
+                {
+                    *seen = key.to_path_buf();
+                }
+                if let Some(folder) = &self.selected
+                    && self.last_photos.get(folder) == Some(&old)
+                {
+                    self.last_photos.set(folder, key);
+                }
+            }
+            // The photo may have come into the rows only now, or moved as the scan sorts them. The
+            // view stays with it, unless it was scrolled away.
+            self.jump |= self.in_view && self.current.index() != before;
+            if self.rows.is_empty() {
+                // Nothing shows a picture, so nothing else lets go of the last one's.
+                self.picture.want(&[]);
+            }
+        }
+        if !self.is_scanning() && !self.stale && self.show.is_settled() {
+            self.current.stay();
+        }
+    }
+
+    fn changing(&self) -> Changing<'_> {
+        Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
         }
     }
 
@@ -414,6 +517,11 @@ impl App {
         self.in_view = true;
         self.picks += 1;
         self.update_rows();
+    }
+
+    /// The photos shown, in order.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
     }
 
     /// Whether a scan is still running.
@@ -466,6 +574,16 @@ impl App {
     fn selected_folder(&self) -> Option<&Folder> {
         let tree = self.scan.as_ref()?.scanned().tree()?;
         tree.find(self.selected.as_deref()?)
+    }
+
+    /// Whether the folder shown was there and isn't any more. The top folder stays in the tree then,
+    /// and says why it can't be read.
+    fn is_folder_gone(&self) -> bool {
+        let is_listed = (self.scan.as_ref()).is_some_and(|scan| scan.scanned().is_listed());
+        is_listed
+            && self.selected_folder().is_none_or(|folder| {
+                (folder.error()).is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+            })
     }
 
     fn current_row(&self) -> Option<&Row> {
@@ -682,17 +800,21 @@ impl App {
             look::warning_page(ui, &format!("Can't open {}: {e}", path.display()));
             return;
         }
-        if let Some(e) = self.selected_folder().and_then(Folder::error) {
+        if let Some(e) = self.selected_folder().and_then(Folder::error)
+            && !self.is_folder_gone()
+        {
             let path = self.selected.as_deref().unwrap_or(Path::new(""));
             look::warning_page(ui, &format!("Can't read {}: {e}", path.display()));
             return;
         }
         if self.rows.is_empty() {
-            let text = if scanned.is_listed() {
+            let text = if !scanned.is_listed() {
+                "Listing folders…".to_owned()
+            } else if self.is_folder_gone() {
+                FOLDER_GONE.to_owned()
+            } else {
                 let why = self.show.why_empty();
                 why.unwrap_or_else(|| "No photos in this folder.".to_owned())
-            } else {
-                "Listing folders…".to_owned()
             };
             in_the_middle(ui, text);
             return;
@@ -720,14 +842,14 @@ impl App {
     fn picture(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Too small to show anything, as in a window squeezed short or narrow.
         if self.current_row().is_none() || rect.width() < 1.0 || rect.height() < 1.0 {
-            self.set_drawn(true);
+            self.drawn = self.current.key().map(Path::to_path_buf);
             return;
         }
         self.want_near(rect, ui.ctx().pixels_per_point());
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        let shown = self.picture.get(&row.key);
+        let shown = picture_of(&self.picture, self.changing(), &row.key, &row.photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| row.key.clone());
         let label = match shown {
             Shown::Ready(_) => format!("Picture of {}", row.name),
@@ -769,14 +891,19 @@ impl App {
     fn has_no_focus_point(&self) -> bool {
         self.current_row().is_none_or(|Row { key, .. }| {
             let focus = self.details.get(key).and_then(|details| details.focus);
-            self.details.is_done(key) && focus.is_none()
+            !self.changed.contains(key) && self.details.is_done(key) && focus.is_none()
         })
     }
 
-    /// Whether the current photo was turned, and its picture is still the one from before.
-    fn is_turning(&self) -> bool {
-        (self.current.key())
-            .is_some_and(|key| self.marks.is_turning(key) || self.picture.is_outdated(key))
+    /// Whether the current photo turned or changed, and its picture or details are still the ones from
+    /// before.
+    fn is_outdated(&self) -> bool {
+        self.current.key().is_some_and(|key| {
+            self.changed.contains(key)
+                || self.marks.is_turning(key)
+                || self.picture.is_outdated(key)
+                || !self.details.is_done(key)
+        })
     }
 
     /// The size of the current photo at 100%, or until that's known, of its loaded picture. None when
@@ -849,8 +976,12 @@ impl App {
         let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
-            let why = self.show.why_empty();
-            let text = why.unwrap_or_else(|| "No photo to show.".to_owned());
+            let text = if self.is_folder_gone() {
+                FOLDER_GONE.to_owned()
+            } else {
+                let why = self.show.why_empty();
+                why.unwrap_or_else(|| "No photo to show.".to_owned())
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
                 in_the_middle(ui, text);
             });
@@ -929,15 +1060,16 @@ impl App {
         if room {
             self.want_near(space, ppp);
         }
-        self.set_drawn(!room || !matches!(self.picture.get(&key), Shown::Loading));
-        let label = match self.picture.get(&key) {
+        let shown = picture_of(&self.picture, self.changing(), &key, &photo);
+        self.drawn = (!room || !matches!(shown, Shown::Loading)).then(|| key.clone());
+        let label = match shown {
             Shown::Ready(_) => format!("Picture of {name}"),
             Shown::Loading => format!("Loading the picture of {name}"),
             Shown::Failed => format!("Can't show {name}"),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
         let painter = ui.painter().with_clip_rect(space);
-        match self.picture.get(&key) {
+        match shown {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
                 self.focus_square(ui, space, rect);
@@ -958,12 +1090,6 @@ impl App {
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
         }
-    }
-
-    /// Whether the current photo's picture is on screen, or has nothing to wait for: it failed, or
-    /// there's no room to show it.
-    fn set_drawn(&mut self, drawn: bool) {
-        self.drawn = self.current.key().filter(|_| drawn).map(Path::to_path_buf);
     }
 
     /// Asks for the picture of the current photo, shown in `space`, and of those that may show
@@ -1061,6 +1187,10 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let changing = Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
+        };
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
@@ -1103,7 +1233,8 @@ impl App {
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                 };
-                let response = photo_cell(ui, rect, photo, settings, thumbs);
+                let thumb = thumb_of(thumbs, changing, row);
+                let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
                     picked = Some(i);
                 }
@@ -1134,6 +1265,10 @@ impl App {
         let jump = std::mem::take(&mut self.jump);
         let mut picked = None;
         let (rows, thumbs, marks) = (&self.rows, &mut self.thumbs, &self.marks);
+        let changing = Changing {
+            scan: self.scan.as_ref(),
+            changed: &self.changed,
+        };
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
@@ -1177,7 +1312,8 @@ impl App {
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                 };
-                let response = photo_cell(ui, rect, photo, settings, thumbs);
+                let thumb = thumb_of(thumbs, changing, row);
+                let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
                     picked = Some(i);
                 }
@@ -1342,14 +1478,14 @@ impl App {
                 self.moved_at = ctx.input(|i| i.time);
             }
             Act::ZoomToFocus
-                if !self.is_turning()
+                if !self.is_outdated()
                     && let Some(at) = self.focus_point() =>
             {
                 self.zoom.centre_on(at.to_pos2());
                 self.zoom_key = false;
             }
-            // Its details or its picture, or the turned one, are still to come, so there's nowhere to
-            // zoom to yet.
+            // Its details or its picture, or those since it turned or changed, are still to come, so
+            // there's nowhere to zoom to yet.
             Act::ZoomToFocus if !self.has_no_focus_point() => {}
             Act::Unmarked { back, repeat } => {
                 self.held_u.ended &= repeat;
@@ -1491,26 +1627,38 @@ impl App {
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
-        let Some(row) = self.marks.undo() else {
+        let Some(row) = self.marks.to_undo().cloned() else {
             return self.notice.say("Nothing to undo.");
         };
-        if self.show.photos().iter().any(|r| r.key == row.key) {
-            self.show.keep(&row.key);
-            self.update_rows();
-            if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
-                self.current.pick(&self.rows, i);
-            }
-        } else if let Some(folder) = row.key.parent() {
+        // It may have got, lost or changed its JPEG since, and then its row has another key.
+        let row_now = |show: &Show| {
+            let photos = show.photos();
+            let found = browse::find_again(photos, &row);
+            Some(photos[found.or_else(|| browse::row_of(photos, &row.key))?].clone())
+        };
+        let mut now = row_now(&self.show);
+        if now.is_none()
+            && let Some(folder) = row.key.parent()
+        {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
             self.select_folder(folder.to_path_buf());
             self.show.keep(&row.key);
-            self.current.start_at(Some(row.key));
+            self.current.start_at(Some(row.key.clone()));
             self.reveal_folder = true;
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
             self.picked_folder = true;
             self.refresh();
+            now = row_now(&self.show);
         }
+        if let Some(now) = &now {
+            self.show.keep(&now.key);
+            self.update_rows();
+            if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
+                self.current.pick(&self.rows, i);
+            }
+        }
+        self.marks.undo(now.as_ref().unwrap_or(&row));
         self.flash.clear();
         self.notice.say("Mark undone.");
     }
@@ -1521,12 +1669,28 @@ impl App {
             self.notice.warn(failed.to_string());
         }
         for key in self.marks.take_turned() {
-            // Zoomed, it would come back somewhere else in the photo.
-            if self.current.key() == Some(key.as_path()) {
-                self.zoom.fit();
-            }
             self.picture.renew(&key);
             self.thumbs.renew(&key);
+        }
+    }
+
+    /// Takes in the pictures loaded. When the current photo comes back turned or in another size, zoomed,
+    /// it would show another part of it, so it fits again.
+    fn poll_picture(&mut self) {
+        self.picture.poll();
+        let Some(key) = self.current.key() else {
+            return;
+        };
+        // One from before may be another photo's, which had this name.
+        if self.picture.is_outdated(key) {
+            return;
+        }
+        let Some(shape) = self.picture.shape(key) else {
+            return;
+        };
+        let seen = self.seen_shape.replace((key.to_path_buf(), shape));
+        if seen.is_some_and(|(seen, before)| seen == key && before != shape) {
+            self.zoom.fit();
         }
     }
 
@@ -1591,36 +1755,16 @@ impl App {
                 for problem in outcome.problems() {
                     self.notice.warn(problem);
                 }
-                self.marks.forget(&outcome.gone);
-                self.read_again(&outcome.gone);
+                self.marks.let_go(&outcome.gone);
+                // Now, and also where the system can't tell what changes.
+                scan.read_again(outcome.folders.into_iter().collect());
             }
             Err(_) => {
                 self.notice.warn("Applying the marks stopped partway.");
-                self.read_again(&HashSet::new());
+                // It isn't known which photos went, so everything is read afresh.
+                self.open(root.clone());
             }
         }
-    }
-
-    /// Scans the open folder again, now that the photos in `gone` have left it. The tree and what can be
-    /// undone stay as they are. When the current photo is gone, the next one that stayed is current.
-    fn read_again(&mut self, gone: &HashSet<PathBuf>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let at = self.current.index().unwrap_or(0).min(self.rows.len());
-        let (before, after) = self.rows.split_at(at);
-        let mut nearest = after.iter().chain(before.iter().rev());
-        let next = nearest.find(|row| !gone.contains(&row.key));
-        self.current.start_at(next.map(|row| row.key.clone()));
-        let wake = self.ctx.clone();
-        self.scan = Some(Scan::start(root, move || wake.request_repaint()));
-        self.stale = true;
-        self.built_at = None;
-        self.in_view = true;
-        // A photo may have come to the place of one that's gone.
-        self.thumbs.clear();
-        self.picture.clear();
-        self.details.clear();
     }
 
     /// The OS window title: the selected folder's name.
@@ -1661,7 +1805,7 @@ impl eframe::App for App {
         self.refresh();
         self.update_rows();
         self.thumbs.poll();
-        self.picture.poll();
+        self.poll_picture();
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -1906,7 +2050,7 @@ fn photo_cell(
     rect: egui::Rect,
     cell: Cell<'_>,
     settings: &Settings,
-    thumbs: &mut Thumbs,
+    thumb: Thumb,
 ) -> egui::Response {
     let Cell {
         row,
@@ -1936,7 +2080,7 @@ fn photo_cell(
     // than the box.
     let mut photo = frame;
     let mut failed_sign = None;
-    match thumbs.get(&row.key) {
+    match thumb {
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
             let tint = match mark {
@@ -2129,10 +2273,47 @@ pub(crate) fn paint_fitted(
     fitted
 }
 
-/// Whether to rebuild the rows now, `since` the last rebuild. A picked folder or a finished scan
-/// shows at once. Otherwise rebuilds wait for `REBUILD_EVERY`.
-fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
-    picked_folder || scan_done || since >= REBUILD_EVERY
+/// Whether to rebuild the rows now, with `wait` to go until it's their turn. A picked folder shows at
+/// once, and so does a scan that has just finished.
+fn rebuild_now(picked_folder: bool, just_done: bool, wait: Duration) -> bool {
+    picked_folder || just_done || wait.is_zero()
+}
+
+/// What tells whether a photo's files are still changing.
+#[derive(Clone, Copy)]
+struct Changing<'a> {
+    scan: Option<&'a Scan>,
+    changed: &'a HashSet<PathBuf>,
+}
+
+impl Changing<'_> {
+    /// Whether another app may still be writing the photo, or it's about to load again. Then it's no
+    /// wonder when it can't be shown.
+    fn has(self, key: &Path, photo: &Photo) -> bool {
+        self.changed.contains(key)
+            || (self.scan).is_some_and(|scan| scan.scanned().is_unsettled(photo))
+    }
+}
+
+/// What to show for a photo's picture. One whose files are changing isn't said to have failed.
+fn picture_of<'a>(
+    picture: &'a Picture,
+    changing: Changing<'_>,
+    key: &Path,
+    photo: &Photo,
+) -> Shown<'a> {
+    match picture.get(key) {
+        Shown::Failed if changing.has(key, photo) => Shown::Loading,
+        shown => shown,
+    }
+}
+
+/// What to show for a photo's thumbnail, as `picture_of` does for its picture.
+fn thumb_of<'a>(thumbs: &'a mut Thumbs, changing: Changing<'_>, row: &Row) -> Thumb<'a> {
+    match thumbs.get(&row.key) {
+        Thumb::Failed if changing.has(&row.key, &row.photo) => Thumb::Loading,
+        thumb => thumb,
+    }
 }
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its
@@ -2361,6 +2542,111 @@ mod tests {
     }
 
     #[test]
+    fn a_change_seen_just_before_a_folder_is_opened_again_still_goes_past_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("open");
+        std::fs::create_dir(&root).unwrap();
+        // Both have the same size and time.
+        let mut jpegs = [(30, 20), (20, 30)].map(|(w, h)| crate::thumbs::tests::jpeg(w, h));
+        let len = jpegs[0].len().max(jpegs[1].len());
+        let key = root.join("a.jpg");
+        let mut put = |i: usize| {
+            jpegs[i].resize(len, 0);
+            std::fs::write(&key, &jpegs[i]).unwrap();
+            let file = std::fs::File::options().write(true).open(&key).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        };
+        put(0);
+        let cache = Arc::new(Cache::new(
+            &tmp.path().join("cache"),
+            cerno_core::DEFAULT_LIMIT,
+        ));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(root.clone()), Some(cache));
+        let shape = |app: &mut App| {
+            settle(app);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.thumbs.poll();
+                let photos = app.rows.iter().map(|row| (row.key.as_path(), &row.photo));
+                app.thumbs.want(photos);
+                if let Thumb::Ready(texture) = app.thumbs.get(&key) {
+                    return texture.resolution();
+                }
+                assert!(Instant::now() < deadline, "the thumbnail never came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        assert_eq!(shape(&mut app), [30, 20]);
+        put(1);
+        app.changed.insert(key.clone());
+        app.open(root);
+        assert_eq!(shape(&mut app), [20, 30]);
+    }
+
+    #[test]
+    fn the_photo_last_viewed_is_kept_by_its_new_name_when_its_jpeg_changes() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "b.raf"]);
+        let root = tmp.path().to_path_buf();
+        let mut app = App::new(&egui::Context::default(), Some(root.clone()), None);
+        settle(&mut app);
+        app.current.pick(&app.rows, 1);
+        app.keep_viewed();
+        assert_eq!(app.last_photos.get(&root), Some(&*root.join("b.jpg")));
+        let jpeg = root.join("b.jpeg");
+        std::fs::rename(root.join("b.jpg"), &jpeg).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.current.key() != Some(&jpeg) {
+            assert!(Instant::now() < deadline, "the new JPEG never came");
+            app.refresh();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.last_photos.get(&root), Some(&*jpeg));
+    }
+
+    #[test]
+    fn a_photo_stays_zoomed_when_its_jpeg_takes_a_duplicates_name() {
+        let tmp = shoot(&["a.raf"]);
+        let root = tmp.path().to_path_buf();
+        let [jpeg, duplicate] = ["a.jpeg", "a.jpg"].map(|name| root.join(name));
+        fs::write(&jpeg, crate::thumbs::tests::jpeg(400, 300)).unwrap();
+        fs::write(&duplicate, crate::thumbs::tests::jpeg(200, 100)).unwrap();
+        let mut app = App::new(&egui::Context::default(), Some(root), None);
+        settle(&mut app);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0));
+        let load = |app: &mut App, keys: &[&PathBuf]| {
+            while keys
+                .iter()
+                .any(|key| app.picture.full(key).is_none() || app.picture.is_outdated(key))
+            {
+                assert!(Instant::now() < deadline, "the pictures never came");
+                std::thread::sleep(Duration::from_millis(1));
+                app.poll_picture();
+                app.want_near(space, 1.0);
+            }
+        };
+        // The duplicate's picture is loaded beforehand, as its neighbour.
+        load(&mut app, &[&jpeg, &duplicate]);
+        assert_eq!(app.current.key(), Some(&*jpeg));
+        let size = egui::vec2(400.0, 300.0);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        fs::rename(&jpeg, &duplicate).unwrap();
+        while app.current.key() != Some(&*duplicate) {
+            assert!(Instant::now() < deadline, "the new JPEG never came");
+            app.refresh();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.picture.is_outdated(&duplicate));
+        app.poll_picture();
+        assert!(!app.zoom.is_fit());
+        load(&mut app, &[&duplicate]);
+        assert_eq!(app.picture.full(&duplicate), Some((400, 300)));
+        assert!(!app.zoom.is_fit());
+    }
+
+    #[test]
     fn opening_a_folder_lists_it_and_its_subfolders() {
         let tmp = shoot(&["a.jpg", "x/b.jpg", "x/y/c.raf"]);
         let mut app = App::new(
@@ -2553,6 +2839,52 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_that_comes_while_a_filter_is_on_takes_neither_the_view_nor_its_place() {
+        let tmp = shoot(&["b.jpg", "c.jpg", "e.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "Ce");
+        let poll_until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !there(app) {
+                assert!(Instant::now() < deadline, "it never came: {}", shown(app));
+                std::thread::sleep(Duration::from_millis(1));
+                app.poll_marks();
+                app.refresh();
+                app.update_rows();
+            }
+        };
+        let wait_for = |app: &mut App, expected: &str| {
+            poll_until(app, &|app| shown(app) == expected);
+        };
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        wait_for(&mut app, "aCe");
+        // One marked elsewhere stays in view until another filter is picked.
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        cerno_core::write_mark(&a, Some(&Mark::Delete)).unwrap();
+        poll_until(&mut app, &|app| {
+            app.marks.get(&tmp.path().join("a.jpg")) == Some(&Mark::Delete)
+        });
+        assert_eq!(shown(&app), "aCe");
+        // Another photo comes by its name, without a mark.
+        for file in ["a.jpg", "a.xmp"] {
+            fs::remove_file(tmp.path().join(file)).unwrap();
+        }
+        wait_for(&mut app, "Ce");
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        wait_for(&mut app, "aCe");
+        // The next one that shows takes the place of one that goes.
+        fs::remove_file(tmp.path().join("c.jpg")).unwrap();
+        wait_for(&mut app, "aE");
+        app.pick_filter(Filter::Delete);
+        assert_eq!(shown(&app), "B");
+        app.pick_filter(Filter::All);
+        assert_eq!(shown(&app), "aBe");
+    }
+
+    #[test]
     fn a_photo_that_a_failed_write_gives_its_old_mark_back_shows_when_no_other_does() {
         let tmp = shoot(&["a.jpg", "b.jpg"]);
         mark_deletes(tmp.path(), &["a"]);
@@ -2608,6 +2940,27 @@ mod tests {
     }
 
     #[test]
+    fn undo_shows_a_photo_the_filter_hides_that_got_its_jpeg_since() {
+        let tmp = shoot(&["a.raf", "b.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.show.photos()[0].kind != cerno_core::Kind::RafJpg || app.show.is_reading() {
+            assert!(Instant::now() < deadline, "the JPEG never came");
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_marks();
+            app.refresh();
+            app.update_rows();
+        }
+        assert_eq!(shown(&app), "B");
+        app.undo();
+        assert_eq!(shown(&app), "Ab");
+    }
+
+    #[test]
     fn undo_in_another_folder_shows_its_photo_with_a_filter_on() {
         let tmp = shoot(&["x/a.jpg", "x/b.jpg", "x/c.jpg", "y/d.jpg"]);
         mark_deletes(tmp.path(), &["x/a", "y/d"]);
@@ -2644,6 +2997,7 @@ mod tests {
             app.mark(key);
             let mut first = app.rows[0].clone();
             first.key = tmp.path().join("a.jpg");
+            first.photo = cerno_core::pair([first.key.clone()]).remove(0);
             app.rows.insert(0, first);
             app.current.find(&app.rows);
             assert_eq!(app.current.index(), Some(1), "{key:?}");
@@ -2909,7 +3263,28 @@ mod tests {
         harness.state_mut().picture.renew(&key);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
+        while harness.state().picture.is_outdated(&key) {
+            assert!(Instant::now() < deadline, "the turned picture never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Another app changed it, and its new details are still to come.
+        harness.state_mut().details.renew(&key);
+        shift_z(&mut harness);
+        assert!(!harness.state().zoomed());
+        while !harness.state().details.is_done(&key) {
+            assert!(Instant::now() < deadline, "the new details never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let app = harness.state_mut();
+        app.details.set_focus(&key, [0.5, 0.5]);
+        // Another change was seen, and nothing has been asked for again yet.
+        app.changed.insert(key.clone());
+        shift_z(&mut harness);
+        assert!(!harness.state().zoomed());
+        let app = harness.state_mut();
+        app.changed.clear();
         app.zoom.centre_on(egui::pos2(0.5, 0.5));
         // Its picture isn't there to say how it's turned.
         app.picture = Picture::with_workers(&app.ctx, Vec::new());
@@ -2921,6 +3296,12 @@ mod tests {
         wait_for_details(&mut harness);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
+        // Unless it changed, and may have one now.
+        let app = harness.state_mut();
+        app.changed.insert(key);
+        app.zoom.centre_on(egui::pos2(0.5, 0.5));
+        shift_z(&mut harness);
+        assert!(harness.state().zoomed());
     }
 
     #[test]
@@ -3158,8 +3539,11 @@ mod tests {
             let app = harness.state_mut();
             app.current.start_at(Some(tmp.path().join("180.jpg")));
             app.current.find(&app.rows);
+            // The rest is on its way.
+            app.stale = true;
+            (app.built_at, app.rebuild_after) = (Some(Instant::now()), Duration::MAX);
             assert!(on_screen(&mut harness));
-            harness.state_mut().stale = true;
+            harness.state_mut().rebuild_after = Duration::ZERO;
             assert!(on_screen(&mut harness));
             assert_eq!(harness.state().current.index(), Some(180));
         }
@@ -3191,6 +3575,8 @@ mod tests {
             app.current.find(&app.rows);
             harness.input_mut().events.push(key_down(egui::Key::Enter));
             harness.step();
+            // Long enough after the last rebuild for another.
+            harness.state_mut().built_at = None;
             harness.state_mut().stale = true;
             harness.step();
             let app = harness.state();
@@ -3827,10 +4213,10 @@ mod tests {
     }
 
     #[test]
-    fn rebuilds_wait_their_turn_only_while_scanning() {
+    fn rebuilds_wait_their_turn_unless_a_folder_was_picked_or_the_scan_is_done() {
         let soon = REBUILD_EVERY / 2;
         assert!(!rebuild_now(false, false, soon));
-        assert!(rebuild_now(false, false, REBUILD_EVERY));
+        assert!(rebuild_now(false, false, Duration::ZERO));
         assert!(
             rebuild_now(true, false, soon),
             "a picked folder shows at once"

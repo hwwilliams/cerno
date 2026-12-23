@@ -126,21 +126,29 @@ impl Id {
     }
 }
 
-/// Whether the file at `path` was written, renamed or put there at `time` or later. An app can set the
-/// time a file was saved, but not this one. True where the system doesn't keep it.
-pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+/// The second in which the file at `path` was last written, renamed or put there. An app can set the
+/// time a file was saved, but not this one. For a link, it's the later of its own time and its file's. Now
+/// where the system doesn't keep it.
+pub fn touched(path: &Path) -> io::Result<SystemTime> {
+    let meta = fs::metadata(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let since = time.duration_since(SystemTime::UNIX_EPOCH);
-        let since = since.unwrap_or_default().as_secs() as i64;
-        fs::metadata(path).is_ok_and(|meta| meta.ctime() >= since)
+        let at = meta.ctime().max(fs::symlink_metadata(path)?.ctime());
+        Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(at.max(0) as u64))
     }
     #[cfg(not(unix))]
     {
-        let _ = time;
-        exists(path).unwrap_or(false)
+        let _ = meta;
+        Ok(SystemTime::now())
     }
+}
+
+/// Whether the file at `path` was `touched` at `time` or later.
+pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    let since = Duration::from_secs(since.unwrap_or_default().as_secs());
+    touched(path).is_ok_and(|at| at >= SystemTime::UNIX_EPOCH + since)
 }
 
 /// Whether anything is at `path`, a link to nothing included.
@@ -572,7 +580,14 @@ fn copy_across(from: &Path, to: &Path) -> io::Result<(Went, Option<Version>)> {
     }
     let Copied { mut temp, original } = copy_beside(from, folder_of(to))?;
     let version = original.version;
-    let placed = temp.place(to)?;
+    let placed = match temp.place(to) {
+        // Its name may be taken, but there is no original to try the next one with.
+        Err(e) if original.gone => {
+            let why = format!("{e}, so its copy is {}", temp.keep().display());
+            return Err(io::Error::other(why));
+        }
+        placed => placed?,
+    };
     drop(temp);
     let safe = sync_names(to);
     #[cfg(test)]
@@ -634,24 +649,28 @@ fn copy_then_remove(
 ) -> io::Result<(Went, Option<NewCopy>)> {
     let mut file = create_new(to, true)?;
     let own = Id::of_meta(&file.metadata()?);
-    let copied = copy_into(from, &mut file).and_then(|original| {
-        if only.is_some_and(|only| original.id().ok() != Some(only)) {
-            return Err(not_the_one());
-        }
-        let version = Version::from_meta(&file.metadata()?)?;
-        // Its name has to be safe too before the original goes.
-        sync_names(to)?;
-        let copy = Held {
-            version,
-            file,
-            sum: original.sum,
-            gone: false,
-        };
-        Ok((original, copy))
-    });
-    let (original, copy) = copied.inspect_err(|_| {
+    let undo = |e: io::Error| {
         let _ = remove_only(to, own);
-    })?;
+        e
+    };
+    let original = copy_into(from, &mut file).map_err(undo)?;
+    let safe = match only {
+        Some(only) if original.id().ok() != Some(only) => Err(not_the_one()),
+        // Its name has to be safe too before the original goes.
+        _ => sync_names(to),
+    };
+    // Once the original is gone, nothing is deleted any more. This may be the last copy.
+    if let Err(e) = safe
+        && !original.gone
+    {
+        return Err(undo(e));
+    }
+    let copy = Held {
+        version: Version::from_meta(&file.metadata()?)?,
+        file,
+        sum: original.sum,
+        gone: false,
+    };
     #[cfg(test)]
     hooks::after_copy(to);
     let version = original.version;
@@ -945,6 +964,19 @@ pub(crate) mod hooks {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_there_now_counts_as_touched_now_whatever_it_links_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        // It was there before this was built.
+        let old = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let link = tmp.path().join("a.xmp");
+        std::os::unix::fs::symlink(old, &link).unwrap();
+        assert!(touched(&link).unwrap() > touched(old).unwrap());
+        std::os::unix::fs::symlink("gone", tmp.path().join("b.xmp")).unwrap();
+        assert!(touched(&tmp.path().join("b.xmp")).is_err());
+    }
 
     #[test]
     fn a_bare_file_name_is_in_the_current_folder() {
@@ -1260,6 +1292,21 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn the_last_copy_stays_when_its_name_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "the last one").unwrap();
+        fs::write(&to, "taken").unwrap();
+        hooks::on_read(|read| fs::remove_file(read).unwrap());
+        let error = copy_across(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let error = error.to_string();
+        let copy = error.split("its copy is ").nth(1).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "the last one");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "taken");
+    }
+
     /// The first copy goes to a hidden name, and gets its own with another copy.
     #[test]
     fn a_file_goes_to_another_disk_that_can_only_copy() {
@@ -1363,10 +1410,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
-        for rename in [copy_then_remove, RENAMES[3]] {
+        let ways = [copy_then_remove, RENAMES[3]];
+        for (rename, no_sync) in ways.map(|way| [(way, false), (way, true)]).concat() {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "the last one").unwrap();
+            hooks::NO_SYNC.set(no_sync);
             hooks::on_read(|read| fs::remove_file(read).unwrap());
             // Another app takes the name right after.
             let theirs = from.clone();
