@@ -358,7 +358,7 @@ impl Settings {
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
         let overlay = section(viewing, "overlay");
-        set_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
+        write_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
 
         let export = section(doc.as_table_mut(), "export");
         set(export, "folder", self.export_folder.as_str());
@@ -369,7 +369,7 @@ impl Settings {
         set(metadata, "artist", self.artist.as_str());
         set(metadata, "copyright", self.copyright.as_str());
         let remove = section(metadata, "remove");
-        set_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
+        write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
 
         let cache = section(doc.as_table_mut(), "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -578,15 +578,15 @@ fn read_switches<T: Ord + Copy>(
     Ok(())
 }
 
-/// Writes a switch in `table` for each of `all`, on when `set` has it. `key` names each one.
-fn set_switches<T: Ord + Copy>(
+/// Writes a switch in `table` for each of `all`, on when `on` has it. `key` names each one.
+fn write_switches<T: Ord + Copy>(
     table: &mut dyn TableLike,
     all: &[T],
     key: fn(T) -> &'static str,
-    set: &BTreeSet<T>,
+    on: &BTreeSet<T>,
 ) {
     for item in all {
-        self::set(table, key(*item), set.contains(item));
+        set(table, key(*item), on.contains(item));
     }
 }
 
@@ -661,17 +661,14 @@ pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
     })
 }
 
-/// What's wrong with the way `folder` is written, as a move target or export folder has it.
-/// `own_folder` says whether `./` alone, or `.`, may name the photo's own folder.
+/// What's wrong with the way `folder` is written, as a move target or the export folder has it.
+/// `own_folder` says whether `./` alone may name the photo's own folder.
 fn folder_shape(folder: &str, own_folder: bool) -> Option<FolderProblem> {
     if folder.trim().is_empty() {
         return Some(FolderProblem::Empty);
     }
-    if folder.contains(char::REPLACEMENT_CHARACTER) {
+    if folder.contains([char::REPLACEMENT_CHARACTER, '\0']) {
         return Some(FolderProblem::NotText);
-    }
-    if own_folder && folder == "." {
-        return None;
     }
     if let Some(inside) = folder.strip_prefix("./") {
         let mut parts = Path::new(inside).components();
@@ -697,30 +694,26 @@ pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
     }
     let unknown = |text: String| Err(PatternProblem::Unknown(text));
     let mut parts = Vec::new();
-    let mut pieces = pattern.split('{');
-    // Each piece after the first starts with a tag, which runs to the first `}`.
-    let mut rest = pieces.next().unwrap_or_default();
-    for piece in pieces {
-        if rest.contains('}') {
+    for (i, piece) in pattern.split('{').enumerate() {
+        // Each piece after the first starts with a tag, which runs to the first `}`.
+        let text = if i == 0 {
+            piece
+        } else {
+            let Some((tag, after)) = piece.split_once('}') else {
+                return unknown(format!("{{{piece}"));
+            };
+            let Some(tag) = NameTag::ALL.into_iter().find(|t| t.key() == tag) else {
+                return unknown(format!("{{{tag}}}"));
+            };
+            parts.push(NamePart::Tag(tag));
+            after
+        };
+        if text.contains('}') {
             return unknown("}".to_owned());
         }
-        if !rest.is_empty() {
-            parts.push(NamePart::Text(rest));
+        if !text.is_empty() {
+            parts.push(NamePart::Text(text));
         }
-        let Some((tag, after)) = piece.split_once('}') else {
-            return unknown(format!("{{{piece}"));
-        };
-        let Some(tag) = NameTag::ALL.into_iter().find(|t| t.key() == tag) else {
-            return unknown(format!("{{{tag}}}"));
-        };
-        parts.push(NamePart::Tag(tag));
-        rest = after;
-    }
-    if rest.contains('}') {
-        return unknown("}".to_owned());
-    }
-    if !rest.is_empty() {
-        parts.push(NamePart::Text(rest));
     }
     Ok(parts)
 }
@@ -777,14 +770,16 @@ pub enum TargetProblem {
     SameAs(usize),
 }
 
-/// Why the export folder can't be used.
+/// Why the export folder can't be used. The checks a move target's folder shares with it give
+/// one of these too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderProblem {
     /// There is none.
     Empty,
-    /// It has the sign that stands in for a part that isn't UTF-8 text.
+    /// It has a NUL character, or the sign that stands in for a part that isn't UTF-8 text.
     NotText,
-    /// It starts with `./`, and goes outside the photo's own folder.
+    /// It starts with `./`, and goes outside the photo's own folder. For a move target, it also
+    /// names no folder inside it.
     NotInside,
     /// It starts with none of `./`, `~/` and `/`.
     NotFull,
@@ -1368,7 +1363,8 @@ maker_notes = false
         for (folder, problem) in [
             ("./export", None),
             ("./", None),
-            (".", None),
+            (".", Some(NotFull)),
+            ("./a\0b", Some(NotText)),
             ("./a/b", None),
             ("~/Exports", None),
             ("/photos/été/out", None),
