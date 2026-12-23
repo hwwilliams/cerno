@@ -1160,7 +1160,6 @@ impl App {
         overlay::show(ui, space, &texts, tag);
     }
 
-    /// Full view: the current photo alone, filling the window, fit or zoomed.
     /// While an export runs in full view, a bar under the picture with its count and Stop, which the
     /// status bar holds outside full view. It covers none of the picture (D-153).
     fn export_bar(&mut self, ui: &mut egui::Ui) {
@@ -1177,6 +1176,7 @@ impl App {
         }
     }
 
+    /// Full view: the current photo alone, filling the window, fit or zoomed.
     fn full_view(&mut self, ui: &mut egui::Ui) {
         if self.keys(&ui.ctx().clone()) {
             ui.ctx().request_discard("a key acted");
@@ -1365,8 +1365,11 @@ impl App {
             ui.ctx()
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
-            // A dialog, over full view, needs the pointer.
-            if !self.dialog_open() {
+            // A dialog, over full view, needs the pointer, and so does the export's bar under the
+            // picture (D-153).
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            let under = pointer.is_some_and(|at| !space.contains(at));
+            if !self.dialog_open() && !under {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             }
             return false;
@@ -3503,6 +3506,18 @@ mod tests {
             bar.bottom() <= window.bottom() && bar.top() > window.bottom() - 60.0,
             "{bar:?}"
         );
+        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        assert!(picture.bottom() <= bar.top(), "{picture:?} {bar:?}");
+        // The pointer hides when it rests on the picture, but not on Stop (D-62).
+        let rests = |harness: &mut Harness<'_, App>| {
+            let frames = ((HIDE_AFTER + 0.5) / harness.ctx.input(|i| i.stable_dt) as f64) as usize;
+            harness.run_steps(frames);
+            harness.output().platform_output.cursor_icon != egui::CursorIcon::None
+        };
+        harness.get_by_label("Stop").hover();
+        assert!(rests(&mut harness), "the pointer hid on Stop");
+        harness.get_by_role(egui::accesskit::Role::Image).hover();
+        assert!(!rests(&mut harness), "the pointer stayed on the picture");
         stop_at_the_first(&mut harness, &word);
         assert!(harness.state().full_view);
     }
