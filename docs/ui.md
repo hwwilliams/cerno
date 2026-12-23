@@ -115,6 +115,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - When two bursts meet, the camera's own count of its photos tells them apart, even with the second one's first frames gone. A camera that doesn't write that count can leave the two as one group. That happens only when the numbers go on rising from the first burst to the second.
 - An edited copy of a frame doesn't end the group (D-131). By default the copy has no line and no place, and the line breaks there. The place counts only the frames. With "Show edited copies as part of a burst" on in Settings, the line runs under the copy too, and the copy counts as one of the photos.
 - Cerno takes a photo for an edited copy by its name and its number. The name is the frame's name with more after it, such as "DSCF0002-edit" or "DSCF0002 (1)". A digit right after the frame's name makes it another photo. The number is the frame's own, or missing, since some editors leave it out.
+- A copy has to sort right after its frame, or after another copy of it. Files can be named so that other frames come in between, such as "101500", "101500-1", "101500-2" and then the copy "101500-edit". Cerno takes that copy for a photo of its own.
 - A copy whose original is gone is a frame like the others when it kept its number.
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
 - A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
