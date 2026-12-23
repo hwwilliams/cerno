@@ -13,6 +13,13 @@ pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
 /// A photo marked for delete. What's drawn on it is `ON_DELETE`.
 pub const DELETE: Color32 = Color32::from_rgb(0xd2, 0x33, 0x28);
 pub const ON_DELETE: Color32 = Color32::WHITE;
+/// The cross over a photo marked for delete (D-111). It's a lighter red, which shows better in thin
+/// lines on a dimmed photo.
+pub const DELETE_CROSS: Color32 = Color32::from_rgb(0xf4, 0x64, 0x4c);
+/// Around the cross, which would hardly show on a white photo without it, dimmed or not.
+pub const CROSS_EDGE: Color32 = FILM;
+/// Over the thumbnail of a photo marked for delete, to dim it. White becomes this grey.
+pub const DIMMED: Color32 = Color32::from_gray(100);
 
 /// A photo marked for a move. What's drawn on it is `ON_MOVE`.
 pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
@@ -54,7 +61,9 @@ pub const NO_MARK_LIT: Color32 = RAISED;
 pub const NO_MARK_EDGE: Color32 = DIM_TEXT;
 /// Over a lit mark key's own colour, for the cap in it.
 pub const LIT_CAP: Color32 = Color32::from_black_alpha(64);
-/// Over the picture, behind the shot details.
+/// The square where the camera focused.
+pub const FOCUS: Color32 = TEXT;
+/// Over the picture, behind the shot details and around the focus point's square.
 pub const SHADE: Color32 = Color32::from_black_alpha(184);
 /// Over the window, behind a dialog.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
@@ -250,7 +259,17 @@ pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response 
     outlined(ui, |ui| ui.checkbox(on, text))
 }
 
-/// Has the checkbox that `add` adds drawn with that outline.
+/// Adds the choice of `this` for `value` to `ui`, with an outline as a checkbox has.
+pub fn radio<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    this: T,
+    text: &str,
+) -> egui::Response {
+    outlined(ui, |ui| ui.radio_value(value, this, text))
+}
+
+/// Has the checkbox or the choice that `add` adds drawn with that outline.
 pub fn outlined<T>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> T) -> T {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
@@ -427,6 +446,11 @@ mod tests {
             (HERE, FILM),
             (HERE, ROW),
             (DELETE, FILM),
+            (DELETE_CROSS, FILM),
+            (DELETE_CROSS, Color32::BLACK),
+            (DELETE_CROSS, CROSS_EDGE),
+            // The brightest a photo marked for delete gets.
+            (CROSS_EDGE, DIMMED),
             (MOVE, FILM),
         ] {
             let ratio = contrast(shape, behind);
