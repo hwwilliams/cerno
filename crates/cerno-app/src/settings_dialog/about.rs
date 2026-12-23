@@ -9,19 +9,27 @@ use crate::look;
 /// The button that opens the log folder.
 const SHOW_LOGS: &str = "Show logs";
 
+/// The version of Cerno in use.
+const VERSION: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
+
+/// The section's buttons that need more than what the open dialog holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Click {
+    /// Opens the log folder in the file manager.
+    ShowLogs,
+}
+
 impl Open {
-    /// Draws the section, with Show logs off when Cerno runs without a log file. Gives whether Show
-    /// logs was clicked.
-    pub(super) fn about_section(&self, ui: &mut egui::Ui) -> bool {
+    /// Draws the section, with Show logs off when Cerno runs without a log file. Gives the button
+    /// clicked.
+    pub(super) fn about_section(&self, ui: &mut egui::Ui) -> Option<Click> {
         ui.horizontal(|ui| {
-            ui.label(look::bold_text(&format!(
-                "Cerno {}",
-                env!("CARGO_PKG_VERSION")
-            )));
+            ui.label(look::bold_text(VERSION));
             ui.add_space(8.0);
-            ui.add_enabled(self.has_logs, egui::Button::new(SHOW_LOGS))
-                .on_disabled_hover_text("Cerno has no log folder to show.")
-                .clicked()
+            let show_logs = ui
+                .add_enabled(self.has_logs, egui::Button::new(SHOW_LOGS))
+                .on_disabled_hover_text("Cerno has no log folder to show.");
+            show_logs.clicked().then_some(Click::ShowLogs)
         })
         .inner
     }
@@ -45,7 +53,8 @@ mod tests {
     #[test]
     fn the_section_names_the_version_in_use() {
         let (_tmp, _file, harness) = open_at(Section::About, "");
-        harness.get_by_label(&format!("Cerno {}", env!("CARGO_PKG_VERSION")));
+        harness.get_by_label(VERSION);
+        assert!(VERSION.ends_with(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
