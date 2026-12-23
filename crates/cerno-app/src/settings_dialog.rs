@@ -13,6 +13,7 @@ use crate::dialog;
 use crate::look;
 use crate::task::Task;
 
+mod about;
 mod cache;
 pub(crate) mod export;
 mod marking;
@@ -41,15 +42,17 @@ pub enum Section {
     Export,
     Metadata,
     Cache,
+    About,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Marking,
         Section::Viewing,
         Section::Export,
         Section::Metadata,
         Section::Cache,
+        Section::About,
     ];
 
     fn name(self) -> &'static str {
@@ -59,6 +62,7 @@ impl Section {
             Section::Export => "Export",
             Section::Metadata => "Metadata",
             Section::Cache => "Cache",
+            Section::About => "About",
         }
     }
 
@@ -70,6 +74,7 @@ impl Section {
             Section::Export => "export",
             Section::Metadata => "metadata",
             Section::Cache => "cache",
+            Section::About => "about",
         }
     }
 
@@ -94,6 +99,10 @@ pub struct SettingsDialog {
     pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
     pub section: Section,
+    /// The folder the log is written to. None when Cerno runs without a log file.
+    pub log_folder: Option<PathBuf>,
+    /// Whether Show logs was clicked since the window last took this.
+    pub(crate) logs_asked: bool,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -192,6 +201,8 @@ struct Open {
     saving: Option<Task<Saved>>,
     /// What the cache holds has been counted for the Cache section.
     counted: bool,
+    /// Cerno writes a log file, so Show logs has a folder to open.
+    has_logs: bool,
     /// The dialog hasn't been drawn yet, so nothing in it has the keyboard focus.
     new: bool,
 }
@@ -222,6 +233,8 @@ impl SettingsDialog {
                 .pick_folder()
             }),
             section: Section::default(),
+            log_folder: None,
+            logs_asked: false,
             open: None,
             held: cache.map(Held::new),
         }
@@ -261,6 +274,7 @@ impl SettingsDialog {
             ask: false,
             saving: None,
             counted: false,
+            has_logs: self.log_folder.is_some(),
             new: true,
         });
         open.show_presets(&presets);
@@ -374,6 +388,7 @@ impl SettingsDialog {
             Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
+            Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
             None => {}
         }
         emptied
@@ -388,6 +403,7 @@ enum Button {
     Marking(marking::Click),
     Export(export::Click),
     Cache(cache::Click),
+    About(about::Click),
 }
 
 impl Open {
@@ -458,7 +474,7 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
-            Section::Viewing | Section::Metadata => false,
+            Section::Viewing | Section::Metadata | Section::About => false,
             Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
             Section::Cache => self.limit_mb().is_none(),
         }
@@ -537,6 +553,7 @@ impl Open {
                                 .cache_section(ui, can_save, default_folder, held)
                                 .map(Button::Cache);
                         }
+                        Section::About => clicked = self.about_section(ui).map(Button::About),
                     });
                 });
         });
@@ -1046,9 +1063,9 @@ mod tests {
     fn the_keyboard_alone_changes_the_limit() {
         let (_tmp, file, mut harness) = open("");
         settle(&mut harness);
-        // From the section, where the focus starts, past Browse… to the limit, and on past the button
-        // that empties the cache to Save.
-        for _ in 0..2 {
+        // From the section, where the focus starts, past About below it and Browse… to the limit, and
+        // on past the button that empties the cache to Save.
+        for _ in 0..3 {
             harness.key_press(egui::Key::Tab);
             harness.run();
         }

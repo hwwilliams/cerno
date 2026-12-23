@@ -30,7 +30,7 @@ use crate::look;
 use crate::mark_keys;
 use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
-use crate::other_apps::OtherApps;
+use crate::other_apps::{Action, OtherApps};
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{self, Picture, Shown, Wanted};
@@ -412,6 +412,13 @@ impl App {
     /// Takes what later starts ask from `requests` (D-140).
     pub fn with_requests(mut self, requests: Mailbox) -> App {
         self.requests = requests;
+        self
+    }
+
+    /// Shows `folder` when Show logs in Settings › About is clicked (D-147). With none, the button
+    /// is off, since Cerno runs without a log file.
+    pub fn with_log_folder(mut self, folder: Option<PathBuf>) -> App {
+        self.settings.log_folder = folder;
         self
     }
 
@@ -1933,7 +1940,13 @@ impl App {
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
-        if self.settings.show(ctx) {
+        let emptied = self.settings.show(ctx);
+        if std::mem::take(&mut self.settings.logs_asked)
+            && let Some(folder) = self.settings.log_folder.clone()
+        {
+            self.other_apps.start(ctx, Action::OpenFolder, folder);
+        }
+        if emptied {
             self.thumbs.clear();
             self.details.clear();
             self.want_all_details();
@@ -4952,6 +4965,30 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn show_logs_in_settings_opens_the_log_folder_and_says_when_it_cant() {
+        let logs = PathBuf::from("/state/cerno/logs");
+        let (_tmp, mut harness, asked) = with_menu(&["a.jpg"], false);
+        harness.state_mut().settings.log_folder = Some(logs.clone());
+        harness.state_mut().settings.section = Section::About;
+        harness.key_press(egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Show logs").click();
+        harness.run();
+        assert_eq!(picked(&asked), (Action::OpenFolder, logs));
+
+        harness.state_mut().other_apps =
+            OtherApps::with_run(|_, _| Err(std::io::Error::other("why")));
+        harness.get_by_label("Show logs").click();
+        let message = "Can't open the folder /state/cerno/logs: why";
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while harness.query_by_label(message).is_none() {
+            assert!(Instant::now() < deadline, "no message came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

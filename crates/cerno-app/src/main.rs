@@ -70,7 +70,7 @@ fn main() -> eframe::Result {
         .as_ref()
         .and_then(|loaded| loaded.as_ref().ok().cloned())
         .unwrap_or_default();
-    start_log(settings.log_level);
+    let log_folder = start_log(settings.log_level);
     log::info!(
         "Cerno {} on {} {}",
         env!("CARGO_PKG_VERSION"),
@@ -109,10 +109,11 @@ fn main() -> eframe::Result {
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
-            Ok(Box::new(app.with_places(Places {
+            let app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
-            })))
+            });
+            Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
     if let Err(e) = &ended {
@@ -220,18 +221,18 @@ mod one_window {
     }
 }
 
-/// Starts writing the log, in the system's folder for logs (D-147). With no home folder to hold
-/// it, warnings and errors go to the terminal instead.
-fn start_log(level: LevelFilter) {
-    let installed = match log_file::default_folder() {
-        Some(folder) => LogFile::start(folder, level, Homes::of_user())
+/// Starts writing the log, in the system's folder for logs (D-147), and gives that folder. With no
+/// home folder to hold it, warnings and errors go to the terminal instead.
+fn start_log(level: LevelFilter) -> Option<PathBuf> {
+    let installed = log_file::default_folder().and_then(|folder| {
+        LogFile::start(folder, level, Homes::of_user())
             .install()
-            .is_ok(),
-        None => false,
-    };
-    if !installed && log::set_logger(&Terminal).is_ok() {
+            .ok()
+    });
+    if installed.is_none() && log::set_logger(&Terminal).is_ok() {
         log::set_max_level(LevelFilter::Warn);
     }
+    installed.map(|log| log.folder().to_path_buf())
 }
 
 /// Writes warnings and errors to the terminal, for a Cerno with no log file.

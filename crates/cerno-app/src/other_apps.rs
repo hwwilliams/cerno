@@ -1,10 +1,11 @@
 //! Opens a photo's file in the app the system uses for it, and shows it in the file manager
-//! (D-102). Its name goes to the system as it is, never through a shell.
+//! (D-102). It also opens the log folder (D-147). A name goes to the system as it is, never through
+//! a shell.
 //!
 //! Paths are absolute. The system's answer may come only when the other app closes, so each call
 //! runs on a thread that nothing waits for, unlike a `Task`'s.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ use crate::app::display_name;
 pub enum Action {
     Open,
     ShowInFolder,
+    /// Opens a folder in the file manager, and makes it first if it isn't there.
+    OpenFolder,
 }
 
 impl Action {
@@ -30,6 +33,8 @@ impl Action {
         match self {
             Action::Open => format!("Can't open {name}"),
             Action::ShowInFolder => format!("Can't show {name} in its folder"),
+            // Its name alone, such as "logs", wouldn't say where to look.
+            Action::OpenFolder => format!("Can't open the folder {}", file.display()),
         }
     }
 
@@ -38,6 +43,7 @@ impl Action {
         match self {
             Action::Open => open(file),
             Action::ShowInFolder => show_in_folder(file),
+            Action::OpenFolder => open_folder(file),
         }
     }
 }
@@ -107,6 +113,13 @@ fn open(file: &Path) -> io::Result<()> {
     // The system's own answer doesn't say that a file is gone, or that it can't be read.
     File::open(file)?;
     run(&mut opener(file), "no app could open it")
+}
+
+/// Opens `folder` in the default app for folders, which is the file manager. A folder that isn't
+/// there is made first, as the log's folder is until its first line, or once the user deletes it.
+fn open_folder(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    run(&mut opener(folder), "no app could open it")
 }
 
 /// Shows `file` in Finder, selected.
@@ -313,6 +326,18 @@ mod tests {
             let error = open(&locked).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_made_says_so_with_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A file is in the way of the folder.
+        fs::write(tmp.path().join("state"), "").unwrap();
+        let logs = tmp.path().join("state/logs");
+        assert!(open_folder(&logs).is_err());
+        assert!(!logs.exists());
+        let failure = Action::OpenFolder.failure(&logs);
+        assert_eq!(failure, format!("Can't open the folder {}", logs.display()));
     }
 
     #[cfg(not(target_os = "macos"))]
