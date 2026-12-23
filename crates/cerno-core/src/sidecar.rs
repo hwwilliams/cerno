@@ -310,7 +310,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<Sidecar>> {
 /// Whether the sidecar at `path` is still as Cerno read it (`old`), so a write never loses a
 /// change another app made in the meantime. Its permissions count too, so a sidecar made
 /// read-only in the meantime is left alone (D-92).
-fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
+pub(crate) fn unchanged(path: &Path, old: Option<&Sidecar>) -> io::Result<bool> {
     Ok(match old {
         None => !exists(path)?,
         Some(old) => read(path)?
@@ -358,10 +358,25 @@ fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Res
 /// Deletes the sidecar at `path`, as long as it's still as Cerno read it (`old`). `false` means
 /// it changed, so nothing was deleted. It's looked at again where no other app can save over it.
 pub(crate) fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
+    remove_when(path, old, || Ok(()))
+}
+
+/// Does what `remove` does, unless `may_go` gives an error once the sidecar is out of reach of other
+/// apps. Then it gets its name back.
+pub(crate) fn remove_when(
+    path: &Path,
+    old: &Sidecar,
+    may_go: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     if !unchanged(path, Some(old))? {
         return Ok(false);
     }
-    let removed = match file::remove_if(path, |hidden| unchanged(hidden, Some(old))) {
+    let is_it = |hidden: &Path| {
+        may_go()?;
+        // Last, since an app that still has it open can write to it while `may_go` looks elsewhere.
+        unchanged(hidden, Some(old))
+    };
+    let removed = match file::remove_if(path, is_it) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
         other => other?,
     };
@@ -737,6 +752,18 @@ pub(crate) mod tests {
         assert_eq!(names(tmp.path()), ["a.xmp"]);
         take_back_if_gone(&a, &own(&path), b"mine").unwrap_err();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_edited_while_the_new_one_is_looked_at_is_kept() {
+        let tmp = folder(&[("a.xmp", "mine")]);
+        let path = tmp.path().join("a.xmp");
+        let old = read(&path).unwrap().unwrap();
+        // An app that has had it open since before the delete.
+        let open = fs::File::options().write(true).open(&path).unwrap();
+        let look = || io::Write::write_all(&mut &open, b"ours");
+        assert!(!remove_when(&path, &old, look).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
     }
 
     #[test]
