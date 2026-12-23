@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+use crate::dialog;
 use crate::look;
 
 /// A group of keys, under a heading of its own.
@@ -101,12 +102,6 @@ const CAPS_WIDTH: f32 = 150.0;
 /// The space over and under the text on a key cap.
 const CAP_PADDING: i8 = 1;
 
-/// The space between the dialog's edges and what's in it.
-const MARGIN: i8 = 14;
-
-/// The least space between the dialog and the window's edges.
-const AROUND: f32 = 16.0;
-
 /// The key list, open or closed.
 #[derive(Default)]
 pub struct KeyList {
@@ -116,8 +111,6 @@ pub struct KeyList {
 /// What the list holds while it's open.
 #[derive(Default)]
 struct Open {
-    /// The size last drawn at.
-    size: egui::Vec2,
     /// Done has had the keyboard focus, so the keyboard starts in the dialog.
     focused: bool,
 }
@@ -136,19 +129,8 @@ impl KeyList {
         let Some(open) = &mut self.open else {
             return;
         };
-        let room = (ctx.content_rect().size()
-            - egui::Vec2::splat(2.0 * (AROUND + f32::from(MARGIN))))
-        .max(egui::Vec2::ZERO);
-        let modal = egui::Modal::new(egui::Id::unique("key list"))
-            .backdrop_color(look::BEHIND_DIALOG)
-            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN))
-            .show(ctx, |ui| open.contents(ui, room));
-        let size = modal.response.rect.size();
-        if size != open.size {
-            // egui centres the dialog by its size in the last frame, so it takes another one.
-            open.size = size;
-            ctx.request_repaint();
-        }
+        let room = dialog::room(ctx);
+        let modal = dialog::show(ctx, "key list", |ui| open.contents(ui, room));
         if modal.should_close() || modal.inner {
             self.open = None;
         }

@@ -25,7 +25,7 @@ pub mod view;
 pub mod watch;
 pub mod xmp;
 
-pub use apply::{Moved, move_photo, trash_photo};
+pub use apply::{Moved, move_photo, target_folder, trash_photo};
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};

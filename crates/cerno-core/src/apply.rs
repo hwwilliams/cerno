@@ -348,7 +348,7 @@ fn mark_changed() -> io::Error {
 }
 
 /// The folder a mark's `to` stands for, for a photo in the folder `from`.
-fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<PathBuf> {
+pub fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<PathBuf> {
     if folder_problem(to).is_some() {
         let why = format!("photos can't be moved to the folder \"{to}\"");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
