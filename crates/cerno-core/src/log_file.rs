@@ -39,14 +39,13 @@ pub fn file_name(day: NaiveDate) -> String {
 /// The day of a log file named by `file_name`. None for any other name.
 fn day_of(name: &str) -> Option<NaiveDate> {
     let date = name.strip_prefix("cerno-")?.strip_suffix(".log")?;
-    // The parser would take a year of any length, and so names `file_name` never makes.
-    if date.len() != "2027-01-05".len() {
-        return None;
-    }
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    // The parser also takes a sign and one-digit months, which `file_name` never writes.
+    (file_name(day) == name).then_some(day)
 }
 
-/// The log files in `folder`, oldest first, with their days and sizes. Other files are left out.
+/// The log files in `folder`, oldest first, with their days and sizes. Other files are left out,
+/// and so is one that another copy of Cerno deletes while this reads the folder.
 fn log_files(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -54,7 +53,10 @@ fn log_files(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, u64)>> {
         let Some(day) = entry.file_name().to_str().and_then(day_of) else {
             continue;
         };
-        let meta = entry.metadata()?;
+        let meta = match entry.metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            meta => meta?,
+        };
         if meta.is_file() {
             files.push((day, entry.path(), meta.len()));
         }
@@ -68,9 +70,10 @@ pub fn newest(folder: &Path) -> Option<PathBuf> {
     log_files(folder).ok()?.pop().map(|(_, path, _)| path)
 }
 
-/// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`. Then
-/// deletes the oldest of the rest until all of them together are under `MOST_BYTES` (D-141).
-/// Today's file is never deleted. Gives how many bytes the files left hold.
+/// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`, and those
+/// dated after it, which only a wrong clock can leave. Then deletes the oldest of the rest until
+/// all of them together are under `MOST_BYTES` (D-141). Today's file is never deleted. Gives how
+/// many bytes the files left hold. A file that can't be deleted is passed over, and counts.
 pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
     clean_to(folder, today, MOST_BYTES - 1)
 }
@@ -79,28 +82,34 @@ pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
 fn clean_to(folder: &Path, today: NaiveDate, most: u64) -> io::Result<u64> {
     let mut kept = Vec::new();
     for (day, path, size) in log_files(folder)? {
-        if (today - day).num_days() > KEEP_DAYS {
-            remove(&path)?;
-        } else {
-            kept.push((day, path, size));
+        let age = (today - day).num_days();
+        if !(0..=KEEP_DAYS).contains(&age) && remove(&path) {
+            continue;
         }
+        kept.push((day, path, size));
     }
     let mut total: u64 = kept.iter().map(|(_, _, size)| size).sum();
     for (day, path, size) in kept {
         if total <= most || day >= today {
             break;
         }
-        remove(&path)?;
-        total -= size;
+        if remove(&path) {
+            total -= size;
+        }
     }
     Ok(total)
 }
 
-/// Deletes the file at `path`. One already gone counts as deleted.
-fn remove(path: &Path) -> io::Result<()> {
+/// Deletes the log file at `path`, and says whether it's gone. One already gone counts as
+/// deleted. Another failure is reported on the terminal, by the file's name alone.
+fn remove(path: &Path) -> bool {
     match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            eprintln!("cerno: can't delete the old log {name}: {e}");
+            false
+        }
+        _ => true,
     }
 }
 
@@ -156,6 +165,8 @@ mod tests {
             "cerno-12027-01-05.log",
             "cerno-2027-01-05.log.bak",
             "cerno-2027-02-30.log",
+            "cerno-+2027-1-05.log",
+            "cerno-+202-01-05.log",
             "notes.txt",
         ] {
             assert_eq!(day_of(other), None, "{other}");
@@ -168,6 +179,8 @@ mod tests {
         let today = day("2027-01-20");
         let at = |days| log_of(tmp.path(), today - chrono::Days::new(days), 10);
         let (twenty, fifteen, fourteen, one, now) = (at(20), at(15), at(14), at(1), at(0));
+        // Only a wrong clock leaves a file dated after today.
+        let ahead = log_of(tmp.path(), today + chrono::Days::new(1), 10);
         let notes = tmp.path().join("notes.txt");
         fs::write(&notes, "kept").unwrap();
         // A folder with a log's name isn't a log.
@@ -175,7 +188,7 @@ mod tests {
         fs::create_dir(&folder).unwrap();
 
         assert_eq!(clean(tmp.path(), today).unwrap(), 30);
-        assert!(!twenty.exists() && !fifteen.exists());
+        assert!(!twenty.exists() && !fifteen.exists() && !ahead.exists());
         assert!(fourteen.exists() && one.exists() && now.exists());
         assert!(notes.exists() && folder.exists());
     }
@@ -196,6 +209,21 @@ mod tests {
         File::create(&now).unwrap().set_len(MOST_BYTES + 1).unwrap();
         assert_eq!(clean(tmp.path(), today).unwrap(), MOST_BYTES + 1);
         assert!(!one.exists() && now.exists());
+    }
+
+    #[test]
+    fn a_log_that_cant_be_deleted_is_passed_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let today = day("2027-01-20");
+        let old = log_of(tmp.path(), day("2026-12-01"), 10);
+        log_of(tmp.path(), today, 5);
+        // A folder that can't be written to holds on to its files.
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let total = clean(tmp.path(), today);
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(total.unwrap(), 15);
+        assert!(old.exists());
     }
 
     #[test]
