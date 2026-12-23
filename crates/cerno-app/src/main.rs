@@ -9,9 +9,27 @@ use eframe::egui;
 use cerno_app::app::{App, LAST_FOLDER};
 use cerno_app::list;
 use cerno_app::run::Places;
+use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::{Cache, Settings, Trash, settings};
+use log::LevelFilter;
 
 fn main() -> eframe::Result {
+    // Read first, since they give the log's level. The log then says how the read went.
+    let file = settings::default_path();
+    let loaded = file.as_deref().map(Settings::load);
+    let settings = loaded
+        .as_ref()
+        .and_then(|loaded| loaded.as_ref().ok().cloned())
+        .unwrap_or_default();
+    start_log(settings.log_level);
+    log::info!(
+        "Cerno {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    report_settings(file.as_deref(), loaded.as_ref());
+
     // The full path, with `..` and links resolved, so the tree and the title show real names.
     // A folder that doesn't exist keeps its path, and the window says it can't open it.
     let given = std::env::args_os()
@@ -32,7 +50,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Cerno",
         options,
         Box::new(move |cc| {
@@ -42,29 +60,45 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
-            let file = settings::default_path();
-            let settings = load_settings(file.as_deref());
             let cache = open_cache(&settings).map(Arc::new);
-            let app = App::new(&cc.egui_ctx, given.or(last), cache);
+            let folder = given.or(last);
+            match &folder {
+                Some(folder) => log::info!("Opening {}", folder.display()),
+                None => log::info!("No folder to open"),
+            }
+            let app = App::new(&cc.egui_ctx, folder, cache);
             let app = app.with_settings(file, settings, cc.storage);
             Ok(Box::new(app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
             })))
         }),
-    )
+    );
+    log::info!("Closed");
+    log::logger().flush();
+    result
 }
 
-/// The settings from the last time (D-114), or the defaults when the file can't be used. The file
-/// stays as it is until the next save, which keeps a copy of it.
-fn load_settings(path: Option<&Path>) -> Settings {
-    let Some(path) = path else {
-        return Settings::default();
+/// Starts writing the log, in the system's folder for logs (D-140). With no home folder there is
+/// no log.
+fn start_log(level: LevelFilter) {
+    let Some(folder) = log_file::default_folder() else {
+        return;
     };
-    Settings::load(path).unwrap_or_else(|e| {
-        eprintln!("cerno: can't use the settings in {}: {e}", path.display());
-        Settings::default()
-    })
+    let _ = LogFile::start(folder, level, Homes::of_user()).install();
+}
+
+/// Says in the log which settings file Cerno read, and how that went (D-125). A file that can't be
+/// used stays as it is until the next save, which keeps a copy of it (D-114).
+fn report_settings(path: Option<&Path>, loaded: Option<&std::io::Result<Settings>>) {
+    match (path, loaded) {
+        (Some(path), Some(Ok(_))) => log::info!("Read the settings in {}", path.display()),
+        (Some(path), Some(Err(e))) => log::warn!(
+            "Can't use the settings in {}, so Cerno uses the defaults: {e}",
+            path.display()
+        ),
+        _ => log::warn!("There's no home folder, so Cerno uses the default settings"),
+    }
 }
 
 /// The thumbnail cache, in the folder and with the limit that `settings` give (D-115). When the
@@ -75,7 +109,7 @@ fn open_cache(settings: &Settings) -> Option<Cache> {
     let cache = Cache::new(&folder, limit);
     // Opens it, and drops what's over a limit made smaller by hand since the last time.
     if let Err(e) = cache.set_limit(limit) {
-        eprintln!("cerno: can't open the cache in {}: {e}", folder.display());
+        log::warn!("Can't open the cache in {}: {e}", folder.display());
     }
     Some(cache)
 }
