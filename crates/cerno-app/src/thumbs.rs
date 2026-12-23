@@ -163,6 +163,7 @@ impl Thumbs {
             if generation != queue.generations.of(&key) {
                 continue;
             }
+            queue.generations.made(&key);
             let texture = image.map(|image| {
                 self.ctx.load_texture(
                     format!("thumbnail {}", key.display()),
@@ -284,7 +285,7 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
                         continue;
                     }
                     queue.making.insert(job.key.clone());
-                    let changed = queue.generations.make(&job.key);
+                    let changed = queue.generations.is_unmade(&job.key);
                     break (job, changed);
                 }
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -621,7 +622,7 @@ pub(crate) mod tests {
         assert_eq!(made.key, key(&b));
         let mut queue = lock(&thumbs.shared);
         assert!(
-            queue.generations.make(key(&a)),
+            queue.generations.is_unmade(key(&a)),
             "the cache still has the old one"
         );
         queue.stop = true;

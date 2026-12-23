@@ -368,11 +368,18 @@ impl App {
             self.details.renew(&key);
         }
         self.marks.want(self.show.photos());
+        self.want_all_details();
         self.stale = false;
         self.picked_folder = false;
         self.update_rows();
         self.built_at = Some(Instant::now());
         self.rebuild_after = REBUILD_EVERY.max(4 * began.elapsed());
+    }
+
+    /// Asks for the shot details of every photo in the folder.
+    fn want_all_details(&mut self) {
+        let photos = self.show.photos().iter();
+        (self.details).want_all(photos.map(|row| (row.key.as_path(), &row.photo)));
     }
 
     /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
@@ -431,6 +438,14 @@ impl App {
     /// Whether a scan is still running.
     pub fn is_scanning(&self) -> bool {
         self.scan.as_ref().is_some_and(|s| !s.scanned().is_done())
+    }
+
+    /// Whether the shot details of every photo in the folder have been read.
+    pub fn has_all_details(&self) -> bool {
+        // Until the next frame, another folder's photos aren't in the view yet.
+        let is_shown = !self.is_scanning() && !self.picked_folder;
+        let mut photos = self.show.photos().iter();
+        is_shown && photos.all(|row| self.details.is_done(&row.key))
     }
 
     fn select_folder(&mut self, folder: PathBuf) {
@@ -1570,11 +1585,12 @@ impl App {
 
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
-    /// the details of the photos near the current one, and has no last photos (D-104).
+    /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         if self.settings.show(ctx) {
             self.thumbs.clear();
             self.details.clear();
+            self.want_all_details();
             self.last_photos.clear();
             self.current.forget_last();
             ctx.request_repaint();
@@ -1874,7 +1890,7 @@ fn photo_cell(
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
             let tint = match mark {
-                Some(Mark::Delete) => egui::Color32::from_gray(100),
+                Some(Mark::Delete) => look::DIMMED,
                 _ => egui::Color32::WHITE,
             };
             photo = paint_fitted(ui, texture, frame, tint);
@@ -1985,7 +2001,7 @@ fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
 }
 
 /// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
-/// slightly bent strokes.
+/// slightly bent strokes with a dark edge.
 fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
     const STROKES: [[(f32, f32); 3]; 2] = [
@@ -1995,16 +2011,19 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
     let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
     let painter = ui.painter();
-    for stroke in STROKES {
-        let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
-        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-            points,
-            false,
-            egui::Color32::TRANSPARENT,
-            egui::Stroke::new(width, look::DELETE_CROSS),
-        ));
-        for end in [points[0], points[2]] {
-            painter.circle_filled(end, width / 2.0, look::DELETE_CROSS);
+    // The edge of both first, so neither cuts through the other's red.
+    for (width, colour) in [(width * 1.5, look::CROSS_EDGE), (width, look::DELETE_CROSS)] {
+        for stroke in STROKES {
+            let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
+            painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                points,
+                false,
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(width, colour),
+            ));
+            for end in [points[0], points[2]] {
+                painter.circle_filled(end, width / 2.0, colour);
+            }
         }
     }
 }
@@ -2862,6 +2881,20 @@ mod tests {
         app.zoom.centre_on(egui::pos2(0.5, 0.5));
         shift_z(&mut harness);
         assert!(harness.state().zoomed());
+    }
+
+    #[test]
+    fn the_details_of_photos_far_from_the_current_one_load_too() {
+        let (_tmp, app) = open_jpegs(9);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !harness.state().has_all_details() {
+            assert!(Instant::now() < deadline, "the details never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
