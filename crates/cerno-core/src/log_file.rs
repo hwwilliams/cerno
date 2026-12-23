@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +32,10 @@ const QUEUE: usize = 10_000;
 /// Room kept below `MOST_BYTES` for the line that says the log is full.
 const NOTE_ROOM: u64 = 1_000;
 
+/// The name of the thread that writes. A crash report doesn't wait for the log when the error is on
+/// that thread, since nothing would write the lines.
+pub const THREAD: &str = "log";
+
 /// How long `flush` waits for the lines before it to be written.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
@@ -43,12 +47,20 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let base = state_folder(macos, var)?;
+    Some(if macos { base } else { base.join("logs") })
+}
+
+/// The folder that Cerno's logs and crash reports go in: `~/Library/Logs/Cerno` on macOS, and on
+/// Linux `$XDG_STATE_HOME/cerno`, or `~/.local/state/cerno` when that isn't set. None when there
+/// is no home folder.
+pub(crate) fn state_folder(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let home = || absolute(&var, "HOME");
     if macos {
         return Some(home()?.join("Library/Logs/Cerno"));
     }
     let state = absolute(&var, "XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")))?;
-    Some(state.join("cerno/logs"))
+    Some(state.join("cerno"))
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
@@ -88,6 +100,34 @@ fn log_files(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, u64)>> {
 /// The newest log file in `folder`, which a crash report reads from. None when there is none.
 pub fn newest(folder: &Path) -> Option<PathBuf> {
     log_files(folder).ok()?.pop().map(|(_, path, _)| path)
+}
+
+/// The last `lines` lines of the file at `path`. Only the end of the file is read, since a log
+/// can be 50 MB long (D-148). A line that isn't UTF-8 has its bad bytes replaced.
+pub fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
+    if lines == 0 {
+        return Ok(String::new());
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut size: u64 = 64 * 1024;
+    loop {
+        let start = len.saturating_sub(size);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        // A last line without its line break counts as a line.
+        let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        // The line break before the first of the lines wanted.
+        let breaks = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n');
+        let before = breaks.map(|(at, _)| at).nth(lines - 1);
+        match before {
+            Some(at) => return Ok(String::from_utf8_lossy(&bytes[at + 1..]).into_owned()),
+            // The first line read may be cut, unless the read began at the file's start.
+            None if start == 0 => return Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            None => size *= 4,
+        }
+    }
 }
 
 /// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`, and those
@@ -261,7 +301,7 @@ impl LogFile {
         let dropped = writer.dropped.clone();
         let today = Local::now().date_naive();
         thread::Builder::new()
-            .name("log".into())
+            .name(THREAD.into())
             .spawn(move || writer.run(receive, today))
             .expect("a thread for the log");
         LogFile {
@@ -625,6 +665,28 @@ mod tests {
         let new = log_of(tmp.path(), day("2027-01-02"), 0);
         log_of(tmp.path(), day("2027-01-01"), 0);
         assert_eq!(newest(tmp.path()), Some(new));
+    }
+
+    #[test]
+    fn the_last_lines_come_from_the_end_of_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cerno-2027-01-05.log");
+        let text: String = (1..=50_000).map(|n| format!("line {n}\n")).collect();
+        fs::write(&path, &text).unwrap();
+        assert_eq!(last_lines(&path, 2).unwrap(), "line 49999\nline 50000\n");
+        let many = last_lines(&path, 20_000).unwrap();
+        assert_eq!(many.lines().count(), 20_000);
+        assert!(many.starts_with("line 30001\n"), "{}", &many[..20]);
+        assert_eq!(last_lines(&path, 0).unwrap(), "");
+        // A short file gives all it has, and a last line needs no line break.
+        fs::write(&path, "one\ntwo").unwrap();
+        assert_eq!(last_lines(&path, 200).unwrap(), "one\ntwo");
+        assert_eq!(last_lines(&path, 1).unwrap(), "two");
+        fs::write(&path, b"bad \xff\n").unwrap();
+        assert_eq!(last_lines(&path, 1).unwrap(), "bad \u{fffd}\n");
+        fs::write(&path, "").unwrap();
+        assert_eq!(last_lines(&path, 3).unwrap(), "");
+        assert!(last_lines(&tmp.path().join("gone"), 3).is_err());
     }
 
     #[test]
