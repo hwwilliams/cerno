@@ -266,7 +266,12 @@ impl SettingsDialog {
         open.show_presets(&presets);
     }
 
-    fn close(&mut self) {
+    /// Whether anything differs from the file, or a save is still under way.
+    pub fn has_changes(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.is_changed() || open.saving.is_some())
+    }
+
+    pub fn close(&mut self) {
         self.open = None;
         if let Some(held) = &mut self.held {
             held.not_emptied = None;
