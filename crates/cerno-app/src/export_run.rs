@@ -1,0 +1,758 @@
+//! Exports photos on a thread of its own, one after another, and says how it went (D-47). Stop ends it
+//! after the photo it's at, and the files saved so far stay.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
+
+use cerno_core::export::{Export, Exported, IfTaken, OutputFolder, export_photo};
+use cerno_core::names::{Named, Names, file_name};
+use cerno_core::{ExportFolder, MetadataChoices, Photo, Scanned};
+use eframe::egui;
+
+use crate::run::count;
+use crate::task::Task;
+
+/// The most numbers tried for one photo's name before it fails.
+const MOST_NUMBERS: u32 = 10_000;
+
+/// What to do when a file already has the export's name (D-45).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IfExists {
+    /// Add the next free number to the end of the name.
+    #[default]
+    Number,
+    /// Leave the photo out.
+    Skip,
+    /// Put the export in the file's place. A photo's own files are never replaced.
+    Replace,
+}
+
+/// A photo to export, and the name the export gave it.
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub photo: Photo,
+    pub named: Named,
+}
+
+/// Everything an export needs, made when Export is pressed.
+pub struct Order {
+    /// The photos, in the order they're exported.
+    pub jobs: Vec<Job>,
+    /// The names the jobs were given, so that a number added later passes over them.
+    pub names: Names,
+    pub export: Export,
+    pub metadata: MetadataChoices,
+    pub output: OutputFolder,
+    /// The output folder as the message names it, from `folder_text`.
+    pub folder_text: String,
+    pub if_exists: IfExists,
+    /// The photos an export must never take a name from, from `protected`.
+    pub protected: Protected,
+}
+
+/// The names of the photos in the open folder, outside its export folders, by their folders with links
+/// followed. An export never takes one of these names, so it never replaces another photo's file, and
+/// never pairs with another photo's RAF (D-45).
+#[derive(Debug, Clone, Default)]
+pub struct Protected {
+    names: HashSet<(PathBuf, String)>,
+}
+
+impl Protected {
+    /// The names of the photos in the view of `root`. `export` is the export folder set in Settings,
+    /// which the tree leaves out too (D-31). An output folder chosen for one export doesn't count, so the
+    /// photos in it stay protected. None when the scan doesn't have `root`. Make it once the scan has
+    /// listed every folder, or photos in the folders still to come aren't protected.
+    pub fn new(scanned: &Scanned, root: &Path, export: &ExportFolder) -> Option<Protected> {
+        let mut real = HashMap::new();
+        let mut names = HashSet::new();
+        let view = scanned.view_leaving_out(root, export)?;
+        for entry in view.entries() {
+            let folder = (real.entry(entry.folder()))
+                .or_insert_with(|| real_folder(entry.folder()))
+                .clone();
+            names.insert((folder, lower(entry.photo().base())));
+        }
+        Some(Protected { names })
+    }
+
+    /// Whether the file name `name`, in the folder `real` with its links followed, is a photo's.
+    fn has(&self, real: &Path, name: &std::ffi::OsStr) -> bool {
+        let stem = Path::new(name).file_stem().unwrap_or(name);
+        self.names.contains(&(real.to_owned(), lower(stem)))
+    }
+}
+
+fn lower(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy().to_lowercase()
+}
+
+/// How the end message names the output folder `folder`, as Settings writes it.
+pub fn folder_text(folder: &str) -> String {
+    match OutputFolder::new(folder, None) {
+        Ok(OutputFolder::Inside(inside)) if inside.as_os_str().is_empty() => {
+            "each photo's own folder".to_owned()
+        }
+        _ => folder.to_owned(),
+    }
+}
+
+fn real_folder(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
+/// The export running.
+pub struct ExportRun {
+    task: Task<Outcome>,
+    progress: Arc<Progress>,
+    total: usize,
+}
+
+#[derive(Default)]
+struct Progress {
+    done: AtomicUsize,
+    /// The user pressed Stop, or closed the window. The photo being exported is finished.
+    stop: AtomicBool,
+}
+
+/// What became of the photos.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    exported: usize,
+    /// Those whose name a file had, with Skip.
+    skipped: usize,
+    /// Those saved without a block of metadata Cerno couldn't read (D-137).
+    left_out: usize,
+    /// Each photo that wasn't exported, and why.
+    failed: Vec<(String, io::Error)>,
+    /// Every folder that got a file.
+    pub folders: BTreeSet<PathBuf>,
+    folder_text: String,
+    total: usize,
+    stopped: bool,
+}
+
+impl ExportRun {
+    /// Starts exporting the photos in `order`.
+    pub fn start(ctx: &egui::Context, order: Order) -> ExportRun {
+        let total = order.jobs.len();
+        let progress = Arc::new(Progress::default());
+        let task = {
+            let (progress, wake) = (progress.clone(), ctx.clone());
+            Task::start(ctx, "export", move || {
+                carry_out(order, &progress, || wake.request_repaint(), export_photo)
+            })
+        };
+        ExportRun {
+            task,
+            progress,
+            total,
+        }
+    }
+
+    /// How many photos are done, and how many there are.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.progress.done.load(Ordering::Relaxed), self.total)
+    }
+
+    /// Finishes the photo being exported, and exports no more.
+    pub fn stop(&self) {
+        self.progress.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.progress.stop.load(Ordering::Relaxed)
+    }
+
+    /// How it went, once, when it has ended. An error means that Cerno panicked outside a photo.
+    pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
+        self.task.poll()
+    }
+
+    /// Waits for it to end, for a test.
+    #[cfg(test)]
+    pub fn wait(&mut self) -> Option<thread::Result<Outcome>> {
+        self.task.wait()
+    }
+}
+
+impl Drop for ExportRun {
+    fn drop(&mut self) {
+        // The task then waits for the photo it's at.
+        self.stop();
+    }
+}
+
+/// What happened to one photo.
+enum Done {
+    Exported(Exported),
+    Skipped,
+}
+
+/// The output folders the run has used, made and checked once each, and what it saved in them.
+#[derive(Default)]
+struct Folders {
+    /// Each folder that can be written to, with its links followed, or why it can't.
+    ready: HashMap<PathBuf, Result<PathBuf, (io::ErrorKind, String)>>,
+    /// The name of each file saved, in any letter case, by its folder with links followed. Two output
+    /// folders can be one through a link, and the run never replaces a file it saved itself.
+    saved: HashSet<(PathBuf, String)>,
+}
+
+impl Folders {
+    /// The folder `folder` with its links followed, once it's there and can be written to. A folder that
+    /// failed once fails again with the same error, so its photos aren't read for nothing.
+    fn ready(
+        &mut self,
+        folder: &Path,
+        photo_folder: &Path,
+        output: &OutputFolder,
+    ) -> io::Result<PathBuf> {
+        if !self.ready.contains_key(folder) {
+            let made = output
+                .make(folder, photo_folder)
+                .and_then(|()| check_writable(folder));
+            let ready = made
+                .map(|()| real_folder(folder))
+                .map_err(|e| (e.kind(), e.to_string()));
+            self.ready.insert(folder.to_owned(), ready);
+        }
+        let ready = &self.ready[folder];
+        ready
+            .clone()
+            .map_err(|(kind, why)| io::Error::new(kind, why))
+    }
+
+    /// Fails the rest of the photos for `folder`, after `error`, which writing a file there gave.
+    fn fail(&mut self, folder: &Path, error: &io::Error) {
+        self.ready
+            .insert(folder.to_owned(), Err((error.kind(), error.to_string())));
+    }
+}
+
+/// Whether a file can be made in `folder`. A file is made and taken away again, since a folder's
+/// permissions don't tell for every disk.
+fn check_writable(folder: &Path) -> io::Result<()> {
+    // Its own name each time, so a probe that a crash left behind is no matter.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let probe = folder.join(format!(".cerno-{}-{nanos}-check.tmp", std::process::id()));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)?;
+    // The file could be made, which is all that's asked.
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Whether every photo after `error` in `folder` would get it too: the disk or the quota is full, the
+/// disk can't be written to, or the folder has gone, as when its disk is pulled out.
+fn fails_the_folder(error: &io::Error, folder: &Path) -> bool {
+    use io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    matches!(
+        error.kind(),
+        StorageFull | QuotaExceeded | ReadOnlyFilesystem
+    ) || !folder.is_dir()
+}
+
+fn carry_out(
+    mut order: Order,
+    progress: &Progress,
+    wake: impl Fn(),
+    export: impl Fn(&Photo, &Export, &MetadataChoices, &Path, IfTaken) -> io::Result<Exported>,
+) -> Outcome {
+    let mut outcome = Outcome {
+        folder_text: std::mem::take(&mut order.folder_text),
+        total: order.jobs.len(),
+        ..Outcome::default()
+    };
+    let mut folders = Folders::default();
+    let jobs = std::mem::take(&mut order.jobs);
+    for job in jobs {
+        if progress.stop.load(Ordering::Relaxed) {
+            outcome.stopped = true;
+            break;
+        }
+        // A panic keeps this photo from being exported, and the others go on.
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            export_one(&job, &mut order, &mut folders, &export)
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("Cerno ran into a problem of its own")));
+        match done {
+            Ok(Done::Exported(exported)) => {
+                outcome.exported += 1;
+                outcome.left_out += usize::from(!exported.left_out.is_empty());
+                outcome.folders.insert(job.named.folder.clone());
+            }
+            Ok(Done::Skipped) => outcome.skipped += 1,
+            Err(error) => {
+                if fails_the_folder(&error, &job.named.folder) {
+                    folders.fail(&job.named.folder, &error);
+                }
+                let name = job.photo.base().to_string_lossy().into_owned();
+                outcome.failed.push((name, error));
+            }
+        }
+        progress.done.fetch_add(1, Ordering::Relaxed);
+        wake();
+    }
+    outcome
+}
+
+/// Exports one photo under its name, or under another as `order.if_exists` says.
+fn export_one(
+    job: &Job,
+    order: &mut Order,
+    folders: &mut Folders,
+    export: &impl Fn(&Photo, &Export, &MetadataChoices, &Path, IfTaken) -> io::Result<Exported>,
+) -> io::Result<Done> {
+    let (folder, stem) = (&job.named.folder, &job.named.stem);
+    let mut number = job.named.number;
+    let photo_folder = (job.photo.key())
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("the photo has no folder"))?;
+    let real = folders.ready(folder, photo_folder, &order.output)?;
+    let (photo, settings, metadata) = (&job.photo, &order.export, &order.metadata);
+    for _ in 0..MOST_NUMBERS {
+        let name = file_name(stem, number);
+        let to = folder.join(&name);
+        let saved = (real.clone(), lower(&name));
+        let taken = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists;
+        if folders.saved.contains(&saved) {
+            number = order.names.give(folder, stem, number + 1);
+            continue;
+        }
+        // `export` tells whether a file has the name before it makes any picture.
+        let tried = match (order.if_exists, order.protected.has(&real, &name)) {
+            (IfExists::Replace, true) => return Err(another_photos_name()),
+            (IfExists::Skip, true) => return Ok(Done::Skipped),
+            (IfExists::Number, true) => None,
+            (IfExists::Replace, false) => {
+                Some(export(photo, settings, metadata, &to, IfTaken::Replace))
+            }
+            (_, false) => Some(export(photo, settings, metadata, &to, IfTaken::Keep)),
+        };
+        match (order.if_exists, tried) {
+            (_, None) => {}
+            (IfExists::Number, Some(Err(e))) if taken(&e) => {}
+            (IfExists::Skip, Some(Err(e))) if taken(&e) => return Ok(Done::Skipped),
+            (_, Some(done)) => {
+                if done.is_ok() {
+                    folders.saved.insert(saved);
+                }
+                return done.map(Done::Exported);
+            }
+        }
+        number = order.names.give(folder, stem, number + 1);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "every name Cerno tried is taken",
+    ))
+}
+
+fn another_photos_name() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "that's the name of a photo in the folder",
+    )
+}
+
+impl Outcome {
+    /// What was exported, such as "Exported 12 photos to ./export." None when nothing was and it wasn't
+    /// stopped, as the problems then say why.
+    pub fn done(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        match (self.stopped, self.exported) {
+            (false, 0) => {}
+            (false, n) => parts.push(format!(
+                "Exported {} to {}.",
+                count(n, "photo"),
+                self.folder_text
+            )),
+            (true, n) => parts.push(format!(
+                "Stopped. Exported {n} of {} to {}.",
+                count(self.total, "photo"),
+                self.folder_text
+            )),
+        }
+        match self.skipped {
+            0 => {}
+            1 => parts.push("Skipped 1 photo whose file name was taken.".to_owned()),
+            n => parts.push(format!("Skipped {n} photos whose file names were taken.")),
+        }
+        match self.left_out {
+            0 => {}
+            1 => parts.push("1 was saved without metadata that Cerno couldn't read.".to_owned()),
+            n => parts.push(format!(
+                "{n} were saved without metadata that Cerno couldn't read."
+            )),
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// What went wrong: how many photos weren't exported, and why the first wasn't.
+    pub fn problems(&self) -> Vec<String> {
+        let Some((name, error)) = self.failed.first() else {
+            return Vec::new();
+        };
+        vec![match self.failed.len() {
+            1 => format!("Can't export {name}: {error}"),
+            n => format!("Can't export {n} photos. The first is {name}: {error}"),
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::ffi::OsStr;
+
+    use cerno_core::Scan;
+    use cerno_core::names::{NameOf, Pattern, name_all};
+
+    use crate::thumbs::tests::jpeg;
+
+    /// A folder `shoot` with a JPEG for each of `names`, scanned.
+    fn shoot(names: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Photo>, Scan) {
+        let tmp = tempfile::tempdir().unwrap();
+        let shoot = fs::canonicalize(tmp.path()).unwrap().join("shoot");
+        fs::create_dir(&shoot).unwrap();
+        for name in names {
+            fs::write(shoot.join(format!("{name}.jpg")), jpeg(60, 40)).unwrap();
+        }
+        let mut scan = Scan::start(shoot.clone(), || {});
+        while scan.wait() {}
+        let view = scan.scanned().view(&shoot).unwrap();
+        let photos = view.entries().iter().map(|e| e.photo().clone()).collect();
+        (tmp, shoot, photos, scan)
+    }
+
+    /// The order that exports `photos` to `folder`, named by `pattern`.
+    fn order(scan: &mut Scan, root: &Path, photos: &[Photo], folder: &str, pattern: &str) -> Order {
+        let output = OutputFolder::new(folder, None).unwrap();
+        let pattern = Pattern::new(pattern, "Share").unwrap();
+        let named = photos.iter().map(|photo| {
+            let of = NameOf {
+                base: photo.base(),
+                date: None,
+            };
+            (output.for_photo(photo.key().unwrap().parent().unwrap()), of)
+        });
+        let (named, names) = name_all(&pattern, named);
+        let jobs = (photos.iter().zip(named))
+            .map(|(photo, named)| Job {
+                photo: photo.clone(),
+                named,
+            })
+            .collect();
+        // As Settings has it by default, whatever this export's folder is.
+        let export_folder = ExportFolder::new("./export", None);
+        // Scanned again, with what the test wrote since.
+        let mut rescan = Scan::start(root.to_owned(), || {});
+        while rescan.wait() {}
+        *scan = rescan;
+        Order {
+            jobs,
+            names,
+            export: Export {
+                long: Some(30),
+                quality: 90,
+                most_bytes: None,
+                from_raf: false,
+                sharpen: false,
+            },
+            metadata: MetadataChoices::default(),
+            output,
+            folder_text: folder_text(folder),
+            if_exists: IfExists::Number,
+            protected: Protected::new(scan.scanned(), root, &export_folder).unwrap(),
+        }
+    }
+
+    fn run(order: Order) -> Outcome {
+        let mut run = ExportRun::start(&egui::Context::default(), order);
+        let outcome = run.wait().unwrap().unwrap();
+        assert_eq!(run.progress().0, run.progress().1);
+        outcome
+    }
+
+    /// The names of the files in `folder`, in order.
+    fn files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn each_photo_is_exported_under_its_name_in_a_folder_that_is_made() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let outcome = run(order(
+            &mut scan,
+            &shoot,
+            &photos,
+            "./export",
+            "{name}_{preset}",
+        ));
+        assert_eq!(files(&shoot.join("export")), ["a_share.jpg", "b_share.jpg"]);
+        assert_eq!(files(&shoot), ["a.jpg", "b.jpg", "export"]);
+        let done = "Exported 2 photos to ./export.";
+        assert_eq!(outcome.done().as_deref(), Some(done));
+        assert!(outcome.problems().is_empty());
+        assert_eq!(outcome.folders, BTreeSet::from([shoot.join("export")]));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number_is_skipped_or_is_replaced() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let out = shoot.join("export");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a.jpg"), b"old").unwrap();
+        // b's export would take a_2, so a's goes on to a_3.
+        let mut numbered = order(&mut scan, &shoot, &photos, "./export", "a");
+        assert_eq!(
+            run(numbered).done().as_deref(),
+            Some("Exported 2 photos to ./export.")
+        );
+        assert_eq!(files(&out), ["a.jpg", "a_2.jpg", "a_3.jpg"]);
+        assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+
+        numbered = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        numbered.if_exists = IfExists::Skip;
+        let done = "Exported 1 photo to ./export. Skipped 1 photo whose file name was taken.";
+        assert_eq!(run(numbered).done().as_deref(), Some(done));
+        assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+        assert!(out.join("b.jpg").exists());
+
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        assert_eq!(
+            run(replace).done().as_deref(),
+            Some("Exported 2 photos to ./export.")
+        );
+        assert_ne!(fs::read(out.join("a.jpg")).unwrap(), b"old");
+        assert_eq!(files(&out), ["a.jpg", "a_2.jpg", "a_3.jpg", "b.jpg"]);
+    }
+
+    #[test]
+    fn exporting_to_the_photos_own_folder_never_touches_a_photos_files() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b"]);
+        let before: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
+            .map(|n| fs::read(shoot.join(n)).unwrap())
+            .into();
+        let mut replace = order(&mut scan, &shoot, &photos, "./", "{name}");
+        replace.if_exists = IfExists::Replace;
+        let outcome = run(replace);
+        assert_eq!(outcome.done(), None);
+        let why = "Can't export 2 photos. The first is a: that's the name of a photo in the folder";
+        assert_eq!(outcome.problems(), [why]);
+        // Not even the other photo's name, which its own export can't protect.
+        let mut taking = order(&mut scan, &shoot, &photos, "./", "{name}");
+        taking.if_exists = IfExists::Replace;
+        taking.jobs[1].named.stem = "a".into();
+        let outcome = run(taking);
+        assert_eq!(outcome.problems().len(), 1);
+        let after: Vec<Vec<u8>> = ["a.jpg", "b.jpg"]
+            .map(|n| fs::read(shoot.join(n)).unwrap())
+            .into();
+        assert_eq!(after, before);
+        assert_eq!(files(&shoot), ["a.jpg", "b.jpg"]);
+        // Adding a number passes over the photos' names.
+        let numbered = order(&mut scan, &shoot, &photos, "./", "{name}");
+        assert_eq!(
+            run(numbered).done().as_deref(),
+            Some("Exported 2 photos to each photo's own folder.")
+        );
+        assert_eq!(files(&shoot), ["a.jpg", "a_2.jpg", "b.jpg", "b_2.jpg"]);
+    }
+
+    #[test]
+    fn a_photo_that_fails_or_panics_doesnt_stop_the_others() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b", "c"]);
+        let order = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        let export =
+            |photo: &Photo, _: &Export, _: &MetadataChoices, to: &Path, _: IfTaken| match photo
+                .base()
+                .to_str()
+            {
+                Some("a") => Err(io::Error::new(io::ErrorKind::InvalidData, "it won't read")),
+                Some("b") => panic!("on purpose"),
+                _ => {
+                    fs::write(to, b"jpeg").unwrap();
+                    Ok(exported(true))
+                }
+            };
+        let outcome = carry_out(order, &Progress::default(), || (), export);
+        let done = "Exported 1 photo to ./export. 1 was saved without metadata that Cerno \
+                    couldn't read.";
+        assert_eq!(outcome.done().as_deref(), Some(done));
+        let why = "Can't export 2 photos. The first is a: it won't read";
+        assert_eq!(outcome.problems(), [why]);
+    }
+
+    fn exported(left_out: bool) -> Exported {
+        Exported {
+            width: 30,
+            height: 20,
+            bytes: 4,
+            quality: 90,
+            source: cerno_core::export::Source::Jpeg,
+            left_out: match left_out {
+                true => vec![cerno_core::LeftOut::Exif],
+                false => Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_made_or_fills_up_fails_its_photos_without_reading_them() {
+        let (tmp, shoot, photos, mut scan) = shoot(&["a", "b", "c"]);
+        let gone = tmp.path().join("gone").join("out");
+        let mut order_to = |folder: &Path| {
+            order(
+                &mut scan,
+                &shoot,
+                &photos,
+                folder.to_str().unwrap(),
+                "{name}",
+            )
+        };
+        let tried = Cell::new(0);
+        let export = |_: &Photo, _: &Export, _: &MetadataChoices, _: &Path, _: IfTaken| {
+            tried.set(tried.get() + 1);
+            Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "the disk is full",
+            ))
+        };
+        let outcome = carry_out(order_to(&gone), &Progress::default(), || (), export);
+        assert_eq!(tried.get(), 0);
+        assert_eq!(outcome.failed.len(), 3);
+        assert!(
+            outcome.problems()[0].contains("isn't there"),
+            "{:?}",
+            outcome.problems()
+        );
+        // Only the first photo is tried on a full disk.
+        let full = tmp.path().join("full");
+        let outcome = carry_out(order_to(&full), &Progress::default(), || (), export);
+        assert_eq!(tried.get(), 1);
+        let why = "Can't export 3 photos. The first is a: the disk is full";
+        assert_eq!(outcome.problems(), [why]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_that_cant_be_written_to_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let locked = tmp.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(locked.join("x"), b"").is_ok() {
+            // Running as root, which every folder lets in.
+            return;
+        }
+        let outcome = run(order(
+            &mut scan,
+            &shoot,
+            &photos,
+            locked.to_str().unwrap(),
+            "{name}",
+        ));
+        assert_eq!(outcome.failed[0].1.kind(), io::ErrorKind::PermissionDenied);
+        assert!(files(&locked).is_empty());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_goes_partway_fails_the_rest_of_its_photos_without_reading_them() {
+        let (tmp, shoot, photos, mut scan) = shoot(&["a", "b", "c"]);
+        let out = tmp.path().join("card");
+        let order = order(&mut scan, &shoot, &photos, out.to_str().unwrap(), "{name}");
+        let tried = Cell::new(0);
+        let export = |_: &Photo, _: &Export, _: &MetadataChoices, _: &Path, _: IfTaken| {
+            tried.set(tried.get() + 1);
+            fs::remove_dir_all(&out).unwrap();
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the card was pulled out",
+            ))
+        };
+        let outcome = carry_out(order, &Progress::default(), || (), export);
+        assert_eq!(tried.get(), 1);
+        let why = "Can't export 3 photos. The first is a: the card was pulled out";
+        assert_eq!(outcome.problems(), [why]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_output_folder_that_links_to_the_photos_folder_keeps_off_their_files() {
+        let (tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&shoot, &link).unwrap();
+        let before = fs::read(shoot.join("a.jpg")).unwrap();
+        let mut replace = order(&mut scan, &shoot, &photos, link.to_str().unwrap(), "{name}");
+        replace.if_exists = IfExists::Replace;
+        let outcome = run(replace);
+        assert_eq!(outcome.problems().len(), 1, "{:?}", outcome.done());
+        assert_eq!(fs::read(shoot.join("a.jpg")).unwrap(), before);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn two_output_folders_that_are_one_never_replace_a_file_the_export_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let out = root.join("out");
+        fs::create_dir(&out).unwrap();
+        for day in ["day1", "day2"] {
+            let folder = root.join("shoot").join(day);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("a.jpg"), jpeg(60, 40)).unwrap();
+            std::os::unix::fs::symlink(&out, folder.join("export")).unwrap();
+        }
+        let shoot = root.join("shoot");
+        let mut scan = Scan::start(shoot.clone(), || {});
+        while scan.wait() {}
+        let view = scan.scanned().view(&shoot).unwrap();
+        let photos: Vec<Photo> = view.entries().iter().map(|e| e.photo().clone()).collect();
+        let mut replace = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        replace.if_exists = IfExists::Replace;
+        assert_eq!(
+            run(replace).done().as_deref(),
+            Some("Exported 2 photos to ./export.")
+        );
+        assert_eq!(files(&out), ["a.jpg", "a_2.jpg"]);
+    }
+
+    #[test]
+    fn stop_finishes_the_photo_its_at_and_keeps_the_files() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b", "c"]);
+        let order = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        let progress = Progress::default();
+        let export = |photo: &Photo, _: &Export, _: &MetadataChoices, to: &Path, _: IfTaken| {
+            fs::write(to, b"jpeg").unwrap();
+            progress
+                .stop
+                .store(photo.base() == OsStr::new("b"), Ordering::Relaxed);
+            Ok(exported(false))
+        };
+        let outcome = carry_out(order, &progress, || (), export);
+        assert_eq!(files(&shoot.join("export")), ["a.jpg", "b.jpg"]);
+        let done = "Stopped. Exported 2 of 3 photos to ./export.";
+        assert_eq!(outcome.done().as_deref(), Some(done));
+    }
+}
