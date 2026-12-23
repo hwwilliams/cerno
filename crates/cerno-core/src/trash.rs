@@ -75,6 +75,11 @@ impl Trashed {
         Ok(())
     }
 
+    /// Where the file is now, when the system said.
+    pub(crate) fn at(&self) -> Option<&Path> {
+        self.at.as_deref()
+    }
+
     /// Where the file was.
     pub(crate) fn from(&self) -> &Path {
         &self.from
@@ -106,10 +111,21 @@ fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
 fn put_in_system(from: PathBuf) -> io::Result<Trashed> {
     let var = |name: &str| std::env::var_os(name);
     let mounted = fs::read("/proc/self/mountinfo")?;
-    let home = home_trash(var).ok_or_else(|| io::Error::other("there is no home folder"))?;
+    let home = Home {
+        trash: home_trash(var).ok_or_else(|| io::Error::other("there is no home folder"))?,
+        folder: var("HOME").map(PathBuf::from),
+    };
     let user = rustix::process::getuid().as_raw();
     let (trash, top) = trash_for(&from, &home, &mounted, disk_of, user)?;
     put_in(&trash, top.as_deref(), from)
+}
+
+/// The user's home folder, and the trash that goes with it. `XDG_DATA_HOME` can put that on another
+/// disk.
+#[cfg(not(target_os = "macos"))]
+struct Home {
+    trash: PathBuf,
+    folder: Option<PathBuf>,
 }
 
 /// The trash in the user's home folder.
@@ -130,12 +146,13 @@ fn disk_of(folder: &Path) -> Option<u64> {
     Some(there.dev())
 }
 
-/// The trash for the file at `from`, made when it isn't there. It's `home` for a file on the same disk
-/// as that, and otherwise one at the top of the file's own disk, which comes second.
+/// The trash for the file at `from`, made when it isn't there. It's the home trash for a file on the
+/// same disk as that or as the home folder, and otherwise one at the top of the file's own disk, which
+/// comes second.
 #[cfg(not(target_os = "macos"))]
 fn trash_for(
     from: &Path,
-    home: &Path,
+    home: &Home,
     mounted: &[u8],
     disk_of: impl Fn(&Path) -> Option<u64>,
     user: u32,
@@ -149,15 +166,20 @@ fn trash_for(
         let disk = disk_of(&place);
         top_of(&place, mounted) == top || (disk.is_some() && disk == disk_of(folder))
     };
-    // The trash may be a link to another disk. It then serves both.
-    let mut near = [Some(home), home.parent()].into_iter().flatten();
+    // The trash may be on another disk, or a link to one. It then serves both.
+    let places = [
+        Some(&*home.trash),
+        home.trash.parent(),
+        home.folder.as_deref(),
+    ];
+    let mut near = places.into_iter().flatten();
     let Some(top) = top
         .clone()
         .filter(|_| !near.any(|place| real(place).is_some_and(is_near)))
     else {
-        let home = real(home).unwrap_or_else(|| home.to_owned());
-        make_private(&home)?;
-        return Ok((home, None));
+        let trash = real(&home.trash).unwrap_or_else(|| home.trash.clone());
+        make_private(&trash)?;
+        return Ok((trash, None));
     };
     let trash = disk_trash(&top, user).map_err(|e| {
         let why = format!("there is no trash on the disk at {}: {e}", top.display());
@@ -214,10 +236,22 @@ fn make_private(folder: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Keeps other users out of a trash that was there already. A photo from a private folder would
+/// otherwise be open to them in it.
+fn close_to_others(trash: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(trash).map_or(0, |meta| meta.permissions().mode());
+    if mode & 0o077 != 0 {
+        // It fails on a disk that keeps no permissions. The photo was as open there before.
+        let _ = fs::set_permissions(trash, fs::Permissions::from_mode(mode & 0o7700));
+    }
+}
+
 /// Puts the file at `from` in the folder `trash`, with a note that says where it was. The note names a
 /// place on the disk `top`, or a full path when that's None.
 fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed> {
     let (files, notes) = (trash.join("files"), trash.join("info"));
+    close_to_others(trash);
     make_private(&files)?;
     make_private(&notes)?;
     let place = top
@@ -559,10 +593,14 @@ mod tests {
             ]
             .concat();
             let home = top.join("home/data/Trash");
+            let homes = Home {
+                trash: home.clone(),
+                folder: None,
+            };
             // The third is the home disk, connected in a second place.
             let disk_of = |at: &Path| Some(u64::from(at.starts_with(top.join("usb"))));
             let find =
-                |from: &str| trash_for(&top.join(from), &home, mounted.as_bytes(), disk_of, user);
+                |from: &str| trash_for(&top.join(from), &homes, mounted.as_bytes(), disk_of, user);
             for on_home_disk in ["home/a.raf", "again/a.raf"] {
                 assert_eq!(find(on_home_disk).unwrap(), (home.clone(), None));
             }
@@ -590,8 +628,11 @@ mod tests {
             for folder in ["home", "big/Trash"] {
                 fs::create_dir_all(top.join(folder)).unwrap();
             }
-            let home = top.join("home/Trash");
-            symlink(top.join("big/Trash"), &home).unwrap();
+            let home = Home {
+                trash: top.join("home/Trash"),
+                folder: None,
+            };
+            symlink(top.join("big/Trash"), &home.trash).unwrap();
             let mounted = ["home", "big", "usb"]
                 .map(|disk| format!("1 1 0:1 / {} rw - ext4 a rw\n", top.join(disk).display()));
             let find = |from: &str| {
@@ -603,6 +644,39 @@ mod tests {
             }
             fs::create_dir(top.join("usb")).unwrap();
             assert_eq!(find("usb/a.raf").unwrap().1, Some(top.join("usb")));
+        }
+
+        #[test]
+        fn a_home_trash_on_another_disk_serves_the_home_folder_too() {
+            let (_tmp, top, user) = disk();
+            for folder in ["home/u/2026", "big", "usb"] {
+                fs::create_dir_all(top.join(folder)).unwrap();
+            }
+            // As with `XDG_DATA_HOME` on the other disk.
+            let home = Home {
+                trash: top.join("big/data/Trash"),
+                folder: Some(top.join("home/u")),
+            };
+            let mounted = ["home", "big", "usb"]
+                .map(|disk| format!("1 1 0:1 / {} rw - ext4 a rw\n", top.join(disk).display()))
+                .concat();
+            let find =
+                |from: &str| trash_for(&top.join(from), &home, mounted.as_bytes(), |_| None, user);
+            for from in ["home/u/2026/a.raf", "big/a.raf"] {
+                assert_eq!(find(from).unwrap(), (home.trash.clone(), None));
+            }
+            assert_eq!(find("usb/a.raf").unwrap().1, Some(top.join("usb")));
+        }
+
+        #[test]
+        fn a_trash_that_others_can_look_into_is_closed_to_them() {
+            let (_tmp, top, user) = disk();
+            let trash = disk_trash(&top, user).unwrap();
+            fs::set_permissions(&trash, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(top.join("a.raf"), "").unwrap();
+            put_in(&trash, Some(&top), top.join("a.raf")).unwrap();
+            let mode = fs::metadata(&trash).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
         }
 
         #[test]
