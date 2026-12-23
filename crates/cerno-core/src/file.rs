@@ -319,6 +319,7 @@ impl TempFile {
             version: Version::of(&self.path)?,
             file: self.file.try_clone()?,
             sum: self.sum,
+            gone: false,
         };
         let copy = rename(&self.path, path)?;
         self.renamed = true;
@@ -388,6 +389,9 @@ pub(crate) struct Held {
     file: File,
     /// The sum of its bytes.
     sum: u64,
+    /// Whether it was gone from its place once it was copied. The copy is then the last one, whatever has
+    /// its name later.
+    pub(crate) gone: bool,
 }
 
 impl Held {
@@ -400,7 +404,7 @@ impl Held {
 
     /// Whether the file at `path` still holds the same bytes. Its size and time can't tell when an app
     /// sets the time back, or when the disk keeps it to the second.
-    fn has_same_bytes(&self, path: &Path) -> io::Result<bool> {
+    pub(crate) fn has_same_bytes(&self, path: &Path) -> io::Result<bool> {
         Ok(copy_summed(File::open(path)?, &mut io::sink())?.1 == self.sum)
     }
 }
@@ -524,8 +528,13 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Option<Held>> {
         let version = Version::from_meta(&file.metadata()?)?;
         // Its name has to be safe too before the original goes.
         sync_names(to)?;
-        let sum = original.sum;
-        Ok((original, Held { version, file, sum }))
+        let copy = Held {
+            version,
+            file,
+            sum: original.sum,
+            gone: false,
+        };
+        Ok((original, copy))
     });
     let (original, copy) = copied.inspect_err(|_| {
         let _ = remove_only(to, own);
@@ -537,11 +546,11 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Option<Held>> {
         Ok(true) => Ok(()),
         _ => Err(new_name_taken()),
     };
-    finish(
-        || remove_when(from, original, is_whole),
-        to,
-        |path| copy.is_at(path),
-    )?;
+    let remove_old = || match original.gone {
+        true => Err(io::ErrorKind::NotFound.into()),
+        false => remove_when(from, original, is_whole),
+    };
+    finish(remove_old, to, |path| copy.is_at(path))?;
     Ok(Some(copy))
 }
 
@@ -652,15 +661,17 @@ fn copy_into(from: &Path, file: &mut File) -> io::Result<Held> {
     copy_permissions(file, &permissions);
     let _ = file.set_modified(version.modified);
     file.sync_all()?;
-    let original = Held {
+    let mut original = Held {
         version,
         file: original,
         sum,
+        gone: false,
     };
     #[cfg(test)]
     hooks::before_check(from);
     let same = match original.is_at(from) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            original.gone = true;
             Version::from_meta(&original.file.metadata()?)? == version
         }
         other => other?,
@@ -989,6 +1000,7 @@ pub(crate) mod tests {
             sum: copy_summed(File::open(path).unwrap(), &mut io::sink())
                 .unwrap()
                 .1,
+            gone: false,
         }
     }
 
@@ -1162,6 +1174,20 @@ pub(crate) mod tests {
             assert_eq!(now.unwrap(), "theirs", "round {round}, {removed:?}");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&from, "the last one").unwrap();
+        hooks::on_read(|read| fs::remove_file(read).unwrap());
+        // Another app takes the name right after.
+        let theirs = from.clone();
+        hooks::on_copy(move |_| fs::write(&theirs, "another one").unwrap());
+        copy_then_remove(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&from).unwrap(), "another one");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "the last one");
     }
 
     #[test]
