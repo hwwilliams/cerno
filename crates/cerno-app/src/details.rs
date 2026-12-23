@@ -66,6 +66,15 @@ impl Details {
         }
     }
 
+    /// Has `work` run where the photos are read, for a test of what waits for it.
+    #[cfg(test)]
+    pub(crate) fn keep_busy(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.loading = Some(Task::start(&self.ctx, "shot details", move || {
+            work();
+            Vec::new()
+        }));
+    }
+
     /// Takes in the details read since the last frame. Call it once a frame, before `want`.
     pub fn poll(&mut self) {
         let Some(read) = self.loading.as_mut().and_then(Task::poll) else {

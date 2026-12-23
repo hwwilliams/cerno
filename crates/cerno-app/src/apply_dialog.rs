@@ -100,11 +100,17 @@ impl ApplyDialog {
         run.iter().for_each(|run| run.stop());
     }
 
-    /// Does what a click on Apply does, for a test that says itself when the marks are written.
+    /// Does what a click on Apply does, for a test that says itself when the marks are written. Gives
+    /// what tells whether it's stopping.
     #[cfg(test)]
-    pub(crate) fn start_once(&mut self, ctx: &egui::Context, written: mpsc::Receiver<()>) {
+    pub(crate) fn start_once(
+        &mut self,
+        ctx: &egui::Context,
+        written: mpsc::Receiver<()>,
+    ) -> impl Fn() -> bool + Send + 'static {
         let open = self.open.as_mut().unwrap();
-        open.run = Some(Run::start(ctx, &open.plan, self.places.clone(), written));
+        let run = Run::start(ctx, &open.plan, self.places.clone(), written);
+        open.run.insert(run).stopping()
     }
 
     /// Draws the dialog when it's open. Call it after the window, so it's over that. Gives what became
