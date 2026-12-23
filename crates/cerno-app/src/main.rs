@@ -82,7 +82,7 @@ fn main() -> eframe::Result {
     result
 }
 
-/// Starts writing the log, in the system's folder for logs (D-140). With no home folder to hold
+/// Starts writing the log, in the system's folder for logs (D-147). With no home folder to hold
 /// it, warnings and errors go to the terminal instead.
 fn start_log(level: LevelFilter) {
     let installed = match log_file::default_folder() {

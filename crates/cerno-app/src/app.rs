@@ -1958,7 +1958,7 @@ impl App {
         match outcome {
             Ok((outcome, still_marked)) => {
                 if let Some(done) = outcome.done(still_marked) {
-                    // The problems are warnings, which the log keeps too (D-143).
+                    // The problems are warnings, which the log keeps too (D-150).
                     log::info!("{done}");
                     self.notice.say(done);
                 }
@@ -1977,7 +1977,7 @@ impl App {
         }
     }
 
-    /// Shows `text` in place of the photos, and logs it the first time it shows (D-143).
+    /// Shows `text` in place of the photos, and logs it the first time it shows (D-150).
     fn warning_page(&self, ui: &mut egui::Ui, text: String) {
         look::warning_page(ui, &text);
         let mut logged = self.page_logged.borrow_mut();

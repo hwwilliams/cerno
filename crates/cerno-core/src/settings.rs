@@ -141,7 +141,7 @@ pub struct Settings {
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
-    /// The level the log keeps Cerno's lines from (D-142). Settings has no control for it, so it's
+    /// The level the log keeps Cerno's lines from (D-149). Settings has no control for it, so it's
     /// written to the file only when the file has it or it isn't the default.
     pub log_level: LevelFilter,
 }
@@ -422,7 +422,7 @@ impl Settings {
     }
 }
 
-/// The levels `log_level` can name (D-142).
+/// The levels `log_level` can name (D-149).
 const LEVELS: [LevelFilter; 4] = [
     LevelFilter::Error,
     LevelFilter::Warn,

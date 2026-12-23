@@ -55,7 +55,7 @@ impl Notice {
     /// Says that something went wrong. It stays when another message comes.
     pub fn warn(&mut self, text: impl Into<String>) {
         let text = text.into();
-        // The log keeps each one, since it goes away by itself (D-143).
+        // The log keeps each one, since it goes away by itself (D-150).
         log::warn!("{text}");
         self.shown.retain(|shown| shown.text != text);
         let warnings = self.shown.iter().filter(|shown| shown.warning).count();

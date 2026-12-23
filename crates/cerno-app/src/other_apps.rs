@@ -85,7 +85,7 @@ impl OtherApps {
                 if let Err(e) = run(action, &file) {
                     let failure = action.failure(&file);
                     // The window gives only the file's name, which another folder may have too.
-                    // It's an error, since what the user asked for failed (D-142).
+                    // It's an error, since what the user asked for failed (D-149).
                     log::error!("{failure}: {e}. Its full path is {}", file.display());
                     let _ = send.send(format!("{failure}: {e}"));
                     ctx.request_repaint();
