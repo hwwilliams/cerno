@@ -5,7 +5,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 ## Look
 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
-- **Where you are:** the current photo has a blue outline, and selected photos have a white one. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
+- **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
 - **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind and each shot detail in the status bar have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
@@ -120,6 +120,19 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
 - A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
 - Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
+
+### Selecting photos
+
+Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the selection. The current photo stays where it is. The export dialog offers the selected photos (D-44), and side by side and borders use them (D-26, D-57).
+
+- The status bar says how many photos are selected, such as "2 selected".
+- A click without Ctrl/Cmd makes the photo current and selects no photo.
+- Esc selects no photo. It leaves zoom first, and full view after.
+- Picking another folder or another filter selects no photo. So does undo when it picks another folder.
+- A photo that leaves the view leaves the selection. One that gets or loses its JPEG stays selected.
+- The selection stays when the layout changes.
+- Marks go to the current photo only.
+- Screen readers say that a photo is selected.
 
 ### Marking
 
