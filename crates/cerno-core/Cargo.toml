@@ -28,8 +28,8 @@ rayon = "1.12.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Renames a file without ever replacing another, which the standard library can't yet. Also gives the
 # user's number, which names their trash on a disk, and says on macOS whether a folder is on a network
-# drive.
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
+# drive. On Linux it also gives the user of the program on the other end of Cerno's socket (D-141).
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "net", "process", "std"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).
 toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
