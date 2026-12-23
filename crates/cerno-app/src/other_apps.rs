@@ -17,6 +17,9 @@ use eframe::egui;
 
 use crate::app::display_name;
 
+/// The name of the action that selects a file in the file manager (D-102).
+pub const SHOW_IN_FOLDER: &str = "Show in folder";
+
 /// What another app can do with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {

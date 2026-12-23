@@ -5665,7 +5665,9 @@ mod tests {
             }
             if Instant::now() > until {
                 let _ = child.kill();
-                panic!("{name} didn't end within two minutes");
+                let _ = child.wait();
+                let stderr = fs::read_to_string(&err).unwrap_or_default();
+                panic!("{name} didn't end within two minutes:\n{stderr}");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -5716,9 +5718,17 @@ mod tests {
             crate::thumbs::PANIC.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut harness = crashing_window(&folder);
             let crashes = folder.join("crashes");
+            // The report ends with the log's part, which comes after the marker lists it.
+            let written = || {
+                let reports = cerno_core::crash::reports(&crashes).unwrap();
+                reports
+                    .first()
+                    .and_then(|report| fs::read_to_string(report).ok())
+                    .is_some_and(|text| text.ends_with("There's no log file to add.\n"))
+            };
             let deadline = Instant::now() + Duration::from_secs(30);
-            while cerno_core::crash::reports(&crashes).unwrap().is_empty() {
-                assert!(Instant::now() < deadline, "no report came");
+            while !written() {
+                assert!(Instant::now() < deadline, "no whole report came");
                 harness.step();
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -5752,7 +5762,7 @@ mod tests {
         harness.run();
         harness.get_by_label("Cerno hit an error last time, and saved a report.");
         harness
-            .get_by_label(crate::crash_warning::SHOW_IN_FOLDER)
+            .get_by_label(crate::other_apps::SHOW_IN_FOLDER)
             .click();
         harness.run();
         let picked = asked.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -5782,5 +5792,52 @@ mod tests {
         let (text, ending) = crash_left(&tmp.path().join("crashes"));
         assert!(text.contains("\nError: set off on purpose in the window by a test\n"));
         assert!(matches!(ending, Ending::ClosedOnError(_)), "{ending:?}");
+    }
+
+    #[test]
+    fn messages_go_above_the_crash_warning_until_it_closes() {
+        let ending = Ending::HitError(PathBuf::from("crash.txt"));
+        let mut app =
+            App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
+        app.notice.warn("Can't write a.xmp");
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let warning = harness
+            .get_by_label("Cerno hit an error last time, and saved a report.")
+            .rect();
+        let message = harness.get_by_label("Can't write a.xmp").rect();
+        assert!(
+            message.bottom() + crate::notice::BETWEEN < warning.top(),
+            "{message:?} {warning:?}"
+        );
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        let message = harness.get_by_label("Can't write a.xmp").rect();
+        assert!(message.bottom() > warning.top(), "{message:?} {warning:?}");
+    }
+
+    #[test]
+    fn a_message_that_doesnt_fit_above_the_crash_warning_waits() {
+        let ending = Ending::HitError(PathBuf::from("crash.txt"));
+        let mut app =
+            App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
+        app.notice
+            .warn("Can't write a.xmp, because the folder has gone");
+        let mut harness = Harness::builder()
+            .with_size([240.0, 150.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("Can't write a.xmp")
+                .is_none()
+        );
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        harness.get_by_label_contains("Can't write a.xmp");
     }
 }
