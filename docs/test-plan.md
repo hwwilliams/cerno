@@ -99,7 +99,7 @@ cargo run --manifest-path fuzz/Cargo.toml --example seeds
 cargo +nightly fuzz run sidecar -- -max_total_time=600
 ```
 
-The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, when started by hand, and on each pull request that changes `fuzz/`. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file>` runs it again. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
 
 ## Speed targets
 
@@ -130,7 +130,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
+1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
 4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
