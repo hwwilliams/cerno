@@ -32,7 +32,7 @@ pub fn sort_time(photo: &Photo) -> DateTime<Utc> {
 }
 
 /// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read.
-fn modified(photo: &Photo) -> Option<DateTime<Utc>> {
+pub(crate) fn modified(photo: &Photo) -> Option<DateTime<Utc>> {
     photo
         .jpg()
         .into_iter()
