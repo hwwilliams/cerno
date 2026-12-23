@@ -25,9 +25,11 @@ objc2-core-services = { version = "0.3.2", default-features = false, features = 
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSAppleEventDescriptor",
     "NSAppleEventManager",
+    "NSDictionary",
     "NSNotification",
     "NSString",
     "NSURL",
+    "NSUserDefaults",
     "objc2-core-services",
     "std",
 ] }

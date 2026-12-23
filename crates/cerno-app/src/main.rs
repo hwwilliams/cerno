@@ -113,6 +113,9 @@ fn main() -> eframe::Result {
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
             let cache = open_cache(&settings).map(Arc::new);
+            // A folder the Mac sent with Cerno's start, as from the Dock, opens in the last one's
+            // place, and the window takes it from the mailbox (D-160).
+            let last = last.filter(|_| !requests.holds_folder());
             let folder = given.or(last);
             match &folder {
                 Some(folder) => log::info!("Opening {}", folder.display()),
