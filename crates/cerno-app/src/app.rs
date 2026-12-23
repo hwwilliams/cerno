@@ -39,6 +39,7 @@ use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
+use crate::update::{Checker, Updates};
 use crate::zoom::Zoom;
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
@@ -276,6 +277,8 @@ pub struct App {
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
+    /// What's known about newer versions of Cerno (D-134).
+    updates: Updates,
 }
 
 impl App {
@@ -338,6 +341,7 @@ impl App {
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
+            updates: Updates::default(),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -346,7 +350,7 @@ impl App {
     }
 
     /// Uses `settings`, which came from `file`. Saves go there too. Settings opens on the section
-    /// `storage` last held.
+    /// `storage` last held, and what the last update check found comes from there too.
     pub fn with_settings(
         mut self,
         file: Option<PathBuf>,
@@ -358,6 +362,16 @@ impl App {
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
         }
+        if let Some(storage) = storage {
+            self.updates.load(storage);
+        }
+        self
+    }
+
+    /// Checks for newer versions with `checker` (D-134). Without it, Cerno never goes online, so a
+    /// test never reaches GitHub.
+    pub fn with_checker(mut self, checker: Checker) -> App {
+        self.updates = std::mem::take(&mut self.updates).with_checker(checker);
         self
     }
 
@@ -2045,6 +2059,8 @@ impl eframe::App for App {
         }
         self.details.poll();
         self.update_bursts();
+        let check = self.settings.in_use.check_for_updates;
+        self.updates.update(ui.ctx(), check);
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
@@ -2100,6 +2116,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
+        self.updates.save(storage);
         let Some(root) = self.opened_root().map(Path::to_path_buf) else {
             return;
         };
@@ -4947,6 +4964,39 @@ mod tests {
             assert!(Instant::now() < deadline, "the save never took effect");
             harness.step();
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_window_checks_for_updates_at_start_only_with_the_switch_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for on in [false, true] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let checker: Checker = Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(cerno_update::Checked::UpToDate)
+            });
+            let settings = Settings {
+                check_for_updates: on,
+                ..Settings::default()
+            };
+            let mut harness = Harness::builder().build_eframe(move |cc| {
+                let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+                let mut app = app.with_checker(checker);
+                app.updates.start_after = Duration::ZERO;
+                app
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            for _ in 0..20 {
+                harness.step();
+            }
+            while on && asked.load(Ordering::Relaxed) == 0 {
+                assert!(Instant::now() < deadline, "the check never ran");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
         }
     }
 
