@@ -92,14 +92,14 @@ The fuzz tests feed Cerno's file readers thousands of damaged and unusual files 
 
 The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
 
-To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root:
+To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root. Add the test's limits from the Fuzz workflow after `--`:
 
 ```
 cargo run --manifest-path fuzz/Cargo.toml --example seeds
-cargo +nightly fuzz run sidecar -- -max_total_time=600 -rss_limit_mb=2048 -timeout=10 -max_len=16384
+cargo +nightly fuzz run sidecar -- -max_total_time=600
 ```
 
-The Fuzz workflow (`.github/workflows/fuzz.yml`) gives each test's limits. It runs each test for five minutes once a week, when started by hand, and on each pull request that changes `fuzz/`. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file>` runs it again. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, when started by hand, and on each pull request that changes `fuzz/`. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file>` runs it again. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
 
 ## Speed targets
 
