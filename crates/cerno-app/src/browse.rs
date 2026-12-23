@@ -147,6 +147,29 @@ impl Current {
         let Some(to) = step.target(self.index, rows.len(), columns) else {
             return false;
         };
+        self.go_to(rows, to)
+    }
+
+    /// Goes to the nearest photo that `wanted` takes: the next one, or the previous one when `back`.
+    /// With none that way, nothing changes. Whether there was one.
+    pub fn seek(&mut self, rows: &[Row], back: bool, mut wanted: impl FnMut(&Row) -> bool) -> bool {
+        let Some(from) = self.index.filter(|&i| i < rows.len()) else {
+            return false;
+        };
+        let mut wanted = |&i: &usize| wanted(&rows[i]);
+        let found = if back {
+            (0..from).rev().find(&mut wanted)
+        } else {
+            (from + 1..rows.len()).find(&mut wanted)
+        };
+        if let Some(to) = found {
+            self.go_to(rows, to);
+        }
+        found.is_some()
+    }
+
+    /// Makes row `to` current. Whether the current photo changed.
+    fn go_to(&mut self, rows: &[Row], to: usize) -> bool {
         let moved = self.index != Some(to);
         if moved && let Some(from) = self.index {
             self.backwards = to < from;
@@ -428,6 +451,42 @@ mod tests {
         assert!(!current.go(&[], Move::Next, 1));
         // A moved photo is picked, so it stays current as rows move.
         let b = rows(&["x", "a", "b", "c"]);
+        current.find(&b);
+        assert_eq!(name(&current, &b), Some("c"));
+    }
+
+    #[test]
+    fn seek_goes_to_the_nearest_photo_wanted_and_stays_when_there_is_none() {
+        let rows = rows(&["a", "b", "c", "d", "e", "f"]);
+        let mut current = Current::default();
+        let wanted = |row: &Row| ["a", "d", "e"].contains(&row.name.as_str());
+        assert!(!current.seek(&rows, false, wanted), "no current photo");
+        current.find(&rows);
+        assert!(current.seek(&rows, false, wanted));
+        assert_eq!(name(&current, &rows), Some("d"));
+        assert!(current.seek(&rows, false, wanted));
+        assert!(!current.seek(&rows, false, wanted));
+        assert_eq!(name(&current, &rows), Some("e"));
+        assert!(current.seek(&rows, true, wanted));
+        // The pictures behind load first now.
+        assert_eq!(current.near(rows.len()).nth(1), Some((2, 1)));
+        assert!(current.seek(&rows, true, wanted));
+        assert!(!current.seek(&rows, true, wanted));
+        assert_eq!(name(&current, &rows), Some("a"));
+        // The rows were cut short.
+        current.pick(&rows, 5);
+        assert!(!current.seek(&rows[..2], true, wanted));
+        assert_eq!(current.index(), Some(5));
+    }
+
+    #[test]
+    fn a_seek_that_finds_none_leaves_the_last_photo_to_be_found() {
+        let mut current = last("c.jpg");
+        let a = rows(&["a", "b"]);
+        current.find(&a);
+        assert!(!current.seek(&a, false, |_| false));
+        assert_eq!(current.take_viewed(), None);
+        let b = rows(&["a", "b", "c"]);
         current.find(&b);
         assert_eq!(name(&current, &b), Some("c"));
     }
