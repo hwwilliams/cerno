@@ -31,6 +31,19 @@
 //! name_pattern = "{name}_{preset}"
 //! number_repeated_names = true
 //!
+//! [metadata]
+//! artist = "Ana Lima"
+//! copyright = "© 2026 Ana Lima"
+//!
+//! [metadata.remove]
+//! gps = true
+//! serial_numbers = true
+//! camera = false
+//! lens = false
+//! exposure = false
+//! capture_time = false
+//! maker_notes = false
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -103,6 +116,12 @@ pub struct Settings {
     /// Whether export adds a number to the end when two photos would get the same name. When
     /// it doesn't, the export is blocked (D-46).
     pub number_repeated_names: bool,
+    /// The metadata export leaves out of its files (D-12).
+    pub remove_metadata: BTreeSet<Metadata>,
+    /// The artist name export adds to its files. Empty for none (D-52).
+    pub artist: String,
+    /// The copyright line export adds to its files. Empty for none (D-52).
+    pub copyright: String,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
 }
@@ -119,6 +138,9 @@ impl Default for Settings {
             export_folder: "./export".to_owned(),
             name_pattern: "{name}_{preset}".to_owned(),
             number_repeated_names: true,
+            remove_metadata: BTreeSet::from([Metadata::Gps, Metadata::SerialNumbers]),
+            artist: String::new(),
+            copyright: String::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
         }
@@ -238,7 +260,7 @@ impl Settings {
     }
 
     /// Sets each value in `now` that differs between these settings and `before`. Each part of a
-    /// move target counts on its own, and so does each shot detail.
+    /// move target counts on its own, and so does each shot detail and each kind of metadata.
     fn copy_changes(&self, before: &Settings, now: &mut Settings) {
         // Taken apart, so that the compiler asks for every new value here.
         let Settings {
@@ -251,6 +273,9 @@ impl Settings {
             export_folder,
             name_pattern,
             number_repeated_names,
+            remove_metadata,
+            artist,
+            copyright,
             cache_folder,
             cache_limit_mb,
         } = self;
@@ -267,13 +292,7 @@ impl Settings {
             &before.copies_in_bursts,
             &mut now.copies_in_bursts,
         );
-        for detail in overlay.symmetric_difference(&before.overlay) {
-            if overlay.contains(detail) {
-                now.overlay.insert(*detail);
-            } else {
-                now.overlay.remove(detail);
-            }
-        }
+        copy_set_changes(overlay, &before.overlay, &mut now.overlay);
         copy_change(export_folder, &before.export_folder, &mut now.export_folder);
         copy_change(name_pattern, &before.name_pattern, &mut now.name_pattern);
         copy_change(
@@ -281,6 +300,13 @@ impl Settings {
             &before.number_repeated_names,
             &mut now.number_repeated_names,
         );
+        copy_set_changes(
+            remove_metadata,
+            &before.remove_metadata,
+            &mut now.remove_metadata,
+        );
+        copy_change(artist, &before.artist, &mut now.artist);
+        copy_change(copyright, &before.copyright, &mut now.copyright);
         copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
         copy_change(
             cache_limit_mb,
@@ -385,6 +411,14 @@ impl Settings {
         set(export, "name_pattern", self.name_pattern.as_str());
         set(export, "number_repeated_names", self.number_repeated_names);
 
+        let metadata = section(doc.as_table_mut(), "metadata");
+        set(metadata, "artist", self.artist.as_str());
+        set(metadata, "copyright", self.copyright.as_str());
+        let remove = section(metadata, "remove");
+        for kind in Metadata::ALL {
+            set(remove, kind.key(), self.remove_metadata.contains(&kind));
+        }
+
         let cache = section(doc.as_table_mut(), "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
         set(cache, "limit_mb", limit);
@@ -404,6 +438,18 @@ impl Settings {
 fn copy_change<T: Clone + PartialEq>(value: &T, before: &T, now: &mut T) {
     if value != before {
         now.clone_from(value);
+    }
+}
+
+/// Adds to `now` each item that `set` has and `before` doesn't, and takes out each one that
+/// `before` has and `set` doesn't.
+fn copy_set_changes<T: Ord + Copy>(set: &BTreeSet<T>, before: &BTreeSet<T>, now: &mut BTreeSet<T>) {
+    for item in set.symmetric_difference(before) {
+        if set.contains(item) {
+            now.insert(*item);
+        } else {
+            now.remove(item);
+        }
     }
 }
 
@@ -511,6 +557,24 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
         if let Some(on) = switch(export, "export.number_repeated_names")? {
             settings.number_repeated_names = on;
+        }
+    }
+    if let Some(metadata) = get(doc.as_table(), "metadata", "a table", Item::as_table_like)? {
+        let text = |key: &str| get(metadata, &format!("metadata.{key}"), "text", Item::as_str);
+        if let Some(artist) = text("artist")? {
+            artist.clone_into(&mut settings.artist);
+        }
+        if let Some(copyright) = text("copyright")? {
+            copyright.clone_into(&mut settings.copyright);
+        }
+        if let Some(remove) = get(metadata, "metadata.remove", "a table", Item::as_table_like)? {
+            for kind in Metadata::ALL {
+                match switch(remove, &format!("metadata.remove.{}", kind.key()))? {
+                    Some(true) => settings.remove_metadata.insert(kind),
+                    Some(false) => settings.remove_metadata.remove(&kind),
+                    None => continue,
+                };
+            }
         }
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
@@ -733,6 +797,49 @@ impl Detail {
     }
 }
 
+/// A kind of metadata that export can leave out of its files (D-12), in the order they're listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Metadata {
+    /// The GPS location.
+    Gps,
+    /// The serial numbers of the camera and the lens, and the one in the Fujifilm maker notes.
+    SerialNumbers,
+    /// Camera make and model.
+    Camera,
+    Lens,
+    /// Shutter, aperture and ISO.
+    Exposure,
+    /// Capture date and time.
+    CaptureTime,
+    /// The Fujifilm maker notes, which hold the film simulation.
+    MakerNotes,
+}
+
+impl Metadata {
+    pub const ALL: [Metadata; 7] = [
+        Metadata::Gps,
+        Metadata::SerialNumbers,
+        Metadata::Camera,
+        Metadata::Lens,
+        Metadata::Exposure,
+        Metadata::CaptureTime,
+        Metadata::MakerNotes,
+    ];
+
+    /// Its name in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            Metadata::Gps => "gps",
+            Metadata::SerialNumbers => "serial_numbers",
+            Metadata::Camera => "camera",
+            Metadata::Lens => "lens",
+            Metadata::Exposure => "exposure",
+            Metadata::CaptureTime => "capture_time",
+            Metadata::MakerNotes => "maker_notes",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,6 +878,10 @@ mod tests {
         assert!(settings.number_repeated_names);
         assert_eq!(settings.export_folder_problem(), None);
         assert_eq!(settings.pattern_problem(), None);
+        let removed: Vec<Metadata> = settings.remove_metadata.iter().copied().collect();
+        assert_eq!(removed, [Metadata::Gps, Metadata::SerialNumbers]);
+        assert_eq!(settings.artist, "");
+        assert_eq!(settings.copyright, "");
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
     }
@@ -798,6 +909,9 @@ mod tests {
             export_folder: "~/Exports/été".into(),
             name_pattern: "{date}-{n} \"{name}\"".into(),
             number_repeated_names: false,
+            remove_metadata: BTreeSet::from([Metadata::Lens, Metadata::MakerNotes]),
+            artist: "Ana \"AL\" Lima".into(),
+            copyright: "© 2026 Ana Lima".into(),
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
             ..Settings::default()
@@ -870,6 +984,19 @@ capture_time = false
 folder = "./export"
 name_pattern = "{name}_{preset}"
 number_repeated_names = true
+
+[metadata]
+artist = ""
+copyright = ""
+
+[metadata.remove]
+gps = true
+serial_numbers = true
+camera = false
+lens = false
+exposure = false
+capture_time = false
+maker_notes = false
 
 [cache]
 limit_mb = 1000
@@ -950,6 +1077,19 @@ limit_mb = 2000
 folder = "./export"
 name_pattern = "{name}_{preset}"
 number_repeated_names = true
+
+[metadata]
+artist = ""
+copyright = ""
+
+[metadata.remove]
+gps = true
+serial_numbers = true
+camera = false
+lens = false
+exposure = false
+capture_time = false
+maker_notes = false
 "#
         );
     }
@@ -958,7 +1098,7 @@ number_repeated_names = true
     fn settings_survive_in_any_shape_of_table() {
         for text in [
             "marking = {}\nviewing = {}\ncache = {}\n",
-            "marking = { targets = {} }\nviewing = { overlay = {} }\n",
+            "marking = { targets = {} }\nviewing = { overlay = {} }\nmetadata = { remove = {} }\n",
             "marking.go_to_next = true\nviewing.overlay.lens = false\n",
             "[marking.targets.9]\nname = \"Prints\"\n[viewing]\n",
         ] {
@@ -990,6 +1130,10 @@ number_repeated_names = true
             b"[export]\nname_pattern = 1",
             b"[export]\nnumber_repeated_names = \"yes\"",
             b"export = 1",
+            b"[metadata]\nartist = 1",
+            b"[metadata]\ncopyright = true",
+            b"[metadata]\nremove = [\"gps\"]",
+            b"[metadata.remove]\ngps = 1",
             b"[cache]\nlimit_mb = -1",
             b"[cache]\nfolder = 1",
         ] {
@@ -1242,10 +1386,13 @@ number_repeated_names = true
         settings.targets[1] = target("Family", "./family");
         settings.targets[8].name = "Prints".into();
         settings.overlay = BTreeSet::from([Detail::FileName, Detail::FileKind]);
+        settings.remove_metadata = BTreeSet::from([Metadata::SerialNumbers, Metadata::Camera]);
         let saved = settings.save_changes(&path, &before).unwrap();
         by_hand.targets[1] = target("Family", "./family");
         by_hand.targets[8].name = "Prints".into();
         by_hand.overlay.insert(Detail::FileKind);
+        // Serial numbers stay as the file has them, since they weren't changed.
+        by_hand.remove_metadata.insert(Metadata::Camera);
         assert_eq!(saved, by_hand);
         assert_eq!(Settings::load(&path).unwrap(), by_hand);
 
@@ -1283,6 +1430,10 @@ number_repeated_names = true
             (
                 "[export]\nnumber_repeated_names = 1",
                 "export.number_repeated_names should be true or false",
+            ),
+            (
+                "[metadata.remove]\ngps = \"yes\"",
+                "metadata.remove.gps should be true or false",
             ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
         ] {
