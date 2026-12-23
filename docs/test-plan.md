@@ -25,7 +25,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Automated tests
 
-Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux for every pull request and every push to `main`. It also runs clippy on the code that only the Mac app has.
+Every pull request passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before it merges. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux on each push to a pull request and to `main`. It also runs clippy on the code that only the Mac app has.
 
 The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label. Add the label when a change:
 
@@ -52,6 +52,7 @@ Unit tests sit next to their code. They cover:
 - **Bursts and brackets:** the groups that the numbers form, across folders, with any frame missing, with another burst right after and with numbers still unread (#44). The line and the place in both layouts, with a filter too. Edited copies, by their names and numbers, with the setting off and on (D-131). These use files that the tests make. An ignored test checks the groups in the sample set.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
+- **Selecting photos:** Ctrl/Cmd+click in both layouts, and what selects no photo: a plain click, Esc, another folder and another filter (#149). A photo that leaves the view leaves the selection, and one that gets or loses its JPEG stays. A mark with photos selected writes only the current photo's sidecar. Window tests check the outlines, the count in the status bar and the room it takes from the mark keys.
 - **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet. They also skip photos that can't be marked (#46).
 - **Filter by mark:** the photos each filter shows and its count, photos that stay in view after a new mark or an undo, and a mark that can't be written (#11).
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).

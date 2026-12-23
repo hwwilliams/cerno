@@ -33,6 +33,7 @@ use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{self, Picture, Shown, Wanted};
 use crate::run::{self, Places};
+use crate::selection::Selection;
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
@@ -135,6 +136,8 @@ enum Act {
     ZoomToFocus,
     /// Esc, when zoomed: back to fit.
     Fit,
+    /// Esc, with photos selected: selects none.
+    Deselect,
     /// H: the clipped highlights in red, or as they are.
     Clipped,
     /// I: the shot details over the picture, or none.
@@ -179,6 +182,8 @@ pub struct App {
     /// The width of the file name's slot in the status bar, once it's drawn for these rows.
     name_slot: Option<f32>,
     current: Current,
+    /// The photos selected with Ctrl/Cmd+click, of those shown.
+    selection: Selection,
     layout: Layout,
     /// How many cells fit across the grid, as last drawn. ↑ and ↓ move this many photos.
     columns: usize,
@@ -274,6 +279,7 @@ impl App {
             show: Show::default(),
             name_slot: None,
             current: Current::default(),
+            selection: Selection::default(),
             layout: Layout::default(),
             columns: 1,
             reveal: false,
@@ -487,6 +493,7 @@ impl App {
             let before = self.current.index();
             let old = self.current.key().map(Path::to_path_buf);
             let same = self.current.rebuilt(&self.rows, &rows);
+            self.selection.rebuilt(&self.rows, &rows);
             self.rows = rows;
             // A photo that got or lost its JPEG has another key. It's still zoomed as it was, and is
             // still the one last viewed.
@@ -526,12 +533,13 @@ impl App {
     }
 
     /// Shows only the photos that `filter` lets through. The current photo stays when it's one of
-    /// them. Otherwise the first of them is current.
+    /// them. Otherwise the first of them is current. No photo stays selected.
     fn pick_filter(&mut self, filter: Filter) {
         if *self.show.filter() == filter {
             return;
         }
         self.show.pick(filter);
+        self.selection.clear();
         self.current.start_over();
         self.in_view = true;
         self.picks += 1;
@@ -562,10 +570,12 @@ impl App {
         }
     }
 
-    /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built.
+    /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built. No photo
+    /// stays selected.
     fn show_folder(&mut self, folder: PathBuf) {
         // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
         self.rows.clear();
+        self.selection.clear();
         self.show.start_over();
         let last = self.last_photos.get(&folder).map(Path::to_path_buf);
         self.current.start_at(last);
@@ -670,18 +680,34 @@ impl App {
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
         let known = row.is_some_and(|row| self.marks.is_known(&row.key));
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
-        let filter = self.filter_name(ui, FILTER_MAX);
-        let filter = filter.map_or(0.0, |name| name.size().x + slots.dot);
+        let photos = self.show.photos().len();
+        // Each of these parts of the bar is a dot and a text, with a gap after each.
+        let part = |text: f32| text + slots.dot + 2.0 * ui.spacing().item_spacing.x;
+        // At its widest, so selecting another photo doesn't change the keys.
+        let selected_room = (!self.selection.is_empty())
+            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
+        let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
+        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, &slots, self.show.photos().len(), filter);
+            let room = room_for_keys(ui, &slots, photos, parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
-            if !counts.is_empty() {
+            // Whether a part is shown, for the dot after it.
+            let mut shown = !counts.is_empty();
+            if shown {
                 ui.label(count_status(ui, &counts));
             }
-            if self.show.picked().is_some() && !counts.is_empty() {
+            let count = self.selection.len();
+            if count > 0 {
+                if shown {
+                    ui.weak("·");
+                }
+                ui.label(count_status(ui, &[(count, SELECTED_WORD)]));
+                shown = true;
+            }
+            if self.show.picked().is_some() && shown {
                 ui.weak("·");
             }
             // It gives way in a narrow window, where the title bar still has it.
@@ -1259,6 +1285,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -1297,6 +1324,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -1307,8 +1335,7 @@ impl App {
             }
         });
         if let Some(i) = picked {
-            self.current.pick(&self.rows, i);
-            self.in_view = true;
+            self.click_photo(ui, i);
         }
     }
 
@@ -1337,6 +1364,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
         let salt = ("grid", self.picks);
@@ -1376,6 +1404,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -1386,6 +1415,18 @@ impl App {
             }
         });
         if let Some(i) = picked {
+            self.click_photo(ui, i);
+        }
+    }
+
+    /// A click on photo `i` in the strip or the grid makes it current and selects no photo. With
+    /// Ctrl or Cmd, it selects the photo, or takes it out of the selection, and the current photo
+    /// stays where it is.
+    fn click_photo(&mut self, ui: &egui::Ui, i: usize) {
+        if ui.input(click_modifiers).command {
+            self.selection.toggle(&self.rows[i].key);
+        } else {
+            self.selection.clear();
             self.current.pick(&self.rows, i);
             self.in_view = true;
         }
@@ -1478,8 +1519,9 @@ impl App {
                 egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
                 egui::Key::Z if full_view && modifiers.shift => once(Act::ZoomToFocus),
                 egui::Key::Z if full_view => once(Act::Zoom),
-                // Esc leaves zoom, then full view.
+                // Esc leaves zoom, then the selection, then full view.
                 egui::Key::Escape if self.zoomed() => once(Act::Fit),
+                egui::Key::Escape if !self.selection.is_empty() => once(Act::Deselect),
                 egui::Key::Escape if full_view => once(Act::FullView),
                 // ↑ and ↓ have no rows to move through in full view.
                 _ if full_view => Move::for_key(*key, Layout::Strip).map(Act::Move),
@@ -1522,11 +1564,11 @@ impl App {
     /// Does what one key does.
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H and I, which change only the picture. U moves the
-        // view only when it finds a photo.
+        // leaves the view as it is, and so do H and I, which change only the picture, and Esc when
+        // it only selects no photo. U moves the view only when it finds a photo.
         self.reveal |= !matches!(
             act,
-            Act::Open(_) | Act::Clipped | Act::Details | Act::Unmarked { .. }
+            Act::Open(_) | Act::Clipped | Act::Details | Act::Deselect | Act::Unmarked { .. }
         );
         match act {
             // The current photo stays current, and the new layout scrolls to it.
@@ -1565,6 +1607,7 @@ impl App {
             Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
             Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.picture_size().is_some(),
             Act::Fit => self.fit(),
+            Act::Deselect => self.selection.clear(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
             Act::Open(Dialog::Settings) => self.settings.open(),
@@ -1962,6 +2005,21 @@ impl eframe::App for App {
     }
 }
 
+/// The keys held down as the click in this frame came up. Those of the frame can differ, when a key
+/// was let go of in the same frame. A click from a screen reader has no button, and gets those.
+fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
+    let released = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers,
+            ..
+        } => Some(*modifiers),
+        _ => None,
+    });
+    released.unwrap_or(input.modifiers)
+}
+
 /// The width of each slot in the status bar's text about a photo. They keep the text still while
 /// stepping (D-110).
 struct StatusSlots {
@@ -1975,6 +2033,9 @@ struct StatusSlots {
 
 /// What stands between the parts of the status bar's text.
 const DOT: &str = " · ";
+
+/// After the number of photos selected, in the status bar.
+const SELECTED_WORD: &str = "selected";
 
 impl StatusSlots {
     fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
@@ -2045,19 +2106,12 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the width of the `filter`'s name, so the keys
-/// stay as they are while stepping and marking.
-fn room_for_keys(
-    ui: &egui::Ui,
-    slots: &StatusSlots,
-    photos: usize,
-    filter: f32,
-) -> mark_keys::Room {
-    let counts = count_status(ui, &list::counts(photos, photos));
-    let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
-    let gaps = if filter > 0.0 { 4.0 } else { 2.0 };
-    let gaps = gaps * ui.spacing().item_spacing.x + KEYS_LEFT;
-    let room = ui.available_width() - counts - filter - gaps;
+/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
+/// such as the filter's name. So the keys stay as they are while stepping and marking.
+fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
+    let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
+    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - parts - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {
         0.0 => NAME_SLOT_MAX,
@@ -2068,6 +2122,11 @@ fn room_for_keys(
         short: room - name,
         lit_only: room,
     }
+}
+
+/// How wide `job` is, laid out on one line.
+fn job_width(ui: &egui::Ui, job: egui::text::LayoutJob) -> f32 {
+    ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x
 }
 
 /// The status bar's mark counts, such as "3 to delete · 5 to move".
@@ -2123,11 +2182,13 @@ struct Cell<'a> {
     burst: Option<(Place, Line)>,
     /// It's the current photo.
     on: bool,
+    /// It's one of the photos selected.
+    selected: bool,
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
-/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, for
-/// screen readers.
+/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, and
+/// says whether it's selected, for screen readers.
 fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -2140,6 +2201,7 @@ fn photo_cell(
         mark,
         burst,
         on,
+        selected,
     } = cell;
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
@@ -2191,23 +2253,22 @@ fn photo_cell(
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
-    // (D-119). It fits in the cell's margin.
-    let outline = if on {
-        Some((3.0, look::HERE))
-    } else if response.hovered() {
-        Some((1.0, look::EDGE))
-    } else {
-        None
+    // (D-119). Each ring's width and colour, from the photo out. They fit in the cell's margin.
+    let rings: &[(f32, egui::Color32)] = match (on, selected) {
+        (true, true) => &[(2.0, look::HERE), (1.0, look::SELECTED)],
+        (true, false) => &[(3.0, look::HERE)],
+        (false, true) => &[(2.0, look::SELECTED)],
+        (false, false) if response.hovered() => &[(1.0, look::EDGE)],
+        (false, false) => &[],
     };
-    if let Some(stroke) = outline
-        && photo.is_positive()
-    {
-        ui.painter().rect_stroke(
-            photo.expand(OUTLINE_GAP),
-            0.0,
-            stroke,
-            egui::StrokeKind::Outside,
-        );
+    if photo.is_positive() {
+        let mut edge = photo.expand(OUTLINE_GAP);
+        for &(width, colour) in rings {
+            let stroke = egui::Stroke::new(width, colour);
+            ui.painter()
+                .rect_stroke(edge, 0.0, stroke, egui::StrokeKind::Outside);
+            edge = edge.expand(width);
+        }
     }
     if mark == Some(&Mark::Delete) && photo.is_positive() {
         match settings.delete_mark {
@@ -2319,10 +2380,15 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder, place in its burst and mark, as a screen reader says them.
+/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's selected, as a
+/// screen reader says them.
 fn label(cell: Cell<'_>) -> String {
     let Cell {
-        row, mark, burst, ..
+        row,
+        mark,
+        burst,
+        selected,
+        ..
     } = cell;
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
     if let Some(sub) = &row.subfolder {
@@ -2333,6 +2399,9 @@ fn label(cell: Cell<'_>) -> String {
     }
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
+    }
+    if selected {
+        text.push_str("  ·  Selected");
     }
     text
 }
@@ -4169,15 +4238,28 @@ mod tests {
 
     /// Clicks in one frame, since the harness draws a frame for each event it's given.
     fn click_with(harness: &mut Harness<'_, App>, at: egui::Pos2, button: egui::PointerButton) {
+        click_holding(harness, at, button, egui::Modifiers::NONE);
+    }
+
+    /// Clicks in one frame with `modifiers` held down.
+    fn click_holding(
+        harness: &mut Harness<'_, App>,
+        at: egui::Pos2,
+        button: egui::PointerButton,
+        modifiers: egui::Modifiers,
+    ) {
         let click = [true, false].map(|pressed| egui::Event::PointerButton {
             pos: at,
             button,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         });
         let events = &mut harness.input_mut().events;
+        events.push(egui::Event::ModifiersChanged(modifiers));
         events.push(egui::Event::PointerMoved(at));
         events.extend(click);
+        // Let go of in the same frame, as a quick click can be.
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         harness.step();
     }
 
@@ -4706,5 +4788,136 @@ mod tests {
     fn a_folder_with_no_name_shows_its_path() {
         assert_eq!(display_name(Path::new("/")), "/");
         assert_eq!(display_name(Path::new("/shoots/a")), "a");
+    }
+
+    /// Clicks photo `name` in the strip or the grid, with `modifiers` held down.
+    fn click_photo(harness: &mut Harness<'_, App>, name: &str, modifiers: egui::Modifiers) {
+        let label = format!("{name}  ·");
+        let at = harness.get_by_label_contains(&label).rect().center();
+        click_holding(harness, at, egui::PointerButton::Primary, modifiers);
+    }
+
+    /// The names of the photos selected, in the order shown.
+    fn selected(app: &App) -> Vec<&str> {
+        let rows = app
+            .rows
+            .iter()
+            .filter(|row| app.selection.contains(&row.key));
+        rows.map(|row| row.name.as_str()).collect()
+    }
+
+    fn select_all(app: &mut App) {
+        for row in &app.rows {
+            app.selection.toggle(&row.key);
+        }
+    }
+
+    #[test]
+    fn ctrl_or_cmd_click_selects_photos_in_both_layouts_and_a_plain_click_selects_none() {
+        let (_tmp, mut harness, _) = with_menu(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], false);
+        let command = egui::Modifiers::COMMAND;
+        for name in ["b", "d", "c", "c"] {
+            click_photo(&mut harness, name, command);
+        }
+        assert_eq!(selected(harness.state()), ["b", "d"]);
+        assert_eq!(harness.state().current.index(), Some(0));
+        harness.key_press(egui::Key::G);
+        harness.run();
+        assert_eq!(harness.state().layout, Layout::Grid);
+        assert_eq!(selected(harness.state()), ["b", "d"]);
+        click_photo(&mut harness, "b", command);
+        // Shift doesn't take Ctrl or Cmd's place.
+        click_photo(&mut harness, "a", command | egui::Modifiers::SHIFT);
+        assert_eq!(selected(harness.state()), ["a", "d"]);
+        assert_eq!(harness.state().current.index(), Some(0));
+        click_photo(&mut harness, "c", egui::Modifiers::NONE);
+        assert!(harness.state().selection.is_empty());
+        assert_eq!(harness.state().current.index(), Some(2));
+    }
+
+    #[test]
+    fn esc_selects_no_photo_before_it_leaves_full_view() {
+        let (_tmp, mut harness, _) = with_menu(&["a.jpg", "b.jpg"], false);
+        click_photo(&mut harness, "b", egui::Modifiers::COMMAND);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().selection.is_empty());
+        click_photo(&mut harness, "b", egui::Modifiers::COMMAND);
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(harness.state().full_view);
+        (harness.state_mut().zoom).centre_on(egui::pos2(0.5, 0.5));
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().zoom.is_fit());
+        assert_eq!(selected(harness.state()), ["b"]);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().selection.is_empty());
+        assert!(harness.state().full_view);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().full_view);
+    }
+
+    #[test]
+    fn esc_that_selects_no_photo_leaves_the_view_where_it_is() {
+        let (_tmp, mut app) = open_jpegs(2);
+        app.selection.toggle(&app.rows[1].key.clone());
+        app.act(Act::Deselect, &egui::Context::default());
+        assert!(app.selection.is_empty());
+        assert!(!app.reveal);
+    }
+
+    #[test]
+    fn another_folder_or_filter_selects_no_photo_and_one_that_goes_leaves_the_selection() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "x/d.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        select_all(&mut app);
+        app.pick_filter(Filter::Delete);
+        assert!(app.selection.is_empty());
+        app.pick_filter(Filter::All);
+        select_all(&mut app);
+        app.select_folder(tmp.path().join("x"));
+        assert!(app.selection.is_empty());
+        app.select_folder(tmp.path().to_path_buf());
+        app.refresh();
+        assert_eq!(names(&app), ["a", "b", "c", "d"]);
+        select_all(&mut app);
+        fs::remove_file(tmp.path().join("b.jpg")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while names(&app) != ["a", "c", "d"] {
+            assert!(Instant::now() < deadline, "b.jpg never went");
+            std::thread::sleep(Duration::from_millis(1));
+            app.refresh();
+            app.update_rows();
+        }
+        assert_eq!(selected(&app), ["a", "c", "d"]);
+        assert_eq!(app.selection.len(), 3);
+    }
+
+    #[test]
+    fn a_mark_with_photos_selected_goes_to_the_current_photo_only() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg"]);
+        let folder = Some(tmp.path().to_path_buf());
+        let settings = Settings {
+            go_to_next: false,
+            ..Settings::default()
+        };
+        let mut app =
+            App::new(&egui::Context::default(), folder, None).with_settings(None, settings, None);
+        settle(&mut app);
+        read_marks(&mut app);
+        select_all(&mut app);
+        app.current.pick(&app.rows, 1);
+        app.mark(MarkKey::Delete);
+        app.marks
+            .when_written()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        let sidecars = ["a.xmp", "b.xmp", "c.xmp"].map(|name| tmp.path().join(name).exists());
+        assert_eq!(sidecars, [false, true, false]);
+        assert_eq!(app.selection.len(), 3);
     }
 }
