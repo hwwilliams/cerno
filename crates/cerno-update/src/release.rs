@@ -105,6 +105,31 @@ impl Release {
         })
     }
 
+    /// The release as GitHub would describe it, cut down to what `from_json` reads, so it can be
+    /// kept and read back.
+    pub fn to_json(&self) -> String {
+        let assets: Vec<_> = self
+            .files
+            .iter()
+            .map(|file| {
+                serde_json::json!({
+                    "name": file.name,
+                    "browser_download_url": file.url,
+                    "size": file.size,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "tag_name": format!("v{}", self.version),
+            "html_url": self.page,
+            "draft": false,
+            "prerelease": false,
+            "body": self.notes,
+            "assets": assets,
+        })
+        .to_string()
+    }
+
     /// The file for `system` and its signature. None when the release lacks either one.
     pub fn download_for(&self, system: System) -> Option<Download<'_>> {
         let name = system.file_name(self.version);
@@ -171,6 +196,17 @@ pub(crate) mod tests {
                 size: 1234,
             }]
         );
+    }
+
+    #[test]
+    fn a_release_reads_back_what_it_writes() {
+        let names = [
+            "Cerno-0.2.0-x86_64.AppImage",
+            "Cerno-0.2.0-x86_64.AppImage.minisig",
+        ];
+        let release = Release::from_json(release_json("v0.2.0", &names).as_bytes()).unwrap();
+        let json = release.to_json();
+        assert_eq!(Release::from_json(json.as_bytes()).unwrap(), release);
     }
 
     #[test]
