@@ -157,6 +157,19 @@ struct Held {
     mark: Reading,
     /// The number of its last write, or 0 for a mark that was only read.
     write: u64,
+    /// That write isn't waiting any more, whether it worked or not.
+    done: bool,
+}
+
+impl Held {
+    /// A mark that was only read.
+    fn read(mark: Reading) -> Held {
+        Held {
+            mark,
+            write: 0,
+            done: false,
+        }
+    }
 }
 
 /// A mark made, for undo. The worker knows whether it was written, and what the sidecar held before.
@@ -312,7 +325,7 @@ impl Marks {
                         let held = self.marks.get(&key);
                         // One made since it was read is newer.
                         if held.is_none_or(|held| held.write <= self.old_writes) {
-                            self.marks.insert(key, Held { mark, write: 0 });
+                            self.marks.insert(key, Held::read(mark));
                         }
                     }
                     self.version += 1;
@@ -326,10 +339,12 @@ impl Marks {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(&write.key)
                         && held.write == write.number
-                        && held.mark != holds
                     {
-                        held.mark = holds;
-                        self.version += 1;
+                        held.done = true;
+                        if held.mark != holds {
+                            held.mark = holds;
+                            self.version += 1;
+                        }
                     }
                     let photo = write.photo.clone();
                     if let Err(error) = settle(&mut self.changes, &write, result) {
@@ -423,6 +438,7 @@ impl Marks {
         let held = Held {
             mark: Ok(mark),
             write,
+            done: false,
         };
         self.marks.insert(row.key.clone(), held);
         self.version += 1;
@@ -440,17 +456,17 @@ impl Marks {
         self.shared.wake.notify_one();
     }
 
-    /// The mark of `row`'s photo, read now if it hasn't been yet. For a key that acts on the mark
-    /// the photo has.
+    /// The mark of `row`'s photo, read now if it hasn't been yet, or not since the window last started
+    /// over. One still on its way to the sidecar counts as it is. For a key that acts on the mark the
+    /// photo has.
     pub fn read_now(&mut self, row: &Row) -> Option<Mark> {
-        let held = self.marks.entry(row.key.clone()).or_insert_with(|| {
+        let old = |held: &Held| held.done && held.write <= self.old_writes;
+        if self.marks.get(&row.key).is_none_or(old) {
+            let held = Held::read(read(&row.photo));
+            self.marks.insert(row.key.clone(), held);
             self.version += 1;
-            Held {
-                mark: read(&row.photo),
-                write: 0,
-            }
-        });
-        held.mark.clone().ok().flatten()
+        }
+        self.get(&row.key).cloned()
     }
 
     /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
@@ -908,6 +924,23 @@ pub(crate) mod tests {
         assert!(changed(&marks));
         marks.send.send(read(&marks)).unwrap();
         marks.poll();
+        assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
+    }
+
+    #[test]
+    fn a_key_reads_a_mark_again_in_a_folder_opened_again_once_it_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.set(&rows[0], delete());
+        write_next(&marks, &mut Writer::default(), false);
+        marks.poll();
+        // Another app takes it away.
+        write_mark(&rows[0].photo, None).unwrap();
+        assert_eq!(marks.read_now(&rows[0]), delete());
+        marks.clear();
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert_eq!(marks.read_now(&rows[0]), None);
         assert_eq!(marks.known(&rows[0].key), Some(Ok(None)));
     }
 
