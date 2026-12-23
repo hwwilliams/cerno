@@ -439,6 +439,11 @@ impl Held {
     pub(crate) fn has_same_bytes(&self, path: &Path) -> io::Result<bool> {
         Ok(copy_summed(File::open(path)?, &mut io::sink())?.1 == self.sum)
     }
+
+    /// Whether `path` is still this file, with the same bytes. It reads the whole file.
+    fn is_whole_at(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.is_at(path)? && self.has_same_bytes(path)? && self.is_at(path)?)
+    }
 }
 
 /// Copies all of `from` into `to`. Gives how many bytes that was, and a sum that is another one for other
@@ -479,7 +484,7 @@ pub(crate) fn remove_when(
     }
     // It's closed before the delete. An NFS disk would keep a file that is open.
     or_changed(remove_if(path, move |hidden| {
-        let same = held.has_same_bytes(hidden)? && held.is_at(hidden)?;
+        let same = held.is_whole_at(hidden)?;
         may_go(hidden).map(|()| same)
     }))
 }
@@ -680,7 +685,7 @@ fn copy_then_remove(
         true => Err(io::ErrorKind::NotFound.into()),
         false => remove_when(from, original, is_whole),
     };
-    let went = finish(remove_old, to, |path| copy.is_at(path))?;
+    let went = finish(remove_old, to, |path| copy.is_whole_at(path))?;
     Ok((went, Some((copy, version))))
 }
 
@@ -708,7 +713,7 @@ fn finish(
 
 /// An error when `to` isn't the new file any more, as it was made.
 fn refuse_other(new: &Held, to: &Path) -> io::Result<()> {
-    match new.is_at(to) {
+    match new.is_whole_at(to) {
         Ok(true) => Ok(()),
         _ => Err(new_name_taken()),
     }
@@ -1224,6 +1229,31 @@ pub(crate) mod tests {
         copy_then_remove(&from, &to).unwrap_err();
         assert_eq!(fs::read_to_string(&from).unwrap(), "ours");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_edit_of_the_copy_that_keeps_the_size_and_the_time_keeps_both_files() {
+        for just_before_the_delete in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::write(&from, "mine").unwrap();
+            let copy = to.clone();
+            hooks::on_copy(move |_| {
+                if !just_before_the_delete {
+                    save_with_the_old_time(&copy, "ours");
+                }
+            });
+            let copy = to.clone();
+            hooks::on_hide(move |path| {
+                if just_before_the_delete && path.ends_with("a") {
+                    save_with_the_old_time(&copy, "ours");
+                }
+            });
+            copy_then_remove(&from, &to).unwrap_err();
+            assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+            assert_eq!(fs::read_to_string(&to).unwrap(), "ours");
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        }
     }
 
     #[test]
