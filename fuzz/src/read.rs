@@ -3,8 +3,8 @@
 //! match its pixels is a bug.
 
 use cerno_core::{
-    MOST_PIXELS, Photo, Picture, Rgb, Size, THUMBNAIL_SIZE, capture_time, load_picture,
-    make_thumbnail, shot_details, sort_time,
+    MOST_PIXELS, Photo, Picture, Rgb, Size, THUMBNAIL_SIZE, capture_time, develop_picture,
+    load_picture, make_thumbnail, shot_details, sort_time,
 };
 
 /// Reads the photo's capture time, shot details, thumbnail and picture, as the browser does.
@@ -31,6 +31,14 @@ pub fn everything(photo: &Photo) {
         if let Ok(picture) = load_picture(photo, Size::long_side(long)) {
             check_picture(&picture, long);
         }
+    }
+}
+
+/// Develops the photo's raw, as a zoom past its preview does.
+pub fn develop(photo: &Photo) {
+    let long = 3000;
+    if let Ok(picture) = develop_picture(photo, Size::long_side(long), true) {
+        check_picture(&picture, long);
     }
 }
 
