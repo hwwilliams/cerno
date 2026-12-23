@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local, NaiveDate};
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -95,11 +95,11 @@ pub fn newest(folder: &Path) -> Option<PathBuf> {
 /// all of them together are under `MOST_BYTES` (D-141). Today's file is never deleted. Gives how
 /// many bytes the files left hold. A file that can't be deleted is passed over, and counts.
 pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
-    clean_to(folder, today, MOST_BYTES - 1)
+    clean_to(folder, today, MOST_BYTES)
 }
 
-/// Cleans up as `clean` does, until the files hold at most `most` bytes.
-fn clean_to(folder: &Path, today: NaiveDate, most: u64) -> io::Result<u64> {
+/// Cleans up as `clean` does, until the files hold under `under` bytes.
+fn clean_to(folder: &Path, today: NaiveDate, under: u64) -> io::Result<u64> {
     let mut kept = Vec::new();
     for (day, path, size) in log_files(folder)? {
         let age = (today - day).num_days();
@@ -110,7 +110,7 @@ fn clean_to(folder: &Path, today: NaiveDate, most: u64) -> io::Result<u64> {
     }
     let mut total: u64 = kept.iter().map(|(_, _, size)| size).sum();
     for (day, path, size) in kept {
-        if total <= most || day >= today {
+        if total < under || day >= today {
             break;
         }
         if remove(&path) {
@@ -156,7 +156,7 @@ impl Homes {
     /// The user's home folder, `$HOME`, and its real path when a link leads there. Empty
     /// when there is no home folder.
     pub fn of_user() -> Homes {
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        let Some(home) = absolute(&|name| std::env::var_os(name), "HOME") else {
             return Homes::default();
         };
         let real = fs::canonicalize(&home).ok().filter(|real| *real != home);
@@ -202,12 +202,11 @@ fn hide_home(text: &str, home: &str) -> String {
     out
 }
 
-/// Whether a line comes from Cerno, by its target. Others come from libraries.
+/// Whether a line comes from Cerno, by the crate its target names: `cerno`, or one whose name
+/// starts with `cerno_`. Others come from libraries.
 fn is_cerno(target: &str) -> bool {
-    target == "cerno"
-        || ["cerno::", "cerno_core", "cerno_app"]
-            .iter()
-            .any(|start| target.starts_with(start))
+    let krate = target.split("::").next().unwrap_or(target);
+    krate == "cerno" || krate.starts_with("cerno_")
 }
 
 /// What goes to the thread that writes.
@@ -219,11 +218,25 @@ enum Message {
 
 /// A line, before the thread that writes adds the time and hides the home folder.
 struct Line {
-    time: DateTime<Local>,
+    /// When it was logged. The thread that writes turns it into local time, which reads the
+    /// system's time zone.
+    time: SystemTime,
     level: Level,
     /// The library's name, for a line that isn't Cerno's.
     library: Option<String>,
     text: String,
+}
+
+impl Line {
+    /// A warning of Cerno's own, logged at `time`.
+    fn warn(time: SystemTime, text: String) -> Line {
+        Line {
+            time,
+            level: Level::Warn,
+            library: None,
+            text,
+        }
+    }
 }
 
 /// Cerno's log (D-142): Cerno's lines from `level` up, and other libraries' from `warn` up, or
@@ -241,16 +254,8 @@ impl LogFile {
     /// (D-141). Every line shows `homes` as `~`. Nothing is written until the first line.
     pub fn start(folder: PathBuf, level: LevelFilter, homes: Homes) -> LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
-        let dropped = Arc::new(AtomicU64::new(0));
-        let writer = Writer {
-            folder: folder.clone(),
-            homes,
-            dropped: dropped.clone(),
-            day: None,
-            file: None,
-            total: 0,
-            full: false,
-        };
+        let writer = Writer::new(folder.clone(), homes);
+        let dropped = writer.dropped.clone();
         let today = Local::now().date_naive();
         thread::Builder::new()
             .name("log".into())
@@ -279,40 +284,39 @@ impl LogFile {
         &self.folder
     }
 
-    /// Hands a line to the thread that writes. When too many are waiting already, it's dropped
-    /// and counted, so the caller never waits.
-    fn send(&self, line: Line) {
-        match self.send.try_send(Message::Line(line)) {
-            Err(TrySendError::Full(_)) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-            }
-            // The thread stopped, which only a failed write can do. Nothing is left to tell.
-            Err(TrySendError::Disconnected(_)) | Ok(()) => {}
+    /// The level that lines are kept from, for Cerno's lines when `cerno` is true.
+    fn level_for(&self, cerno: bool) -> LevelFilter {
+        if cerno {
+            self.level
+        } else {
+            self.level.min(LevelFilter::Warn)
         }
     }
 }
 
 impl Log for LogFile {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        let most = if is_cerno(metadata.target()) {
-            self.level
-        } else {
-            self.level.min(LevelFilter::Warn)
-        };
-        metadata.level() <= most
+        metadata.level() <= self.level_for(is_cerno(metadata.target()))
     }
 
+    /// Hands the line to the thread that writes. When too many are waiting already, it's
+    /// dropped and counted, so the caller never waits.
     fn log(&self, record: &Record) {
-        if !self.enabled(record.metadata()) {
+        let target = record.target();
+        let cerno = is_cerno(target);
+        if record.level() > self.level_for(cerno) {
             return;
         }
-        let target = record.target();
-        self.send(Line {
-            time: Local::now(),
+        let line = Line {
+            time: SystemTime::now(),
             level: record.level(),
-            library: (!is_cerno(target)).then(|| target.to_owned()),
+            library: (!cerno).then(|| target.to_owned()),
             text: record.args().to_string(),
-        });
+        };
+        // A stopped thread can't be told anything, and only a failed write stops it.
+        if let Err(TrySendError::Full(_)) = self.send.try_send(Message::Line(line)) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Waits until the lines logged so far are written, or for at most two seconds.
@@ -342,18 +346,28 @@ struct Writer {
     dropped: Arc<AtomicU64>,
     /// The day of the file lines go to now.
     day: Option<NaiveDate>,
-    /// That file. None when it couldn't be opened, so the day's lines are lost.
+    /// That file. None when it couldn't be opened, or when it's full, so the day's lines are
+    /// lost.
     file: Option<BufWriter<File>>,
     /// How many bytes all the files hold.
     total: u64,
-    /// Whether the day's file has reached the limit, so nothing more is written to it.
-    full: bool,
 }
 
 impl Writer {
+    fn new(folder: PathBuf, homes: Homes) -> Writer {
+        Writer {
+            folder,
+            homes,
+            dropped: Arc::new(AtomicU64::new(0)),
+            day: None,
+            file: None,
+            total: 0,
+        }
+    }
+
     /// Writes each line that comes, until the last `LogFile` is gone.
     fn run(mut self, receive: Receiver<Message>, today: NaiveDate) {
-        self.clean(today, MOST_BYTES - 1);
+        self.clean(today, MOST_BYTES);
         while let Ok(message) = receive.recv() {
             let mut answers = Vec::new();
             // Writes all that's waiting, then saves it to the disk once.
@@ -365,12 +379,8 @@ impl Writer {
             }
             let dropped = self.dropped.swap(0, Ordering::Relaxed);
             if dropped > 0 {
-                self.write(&Line {
-                    time: Local::now(),
-                    level: Level::Warn,
-                    library: None,
-                    text: format!("{dropped} lines were dropped because the disk fell behind"),
-                });
+                let text = format!("{dropped} lines were dropped because the disk fell behind");
+                self.write(&Line::warn(SystemTime::now(), text));
             }
             self.save();
             for answer in answers {
@@ -379,11 +389,11 @@ impl Writer {
         }
     }
 
-    /// Deletes the old files until the rest hold at most `most` bytes, as `clean_to` does, and
+    /// Deletes the old files until the rest hold under `under` bytes, as `clean_to` does, and
     /// counts how many bytes they hold. When the folder can't be read, nothing is deleted and the
     /// count stays as it was.
-    fn clean(&mut self, today: NaiveDate, most: u64) {
-        match clean_to(&self.folder, today, most) {
+    fn clean(&mut self, today: NaiveDate, under: u64) {
+        match clean_to(&self.folder, today, under) {
             Ok(total) => self.total = total,
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.total = 0,
             Err(e) => eprintln!("cerno: can't clean up the logs: {e}"),
@@ -392,37 +402,40 @@ impl Writer {
 
     /// Adds `line` to the file for its day, opening that first when it isn't open.
     fn write(&mut self, line: &Line) {
-        let day = line.time.date_naive();
+        let time = DateTime::<Local>::from(line.time);
+        let day = time.date_naive();
         if self.day != Some(day) {
             self.open(day);
         }
-        if self.full || self.file.is_none() {
+        if self.file.is_none() {
             return;
         }
-        let mut text = self.format(line);
+        let mut text = self.format(time, line);
         // The room left for lines, past the room kept for the note that the log is full.
         let room = MOST_BYTES - NOTE_ROOM;
-        if self.total + text.len() as u64 > room {
+        let len = text.len() as u64;
+        let mut full = false;
+        if self.total + len > room {
             // The older files go first, so only today's can be left.
             self.save();
-            self.clean(day, room.saturating_sub(text.len() as u64));
-            if self.total + text.len() as u64 > room {
-                self.full = true;
-                text = self.format(&Line {
-                    time: line.time,
-                    level: Level::Warn,
-                    library: None,
-                    text: format!(
-                        "The log has reached {} MB, so nothing more is written to it today",
-                        MOST_BYTES / 1_000_000
-                    ),
-                });
+            self.clean(day, room.saturating_sub(len) + 1);
+            if self.total + len > room {
+                full = true;
+                let note = format!(
+                    "The log has reached {} MB, so nothing more is written to it today",
+                    MOST_BYTES / 1_000_000
+                );
+                text = self.format(time, &Line::warn(line.time, note));
             }
         }
         if let Some(file) = &mut self.file
             && file.write_all(text.as_bytes()).is_ok()
         {
             self.total += text.len() as u64;
+        }
+        if full {
+            self.save();
+            self.file = None;
         }
     }
 
@@ -438,8 +451,7 @@ impl Writer {
     fn open(&mut self, day: NaiveDate) {
         self.save();
         self.day = Some(day);
-        self.clean(day, MOST_BYTES - 1);
-        self.full = false;
+        self.clean(day, MOST_BYTES);
         let path = self.folder.join(file_name(day));
         let opened = fs::create_dir_all(&self.folder)
             .and_then(|()| OpenOptions::new().create(true).append(true).open(&path));
@@ -449,17 +461,28 @@ impl Writer {
             .map(BufWriter::new);
     }
 
-    /// `line` as it goes in the file, ending with a line break. A message of several lines has
-    /// the ones after its first indented.
-    fn format(&self, line: &Line) -> String {
-        let time = line.time.format("%Y-%m-%d %H:%M:%S%.3f");
-        let level = line.level.as_str().to_ascii_lowercase();
+    /// `line` as it goes in the file at `time`, ending with a line break. A message of several
+    /// lines has the ones after its first indented.
+    fn format(&self, time: DateTime<Local>, line: &Line) -> String {
+        let time = time.format("%Y-%m-%d %H:%M:%S%.3f");
+        let level = match line.level {
+            Level::Error => "error",
+            Level::Warn => "warn",
+            Level::Info => "info",
+            Level::Debug => "debug",
+            Level::Trace => "trace",
+        };
         let library = line
             .library
             .as_deref()
             .map_or(String::new(), |name| format!("[{name}] "));
         let text = self.homes.hide(&line.text);
-        let text = text.trim_end().replace('\n', "\n    ");
+        let mut text = text.trim_end();
+        let indented;
+        if text.contains('\n') {
+            indented = text.replace('\n', "\n    ");
+            text = &indented;
+        }
         format!("{time} {level:<5} {library}{text}\n")
     }
 }
@@ -669,6 +692,7 @@ mod tests {
         assert!(!kept(&info, "wgpu_core", Level::Info));
         // A library whose name only starts like Cerno's is another library.
         assert!(!kept(&info, "cernovich", Level::Info));
+        assert!(kept(&info, "cerno_export::run", Level::Info));
 
         let debug = log_in(tmp.path(), LevelFilter::Debug);
         assert!(kept(&debug, "cerno_app::picture", Level::Debug));
@@ -726,21 +750,13 @@ mod tests {
 
     /// A writer for `folder`, as `LogFile::start` makes it.
     fn writer(folder: &Path) -> Writer {
-        Writer {
-            folder: folder.to_path_buf(),
-            homes: Homes::default(),
-            dropped: Arc::new(AtomicU64::new(0)),
-            day: None,
-            file: None,
-            total: 0,
-            full: false,
-        }
+        Writer::new(folder.to_path_buf(), Homes::default())
     }
 
     fn at(time: &str, text: &str) -> Line {
         let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M").unwrap();
         Line {
-            time: time.and_local_timezone(Local).earliest().unwrap(),
+            time: time.and_local_timezone(Local).earliest().unwrap().into(),
             level: Level::Info,
             library: None,
             text: text.to_owned(),
@@ -795,7 +811,7 @@ mod tests {
         let (send, receive) = mpsc::sync_channel(1);
         let now = Local::now();
         let line = Line {
-            time: now,
+            time: now.into(),
             ..at("2027-01-05 10:00", "kept")
         };
         send.send(Message::Line(line)).unwrap();
