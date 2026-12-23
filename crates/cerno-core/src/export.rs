@@ -91,42 +91,42 @@ fn jpeg_picture(jpeg: &Preview, export: &Export) -> io::Result<Rgb> {
 /// big at quality 50 is an error of the kind `FileTooLarge`, and nothing is given.
 pub fn encode(rgb: &Rgb, export: &Export, header: &[u8]) -> io::Result<(Vec<u8>, u8)> {
     let quality = export.quality.clamp(LOWEST_QUALITY, 100);
-    let at = |quality| jpeg_file(rgb, quality, header);
-    let first = at(quality)?;
-    let Some(most) = export.most_bytes.filter(|&most| first.len() as u64 > most) else {
-        return Ok((first, quality));
+    let whole = |jpeg: &[u8]| (jpeg.len() + header.len()) as u64;
+    let first = jpeg_at(rgb, quality)?;
+    let Some(most) = export.most_bytes.filter(|&most| whole(&first) > most) else {
+        return Ok((with_header(&first, header), quality));
     };
-    let fits = |file: &Vec<u8>| file.len() as u64 <= most;
-    let lowest = at(LOWEST_QUALITY)?;
-    if !fits(&lowest) {
-        let mb = |bytes: u64| bytes as f64 / MB as f64;
-        let why = format!(
-            "it's {:.1} MB even at quality {LOWEST_QUALITY}, more than the {:.1} MB limit",
-            mb(lowest.len() as u64),
-            mb(most),
-        );
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, why));
-    }
     // The highest quality that fits, halving the qualities left each time. The file grows with
     // the quality.
-    let mut best = (lowest, LOWEST_QUALITY);
-    let (mut low, mut high) = (LOWEST_QUALITY + 1, quality - 1);
+    let mut best = None;
+    let mut at_lowest = whole(&first);
+    let (mut low, mut high) = (LOWEST_QUALITY, quality - 1);
     while low <= high {
         let middle = low + (high - low) / 2;
-        let file = at(middle)?;
-        if fits(&file) {
-            best = (file, middle);
+        let file = jpeg_at(rgb, middle)?;
+        if whole(&file) <= most {
+            best = Some((file, middle));
             low = middle + 1;
         } else {
+            // When nothing fits, the last try is at 50.
+            at_lowest = whole(&file);
             high = middle - 1;
         }
     }
-    Ok(best)
+    let Some((file, quality)) = best else {
+        let mb = |bytes: u64| bytes as f64 / MB as f64;
+        let why = format!(
+            "it's {:.1} MB even at quality {LOWEST_QUALITY}, more than the {:.1} MB limit",
+            mb(at_lowest),
+            mb(most),
+        );
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, why));
+    };
+    Ok((with_header(&file, header), quality))
 }
 
-/// `rgb` as a JPEG file at `quality`, with `header` after its start marker. The colours are
-/// halved across, as the camera's JPEGs have them.
-fn jpeg_file(rgb: &Rgb, quality: u8, header: &[u8]) -> io::Result<Vec<u8>> {
+/// `rgb` as a JPEG at `quality`. The colours are halved across, as the camera's JPEGs have them.
+fn jpeg_at(rgb: &Rgb, quality: u8) -> io::Result<Vec<u8>> {
     let failed = |e: turbojpeg::Error| io::Error::other(e);
     let mut c = turbojpeg::Compressor::new().map_err(failed)?;
     c.set_quality(i32::from(quality)).map_err(failed)?;
@@ -139,11 +139,12 @@ fn jpeg_file(rgb: &Rgb, quality: u8, header: &[u8]) -> io::Result<Vec<u8>> {
         height: rgb.height as usize,
         format: turbojpeg::PixelFormat::RGB,
     };
-    let jpeg = c.compress_to_vec(image).map_err(failed)?;
-    if header.is_empty() {
-        return Ok(jpeg);
-    }
-    Ok([&jpeg[..2], header, &jpeg[2..]].concat())
+    c.compress_to_vec(image).map_err(failed)
+}
+
+/// `jpeg` with `header` after its start marker.
+fn with_header(jpeg: &[u8], header: &[u8]) -> Vec<u8> {
+    [&jpeg[..2], header, &jpeg[2..]].concat()
 }
 
 #[cfg(test)]
@@ -173,10 +174,11 @@ mod tests {
 
     /// Whether every pixel is near `rgb`.
     fn all(picture: &Rgb, rgb: [u8; 3]) -> bool {
-        picture
-            .pixels
-            .chunks(3)
-            .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
+        picture.pixels.len() == (picture.width * picture.height * 3) as usize
+            && picture
+                .pixels
+                .chunks(3)
+                .all(|px| (0..3).all(|i| px[i].abs_diff(rgb[i]) < 20))
     }
 
     #[test]
@@ -363,7 +365,7 @@ mod tests {
     fn a_size_limit_lowers_the_quality_until_the_file_fits() {
         let rgb = noisy(120, 80);
         let sizes: Vec<u64> = (50..=95)
-            .map(|q| jpeg_file(&rgb, q, &[]).unwrap().len() as u64)
+            .map(|q| jpeg_at(&rgb, q).unwrap().len() as u64)
             .collect();
         let header = vec![0xFF, 0xFE, 0, 10, 1, 2, 3, 4, 5, 6, 7, 8];
         for most in [sizes[45], sizes[45] - 1, sizes[20] + 5, sizes[0]] {

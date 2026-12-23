@@ -2,9 +2,13 @@
 
 use exif::{In, Reader, Tag, Value};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+use rayon::prelude::*;
 
 use crate::preview::exif_block;
 use crate::thumb::Rgb;
+
+/// How many bytes of a picture are converted at once: 8192 pixels, a row of the biggest picture.
+const PART: usize = 8192 * 3;
 
 /// Where a JPEG's colour profile starts its APP2 blocks. A sequence number and a count follow.
 const ICC_NAME: &[u8] = b"ICC_PROFILE\0";
@@ -30,10 +34,13 @@ pub(crate) fn to_srgb(rgb: &mut Rgb, jpeg: &[u8]) {
     else {
         return;
     };
-    let mut out = vec![0; rgb.pixels.len()];
-    if transform.transform(&rgb.pixels, &mut out).is_ok() {
-        rgb.pixels = out;
-    }
+    // A row of a big picture at a time, on every core, so no second full-size picture is needed.
+    rgb.pixels.par_chunks_mut(PART).for_each(|part| {
+        let mut out = vec![0; part.len()];
+        if transform.transform(part, &mut out).is_ok() {
+            part.copy_from_slice(&out);
+        }
+    });
 }
 
 /// The colour profile `jpeg`'s picture is in, when it isn't sRGB, or None when it says nothing.
@@ -115,7 +122,7 @@ fn icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{jpeg_with, solid_jpeg};
+    use crate::preview::tests::{jpeg_with, segment, solid_jpeg};
 
     /// A colour in Adobe RGB that sRGB can show too.
     const ADOBE: [u8; 3] = [100, 150, 50];
@@ -167,9 +174,7 @@ mod tests {
         let parts: Vec<&[u8]> = profile.chunks(part).collect();
         for (seq, data) in parts.iter().enumerate() {
             let body = [ICC_NAME, &[seq as u8 + 1, parts.len() as u8], data].concat();
-            out.extend([0xFF, 0xE2]);
-            out.extend(((body.len() + 2) as u16).to_be_bytes());
-            out.extend(body);
+            segment(&mut out, 0xE2, &body);
         }
         out.extend(&jpeg[2..]);
         out
