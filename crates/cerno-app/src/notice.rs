@@ -21,7 +21,7 @@ pub(crate) const ABOVE_BOTTOM: f32 = 64.0;
 pub(crate) const AROUND: f32 = 16.0;
 
 /// The space between its edges and its text.
-pub(crate) const MARGIN: egui::Margin = egui::Margin::symmetric(16, 9);
+const MARGIN: egui::Margin = egui::Margin::symmetric(16, 9);
 
 /// The space between two messages.
 pub(crate) const BETWEEN: f32 = 8.0;
@@ -115,11 +115,7 @@ impl Notice {
             let area = area.show(ctx, |ui| {
                 ui.set_max_width((window.width() - 2.0 * AROUND).max(0.0));
                 ui.set_opacity((left / FADE).min(1.0) as f32);
-                let label = shown.contents(ui);
-                // A screen reader says it, though nothing has the focus.
-                ctx.accesskit_node_builder(label.id, |node| {
-                    node.set_live(accesskit::Live::Polite);
-                });
+                announce(ctx, &shown.contents(ui));
             });
             above += area.response.rect.height() + BETWEEN;
             // Wakes for the fade, if nothing else does first.
@@ -130,20 +126,35 @@ impl Notice {
 
 impl Shown {
     fn contents(&self, ui: &mut egui::Ui) -> egui::Response {
-        let frame = egui::Frame::NONE.corner_radius(8.0).inner_margin(MARGIN);
         if self.warning {
-            let frame = frame
-                .fill(ui.visuals().window_fill)
-                .stroke(ui.visuals().window_stroke);
             let show = |ui: &mut egui::Ui| {
                 look::Warning::new(ui, &self.text, ui.available_width()).show(ui)
             };
-            return frame.show(ui, show).inner;
+            return warning_frame(ui).show(ui, show).inner;
         }
         let text = egui::RichText::new(&self.text).color(look::ON_NOTICE);
         let show = |ui: &mut egui::Ui| ui.add(egui::Label::new(text).wrap());
-        frame.fill(look::NOTICE).show(ui, show).inner
+        frame().fill(look::NOTICE).show(ui, show).inner
     }
+}
+
+/// The rounded frame a message sits in.
+fn frame() -> egui::Frame {
+    egui::Frame::NONE.corner_radius(8.0).inner_margin(MARGIN)
+}
+
+/// The frame a warning sits in, with the window's fill and edge.
+pub(crate) fn warning_frame(ui: &egui::Ui) -> egui::Frame {
+    frame()
+        .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().window_stroke)
+}
+
+/// Has a screen reader say `label`, though nothing has the focus.
+pub(crate) fn announce(ctx: &egui::Context, label: &egui::Response) {
+    ctx.accesskit_node_builder(label.id, |node| {
+        node.set_live(accesskit::Live::Polite);
+    });
 }
 
 #[cfg(test)]
