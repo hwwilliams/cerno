@@ -1161,7 +1161,7 @@ impl App {
     }
 
     /// While an export runs in full view, a bar under the picture with its count and Stop, which the
-    /// status bar holds outside full view. It covers none of the picture (D-153).
+    /// status bar holds outside full view. It covers none of the picture (D-158).
     fn export_bar(&mut self, ui: &mut egui::Ui) {
         let Some(progress) = self.export.progress() else {
             return;
@@ -1366,7 +1366,7 @@ impl App {
                 .animate_bool_with_time(ui.make_persistent_id("exit shown"), shown, 0.25);
         if opacity <= 0.0 {
             // A dialog, over full view, needs the pointer, and so does the export's bar under the
-            // picture (D-153).
+            // picture (D-158).
             let pointer = ui.input(|i| i.pointer.hover_pos());
             let under = pointer.is_some_and(|at| !space.contains(at));
             if !self.dialog_open() && !under {
@@ -3492,7 +3492,7 @@ mod tests {
         assert_eq!(exported, 1);
     }
 
-    /// Full view has no status bar, so a bar of its own shows the export, under the picture (D-153).
+    /// Full view has no status bar, so a bar of its own shows the export, under the picture (D-158).
     #[test]
     fn full_view_shows_the_exports_progress_and_stop_while_it_runs() {
         let (_tmp, mut harness, word) = held_export();
