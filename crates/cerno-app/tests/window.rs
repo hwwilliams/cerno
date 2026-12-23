@@ -1288,6 +1288,7 @@ fn the_count_of_photos_selected_takes_its_room_from_the_mark_keys() {
     // The narrowest window, to 10 points, where every key has its name.
     let mut width = 1200.0;
     loop {
+        assert!(width > 300.0, "the keys keep their names");
         harness.set_size(egui::vec2(width - 10.0, 500.0));
         harness.run();
         if keys_width(&harness) < named - 1.0 {
@@ -1304,6 +1305,47 @@ fn the_count_of_photos_selected_takes_its_room_from_the_mark_keys() {
     harness.run();
     harness.get_by_label("1 selected");
     assert!(keys_width(&harness) < named - 1.0, "at {width}");
+}
+
+#[test]
+fn the_mark_keys_keep_their_names_as_the_count_of_photos_selected_gains_a_digit() {
+    let tmp = numbered(12);
+    let settings = with_targets(&["./picks", "./family", "./prints"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    press(&mut harness, egui::Key::G);
+    let select = |harness: &mut Harness<'_, App>, i: usize| {
+        harness
+            .get_by_label_contains(&format!("p{i:04}  ·"))
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+    };
+    // The last one is at the top, so it shows in the narrow window too.
+    for i in 3..12 {
+        select(&mut harness, i);
+    }
+    harness.get_by_label("9 selected");
+    let keys_width = |harness: &Harness<'_, App>| -> f32 {
+        mark_keys(harness).iter().map(|key| key.rect.width()).sum()
+    };
+    let named = keys_width(&harness);
+    // The narrowest window, to 1 point, where every key has its name.
+    let mut width = 1200.0;
+    for step in [20.0, 1.0] {
+        loop {
+            assert!(width > 300.0, "the keys keep their names");
+            harness.set_size(egui::vec2(width - step, 700.0));
+            harness.run();
+            if keys_width(&harness) < named - 1.0 {
+                break;
+            }
+            width -= step;
+        }
+    }
+    harness.set_size(egui::vec2(width, 700.0));
+    harness.run();
+    select(&mut harness, 0);
+    harness.get_by_label("10 selected");
+    assert!((keys_width(&harness) - named).abs() < 1.0, "at {width}");
 }
 
 #[test]
@@ -2492,35 +2534,39 @@ fn a_selected_photo_has_a_white_outline_and_the_current_one_shows_both() {
         harness.run();
     }
     let (blue, white, film) = (rgb(look::HERE), [255, 255, 255], rgb(look::FILM));
-    let middle = |label: &str| thumbnail(&harness, label).center();
-    let (both, selected, neither) = (middle("a  ·"), middle("b  ·"), middle("c  ·"));
-    // The landscape photo fills its box, 138 points across. The gap is 1 point across. The current
-    // photo's blue is 2 points across with 1 point of white outside it, and a selected photo's
-    // white is 2 points across.
-    let checks = [
-        ((both.x + 69.5, both.y), film),
-        ((both.x + 71.5, both.y), blue),
-        ((both.x - 71.5, both.y), blue),
-        ((both.x + 72.5, both.y), white),
-        ((both.x - 72.5, both.y), white),
-        ((selected.x + 71.5, selected.y), white),
-        ((selected.x - 71.5, selected.y), white),
-        ((selected.x + 72.5, selected.y), film),
-        ((neither.x + 71.5, neither.y), film),
-    ];
-    wait_for_pixels(&mut harness, &checks, |_| true);
-    // Screen readers say which photos are selected.
-    let label = |name: &str| {
-        let label = format!("{name}  ·");
-        let node = harness.get_by_label_contains(&label);
-        node.accesskit_node().label().unwrap_or_default()
-    };
-    assert!(label("a").ends_with("  ·  Selected"));
-    assert!(label("b").ends_with("  ·  Selected"));
-    assert!(!label("c").contains("Selected"));
+    // In the strip, then the grid.
+    for _ in 0..2 {
+        // The landscape photo fills its box. The gap is 1 point across. The current photo's blue is
+        // 2 points across with 1 point of white outside it, and a selected photo's white is 2
+        // points across.
+        let photo = |label: &str| thumbnail(&harness, label);
+        let (both, selected, neither) = (photo("a  ·"), photo("b  ·"), photo("c  ·"));
+        let at = |photo: egui::Rect, out: f32| [photo.right() + out, photo.left() - out];
+        let mut checks = vec![((both.right() + 0.5, both.center().y), film)];
+        for (photo, out, colour) in [
+            (both, 2.5, blue),
+            (both, 3.5, white),
+            (selected, 2.5, white),
+            (selected, 3.5, film),
+            (neither, 2.5, film),
+        ] {
+            checks.extend(at(photo, out).map(|x| ((x, photo.center().y), colour)));
+        }
+        wait_for_pixels(&mut harness, &checks, |_| true);
+        // Screen readers say which photos are selected.
+        let label = |name: &str| {
+            let label = format!("{name}  ·");
+            let node = harness.get_by_label_contains(&label);
+            node.accesskit_node().label().unwrap_or_default()
+        };
+        assert!(label("a").ends_with("  ·  Selected"));
+        assert!(label("b").ends_with("  ·  Selected"));
+        assert!(!label("c").contains("Selected"));
+        press(&mut harness, egui::Key::G);
+    }
 }
 
-/// The box in the strip that holds the thumbnail of the photo with `label`.
+/// The box in the strip or the grid that holds the thumbnail of the photo with `label`.
 fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
     // Without the line under it. Its shape is 3:2.

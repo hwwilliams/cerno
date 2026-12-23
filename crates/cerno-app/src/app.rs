@@ -685,7 +685,7 @@ impl App {
         let part = |text: f32| text + slots.dot + 2.0 * ui.spacing().item_spacing.x;
         // At its widest, so selecting another photo doesn't change the keys.
         let selected_room = (!self.selection.is_empty())
-            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED)]))));
+            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
         let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
         let mut clicked = None;
@@ -704,7 +704,7 @@ impl App {
                 if shown {
                     ui.weak("·");
                 }
-                ui.label(count_status(ui, &[(count, SELECTED)]));
+                ui.label(count_status(ui, &[(count, SELECTED_WORD)]));
                 shown = true;
             }
             if self.show.picked().is_some() && shown {
@@ -2035,7 +2035,7 @@ struct StatusSlots {
 const DOT: &str = " · ";
 
 /// After the number of photos selected, in the status bar.
-const SELECTED: &str = "selected";
+const SELECTED_WORD: &str = "selected";
 
 impl StatusSlots {
     fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
