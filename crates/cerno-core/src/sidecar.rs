@@ -372,8 +372,9 @@ pub(crate) fn remove_when(
         return Ok(false);
     }
     let is_it = |hidden: &Path| {
-        let same = unchanged(hidden, Some(old))?;
-        may_go().map(|()| same)
+        may_go()?;
+        // Last, since an app that still has it open can write to it while `may_go` looks elsewhere.
+        unchanged(hidden, Some(old))
     };
     let removed = match file::remove_if(path, is_it) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
@@ -751,6 +752,18 @@ pub(crate) mod tests {
         assert_eq!(names(tmp.path()), ["a.xmp"]);
         take_back_if_gone(&a, &own(&path), b"mine").unwrap_err();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_edited_while_the_new_one_is_looked_at_is_kept() {
+        let tmp = folder(&[("a.xmp", "mine")]);
+        let path = tmp.path().join("a.xmp");
+        let old = read(&path).unwrap().unwrap();
+        // An app that has had it open since before the delete.
+        let open = fs::File::options().write(true).open(&path).unwrap();
+        let look = || io::Write::write_all(&mut &open, b"ours");
+        assert!(!remove_when(&path, &old, look).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
     }
 
     #[test]
