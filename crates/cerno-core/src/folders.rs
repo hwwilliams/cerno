@@ -13,14 +13,19 @@ pub(crate) fn cerno_folder(
     xdg: &str,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
-    // Only a full path counts, as the XDG spec says.
-    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let absolute = |name| absolute(&var, name);
     let folder = if macos {
         absolute("HOME")?.join(mac)
     } else {
         absolute(xdg).or_else(|| Some(absolute("HOME")?.join(linux)))?
     };
     Some(folder.join("cerno"))
+}
+
+/// The folder that the variable `name` gives, as `var` reads it. None when that isn't a full
+/// path, since only a full path counts, as the XDG spec says.
+pub(crate) fn absolute(var: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    var(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 #[cfg(test)]
