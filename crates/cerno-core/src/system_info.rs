@@ -1,4 +1,4 @@
-//! What a bug report needs to know about Cerno and the system it runs on (D-160). The same text
+//! What a bug report needs to know about Cerno and the system it runs on (D-162). The same text
 //! starts each crash report and each log file, and Settings › About copies it. It never holds a
 //! folder or file name, a user or host name, or a setting other than the language and the cache's
 //! limit.
@@ -14,7 +14,7 @@ use crate::settings::megabytes;
 /// Whether this build is one of the Linux packages. #186 sets it from a compile-time flag.
 const PACKAGE: bool = false;
 
-/// What a graphics card, a screen or a count says before the window opens.
+/// What the graphics and screens lines say before the window opens.
 const BEFORE_WINDOW: &str = "not known before the window opens";
 
 /// The details, as far as they're known.
@@ -98,8 +98,8 @@ pub struct Desktop {
 pub struct Window {
     /// The graphics card and driver. None when the window draws without wgpu.
     pub graphics: Option<Graphics>,
-    /// The scale of each screen, such as 1.5 for 150%. None when the system doesn't say.
-    pub screens: Option<Vec<f64>>,
+    /// The scale of each screen, such as 1.5 for 150%. Empty when the system doesn't say.
+    pub screens: Vec<f64>,
 }
 
 /// The graphics card the window draws with, as wgpu tells of it.
@@ -136,8 +136,12 @@ impl Details {
     /// The details that are quick to read: everything but the window and the cache's size. The cache
     /// has `limit` when Cerno has one.
     pub fn gather(commit: Option<&str>, limit: Option<u64>) -> Details {
-        let exe = std::env::current_exe().ok();
-        let var = |name: &str| std::env::var_os(name);
+        // With links resolved, as `$APPDIR` is below, since the Mac can give a link's path.
+        let exe = std::env::current_exe().ok().map(|exe| real(&exe));
+        let var = |name: &str| match name {
+            "APPDIR" => std::env::var_os(name).map(|dir| real(Path::new(&dir)).into_os_string()),
+            _ => std::env::var_os(name),
+        };
         Details::gather_from(commit, limit, var, exe.as_deref())
     }
 
@@ -179,7 +183,8 @@ impl Details {
                 None => format!("Processor: {}", self.arch),
             },
             match self.memory {
-                Some(bytes) => format!("Memory: {:.1} GB", bytes as f64 / 1e9),
+                // In binary gigabytes, as systems give memory.
+                Some(bytes) => format!("Memory: {:.1} GB", bytes as f64 / GIB),
                 None => "Memory: unknown".to_owned(),
             },
         ];
@@ -225,11 +230,8 @@ impl Details {
         let Some(window) = &self.window else {
             return format!("Screens: {BEFORE_WINDOW}");
         };
-        let scales = window.screens.as_deref().unwrap_or_default();
-        let percents: Vec<String> = scales
-            .iter()
-            .map(|scale| format!("{:.0}%", scale * 100.0))
-            .collect();
+        let scales = &window.screens;
+        let percents: Vec<String> = scales.iter().map(|scale| percent(*scale)).collect();
         let at = match percents.split_last() {
             None => return "Screens: unknown".to_owned(),
             Some((last, [])) => last.clone(),
@@ -277,6 +279,11 @@ fn install_from(var: &impl Fn(&str) -> Option<OsString>, exe: Option<&Path>) -> 
     Install::Source
 }
 
+/// `path` with its links resolved, or as it is when that fails.
+fn real(path: &Path) -> std::path::PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The desktop and the session, from `$XDG_CURRENT_DESKTOP` and `$XDG_SESSION_TYPE`.
 fn desktop_from(var: &impl Fn(&str) -> Option<OsString>) -> Desktop {
     let read = |name| var(name).as_deref().and_then(one_line);
@@ -300,6 +307,19 @@ fn one_line(value: &std::ffi::OsStr) -> Option<String> {
         .take(60)
         .collect();
     (!text.is_empty()).then_some(text)
+}
+
+/// A binary gigabyte.
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// A screen's scale as a percent, such as 150% or 112.5%.
+fn percent(scale: f64) -> String {
+    let percent = (scale * 1000.0).round() / 10.0;
+    if percent.fract() == 0.0 {
+        format!("{percent:.0}%")
+    } else {
+        format!("{percent:.1}%")
+    }
 }
 
 /// The language of Cerno's text (D-133). It has only English for now (#114).
@@ -394,7 +414,7 @@ mod tests {
                     driver: Some("NVIDIA 565.77".into()),
                     api: "Vulkan".into(),
                 }),
-                screens: Some(vec![1.0, 1.5]),
+                screens: vec![1.0, 1.5],
             }),
             language: "English",
             cache: Some(CacheUse {
@@ -414,7 +434,7 @@ mod tests {
                  Installed: AppImage\n\
                  System: Fedora Linux 41, Linux 6.12.5\n\
                  Processor: x86_64, 16 cores\n\
-                 Memory: 33.4 GB\n\
+                 Memory: 31.1 GB\n\
                  Desktop: GNOME, session Wayland\n\
                  Graphics: NVIDIA GeForce RTX 4070, driver NVIDIA 565.77, Vulkan\n\
                  Screens: 2, at 100% and 150%\n\
@@ -469,18 +489,18 @@ mod tests {
 
     #[test]
     fn the_screens_are_counted_with_the_scale_of_each() {
-        let screens = |screens: Option<Vec<f64>>| {
+        let screens = |screens: Vec<f64>| {
             let mut details = known();
             details.window.as_mut().unwrap().screens = screens;
             details.screens_line()
         };
-        assert_eq!(screens(Some(vec![2.0])), "Screens: 1, at 200%");
+        assert_eq!(screens(vec![2.0]), "Screens: 1, at 200%");
         assert_eq!(
-            screens(Some(vec![1.0, 1.25, 1.5])),
-            "Screens: 3, at 100%, 125% and 150%"
+            screens(vec![1.0, 1.125, 1.5]),
+            "Screens: 3, at 100%, 112.5% and 150%"
         );
-        assert_eq!(screens(Some(vec![])), "Screens: unknown");
-        assert_eq!(screens(None), "Screens: unknown");
+        assert_eq!(screens(vec![1.333_333]), "Screens: 1, at 133.3%");
+        assert_eq!(screens(vec![]), "Screens: unknown");
         let mut details = known();
         details.window.as_mut().unwrap().graphics = Some(Graphics {
             name: "Apple M2".into(),
