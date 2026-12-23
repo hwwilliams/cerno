@@ -111,3 +111,50 @@ fn paths(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_services::{
+        AEReturnID, AETransactionID, kAnyTransactionID, kAutoGenerateReturnID,
+    };
+    use objc2_foundation::NSURL;
+
+    use super::*;
+
+    /// An Open Documents event as the Finder sends it, with `direct` as its direct object.
+    fn event(direct: &NSAppleEventDescriptor) -> Retained<NSAppleEventDescriptor> {
+        let event =
+            NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
+                kCoreEventClass,
+                kAEOpenDocuments,
+                None,
+                kAutoGenerateReturnID as AEReturnID,
+                kAnyTransactionID as AETransactionID,
+            );
+        event.setParamDescriptor_forKeyword(direct, keyDirectObject);
+        event
+    }
+
+    fn file(path: &str) -> Retained<NSAppleEventDescriptor> {
+        NSAppleEventDescriptor::descriptorWithFileURL(&NSURL::from_file_path(path).unwrap())
+    }
+
+    #[test]
+    fn an_event_gives_its_paths_in_order() {
+        let list = NSAppleEventDescriptor::listDescriptor();
+        // 0 puts each at the end.
+        list.insertDescriptor_atIndex(&file("/Users/me/Wedding 2026-06"), 0);
+        list.insertDescriptor_atIndex(&file("/Users/me/a.jpg"), 0);
+        let both = [
+            PathBuf::from("/Users/me/Wedding 2026-06"),
+            PathBuf::from("/Users/me/a.jpg"),
+        ];
+        assert_eq!(paths(&event(&list)), both);
+        // One folder may come without a list round it.
+        let one = file("/Users/me/Wedding 2026-06");
+        assert_eq!(paths(&event(&one)), both[..1]);
+        // An empty list opens nothing.
+        let empty = NSAppleEventDescriptor::listDescriptor();
+        assert!(paths(&event(&empty)).is_empty());
+    }
+}
