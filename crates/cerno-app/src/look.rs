@@ -42,6 +42,8 @@ const PANEL: Color32 = Color32::from_gray(0x1e);
 pub const VIEW: Color32 = Color32::from_gray(0x26);
 /// Behind the thumbnails.
 pub const FILM: Color32 = Color32::from_gray(0x0c);
+/// The line that the frames of a burst share, under their thumbnails.
+pub const BURST: Color32 = Color32::from_gray(0x8a);
 /// A button.
 pub const RAISED: Color32 = Color32::from_gray(0x33);
 /// The row of the current folder and filter, and a control under the mouse.
@@ -452,6 +454,7 @@ mod tests {
             // The brightest a photo marked for delete gets.
             (CROSS_EDGE, DIMMED),
             (MOVE, FILM),
+            (BURST, FILM),
         ] {
             let ratio = contrast(shape, behind);
             assert!(ratio >= 3.0, "{shape:?} on {behind:?} is {ratio:.1}");

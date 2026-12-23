@@ -20,6 +20,9 @@ const SATURATION: u16 = 0x1003;
 /// Their tag for where the camera focused: `FocusPixel`, as exiftool calls it.
 const FOCUS_PIXEL: u16 = 0x1023;
 
+/// Their tag for a frame's number in its burst or bracket: `SequenceNumber`, as exiftool calls it.
+const SEQUENCE_NUMBER: u16 = 0x1101;
+
 /// What a photo's EXIF says of the shot. Each detail is None when the EXIF doesn't give it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShotDetails {
@@ -39,6 +42,8 @@ pub struct ShotDetails {
     /// from (0, 0) at its top left to (1, 1) at its bottom right. `orient_point` turns it as the
     /// photo's picture is turned.
     pub focus: Option<[f64; 2]>,
+    /// The frame's number in its burst or bracket, from 1 on. None for a single shot.
+    pub sequence: Option<u32>,
 }
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
@@ -86,6 +91,10 @@ impl ShotDetails {
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
             taken: camera_time(exif),
             focus: focus(exif),
+            // A single shot has a 0.
+            sequence: maker_notes(exif)
+                .and_then(|note| number(note, SEQUENCE_NUMBER))
+                .filter(|n| *n > 0),
         }
     }
 
@@ -229,7 +238,11 @@ pub(crate) mod tests {
                 (
                     Tag::MakerNote,
                     Value::Undefined(
-                        maker_notes_of(&[(FOCUS_PIXEL, &[1899, 1778]), (FILM_MODE, &[0x600])]),
+                        maker_notes_of(&[
+                            (FOCUS_PIXEL, &[1899, 1778]),
+                            (SEQUENCE_NUMBER, &[3]),
+                            (FILM_MODE, &[0x600]),
+                        ]),
                         0,
                     ),
                 ),
@@ -415,6 +428,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_frame_of_a_burst_or_bracket_has_a_number() {
+        let sequence = |tags: &[(u16, u16)]| {
+            let tmp = tempfile::tempdir().unwrap();
+            let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes(tags));
+            let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+            shot_details(&p).unwrap().sequence
+        };
+        assert_eq!(sequence(&[(SEQUENCE_NUMBER, 2)]), Some(2));
+        assert_eq!(sequence(&[(SEQUENCE_NUMBER, 0)]), None);
+        assert_eq!(sequence(&[(FILM_MODE, 0)]), None);
+    }
+
+    #[test]
     fn a_black_and_white_film_simulation_is_kept_with_the_colour_setting() {
         assert_eq!(film_simulation(&notes(&[(FILM_MODE, 0)])), Some("Provia"));
         // A colour of +4.
@@ -426,17 +452,21 @@ pub(crate) mod tests {
         assert_eq!(film_simulation(b"another camera's notes"), None);
     }
 
-    /// Compares the details with exiftool's, on the owner's sample files, which git doesn't hold.
-    /// Reads them from `CERNO_SAMPLES`, or from `test-photos` at the repo root. Run with
-    /// `cargo test -- --ignored`.
-    #[test]
-    #[ignore]
-    fn the_sample_files_match_exiftool() {
+    /// The photos of the owner's sample files, which git doesn't hold. They're in `CERNO_SAMPLES`, or
+    /// in `test-photos` at the repo root.
+    pub(crate) fn samples() -> Vec<Photo> {
         let dir = std::env::var_os("CERNO_SAMPLES").map_or_else(
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
             Into::into,
         );
-        let photos = crate::scan_folder(&dir).unwrap();
+        crate::scan_folder(&dir).unwrap()
+    }
+
+    /// Compares the details with exiftool's, on the sample files. Run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_sample_files_match_exiftool() {
+        let photos = samples();
         assert!(!photos.is_empty());
         for file in photos
             .iter()
@@ -446,7 +476,7 @@ pub(crate) mod tests {
                 .args(["-T", "-n", "-ExposureTime", "-FNumber", "-ISO"])
                 .args(["-FocalLength", "-LensModel", "-DateTimeOriginal"])
                 .args(["-FilmMode#", "-Saturation#", "-FocusPixel"])
-                .args(["-ImageWidth", "-ImageHeight"])
+                .args(["-ImageWidth", "-ImageHeight", "-SequenceNumber"])
                 .arg(file)
                 .output()
                 .expect("exiftool is installed");
@@ -482,6 +512,8 @@ pub(crate) mod tests {
                 [part(x, theirs[9]), part(y, theirs[10])]
             });
             assert_eq!(ours.focus, focus, "{name}");
+            let sequence: u32 = theirs[11].parse().unwrap();
+            assert_eq!(ours.sequence.unwrap_or(0), sequence, "{name}");
         }
     }
 }
