@@ -416,6 +416,9 @@ body.full #thumbs,body.full #tree{display:none}
     <h3 class="sh">Shot details</h3>
     <p class="dim note">What the overlay shows. I turns the overlay on and off.</p>
     <div id="setOv"></div>
+    <h3 class="sh">Bursts</h3>
+    <p class="dim note">An edited copy has its photo's name and more, such as DSCF0002-edit.</p>
+    <label class="opt" for="copies"><input type="checkbox" id="copies"> Show edited copies as part of a burst</label>
    </section>
    <section data-s="export">
     <h3 class="sh">Size presets</h3>
@@ -580,11 +583,13 @@ const F=[
  {id:'port',name:'Portfolio',parent:'pics',frames:[]}
 ];
 const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
+// An edited copy of the second frame of the first burst of three or more, which sits between two frames.
+{const fr=byId('a').frames,i=fr.findIndex((f,i)=>fr[i+1]&&fr[i+2]&&f.scene===fr[i+1].scene&&f.scene===fr[i+2].scene)+1;fr.splice(i+1,0,{...fr[i],id:fr[i].id+'-edit',kind:'jpg',copy:true})}
 {const s=shoot('2026-12-20',48,57);byId('b1').frames=s.slice(0,24);byId('b2').frames=s.slice(24)}
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,copies:false,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 // The key list, in groups. Keys separated by two spaces show as separate key caps.
 const KEYG=[
  ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
@@ -628,16 +633,18 @@ function renderTree(){
  const row=(f,d)=>{const k=kids(f.id),n=total(f);return `<li><div class="row${f.id===S.fid?' sel':''}" style="padding-left:${6+d*14}px"><button type="button" class="tw" data-t="${f.id}" ${k.length?'':'disabled'} aria-label="${f.open?'Close':'Open'} ${esc(f.name)}">${k.length?(f.open?'▾':'▸'):''}</button><button type="button" class="fn" data-f="${f.id}">${esc(f.name)}</button>${n?`<span class="n">${n}</span>`:''}</div>${k.length&&f.open?`<ul>${k.map(c=>row(c,d+1)).join('')}</ul>`:''}</li>`};
  $('#ftree').innerHTML=`<ul>${kids(null).map(f=>row(f,0)).join('')}</ul>`;
 }
-// Frames of one scene are a burst here. A burst shares a line under its thumbnails.
-const burst=f=>{const l=ALL.filter(x=>x.scene===f.scene&&x.fd===f.fd);return l.length>1?{n:l.length,i:l.indexOf(f)}:null};
+// Frames of one scene are a burst here. A burst shares a line under its thumbnails. Settings picks whether an edited copy is part of it.
+const burst=f=>{const l=ALL.filter(x=>x.scene===f.scene&&x.fd===f.fd),n=l.filter(x=>!x.copy).length,m=l.filter(x=>S.copies||!x.copy);return n>1&&m.includes(f)?{n:m.length,i:m.indexOf(f)}:null};
+// Whether two thumbnails side by side share the line.
+const joined=(f,g)=>!!g&&f.scene===g.scene&&f.fd===g.fd&&!!burst(g);
 const key=m=>`<kbd class="mk1 ${m==='x'?'x':'m'}">${m==='x'?'X':m}</kbd>`;
 // Settings picks how a photo marked for delete shows: a red dot in its corner, or a red cross over it.
 const CROSS='M11 9Q82 47 139 93M140 7Q66 55 9 91';
 const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="'+CROSS+'"/><path d="'+CROSS+'"/></svg>':'<span class="b x">✕</span>';
 // The picture carries only the delete mark. The line under it holds the number, the kind, the edits and the move target.
 function thumb(f,i){
- const b=burst(f),x=f.mark==='x';
- return `<button type="button" class="t${i===S.i?' on':''}${x?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}${b?' bu'+(b.i?'':' b0')+(b.i===b.n-1?' b9':''):''}" data-i="${i}" title="${f.id}"><span class="im"><span class="fr${f.portrait?' p':''}"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}">${x?delMark():''}</span></span><span class="reb"><span class="no">${f.id.slice(-4)}</span>${f.kind!=='pair'?`<span class="kd">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="ed" title="Cropped">${CROPSVG}</span>`:''}${f.border?'<span class="ed bdi" title="Border"></span>':''}${f.mark&&!x?`<span class="tg m">${f.mark} ${esc(tName(f.mark))}</span>`:''}</span></button>`;
+ const b=burst(f),x=f.mark==='x',fs=frames();
+ return `<button type="button" class="t${i===S.i?' on':''}${x?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}${b?' bu'+(joined(f,fs[i-1])?'':' b0')+(joined(f,fs[i+1])?'':' b9'):''}" data-i="${i}" title="${f.id}"><span class="im"><span class="fr${f.portrait?' p':''}"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}">${x?delMark():''}</span></span><span class="reb"><span class="no">${f.id.slice(-4)}</span>${f.kind!=='pair'?`<span class="kd">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="ed" title="Cropped">${CROPSVG}</span>`:''}${f.border?'<span class="ed bdi" title="Border"></span>':''}${f.mark&&!x?`<span class="tg m">${f.mark} ${esc(tName(f.mark))}</span>`:''}</span></button>`;
 }
 function renderThumbs(){const fs=frames();thumbs.innerHTML=fs.length?fs.map(thumb).join(''):`<p class="none">${S.flt!=='all'&&ALL.length?'No photos match the filter.':'No photos in this folder.'}</p>`;scrollToCur()}
 function updThumb(i){const el=thumbs.children[i],f=frames()[i];if(el&&f)el.outerHTML=thumb(f,i)}
@@ -659,7 +666,7 @@ function renderViewer(){
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L,Rt);$('#labB').innerHTML=lab(Rt,L)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
  const ovs=S.ov,ex=[...(ovs.exp?[f.ss,f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm',ovs.lens&&'23mm f/2'].filter(Boolean).join('</span><span>');
- $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(-4)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
+ $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(11,15)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderBorder();renderTools();
 }
 function renderStatus(){
@@ -1012,7 +1019,7 @@ function openSettings(){
  $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#cDir').value=S.cache.dir;$('#cMb').value=S.cache.mb;
  recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
- $('#auto').checked=S.auto;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
+ $('#auto').checked=S.auto;$('#copies').checked=S.copies;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
 const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['lens','Lens'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
 let recWork=[];
@@ -1026,7 +1033,7 @@ function drawRec(){
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.copies=$('#copies').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};
