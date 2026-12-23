@@ -1,5 +1,6 @@
 //! Applies marks through the window, on photos in a temp folder and with a trash of the test's own.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -146,15 +147,30 @@ fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
     wait(harness, label, |h| h.query_by_label(label).is_some());
 }
 
-/// Opens the plan, and waits until its button says `apply`. The button is off while marks are read.
+/// Opens the plan, and waits until its button says `apply`.
 fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    wait_for_plan(harness, apply);
+}
+
+/// Waits until the plan's button says `apply`, is on, and has stayed in its place. It's off while marks
+/// are read. The dialog moves as its content changes, and a click goes to where the button was before.
+fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
+    let (place, still) = (Cell::new(egui::Rect::NOTHING), Cell::new(0));
     wait(harness, apply, |h| {
         let button = h.query_by_label(apply);
-        button.is_some_and(|button| !button.accesskit_node().is_disabled())
+        let now = button
+            .filter(|button| !button.accesskit_node().is_disabled())
+            .map_or(egui::Rect::NOTHING, |button| button.rect());
+        let same = now != egui::Rect::NOTHING && now == place.replace(now);
+        still.set(if same { still.get() + 1 } else { 0 });
+        still.get() == 20
     });
-    // A click goes to where something was in the last frame, and the dialog still moves as it opens.
-    harness.run_steps(3);
+}
+
+fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
+    wait_for_plan(harness, apply);
+    harness.get_by_label(apply).click();
 }
 
 fn is_open(harness: &Harness<'_, App>) -> bool {
@@ -202,7 +218,7 @@ fn apply_trashes_and_moves_the_photos_and_leaves_out_what_was_clicked() {
         ["a.jpg", "a.raf", "b.jpg", "c.jpg", "d.jpg"]
     );
 
-    harness.get_by_label("Apply 2 marks").click();
+    click_apply(&mut harness, "Apply 2 marks");
     wait_for(
         &mut harness,
         "Done: 1 to the trash (2 files), 1 to Target 1. 1 still marked.",
@@ -306,7 +322,7 @@ fn a_group_and_the_marks_in_other_folders_can_be_ticked() {
         .click();
     harness.run();
     assert_eq!(planned(&harness), "(a)bc");
-    harness.get_by_label("Apply 2 marks").click();
+    click_apply(&mut harness, "Apply 2 marks");
     wait_for(
         &mut harness,
         "Done: 1 to the trash (1 file), 1 to Target 1. 1 still marked.",
@@ -327,7 +343,7 @@ fn photos_that_fail_stay_and_one_message_says_so() {
     // With no trash either.
     let mut harness = shoot.open_with(Places::default());
     open_plan(&mut harness, "Apply 3 marks");
-    harness.get_by_label("Apply 3 marks").click();
+    click_apply(&mut harness, "Apply 3 marks");
     wait(&mut harness, "the message", |h| {
         h.query_by_label_contains("Can't apply the marks of 3 photos. The first is a:")
             .is_some()
@@ -390,7 +406,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
     open_plan(&mut harness, "Apply 3 marks");
     harness.get_by_label("a").click();
     harness.run();
-    harness.get_by_label("Apply 2 marks").click();
+    click_apply(&mut harness, "Apply 2 marks");
     wait_for(
         &mut harness,
         "Done: 2 to the trash (2 files). 1 still marked.",
@@ -482,7 +498,7 @@ fn a_mark_made_just_before_is_in_the_plan() {
     let mut harness = shoot.open();
     harness.key_press(egui::Key::X);
     open_plan(&mut harness, "Apply 1 mark");
-    harness.get_by_label("Apply 1 mark").click();
+    click_apply(&mut harness, "Apply 1 mark");
     wait_for(&mut harness, "Done: 1 to the trash (1 file).");
     assert_eq!(shoot.trashed(), ["a.jpg", "a.xmp"]);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
