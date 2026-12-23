@@ -248,11 +248,11 @@ pub(crate) mod tests {
     use crate::preview::tests::{jpeg_with, jpeg_with_maker_notes, photo, raf_with, solid_jpeg};
     use exif::Rational;
 
-    fn rational(num: u32, denom: u32) -> Value {
+    pub(crate) fn rational(num: u32, denom: u32) -> Value {
         Value::Rational(vec![Rational { num, denom }])
     }
 
-    fn ascii(text: &str) -> Value {
+    pub(crate) fn ascii(text: &str) -> Value {
         Value::Ascii(vec![text.into()])
     }
 

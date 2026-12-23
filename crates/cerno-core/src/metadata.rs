@@ -37,16 +37,7 @@ impl MetadataChoices {
             copyright: settings.copyright.clone(),
         }
     }
-}
 
-/// The artist name and copyright line as they go into a file, empty for none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Credits {
-    pub artist: String,
-    pub copyright: String,
-}
-
-impl MetadataChoices {
     /// The artist name and copyright line made safe to write. Each run of control characters,
     /// with line breaks and NUL among them, becomes one space, and spaces at either end go. Text
     /// longer than `MOST_CREDIT_CHARS` is an error of the kind `InvalidInput`.
@@ -56,6 +47,19 @@ impl MetadataChoices {
             copyright: credit("copyright line", &self.copyright)?,
         })
     }
+}
+
+impl Default for MetadataChoices {
+    fn default() -> MetadataChoices {
+        MetadataChoices::from_settings(&Settings::default())
+    }
+}
+
+/// The artist name and copyright line as they go into a file, empty for none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Credits {
+    pub artist: String,
+    pub copyright: String,
 }
 
 /// `text` made safe to write, as `MetadataChoices::credits` says. Its error names `what`.
@@ -81,12 +85,6 @@ fn credit(what: &str, text: &str) -> io::Result<String> {
     Ok(out.to_owned())
 }
 
-impl Default for MetadataChoices {
-    fn default() -> MetadataChoices {
-        MetadataChoices::from_settings(&Settings::default())
-    }
-}
-
 /// A block of the photo's metadata that an export left out, since Cerno couldn't read it well
 /// enough to remove what was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,42 +107,42 @@ pub(crate) struct Shape {
 /// The EXIF block for an exported file, from its TIFF header on, and what it left out. `camera` is
 /// the photo's own EXIF block, when it has one.
 ///
-/// Only the tags that `group` names are copied. Cerno writes the size, orientation 1 and the sRGB
-/// colour space itself. It writes the artist and copyright too, when they're set. The camera's
-/// thumbnail is left out. An artist or copyright that won't do is an error, as
-/// `MetadataChoices::credits` says.
+/// Only the tags that `group` names are copied, without those in `remove`. Cerno writes the size,
+/// orientation 1 and the sRGB colour space itself. It writes the artist and copyright too, when
+/// they're set. The camera's thumbnail is left out.
 fn exif_for(
-    camera: Option<&[u8]>,
+    camera: Option<Vec<u8>>,
     shape: Shape,
-    choices: &MetadataChoices,
-) -> io::Result<(Vec<u8>, Vec<LeftOut>)> {
-    let credits = choices.credits()?;
+    remove: &BTreeSet<Metadata>,
+    credits: &Credits,
+) -> (Vec<u8>, Vec<LeftOut>) {
     let mut left_out = Vec::new();
-    let copied = match camera.map(|block| Reader::new().read_raw(block.to_vec())) {
+    let copied = match camera.map(|block| Reader::new().read_raw(block)) {
         None => Vec::new(),
-        Some(Ok(exif)) => copied_fields(&exif, shape, &choices.remove, &credits, &mut left_out),
+        Some(Ok(exif)) => copied_fields(&exif, shape, remove, credits, &mut left_out),
         Some(Err(_)) => {
             left_out.push(LeftOut::Exif);
             Vec::new()
         }
     };
-    let own = own_fields(shape, &credits);
+    let own = own_fields(shape, credits);
     if let Some(block) = write(copied.iter().chain(&own)) {
-        return Ok((block, left_out));
+        return (block, left_out);
     }
     // A camera field that won't write, or more than the block can hold.
     let block = write(own.iter()).expect("Cerno's own fields fit, with the credits' limit");
-    Ok((block, vec![LeftOut::Exif]))
+    (block, vec![LeftOut::Exif])
 }
 
 /// The blocks to put after an exported JPEG's start marker, and what they left out: the EXIF that
 /// `exif_for` gives, in its APP1 segment.
 pub(crate) fn header(
-    camera: Option<&[u8]>,
+    camera: Option<Vec<u8>>,
     shape: Shape,
-    choices: &MetadataChoices,
-) -> io::Result<(Vec<u8>, Vec<LeftOut>)> {
-    let (exif, left_out) = exif_for(camera, shape, choices)?;
+    remove: &BTreeSet<Metadata>,
+    credits: &Credits,
+) -> (Vec<u8>, Vec<LeftOut>) {
+    let (exif, left_out) = exif_for(camera, shape, remove, credits);
     let mut header = vec![0xFF, 0xE1];
     header.extend(
         u16::try_from(2 + 6 + exif.len())
@@ -153,7 +151,7 @@ pub(crate) fn header(
     );
     header.extend(b"Exif\0\0");
     header.extend(exif);
-    Ok((header, left_out))
+    (header, left_out)
 }
 
 /// What becomes of a camera tag in an exported file.
@@ -288,8 +286,9 @@ fn copied_fields(
         };
         match note {
             Some(note) => fields.push(Field {
+                tag: field.tag,
+                ifd_num: field.ifd_num,
                 value: Value::Undefined(note, 0),
-                ..field.clone()
             }),
             None => left_out.push(LeftOut::MakerNotes),
         }
@@ -337,7 +336,11 @@ fn write<'a>(fields: impl Iterator<Item = &'a Field>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maker_notes::tests::maker_notes_of;
+    use crate::capture::text;
+    use crate::details::tests::{ascii, rational};
+    use crate::maker_notes::maker_notes as notes;
+    use crate::maker_notes::tests::notes_with;
+    use crate::preview::tests::holds;
 
     const BODY_SERIAL: &str = "BODY0123456789";
     const LENS_SERIAL: &str = "LENS9876543210";
@@ -353,27 +356,16 @@ mod tests {
         }
     }
 
-    fn ascii(text: &str) -> Value {
-        Value::Ascii(vec![text.as_bytes().to_vec()])
-    }
-
-    fn rational(num: u32, denom: u32) -> Value {
-        Value::Rational(vec![(num, denom).into()])
-    }
-
     /// Fujifilm maker notes with a film mode, a focus point and a serial number.
     fn camera_notes() -> Vec<u8> {
-        let mut note = maker_notes_of(&[(FILM_MODE, &[0x0600]), (FOCUS_PIXEL, &[30, 20])]);
-        // A third entry, whose ASCII value goes after the IFD.
-        note[12] = 3;
-        let at = note.len() as u32;
-        let mut entry = SERIAL_NUMBER.to_le_bytes().to_vec();
-        entry.extend(2u16.to_le_bytes());
-        entry.extend((NOTE_SERIAL.len() as u32).to_le_bytes());
-        entry.extend((at + 12).to_le_bytes());
-        note.extend(entry);
-        note.extend(NOTE_SERIAL);
-        note
+        notes_with(
+            &[
+                (FILM_MODE, 3, 1, &0x0600u16.to_le_bytes()),
+                (FOCUS_PIXEL, 3, 2, &[30, 0, 20, 0]),
+                (SERIAL_NUMBER, 2, NOTE_SERIAL.len() as u32, NOTE_SERIAL),
+            ],
+            &[],
+        )
     }
 
     /// One field for each group, a GPS location, and the fields an export changes.
@@ -441,30 +433,30 @@ mod tests {
         }
     }
 
+    /// `exif_for` with these choices, made into credits first.
+    fn exif_with(
+        camera: Option<&[u8]>,
+        shape: Shape,
+        choices: &MetadataChoices,
+    ) -> io::Result<(Vec<u8>, Vec<LeftOut>)> {
+        let credits = choices.credits()?;
+        Ok(exif_for(
+            camera.map(<[u8]>::to_vec),
+            shape,
+            &choices.remove,
+            &credits,
+        ))
+    }
+
     fn exported(camera: &[u8], shape: Shape, choices: &MetadataChoices) -> (Vec<u8>, Exif) {
-        let (block, left_out) = exif_for(Some(camera), shape, choices).unwrap();
+        let (block, left_out) = exif_with(Some(camera), shape, choices).unwrap();
         assert_eq!(left_out, []);
         let exif = Reader::new().read_raw(block.clone()).unwrap();
         (block, exif)
     }
 
-    fn holds(bytes: &[u8], part: &[u8]) -> bool {
-        bytes.windows(part.len()).any(|w| w == part)
-    }
-
     fn has(exif: &Exif, tag: Tag) -> bool {
         exif.get_field(tag, In::PRIMARY).is_some()
-    }
-
-    fn text(exif: &Exif, tag: Tag) -> Option<String> {
-        match &exif.get_field(tag, In::PRIMARY)?.value {
-            Value::Ascii(parts) => Some(String::from_utf8(parts[0].clone()).unwrap()),
-            _ => None,
-        }
-    }
-
-    fn notes(exif: &Exif) -> Option<&[u8]> {
-        maker_notes::maker_notes(exif)
     }
 
     #[test]
@@ -624,7 +616,7 @@ mod tests {
             b"junk".to_vec(),
         ] {
             let (block, left_out) =
-                exif_for(Some(&damaged), SHRUNK, &MetadataChoices::default()).unwrap();
+                exif_with(Some(&damaged), SHRUNK, &MetadataChoices::default()).unwrap();
             assert_eq!(left_out, [LeftOut::Exif]);
             only_own(&block);
             assert!(!holds(&block, BODY_SERIAL.as_bytes()));
@@ -637,19 +629,19 @@ mod tests {
         let notes_at = fields.iter().position(|f| f.tag == Tag::MakerNote).unwrap();
         fields[notes_at].value = Value::Undefined(b"NIKON\0\x02\x10\0\0SERIAL-IN-HERE".to_vec(), 0);
         let camera = block_of(&fields);
-        let (block, left_out) = exif_for(Some(&camera), SHRUNK, &removing(&[])).unwrap();
+        let (block, left_out) = exif_with(Some(&camera), SHRUNK, &removing(&[])).unwrap();
         assert_eq!(left_out, [LeftOut::MakerNotes]);
         let exif = Reader::new().read_raw(block.clone()).unwrap();
         assert!(notes(&exif).is_none() && !holds(&block, b"SERIAL-IN-HERE"));
         assert!(has(&exif, Tag::Model));
         // Nothing is said of notes the user removed anyway.
         let removed = removing(&[Metadata::MakerNotes]);
-        assert_eq!(exif_for(Some(&camera), SHRUNK, &removed).unwrap().1, []);
+        assert_eq!(exif_with(Some(&camera), SHRUNK, &removed).unwrap().1, []);
     }
 
     #[test]
     fn a_photo_without_exif_gets_only_cernos_own() {
-        let (block, left_out) = exif_for(None, SHRUNK, &MetadataChoices::default()).unwrap();
+        let (block, left_out) = exif_with(None, SHRUNK, &MetadataChoices::default()).unwrap();
         assert_eq!(left_out, []);
         only_own(&block);
     }
@@ -658,7 +650,7 @@ mod tests {
     fn a_block_too_big_for_a_jpeg_keeps_only_cernos_own() {
         let mut fields = camera_fields();
         fields.push(field(Tag::LensModel, ascii(&"x".repeat(70_000))));
-        let (block, left_out) = exif_for(
+        let (block, left_out) = exif_with(
             Some(&block_of(&fields)),
             SHRUNK,
             &MetadataChoices::default(),
@@ -697,7 +689,7 @@ mod tests {
             copyright: "©".repeat(MOST_CREDIT_CHARS),
             ..MetadataChoices::default()
         };
-        let (block, _) = exif_for(None, SHRUNK, &at_limit).unwrap();
+        let (block, _) = exif_with(None, SHRUNK, &at_limit).unwrap();
         let exif = Reader::new().read_raw(block).unwrap();
         assert_eq!(text(&exif, Tag::Artist).unwrap(), at_limit.artist);
         for (artist, copyright, what) in [
@@ -713,7 +705,7 @@ mod tests {
                 copyright,
                 ..MetadataChoices::default()
             };
-            let e = exif_for(None, SHRUNK, &long).unwrap_err();
+            let e = exif_with(None, SHRUNK, &long).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
             assert!(e.to_string().contains(what), "{e}");
         }
