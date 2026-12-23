@@ -4,14 +4,11 @@ use exif::{In, Reader, Tag, Value};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 use rayon::prelude::*;
 
-use crate::preview::exif_block;
+use crate::preview::{IccPart, colour_headers};
 use crate::thumb::Rgb;
 
 /// How many bytes of a picture are converted at once: 8192 pixels, a row of the biggest picture.
 const PART: usize = 8192 * 3;
-
-/// Where a JPEG's colour profile starts its APP2 blocks. A sequence number and a count follow.
-const ICC_NAME: &[u8] = b"ICC_PROFILE\0";
 
 /// What EXIF's colour space says when it's neither sRGB nor unknown. Some cameras write it for
 /// Adobe RGB, though the standard has no such value.
@@ -43,19 +40,22 @@ pub(crate) fn to_srgb(rgb: &mut Rgb, jpeg: &[u8]) {
     });
 }
 
-/// The colour profile `jpeg`'s picture is in, when it isn't sRGB, or None when it says nothing.
+/// The colour profile `jpeg`'s picture is in, or None when it says nothing. A profile built in
+/// comes first, when it can be read and is for RGB. The EXIF comes next.
 fn profile(jpeg: &[u8]) -> Option<ColorProfile> {
-    if let Some(icc) = icc_profile(jpeg) {
-        return ColorProfile::new_from_slice(&icc)
-            .ok()
-            .filter(|p| p.color_space == DataColorSpace::Rgb);
-    }
-    is_adobe_rgb(jpeg).then(ColorProfile::new_adobe_rgb)
+    let (exif, icc) = colour_headers(jpeg).ok()?;
+    let built_in = joined(icc)
+        .and_then(|icc| ColorProfile::new_from_slice(&icc).ok())
+        .filter(|p| p.color_space == DataColorSpace::Rgb);
+    built_in.or_else(|| {
+        let adobe = exif.is_some_and(|tiff| is_adobe_rgb(&tiff));
+        adobe.then(ColorProfile::new_adobe_rgb)
+    })
 }
 
-/// Whether the EXIF says the picture is in Adobe RGB.
-fn is_adobe_rgb(jpeg: &[u8]) -> bool {
-    let Some(exif) = exif_block(jpeg).and_then(|tiff| Reader::new().read_raw(tiff).ok()) else {
+/// Whether the EXIF block, from its TIFF header on, says the picture is in Adobe RGB.
+fn is_adobe_rgb(tiff: &[u8]) -> bool {
+    let Ok(exif) = Reader::new().read_raw(tiff.to_vec()) else {
         return false;
     };
     let space = exif.get_field(Tag::ColorSpace, In::PRIMARY);
@@ -69,59 +69,19 @@ fn is_adobe_rgb(jpeg: &[u8]) -> bool {
     }
 }
 
-/// The colour profile built into `jpeg`, put together from its APP2 blocks, or None when it has
-/// none or a part is missing. Only the headers before the picture data are read.
-fn icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
-    let mut parts: Vec<(u8, &[u8])> = Vec::new();
-    let mut count = 0;
-    let mut at = 2;
-    if jpeg.get(..2)? != [0xFF, 0xD8] {
-        return None;
-    }
-    while let [0xFF, marker, ..] = *jpeg.get(at..)? {
-        match marker {
-            // Fill bytes before a marker.
-            0xFF => {
-                at += 1;
-                continue;
-            }
-            // The picture data starts, or the image ends.
-            0xDA | 0xD9 => break,
-            // Markers with no length.
-            0x01 | 0xD0..=0xD7 => {
-                at += 2;
-                continue;
-            }
-            _ => {}
-        }
-        let len = usize::from(u16::from_be_bytes([*jpeg.get(at + 2)?, *jpeg.get(at + 3)?]));
-        let body = jpeg.get(at + 4..at + 2 + len.max(2))?;
-        if marker == 0xE2
-            && let Some(rest) = body.strip_prefix(ICC_NAME)
-            && let [seq, n, data @ ..] = rest
-        {
-            count = *n;
-            parts.push((*seq, data));
-        }
-        at += 2 + len;
-    }
-    parts.sort_by_key(|&(seq, _)| seq);
-    // Each part from 1 to the count, once.
-    let whole = !parts.is_empty()
-        && parts.len() == usize::from(count)
-        && parts.iter().zip(1..).all(|(&(seq, _), n)| seq == n);
-    whole.then(|| {
-        parts
-            .into_iter()
-            .flat_map(|(_, data)| data)
-            .copied()
-            .collect()
-    })
+/// The colour profile put together from its `parts`, or None when there are none, or one is
+/// missing or there twice.
+fn joined(mut parts: Vec<IccPart>) -> Option<Vec<u8>> {
+    parts.sort_by_key(|&(seq, _, _)| seq);
+    let count = usize::from(parts.first()?.1);
+    let whole = parts.len() == count && parts.iter().zip(1..).all(|(&(seq, _, _), n)| seq == n);
+    whole.then(|| parts.into_iter().flat_map(|(_, _, data)| data).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::ICC_NAME;
     use crate::preview::tests::{jpeg_with, segment, solid_jpeg};
 
     /// A colour in Adobe RGB that sRGB can show too.
@@ -201,7 +161,9 @@ mod tests {
             ],
         );
         let other = jpeg_with(&plain, &[(Tag::ColorSpace, Value::Short(vec![2]))]);
-        for jpeg in [camera, other] {
+        // A profile that can't be read leaves the EXIF to say.
+        let unreadable = with_icc(&camera, b"not a profile", 100);
+        for jpeg in [camera, other, unreadable] {
             let got = converted(&jpeg);
             assert!(near(got, expected), "{got:?}, not {expected:?}");
         }
