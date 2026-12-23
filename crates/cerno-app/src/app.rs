@@ -25,13 +25,13 @@ use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
 use crate::mark_keys;
-use crate::marks::{self, HeldKeys, MarkKey, Marks};
+use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{self, Picture, Shown, Wanted};
-use crate::run::Places;
+use crate::run::{self, Places};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
@@ -1686,8 +1686,16 @@ impl App {
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
-        let Some(row) = self.marks.to_undo().cloned() else {
-            return self.notice.say("Nothing to undo.");
+        let row = match self.marks.to_undo() {
+            None => return self.notice.say("Nothing to undo."),
+            Some(ToUndo::Mark(row)) => row.clone(),
+            Some(ToUndo::Clearing(count)) => {
+                self.marks.undo(Row::clone);
+                self.flash.clear();
+                return self
+                    .notice
+                    .say(format!("{} restored.", run::count(count, "mark")));
+            }
         };
         // It may have got, lost or changed its JPEG since, and then its row has another key.
         let row_now = |show: &Show| {
@@ -1717,7 +1725,8 @@ impl App {
                 self.current.pick(&self.rows, i);
             }
         }
-        self.marks.undo(now.as_ref().unwrap_or(&row));
+        self.marks
+            .undo(|_| now.clone().unwrap_or_else(|| row.clone()));
         self.flash.clear();
         self.notice.say("Mark undone.");
     }
