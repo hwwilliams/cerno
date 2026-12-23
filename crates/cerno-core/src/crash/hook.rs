@@ -16,6 +16,7 @@ use super::{
     Marker, Panic, backtrace_section, keep_newest, log_section, report_text, write_report,
 };
 use crate::log_file::{self, Homes};
+use crate::system_info::Latest;
 
 /// How long the failing thread waits for its report (D-155).
 pub const WAIT: Duration = Duration::from_secs(2);
@@ -33,8 +34,9 @@ pub struct Reports {
     pub log_folder: Option<PathBuf>,
     /// The home folders that a report shows as `~`.
     pub homes: Homes,
-    /// What starts each report, as `system_details` gives it.
-    pub system: String,
+    /// What starts each report: Cerno's version and the system's details, as they are when the
+    /// report is written.
+    pub system: Latest,
     /// The marker of the Cerno that runs, which lists the reports it writes (D-156).
     pub marker: Option<Arc<Marker>>,
 }
@@ -119,7 +121,7 @@ impl Hook {
     fn write(&self, panic: &Panic, backtrace: &Backtrace) {
         let reports = &self.reports;
         let now = Local::now();
-        let text = report_text(&reports.system, panic, now, &reports.homes);
+        let text = report_text(&reports.system.text(), panic, now, &reports.homes);
         let path = match write_report(&reports.folder, now.naive_local(), &text) {
             Ok(path) => path,
             Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
@@ -169,7 +171,7 @@ pub(crate) mod tests {
 
     use std::time::SystemTime;
 
-    use crate::crash::{KEEP, reports, system_details};
+    use crate::crash::{KEEP, reports};
     use crate::log_file::LogFile;
 
     /// Set in a child copy of the test binary, to the temp folder that it works in.
@@ -261,7 +263,7 @@ pub(crate) mod tests {
             folder: folder.join("crashes"),
             log_folder: Some(folder.join("logs")),
             homes: Homes::new(&[folder.to_path_buf()]),
-            system: system_details(),
+            system: Latest::new(crate::system_info::Details::gather(None, None)),
             marker: None,
         }
     }
@@ -272,7 +274,7 @@ pub(crate) mod tests {
         let source = env!("CARGO_MANIFEST_DIR");
         if let Some(folder) = child_folder() {
             let homes = Homes::new(std::slice::from_ref(&folder));
-            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes);
+            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes, None);
             log.install().unwrap();
             log::info!("Opened {}", folder.join("Photos").display());
             let mut reports = reports_in(&folder);
@@ -308,7 +310,7 @@ pub(crate) mod tests {
             assert!(!text.contains(home) && !text.contains(source), "{text}");
             // The child started in the root folder, and still each path is whole.
             assert!(text.contains(" at ~/src/crash/hook.rs:"), "{text}");
-            let version = format!("\n\nCerno {}\nSystem: ", env!("CARGO_PKG_VERSION"));
+            let version = format!("\n\nCerno {}, commit ", env!("CARGO_PKG_VERSION"));
             assert!(text.contains(&version), "{text}");
             assert!(text.contains(&format!("\nError: {message}\n")), "{text}");
             assert!(
@@ -403,7 +405,7 @@ pub(crate) mod tests {
     fn a_place_writes_one_report_in_a_run_and_its_later_panics_go_to_the_log() {
         if let Some(folder) = child_folder() {
             let homes = Homes::new(std::slice::from_ref(&folder));
-            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes);
+            let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes, None);
             log.install().unwrap();
             reports_in(&folder).install();
             let damaged = |n: u32| move || panic!("damaged file {n}");
