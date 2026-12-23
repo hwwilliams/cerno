@@ -36,6 +36,7 @@ pub mod selection;
 pub mod settings_dialog;
 pub mod show;
 pub mod slots;
+pub mod system_info;
 pub mod task;
 pub mod thumbs;
 pub mod zoom;
