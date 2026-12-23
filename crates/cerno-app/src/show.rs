@@ -38,6 +38,12 @@ impl Filter {
         })
     }
 
+    /// Whether the photo with `key` gets through, by its mark in `marks`. One whose mark hasn't been
+    /// read yet doesn't.
+    pub fn shows(&self, marks: &Marks, key: &Path) -> bool {
+        self.takes(marks.known(key)) == Some(true)
+    }
+
     /// Whether it can be picked with these `targets`.
     pub fn is_offered(&self, targets: &[MoveTarget]) -> bool {
         match self {
