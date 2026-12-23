@@ -120,20 +120,12 @@ impl Open {
             (width - KEY_WIDTH - gap, width)
         };
         if side_by_side {
-            ui.horizontal(|ui| {
-                for (title, width) in [
-                    ("Key", KEY_WIDTH),
-                    ("Name", name_width),
-                    ("Folder", folder_width),
-                ] {
-                    let size = egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body));
-                    let left = egui::Layout::left_to_right(egui::Align::Center);
-                    ui.allocate_ui_with_layout(size, left, |ui| {
-                        ui.set_min_width(width);
-                        ui.weak(title);
-                    });
-                }
-            });
+            let titles = [
+                ("Key", KEY_WIDTH),
+                ("Name", name_width),
+                ("Folder", folder_width),
+            ];
+            super::title_row(ui, titles);
         }
 
         let mut clicked = None;
@@ -153,16 +145,16 @@ impl Open {
                         folder_width,
                     ),
                 ] {
-                    let id = field_id(i, what);
-                    let field = egui::TextEdit::singleline(text)
-                        .id(id)
-                        .hint_text(hint)
-                        .desired_width(width);
-                    let field = look::text_box(ui, field);
-                    look::name_for_readers(&field, format!("Target {key} {what}"));
-                    if field.changed() {
-                        self.typed.insert(id);
-                    }
+                    let name = format!("Target {key} {what}");
+                    super::list_field(
+                        ui,
+                        &mut self.typed,
+                        field_id(i, what),
+                        text,
+                        hint,
+                        width,
+                        name,
+                    );
                 }
                 let browse = ui.button("Browse…");
                 look::name_for_readers(&browse, format!("Browse… for target {key}"));

@@ -7,13 +7,16 @@ use eframe::egui;
 use super::Open;
 use crate::look;
 
-/// The titles of the number fields, with the least width of each: long side, quality and
-/// maximum size.
-const NUMBERS: [(&str, f32); 3] = [
-    ("Long side (px, 0 = full)", 64.0),
-    ("Quality", 56.0),
-    ("Max MB", 64.0),
+/// The number fields: long side, quality and maximum size. Each has its title over the list, its
+/// title beside it, and its least width.
+const NUMBERS: [(&str, &str, f32); 3] = [
+    ("Long side (px, 0 = full)", "Long side", 64.0),
+    ("Quality", "Quality", 56.0),
+    ("Max MB", "Max MB", 64.0),
 ];
+
+/// The buttons of a preset's row.
+const BUTTONS: [&str; 3] = ["Up", "Down", "Remove"];
 
 /// The narrowest name field that a preset's line can hold. A narrower window puts the numbers on a
 /// line of their own.
@@ -48,7 +51,7 @@ impl Row {
     /// The preset the row holds, with `name` for its name. A number that can't be read is 0, and
     /// `problem` says so.
     fn preset(&self, name: String) -> Preset {
-        fn read<T: std::str::FromStr + Default>(text: &str) -> T {
+        fn read<T: TryFrom<i64> + Default>(text: &str) -> T {
             whole(text).flatten().unwrap_or_default()
         }
         Preset {
@@ -74,13 +77,14 @@ impl Row {
 }
 
 /// The whole number in `text`, with the spaces around it left out. Some(None) when it's empty,
-/// and None when it isn't a whole number.
-fn whole<T: std::str::FromStr>(text: &str) -> Option<Option<T>> {
+/// and None when it isn't a whole number that `T` and the file can hold.
+fn whole<T: TryFrom<i64>>(text: &str) -> Option<Option<T>> {
     let text = text.trim();
     if text.is_empty() {
         return Some(None);
     }
-    text.parse().ok().map(Some)
+    // The file's numbers are signed.
+    T::try_from(text.parse::<i64>().ok()?).ok().map(Some)
 }
 
 /// Why a preset's row can't be saved.
@@ -92,52 +96,24 @@ enum Problem {
 }
 
 /// What to do about `problem`.
-fn advice(problem: Problem) -> String {
+fn advice(problem: Problem) -> &'static str {
     match problem {
-        Problem::LongSide => {
-            "Type the long side as a whole number of pixels, or 0 for full size.".to_owned()
-        }
-        Problem::MaxMb => {
-            "Type the most MB as a whole number, or leave it empty for no limit.".to_owned()
-        }
-        Problem::Preset(PresetProblem::NoName) => "Give the preset a name.".to_owned(),
+        Problem::LongSide => "Type the long side as a whole number of pixels, or 0 for full size.",
+        Problem::MaxMb => "Type the most MB as a whole number, or leave it empty for no limit.",
+        Problem::Preset(PresetProblem::NoName) => "Give the preset a name.",
         Problem::Preset(PresetProblem::Character('/')) => {
-            "File names hold the preset's name, so it can't hold /.".to_owned()
+            "File names hold the preset's name, so it can't hold /."
         }
         Problem::Preset(PresetProblem::Character(_)) => {
-            "The name has a character a file name can't hold.".to_owned()
+            "The name has a character a file name can't hold."
         }
-        Problem::Preset(PresetProblem::Quality) => "Type a quality from 50 to 100.".to_owned(),
+        Problem::Preset(PresetProblem::Quality) => "Type a quality from 50 to 100.",
     }
 }
 
 /// The field in the row with `key` that holds `what`: its name or one of its numbers.
 fn field_id(key: u64, what: &str) -> egui::Id {
     egui::Id::unique("preset").with((key, what))
-}
-
-/// How wide `text` is on one line, as a button's or as a label's.
-fn text_width(ui: &egui::Ui, text: &str, button: bool) -> f32 {
-    let style = if button {
-        egui::TextStyle::Button
-    } else {
-        egui::TextStyle::Body
-    };
-    let font = style.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
-    let padding = if button {
-        2.0 * ui.spacing().button_padding.x
-    } else {
-        0.0
-    };
-    galley.size().x + padding
-}
-
-/// A number's title without the note in parentheses, for beside its field.
-fn short_title(title: &str) -> &str {
-    title.split(" (").next().unwrap_or(title)
 }
 
 /// A change to the list, from a row's buttons.
@@ -173,69 +149,44 @@ impl Open {
         self.rows.iter().any(|row| row.number_problem().is_some())
     }
 
-    /// The list of presets, with a button to add one. On a wide window each preset is one line
-    /// under a line of titles. On a narrow one its numbers go on a line of their own, each with its
-    /// title.
-    pub(super) fn preset_rows(&mut self, ui: &mut egui::Ui) {
-        let presets = self.presets();
+    /// The list of presets, with a button to add one. `presets` are the presets the rows hold. On
+    /// a wide window each preset is one line under a line of titles. On a narrow one its numbers go
+    /// on a line of their own, each with its title.
+    pub(super) fn preset_rows(&mut self, ui: &mut egui::Ui, presets: &[Preset]) {
         let gap = ui.spacing().item_spacing.x;
         let width = ui.available_width();
-        let numbers = NUMBERS.map(|(title, least)| least.max(text_width(ui, title, false)));
-        let buttons: f32 = ["Up", "Down", "Remove"]
-            .map(|text| text_width(ui, text, true) + gap)
+        let body = egui::TextStyle::Body;
+        let numbers =
+            NUMBERS.map(|(title, _, least)| least.max(look::text_width(ui, title, body.clone())));
+        let buttons: f32 = BUTTONS
+            .map(|text| look::button_width(ui, text) + gap)
             .iter()
             .sum();
         let name_width = width - numbers.iter().map(|w| w + gap).sum::<f32>() - buttons;
         let one_line = name_width >= LEAST_NAME;
         if one_line && !self.rows.is_empty() {
-            ui.horizontal(|ui| {
-                let titles = std::iter::once(("Name", name_width))
-                    .chain(NUMBERS.iter().map(|(title, _)| *title).zip(numbers));
-                for (title, width) in titles {
-                    let size = egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body));
-                    let left = egui::Layout::left_to_right(egui::Align::Center);
-                    ui.allocate_ui_with_layout(size, left, |ui| {
-                        ui.set_min_width(width);
-                        ui.weak(title);
-                    });
-                }
-            });
+            let titles = NUMBERS.iter().map(|(title, ..)| *title).zip(numbers);
+            super::title_row(ui, std::iter::once(("Name", name_width)).chain(titles));
         }
 
         let mut change = None;
         let count = self.rows.len();
         for (i, row) in self.rows.iter_mut().enumerate() {
             let n = i + 1;
+            let typed = &mut self.typed;
             let mut field =
                 |ui: &mut egui::Ui, what: &str, text: &mut String, hint: &str, width| {
                     let id = field_id(row.key, what);
-                    let field = egui::TextEdit::singleline(text)
-                        .id(id)
-                        .hint_text(hint)
-                        .desired_width(width);
-                    let field = look::text_box(ui, field);
-                    look::name_for_readers(&field, format!("Preset {n} {what}"));
-                    if field.changed() {
-                        self.typed.insert(id);
-                    }
+                    let name = format!("Preset {n} {what}");
+                    super::list_field(ui, typed, id, text, hint, width, name);
                 };
             let mut buttons = |ui: &mut egui::Ui| {
-                let all = [
-                    ("Up", i > 0, format!("Move preset {n} up"), Change::Up(i)),
-                    (
-                        "Down",
-                        n < count,
-                        format!("Move preset {n} down"),
-                        Change::Down(i),
-                    ),
-                    (
-                        "Remove",
-                        true,
-                        format!("Remove preset {n}"),
-                        Change::Remove(i),
-                    ),
+                let changes = [
+                    (i > 0, format!("Move preset {n} up"), Change::Up(i)),
+                    (n < count, format!("Move preset {n} down"), Change::Down(i)),
+                    (true, format!("Remove preset {n}"), Change::Remove(i)),
                 ];
-                for (text, on, name, what) in all {
+                for (text, (on, name, what)) in BUTTONS.into_iter().zip(changes) {
                     let button = ui.add_enabled(on, egui::Button::new(text));
                     look::name_for_readers(&button, name);
                     if button.clicked() {
@@ -243,12 +194,10 @@ impl Open {
                     }
                 }
             };
-            let [long_side, quality, max_mb] =
-                [&mut row.long_side, &mut row.quality, &mut row.max_mb];
             let number_fields = [
-                ("long side", long_side, "0"),
-                ("quality", quality, "50–100"),
-                ("maximum MB", max_mb, "none"),
+                ("long side", &mut row.long_side, "0"),
+                ("quality", &mut row.quality, "50–100"),
+                ("maximum MB", &mut row.max_mb, "none"),
             ];
             if one_line {
                 ui.horizontal(|ui| {
@@ -264,17 +213,17 @@ impl Open {
                 }
                 field(ui, "name", &mut row.name, "Name", width);
                 ui.horizontal_wrapped(|ui| {
-                    for (k, ((what, text, hint), (title, least))) in
-                        number_fields.into_iter().zip(NUMBERS).enumerate()
+                    for ((what, text, hint), (_, title, least)) in
+                        number_fields.into_iter().zip(NUMBERS)
                     {
-                        // A title stays on the line of its field.
-                        let title = short_title(title);
-                        let needs = text_width(ui, title, false) + gap + least;
-                        if k > 0 && ui.max_rect().right() - ui.cursor().left() < needs {
-                            ui.end_row();
-                        }
-                        ui.weak(title);
-                        field(ui, what, text, hint, least);
+                        // A title moves to the next line with its field.
+                        let needs = look::text_width(ui, title, body.clone()) + gap + least;
+                        let size = egui::vec2(needs, ui.spacing().interact_size.y);
+                        let left = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(size, left, |ui| {
+                            ui.weak(title);
+                            field(ui, what, text, hint, least);
+                        });
                     }
                 });
                 ui.horizontal(buttons);
@@ -283,7 +232,7 @@ impl Open {
                 .number_problem()
                 .or(presets[i].problem().map(Problem::Preset));
             if let Some(problem) = problem {
-                look::Warning::new(ui, &advice(problem), ui.available_width()).show(ui);
+                look::Warning::new(ui, advice(problem), ui.available_width()).show(ui);
             }
         }
         match change {
@@ -314,21 +263,14 @@ mod tests {
     use std::path::Path;
 
     use cerno_core::Settings;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
-    use super::super::tests::{click, click_save, is_off, open_at, type_in};
-    use super::super::{Section, SettingsDialog};
+    use super::super::Section;
+    use super::super::tests::{click, click_save, is_off, open_at, type_in, value};
     use super::*;
 
     fn saved(file: &Path) -> Vec<Preset> {
         Settings::load(file).unwrap().presets
-    }
-
-    /// What the field called `label` holds.
-    fn value(harness: &Harness<'_, SettingsDialog>, label: &str) -> String {
-        let field = harness.get_by_label(label);
-        field.accesskit_node().value().unwrap_or_default()
     }
 
     fn names(presets: &[Preset]) -> Vec<&str> {
@@ -395,6 +337,13 @@ mod tests {
             ("Preset 1 long side", "-1", "Type the long side"),
             ("Preset 1 long side", "1.5", "Type the long side"),
             ("Preset 1 maximum MB", "lots", "Type the most MB"),
+            // More than the file can hold.
+            (
+                "Preset 1 maximum MB",
+                "9223372036854775808",
+                "Type the most MB",
+            ),
+            ("Preset 1 long side", "4294967296", "Type the long side"),
         ] {
             let before = value(&harness, label);
             type_in(&mut harness, label, text);

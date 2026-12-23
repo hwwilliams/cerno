@@ -115,6 +115,41 @@ fn pick_into(pick: &PickFolder, folder: &mut String) -> bool {
     true
 }
 
+/// A line of titles over the columns of a list, each as wide as its column.
+fn title_row<'a>(ui: &mut egui::Ui, titles: impl IntoIterator<Item = (&'a str, f32)>) {
+    ui.horizontal(|ui| {
+        for (title, width) in titles {
+            let size = egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body));
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, left, |ui| {
+                ui.set_min_width(width);
+                ui.weak(title);
+            });
+        }
+    });
+}
+
+/// A field in a list, which readers know by `name`. Typing in it adds its `id` to `typed`.
+fn list_field(
+    ui: &mut egui::Ui,
+    typed: &mut egui::IdSet,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    name: String,
+) {
+    let field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint)
+        .desired_width(width);
+    let field = look::text_box(ui, field);
+    look::name_for_readers(&field, name);
+    if field.changed() {
+        typed.insert(id);
+    }
+}
+
 /// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
 /// typed in, `id` goes in `typed`.
 fn typed_field(
@@ -770,7 +805,12 @@ mod tests {
 
     /// The size limit the field shows.
     pub(super) fn limit(harness: &Harness<'_, SettingsDialog>) -> String {
-        let field = harness.get_by_label("Size limit (MB)");
+        value(harness, "Size limit (MB)")
+    }
+
+    /// What the field called `label` holds.
+    pub(super) fn value(harness: &Harness<'_, SettingsDialog>, label: &str) -> String {
+        let field = harness.get_by_label(label);
         field.accesskit_node().value().unwrap_or_default()
     }
 

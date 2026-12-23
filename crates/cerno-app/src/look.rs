@@ -285,6 +285,17 @@ pub fn outlined<T>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> T) -> T
     .inner
 }
 
+/// How wide `text` is on one line, in `style`.
+pub fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>, style: egui::TextStyle) -> f32 {
+    let text = text.into().into_galley(ui, None, f32::INFINITY, style);
+    text.size().x
+}
+
+/// How wide a button with `text` on it is.
+pub fn button_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text_width(ui, text, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x
+}
+
 /// Tells a screen reader that a control is called `name`, for one whose own text doesn't say which
 /// it is.
 pub fn name_for_readers(control: &egui::Response, name: String) {

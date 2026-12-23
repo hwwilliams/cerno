@@ -35,10 +35,12 @@ impl SettingsDialog {
 
 /// Whether something in the Export section of `settings` can't be used.
 pub(super) fn has_problem(settings: &Settings) -> bool {
-    let presets = settings.presets.iter();
     settings.export_folder_problem().is_some()
         || settings.pattern_problem().is_some()
-        || presets.into_iter().any(|preset| preset.problem().is_some())
+        || settings
+            .presets
+            .iter()
+            .any(|preset| preset.problem().is_some())
 }
 
 /// What to do about `problem` with the output folder.
@@ -90,7 +92,7 @@ impl Open {
              the quality until the file fits.",
         );
         ui.add_space(8.0);
-        self.preset_rows(ui);
+        self.preset_rows(ui, &edited.presets);
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Where and how files are saved"));
