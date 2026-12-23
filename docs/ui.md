@@ -289,6 +289,10 @@ E opens the export dialog. Nothing is written until Export is pressed.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
+  - `{name}` is the photo's base name.
+  - `{preset}` is the size's name in lower case, with a `-` for each run of spaces, such as `under-10-mb`. A custom size gives `custom`.
+  - `{date}` is the day the photo was taken, such as `2026-12-20`. A photo with no capture time in its EXIF gets the day its file was saved, which is how the views sort it (D-76).
+  - `{n}` counts the photos of the export in the order of the view, starting at `001`. It has as many digits as the number of photos in the export, and at least three. So an export of 1,200 photos starts at `0001`.
 - **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
 A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137). Export stays off until a running export finishes.

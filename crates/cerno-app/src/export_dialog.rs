@@ -559,6 +559,9 @@ pub struct ExportDialog {
     opening: bool,
     open: Option<Open>,
     run: Option<ExportRun>,
+    /// For a test: each photo of the next export waits at it (`ExportRun::start_gated`).
+    #[cfg(test)]
+    pub(crate) gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 /// What the dialog holds while it's open.
@@ -614,6 +617,22 @@ impl ExportDialog {
         self.run.iter().for_each(ExportRun::stop);
     }
 
+    /// While an export runs: how many photos are done, how many there are, and whether Stop was pressed.
+    pub fn progress(&self) -> Option<(usize, usize, bool)> {
+        let run = self.run.as_ref()?;
+        let (done, total) = run.progress();
+        Some((done, total, run.is_stopping()))
+    }
+
+    /// Starts exporting the photos in `order`, at the gate when a test has set one.
+    fn start(&mut self, ctx: &egui::Context, order: Order) -> ExportRun {
+        #[cfg(test)]
+        if let Some(gate) = self.gate.take() {
+            return ExportRun::start_gated(ctx, order, gate);
+        }
+        ExportRun::start(ctx, order)
+    }
+
     /// How the export went, once, when it has ended. An error means that Cerno panicked outside a photo.
     pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
         let outcome = self.run.as_mut()?.poll()?;
@@ -665,7 +684,7 @@ impl ExportDialog {
         match clicked {
             Some(Click::Export) => {
                 if let Some(order) = plan.order(&open.picked, window) {
-                    self.run = Some(ExportRun::start(ctx, order));
+                    self.run = Some(self.start(ctx, order));
                     self.open = None;
                 }
             }
