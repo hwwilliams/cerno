@@ -13,9 +13,11 @@ use crate::log_file::{self, Homes};
 
 mod hook;
 mod marker;
+mod signals;
 
 pub use hook::{Reports, WAIT};
 pub use marker::{Ending, Marker, last_ending};
+pub use signals::finish_on_signals;
 
 /// How many reports are kept (D-153).
 pub const KEEP: usize = 10;

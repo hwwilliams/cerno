@@ -193,6 +193,16 @@ pub(crate) mod tests {
     /// as its temp folder. A panic hook there never reaches the other tests. The child starts in
     /// the root folder, and fails when it takes over a minute.
     pub(crate) fn run_child(module: &str, name: &str, folder: &Path) -> Ended {
+        run_child_with(module, name, folder, |_| {})
+    }
+
+    /// Runs a child as `run_child` does, and calls `meanwhile` with it once it has started.
+    pub(crate) fn run_child_with(
+        module: &str,
+        name: &str,
+        folder: &Path,
+        meanwhile: impl FnOnce(&std::process::Child),
+    ) -> Ended {
         // Test names leave out the crate's name.
         let (_, module) = module.split_once("::").unwrap();
         let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
@@ -205,6 +215,7 @@ pub(crate) mod tests {
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
             .unwrap();
+        meanwhile(&child);
         let until = Instant::now() + Duration::from_secs(60);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
