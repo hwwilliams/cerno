@@ -60,6 +60,14 @@ impl Generations {
 }
 
 #[cfg(test)]
+impl Generations {
+    /// How many photos it remembers one by one.
+    pub fn remembered(&self) -> usize {
+        self.changed.len()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

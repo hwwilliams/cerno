@@ -279,6 +279,10 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
                     return;
                 }
                 if let Some(job) = queue.wanted.pop() {
+                    // Its photo may be another one by now. The list asks for that one next.
+                    if job.generation != queue.generations.of(&job.key) {
+                        continue;
+                    }
                     queue.making.insert(job.key.clone());
                     let changed = queue.generations.make(&job.key);
                     break (job, changed);
@@ -601,6 +605,29 @@ pub(crate) mod tests {
             }
             thumbs.clear();
         }
+    }
+
+    #[test]
+    fn a_thumbnail_asked_for_before_its_photo_changed_isnt_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| photo(tmp.path(), name, &jpeg(30, 20)));
+        let mut thumbs = thumbs(0);
+        thumbs.want([(key(&a), &a), (key(&b), &b)].into_iter());
+        thumbs.renew(key(&a));
+        let (send, done) = mpsc::channel();
+        let (shared, ctx) = (thumbs.shared.clone(), thumbs.ctx.clone());
+        let worker = thread::spawn(move || work(&shared, None, &send, &ctx));
+        let made = done.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(made.key, key(&b));
+        let mut queue = lock(&thumbs.shared);
+        assert!(
+            queue.generations.make(key(&a)),
+            "the cache still has the old one"
+        );
+        queue.stop = true;
+        drop(queue);
+        thumbs.shared.wake.notify_all();
+        worker.join().unwrap();
     }
 
     #[test]

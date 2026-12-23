@@ -212,28 +212,42 @@ impl Current {
     ///
     /// The photo last viewed in the folder becomes current once it's in the rows. Until then, and
     /// when it's gone, the first photo is.
-    pub fn rebuilt(&mut self, before: &[Row], rows: &[Row]) {
+    ///
+    /// Whether the current photo is the one it was.
+    pub fn rebuilt(&mut self, before: &[Row], rows: &[Row]) -> bool {
         if rows.is_empty() {
             let (last, was_current) = (self.last.take(), self.was_current);
             self.start_at(last);
             self.was_current = was_current;
-            return;
+            return false;
         }
         if let Some(i) = self.last.as_deref().and_then(|last| row_of(rows, last)) {
+            let same = self.key.as_ref() == Some(&rows[i].key);
             self.pick(rows, i);
-            return;
+            return same;
         }
-        let index = match self.key.as_deref().filter(|_| self.picked) {
-            None => 0,
-            Some(key) => row_of(rows, key).unwrap_or_else(|| {
+        let old = self.index.unwrap_or(0);
+        let still = self.key.as_deref().and_then(|key| {
+            // By its files, since another photo can have its name.
+            let was = before.get(old).filter(|row| row.key == key);
+            let is = |row: &Row| match was {
+                Some(was) => files(was).any(|file| files(row).any(|other| other == file)),
+                None => files(row).any(|file| file == key),
+            };
+            rows.iter().position(is)
+        });
+        let index = match still {
+            _ if !self.picked => 0,
+            Some(still) => still,
+            None => {
                 // It's the one viewed now.
                 self.viewed = true;
-                let old = self.index.unwrap_or(0);
                 nearest(before, rows, old).unwrap_or(old.min(rows.len() - 1))
-            }),
+            }
         };
         self.index = Some(index);
         self.key = Some(rows[index].key.clone());
+        still == Some(index)
     }
 
     /// As `rebuilt`, when the rows before don't matter.
@@ -483,6 +497,35 @@ mod tests {
             current.rebuilt(&before, &rows);
             assert_eq!(name(&current, &rows), Some("b"));
         }
+    }
+
+    #[test]
+    fn a_photo_that_goes_doesnt_give_way_to_another_by_its_name() {
+        let row = |files: &[&str]| {
+            let photo = cerno_core::pair(files.iter().map(PathBuf::from)).remove(0);
+            Row {
+                key: photo.key().unwrap().to_path_buf(),
+                name: files[0].to_owned(),
+                kind: photo.kind(),
+                photo,
+                subfolder: None,
+                duplicate: false,
+            }
+        };
+        // Both JPEGs called a go at once, and the RAF of the other photo stays.
+        let before = [
+            row(&["/s/a.jpeg", "/s/a.raf"]),
+            row(&["/s/a.jpg"]),
+            row(&["/s/b.jpg"]),
+        ];
+        let after = [row(&["/s/a.raf"]), row(&["/s/b.jpg"])];
+        let mut current = Current::default();
+        current.pick(&before, 1);
+        assert!(!current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/b.jpg"));
+        current.pick(&before, 0);
+        assert!(current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/a.raf"));
     }
 
     #[test]
