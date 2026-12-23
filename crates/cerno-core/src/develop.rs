@@ -603,11 +603,9 @@ pub(crate) mod tests {
             let wait = std::time::Duration::from_millis(200);
             assert!(ended.recv_timeout(wait).is_err(), "it didn't wait");
             drop(held);
-            assert!(
-                ended
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .is_ok()
-            );
+            // Long enough for the sample tests' develops, which may take the lock first.
+            let deadline = std::time::Duration::from_secs(120);
+            assert!(ended.recv_timeout(deadline).is_ok());
         });
     }
 }

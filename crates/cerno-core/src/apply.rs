@@ -367,7 +367,7 @@ pub fn target_folder(to: &str, from: &Path, home: Option<&Path>) -> io::Result<P
     Ok(folder.components().collect())
 }
 
-fn missing_folder(folder: &Path, why: &str) -> io::Error {
+pub(crate) fn missing_folder(folder: &Path, why: &str) -> io::Error {
     let why = format!("{} isn't {why}", folder.display());
     io::Error::new(io::ErrorKind::NotFound, why)
 }
