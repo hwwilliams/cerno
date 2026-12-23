@@ -1,5 +1,6 @@
 //! Opens a photo's file in the app the system uses for it, and shows it in the file manager
-//! (D-102). Its name goes to the system as it is, never through a shell.
+//! (D-102). It also opens the log folder (D-140). A name goes to the system as it is, never through
+//! a shell.
 //!
 //! Paths are absolute. The system's answer may come only when the other app closes, so each call
 //! runs on a thread that nothing waits for, unlike a `Task`'s.
@@ -21,6 +22,8 @@ use crate::app::display_name;
 pub enum Action {
     Open,
     ShowInFolder,
+    /// Opens a folder in the file manager.
+    OpenFolder,
 }
 
 impl Action {
@@ -30,6 +33,7 @@ impl Action {
         match self {
             Action::Open => format!("Can't open {name}"),
             Action::ShowInFolder => format!("Can't show {name} in its folder"),
+            Action::OpenFolder => format!("Can't open the folder {name}"),
         }
     }
 
@@ -38,6 +42,7 @@ impl Action {
         match self {
             Action::Open => open(file),
             Action::ShowInFolder => show_in_folder(file),
+            Action::OpenFolder => open_folder(file),
         }
     }
 }
@@ -106,6 +111,17 @@ fn open(file: &Path) -> io::Result<()> {
     // The system's own answer doesn't say that a file is gone, or that it can't be read.
     File::open(file)?;
     run(&mut opener(file), "no app could open it")
+}
+
+/// Opens `folder` in the default app for folders, which is the file manager.
+fn open_folder(folder: &Path) -> io::Result<()> {
+    if !folder.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "it isn't a folder",
+        ));
+    }
+    run(&mut opener(folder), "no app could open it")
 }
 
 /// Shows `file` in Finder, selected.
@@ -312,6 +328,21 @@ mod tests {
             let error = open(&locked).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn a_folder_that_isnt_there_or_is_a_file_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = open_folder(&tmp.path().join("logs")).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        let file = tmp.path().join("a.log");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(
+            open_folder(&file).unwrap_err().to_string(),
+            "it isn't a folder"
+        );
+        let failure = Action::OpenFolder.failure(&tmp.path().join("logs"));
+        assert_eq!(failure, "Can't open the folder logs");
     }
 
     #[cfg(not(target_os = "macos"))]
