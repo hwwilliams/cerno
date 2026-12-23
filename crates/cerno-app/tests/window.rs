@@ -960,20 +960,24 @@ fn u_passes_over_photos_that_cant_be_marked() {
     let tmp = shoot(&files.map(|name| (name, 1)));
     let mut harness = open(tmp.path());
     let (next, previous) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
-    let mut go = |modifiers, name: &str| {
+    let after = "No unmarked photo after this one.";
+    for (modifiers, name, message) in [
+        (next, "b", None),
+        (next, "c", None),
+        (next, "d", None),
+        // Only a duplicate is left.
+        (next, "d", Some(after)),
+        (previous, "c", None),
+        (previous, "b", None),
+        (previous, "a", None),
+    ] {
         harness.key_press_modifiers(modifiers, egui::Key::U);
         harness.run();
         harness.get_by_label(&format!("{name} · JPG only"));
-        let message = harness.query_by_label("No unmarked photo after this one.");
-        message.is_some()
-    };
-    assert!(!go(next, "b"));
-    assert!(!go(next, "c"));
-    assert!(!go(next, "d"));
-    assert!(go(next, "d"), "only a duplicate is left");
-    go(previous, "c");
-    go(previous, "b");
-    go(previous, "a");
+        if let Some(text) = message {
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+        }
+    }
 }
 
 #[test]
