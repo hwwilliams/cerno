@@ -26,6 +26,7 @@ pub mod settings;
 mod sharpen;
 pub mod sidecar;
 pub mod stream;
+pub mod system_info;
 pub mod thumb;
 pub mod trash;
 pub mod view;

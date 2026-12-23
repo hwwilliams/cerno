@@ -110,7 +110,7 @@ fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
 fn opening_3000_photos_is_quick() {
     // Writes the log at its default level, as Cerno does (D-152).
     let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
-    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user()).install();
+    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let samples =
         std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);

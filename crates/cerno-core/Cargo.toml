@@ -43,12 +43,14 @@ toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 
-# Puts files in the system's trash. The same versions as eframe's.
+# Puts files in the system's trash, and reads how much memory the Mac has. The same versions as
+# eframe's.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSFileManager",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
     "std",
