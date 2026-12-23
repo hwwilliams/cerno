@@ -99,17 +99,6 @@ impl Default for Client {
     }
 }
 
-/// The update step's error for `e`, a failed read of an answer's body.
-pub(crate) fn read_error(e: std::io::Error) -> Error {
-    match e.downcast::<ureq::Error>() {
-        Ok(ureq::Error::BodyExceedsLimit(_)) => {
-            Error::Download("the file is longer than the release says".into())
-        }
-        Ok(e) => error(e),
-        Err(e) => Error::Unreachable(e.to_string()),
-    }
-}
-
 /// The update step's error for `e`, a failed request or answer.
 fn error(e: ureq::Error) -> Error {
     use ureq::Error as E;
