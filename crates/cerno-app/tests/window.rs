@@ -940,6 +940,33 @@ fn a_photo_that_takes_the_name_of_a_marked_one_has_no_mark() {
 }
 
 #[test]
+fn a_photo_that_takes_the_name_of_one_that_went_out_of_view_is_filtered_by_its_own_mark() {
+    let files = ["x/a.jpg", "x/b.jpg", "x/c.jpg", "x/d.jpg", "y/e.jpg"];
+    let tmp = shoot(&files.map(|file| (file, 1)));
+    let x = tmp.path().join("x");
+    mark(&x.join("a.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    pick_filter(&mut harness, "Show Unmarked, 3 photos");
+    assert_eq!(cells(&harness), ["b", "c", "d"]);
+    harness.get_by_label("y").click();
+    harness.run();
+    for file in ["a.jpg", "a.xmp"] {
+        fs::remove_file(x.join(file)).unwrap();
+    }
+    // The folder's count in the tree.
+    wait_for_label(&mut harness, "3");
+    harness.get_by_label("x").click();
+    harness.run();
+    assert_eq!(cells(&harness), ["b", "c", "d"]);
+    put(&x, "a.jpg", b"");
+    until(&mut harness, "a", |harness| {
+        cells(harness) == ["a", "b", "c", "d"]
+    });
+}
+
+#[test]
 fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
     let tmp = shoot(&[("sub/a.raf", 1), ("sub/b.jpg", 2)]);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
