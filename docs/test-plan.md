@@ -20,7 +20,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A portrait photo with the focus point off centre, to check where its square goes (D-98).
-  - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99).
+  - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99). If it goes up by more, Cerno leaves the first frame out of the group.
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
