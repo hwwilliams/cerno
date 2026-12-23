@@ -1886,35 +1886,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_disk_that_fills_up_partway_keeps_the_photo_where_it_was() {
-        use std::process::Command;
-        let disk = tempfile::tempdir().unwrap();
-        let mount = r#"mount -t tmpfs -o size=1m tmpfs "$CERNO_SMALL_DISK""#;
-        let run = |script: &str| {
-            Command::new("unshare")
-                .args(["-Urm", "sh", "-c", script])
-                .env("CERNO_SMALL_DISK", disk.path())
-                .env("CERNO_TESTS", std::env::current_exe().unwrap())
-                .output()
-        };
-        if !run(mount).is_ok_and(|output| output.status.success()) {
-            println!("skipped: this system can't give the test a small disk");
-            return;
-        }
-        let test = r#""$CERNO_TESTS" --exact apply::tests::on_a_full_disk --ignored --nocapture"#;
-        let output = run(&format!("{mount} && {test}")).unwrap();
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && said.contains("1 passed") && !said.contains("skipped"),
-            "{said}"
-        );
+        crate::file::tests::on_small_disk("apply::tests::on_a_full_disk");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "run by a_disk_that_fills_up_partway_keeps_the_photo_where_it_was"]
     fn on_a_full_disk() {
-        let Some(disk) = std::env::var_os("CERNO_SMALL_DISK").map(PathBuf::from) else {
-            println!("skipped: only the test that makes a small disk runs this one");
+        let Some(disk) = crate::file::tests::small_disk() else {
             return;
         };
         let to = disk.join("picks").to_str().unwrap().to_owned();
