@@ -40,7 +40,8 @@ enum To {
 #[derive(Debug, Clone, Default)]
 pub struct Places {
     pub trash: Option<Trash>,
-    /// The user's home folder, for a target that starts with `~/`.
+    /// The user's home folder, for a target that starts with `~/`. The app gives `list::home()`, which
+    /// is also what the plan shows. A test gives another, so that no photo goes to the real one.
     pub home: Option<PathBuf>,
 }
 
