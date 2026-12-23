@@ -725,9 +725,22 @@ impl App {
             .is_some_and(|key| self.marks.is_turning(key) || self.picture.is_outdated(key))
     }
 
-    /// Whether full view is zoomed, or will be once it's laid out.
+    /// The size of the current photo at 100%, or until that's known, of its loaded picture. None when
+    /// there's no picture to zoom.
+    fn picture_size(&self) -> Option<egui::Vec2> {
+        let key = &self.current_row()?.key;
+        if let Some((w, h)) = self.picture.full(key) {
+            return Some(egui::vec2(w as f32, h as f32));
+        }
+        match self.picture.get(key) {
+            Shown::Ready(texture) => Some(texture.resolution_vec2()),
+            _ => None,
+        }
+    }
+
+    /// Whether full view is zoomed, or will be once it's laid out. A photo with no size stays as it is.
     fn zoomed(&self) -> bool {
-        self.zoom_key || !self.zoom.is_fit()
+        !self.zoom.is_fit() || self.zoom_key && self.picture_size().is_some()
     }
 
     /// Back to fit.
@@ -800,16 +813,7 @@ impl App {
             egui::Sense::click_and_drag(),
         );
         self.menu.open_on(&response, &photo);
-        // The photo's size at 100%, or until that's known, the size of what's loaded.
-        let shown = match self.picture.get(&key) {
-            Shown::Ready(texture) => Some(texture.resolution_vec2()),
-            _ => None,
-        };
-        let size = self
-            .picture
-            .full(&key)
-            .map(|(w, h)| egui::vec2(w as f32, h as f32))
-            .or(shown);
+        let size = self.picture_size();
         if let Some(size) = size {
             let pointer = response.hover_pos().unwrap_or(space.center());
             if zoom_key {
@@ -1299,7 +1303,7 @@ impl App {
             Act::Undo => self.undo(),
             Act::Turn(turn) => self.turn(turn),
             Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
-            Act::Zoom | Act::ZoomToFocus => self.zoom_key = true,
+            Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.picture_size().is_some(),
             Act::Fit => self.fit(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
