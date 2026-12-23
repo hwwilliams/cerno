@@ -16,7 +16,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button or given on the command line. Cerno reopens the last one at start (D-77). Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno reopens the last top folder at start. Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).

@@ -173,6 +173,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-157 | A close counts as normal when the window closes, when Quit Cerno is chosen on a Mac, or when the system asks Cerno to quit. On macOS, a logout or shutdown quits Cerno the way Quit Cerno does, and eframe calls the app's `on_exit` first. On Wayland, the window's connection ends with the session, and eframe's event loop returns. SIGTERM counts as normal too. On Linux, so do SIGHUP and SIGINT, unless they were ignored when Cerno started, as `nohup` ignores SIGHUP. Cerno then marks its marker closed and quits at once, as those signals made it do before. macOS doesn't say which signals were ignored, so Cerno leaves SIGHUP and SIGINT alone there. On X11, Xlib ends the process when the X server goes away, and Cerno gets no call first. A logout that ends the X server before it closes the window therefore leaves the marker, which is a known gap. A window that a graphics error closes doesn't count as closed normally. |
 | D-158 | While an export runs, a slim bar along the bottom of full view shows its count and a Stop button (user, 2026-12-23). The bar sits under the picture, and it goes away when the export ends. The user picked it over leaving full view as it was, and over a count with no Stop. |
 | D-159 | At the next start, a warning near the bottom of the window says how the last Cerno ended. A marker that lists a report and wasn't closed gives "Cerno closed on an error last time, and saved a report." A closed marker that lists a report gives "Cerno hit an error last time, and saved a report." A marker with no report gives "Cerno didn't close properly last time." The first two have a Show in folder button, which selects that Cerno's newest report in the file manager (D-102). The warning stays until the user closes it. When several Cernos left markers, the warning shows the first of those three that applies. |
+| D-160 | On a Mac, a folder dropped on Cerno's Dock icon opens in the window, as a folder from a later start does on Linux (D-140, D-142). So does a folder opened with Cerno from the Finder's Open With menu, or given to `open -a Cerno`. When Cerno isn't open, it starts on that folder. The system sends these folders in an Open Documents event, and Cerno takes that event with a handler of its own (user, 2026-12-23). The handler needs unsafe code, so it lives in a crate of its own (`cerno-mac-open`), and the workspace forbids unsafe code everywhere else. Cerno leaves winit's app delegate in place, because winit stops when the delegate isn't its own. A file given this way opens as a file dropped on the window does (D-161). `Cerno.app` says that it opens folders, so the Dock and the Finder offer it. |
+| D-161 | A folder dropped on the window opens as one picked with Open folder does (D-77). It waits on the same things as a folder from a later start (D-142). A dropped photo opens its folder and shows that photo. Any other file opens its folder at the photo last viewed there (D-104). When several things are dropped together, only the first one opens. While something is dragged over the window, a hint names the folder it would open. winit gives no drops on Wayland, so there the window takes none until winit does. |
 
 ## Scope
 
@@ -189,7 +191,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | A log file on disk (D-147 to D-152) |
 | First build | Crash reports (D-154 to D-159), and a button that copies the system details for a bug report |
 | First build | The changes in each version, shown in the update dialog |
-| First build | Open a folder in the Cerno that's already open (D-140 to D-142) |
+| First build | Open a folder in the Cerno that's already open, or drop it on the window or the Dock icon (D-140 to D-142, D-160, D-161) |
 | First build | Linux packages for Debian, Fedora and Arch, beside the AppImage |
 | First build | A guide to reporting a bug or sending a change, with issue forms |
 | First build | README with screenshots (D-81) |
@@ -223,7 +225,6 @@ A new question gets the next O-xx number, with a recommendation.
 | ID | Question | Recommendation |
 |---|---|---|
 | O-17 | The first language besides English (D-126) | German. The typeface (D-110) has all its letters, and its long words show early where the window lacks room for a translation. |
-| O-18 | How Cerno opens a folder dropped on its Dock icon, or given to `open -a Cerno`. winit and eframe have no event for it. The system sends it to the app's delegate, and Cerno can only add one with a few lines of unsafe code, which the workspace forbids. | Allow unsafe code in one macOS module, which adds the delegate and its `application:openURLs:` method, and keep it forbidden everywhere else. |
 
 ## Findings from the sample files (X100VI)
 
