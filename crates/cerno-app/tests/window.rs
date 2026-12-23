@@ -75,6 +75,49 @@ fn the_title_counts_every_photo_and_subfolder() {
 }
 
 #[test]
+fn the_export_folder_shows_its_copies_and_the_folders_above_leave_them_out() {
+    let tmp = shoot(&[
+        ("a.jpg", 1),
+        ("b.jpg", 2),
+        ("export/a_share.jpg", 3),
+        ("x/c.jpg", 4),
+        ("x/export/c_share.jpg", 5),
+    ]);
+    let mut harness = open(tmp.path());
+    harness.get_by_label_contains("3 photos, including 1 subfolder");
+    assert!(harness.query_by_label_contains("a_share").is_none());
+    // The tree counts the copies only in the export folders' own rows.
+    harness.get_by_label("3");
+    assert!(harness.query_by_label("5").is_none());
+    harness.get_by_label("export").click();
+    harness.run();
+    harness.get_by_label("a_share  ·  JPG only");
+    harness.get_by_label_contains(" · 1 photo");
+    assert!(harness.query_by_label_contains("a  ·  JPG only").is_none());
+}
+
+#[test]
+fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
+    let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2)]);
+    let root = tmp.path();
+    let mut harness = open(root);
+    harness.get_by_label_contains(" · 2 photos");
+    fs::create_dir(root.join("export")).unwrap();
+    put(&root.join("export"), "a_share.jpg", b"");
+    put(&root.join("export"), "b_share.jpg", b"");
+    until(&mut harness, "the export folder", |h| {
+        h.query_by_label("export").is_some()
+    });
+    harness.run();
+    harness.get_by_label_contains(" · 2 photos");
+    assert!(harness.query_by_label_contains("a_share").is_none());
+    harness.get_by_label("export").click();
+    harness.run();
+    wait_for_text(&mut harness, "b_share  ·  JPG only");
+    harness.get_by_label("a_share  ·  JPG only");
+}
+
+#[test]
 fn the_list_sorts_across_folders_by_time() {
     let tmp = shoot(&[("a.jpg", 3), ("x/b.jpg", 2), ("x/y/c.raf", 1)]);
     let harness = open(tmp.path());

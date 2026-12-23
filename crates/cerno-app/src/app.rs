@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn,
-    orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Settings, ShotDetails,
+    Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -263,6 +263,9 @@ pub struct App {
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
+    /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
+    /// folder as Settings wrote it then.
+    export_folder: (String, ExportFolder),
 }
 
 impl App {
@@ -323,6 +326,7 @@ impl App {
             held_u: HeldU::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
+            export_folder: (String::new(), ExportFolder::None),
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -379,6 +383,7 @@ impl App {
     /// Takes in what the scan has sent, and rebuilds the list when something changed. Rebuilds wait
     /// their turn after the last one.
     fn refresh(&mut self) {
+        self.update_export_folder();
         let Some(scan) = &mut self.scan else {
             return;
         };
@@ -441,7 +446,10 @@ impl App {
         }
         let began = Instant::now();
         if let Some(selected) = &self.selected {
-            let gone = self.show.set_photos(list::rows(scan.scanned(), selected));
+            let export = &self.export_folder.1;
+            let gone =
+                self.show
+                    .set_photos(list::rows_leaving_out(scan.scanned(), selected, export));
             self.marks.forget(&gone);
             self.name_slot = None;
         }
@@ -463,6 +471,17 @@ impl App {
         self.update_rows();
         self.built_at = Some(Instant::now());
         self.rebuild_after = REBUILD_EVERY.max(4 * began.elapsed());
+    }
+
+    /// Takes in the export folder set in Settings. When it's another, the photos are taken in from the
+    /// scan again, since another folder's photos are left out now (D-31).
+    fn update_export_folder(&mut self) {
+        let folder = &self.settings.in_use.export_folder;
+        if self.export_folder.0 == *folder {
+            return;
+        }
+        self.export_folder = (folder.clone(), ExportFolder::new(folder, list::home()));
+        self.picked_folder = true;
     }
 
     /// Asks for the shot details of every photo in the folder.
@@ -629,8 +648,12 @@ impl App {
             let Some(path) = &self.selected else {
                 return;
             };
+            let export = &self.export_folder.1;
             let text = match self.selected_folder() {
-                Some(folder) => list::title(path, folder.total_photos(), folder.total_subfolders()),
+                Some(folder) => {
+                    let subfolders = folder.subfolders_in_view(export);
+                    list::title(path, folder.photos_in_view(export), subfolders)
+                }
                 None => path.display().to_string(),
             };
             // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
@@ -815,7 +838,8 @@ impl App {
                 let dim = ui.visuals().weak_text_color();
                 ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
                 let show = &mut self.reveal_folder;
-                folder_row(ui, tree, true, self.selected.as_deref(), show, &mut picked);
+                let (selected, export) = (self.selected.as_deref(), &self.export_folder.1);
+                folder_row(ui, tree, true, (selected, export), show, &mut picked);
             });
         if let Some(folder) = picked {
             self.select_folder(folder);
@@ -853,7 +877,9 @@ impl App {
         // A scan that failed is done, though it never listed the folders.
         let listing = !(scanned.is_listed() || scanned.is_done());
         let more = listing
-            || (scanned.tree()).is_some_and(|tree| may_have_more(tree, selected, &self.marks));
+            || (scanned.tree()).is_some_and(|tree| {
+                may_have_more(tree, (selected, &self.export_folder.1), &self.marks)
+            });
         self.more_marked = Some((from, more));
         more
     }
@@ -2469,9 +2495,26 @@ fn thumb_of<'a>(thumbs: &'a mut Thumbs, changing: Changing<'_>, row: &Row) -> Th
 }
 
 /// Whether `folder` has a photo that the plan could have besides those shown: one whose mark hasn't been
-/// read, or a marked one outside of `selected`.
-fn may_have_more(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
-    let outside = !folder.path().starts_with(selected);
+/// read, or a marked one outside the view of `selected`. The view leaves out the photos in the `export`
+/// folders under `selected` (D-31).
+fn may_have_more(
+    folder: &Folder,
+    (selected, export): (&Path, &ExportFolder),
+    marks: &Marks,
+) -> bool {
+    more_in(folder, (selected, export), marks, false)
+}
+
+/// What `may_have_more` gives for `folder`, which is `left_out` of the view when a folder above it is.
+fn more_in(
+    folder: &Folder,
+    (selected, export): (&Path, &ExportFolder),
+    marks: &Marks,
+    left_out: bool,
+) -> bool {
+    let path = folder.path();
+    let left_out = left_out || path != selected && path.starts_with(selected) && export.is(path);
+    let outside = left_out || !path.starts_with(selected);
     let counts = |photo: &Photo| {
         photo.key().is_some_and(|key| match marks.known(key) {
             None => true,
@@ -2479,18 +2522,19 @@ fn may_have_more(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
         })
     };
     folder.photos().iter().any(counts)
-        || (folder.children().iter()).any(|child| may_have_more(child, selected, marks))
+        || (folder.children().iter())
+            .any(|child| more_in(child, (selected, export), marks, left_out))
 }
 
-/// One folder in the tree with its count, which includes its subfolders (D-31), then its
-/// subfolders under it. The top folder starts open. The selected folder's row is lit, with a
-/// blue bar on its left (D-119). `show` opens the folders it's in and scrolls to it, until the whole
-/// row is in view.
+/// One folder in the tree with its count, which includes its subfolders but not the `export` folders
+/// in them (D-31), then its subfolders under it. The top folder starts open. The `selected` folder's
+/// row is lit, with a blue bar on its left (D-119). `show` opens the folders it's in and scrolls to
+/// it, until the whole row is in view.
 fn folder_row(
     ui: &mut egui::Ui,
     folder: &Folder,
     top: bool,
-    selected: Option<&Path>,
+    (selected, export): (Option<&Path>, &ExportFolder),
     show: &mut bool,
     picked: &mut Option<PathBuf>,
 ) {
@@ -2502,7 +2546,7 @@ fn folder_row(
             // The count and the read error are laid out first and keep their full width. The name
             // gets the rest and is cut short to fit.
             let extend = Some(egui::TextWrapMode::Extend);
-            let count = folder.total_photos();
+            let count = folder.photos_in_view(export);
             let count =
                 (count > 0).then(|| {
                     egui::WidgetText::from(egui::RichText::new(count.to_string()).weak())
@@ -2554,7 +2598,7 @@ fn folder_row(
         }
         let (arrow, header, _) = state.show_header(ui, |ui| row(ui, picked)).body(|ui| {
             for child in folder.children() {
-                folder_row(ui, child, false, selected, show, picked);
+                folder_row(ui, child, false, (selected, export), show, picked);
             }
         });
         // egui's own arrow looks the same with keyboard focus as without.
@@ -2646,7 +2690,8 @@ mod tests {
         let rows = list::rows(scan.scanned(), tmp.path());
         let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
         let mut marks = Marks::new(&ctx);
-        let more = |selected: &Path, marks: &Marks| may_have_more(tree, selected, marks);
+        let none = &ExportFolder::None;
+        let more = |selected: &Path, marks: &Marks| may_have_more(tree, (selected, none), marks);
         // Nothing is read, wherever the photo is.
         assert!(more(tmp.path(), &marks) && more(&day1, &marks));
         cerno_core::write_mark(&rows.last().unwrap().photo, Some(&Mark::Delete)).unwrap();
@@ -2658,6 +2703,34 @@ mod tests {
         assert!(!more(tmp.path(), &marks));
         assert!(more(&day1, &marks));
         assert!(!more(&day2, &marks));
+    }
+
+    #[test]
+    fn a_marked_copy_in_the_export_folder_may_be_one_for_the_plan_from_the_folders_above() {
+        let tmp = shoot(&["a.jpg", "export/a_share.jpg"]);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        let scan = app.scan.as_ref().unwrap();
+        let tree = scan.scanned().tree().unwrap();
+        let rows = list::rows(scan.scanned(), tmp.path());
+        let mut marks = Marks::new(&ctx);
+        let copy = rows.iter().find(|row| row.name == "a_share").unwrap();
+        cerno_core::write_mark(&copy.photo, Some(&Mark::Delete)).unwrap();
+        for row in &rows {
+            marks.read_now(row);
+        }
+        let export = ExportFolder::new("./export", None);
+        let in_export = tmp.path().join("export");
+        // The view of the top folder leaves the copy out, so its mark is one in another folder.
+        assert!(may_have_more(tree, (tmp.path(), &export), &marks));
+        assert!(!may_have_more(
+            tree,
+            (tmp.path(), &ExportFolder::None),
+            &marks
+        ));
+        // In the export folder's own view, it shows.
+        assert!(!may_have_more(tree, (&in_export, &export), &marks));
     }
 
     #[test]
@@ -2884,6 +2957,36 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["a", "b", "c"]);
         assert_eq!(app.selected_folder().unwrap().total_subfolders(), 2);
+    }
+
+    #[test]
+    fn the_export_folder_set_in_settings_is_left_out_of_the_folders_above_it() {
+        let tmp = shoot(&[
+            "a.jpg",
+            "export/a_share.jpg",
+            "x/b.jpg",
+            "x/export/b_share.jpg",
+        ]);
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().to_path_buf()),
+            None,
+        );
+        settle(&mut app);
+        let mut shown = names(&app);
+        shown.sort_unstable();
+        assert_eq!(shown, ["a", "b"]);
+        // Another export folder in Settings shows the copies in the old one.
+        app.settings.in_use.export_folder = "./x".into();
+        app.refresh();
+        let mut shown = names(&app);
+        shown.sort_unstable();
+        assert_eq!(shown, ["a", "a_share"]);
+        app.select_folder(tmp.path().join("x"));
+        app.refresh();
+        let mut shown = names(&app);
+        shown.sort_unstable();
+        assert_eq!(shown, ["b", "b_share"]);
     }
 
     /// The window's app on photos a to f, of which b, c and e are marked for delete. Target 1 is

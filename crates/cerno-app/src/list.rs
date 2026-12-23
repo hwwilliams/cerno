@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched};
+use cerno_core::{
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
@@ -41,7 +43,13 @@ pub fn unwatched(why: &Unwatched) -> String {
 
 /// The rows for the folder at `folder`, in view order (D-32). Empty until the scan has read it.
 pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
-    let Some(view) = scanned.view(folder) else {
+    rows_leaving_out(scanned, folder, &ExportFolder::None)
+}
+
+/// The rows for the folder at `folder`, as `rows` gives them, without the photos in the `export`
+/// folders under it (D-31).
+pub fn rows_leaving_out(scanned: &Scanned, folder: &Path, export: &ExportFolder) -> Vec<Row> {
+    let Some(view) = scanned.view_leaving_out(folder, export) else {
         return Vec::new();
     };
     view.entries()
