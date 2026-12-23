@@ -84,6 +84,14 @@ pub const TARGETS: usize = 9;
 /// A megabyte, as the cache's limit counts it.
 pub const MB: u64 = 1_000_000;
 
+/// `bytes` in whole megabytes, as the cache's limit is given.
+pub fn megabytes(bytes: u64) -> String {
+    match bytes {
+        1..MB => "less than 1 MB".to_owned(),
+        _ => format!("{} MB", bytes / MB),
+    }
+}
+
 /// How many times a save starts again when the file changes while Cerno saves it.
 const TRIES: usize = 3;
 

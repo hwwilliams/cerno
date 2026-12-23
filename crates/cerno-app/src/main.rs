@@ -249,7 +249,7 @@ mod one_window {
 /// home folder to hold it, warnings and errors go to the terminal instead.
 fn start_log(level: LevelFilter) -> Option<PathBuf> {
     let installed = log_file::default_folder().and_then(|folder| {
-        LogFile::start(folder, level, Homes::of_user())
+        LogFile::start(folder, level, Homes::of_user(), None)
             .install()
             .ok()
     });
