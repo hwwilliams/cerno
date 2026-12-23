@@ -2933,6 +2933,10 @@ mod tests {
         tell.send(()).unwrap();
         step_until(&mut harness, |harness| !harness.state().apply.is_open());
         assert!(!tmp.path().join("Trash").exists());
+        step_until(&mut harness, |harness| {
+            let said = harness.query_by_label("Stopped. No marks were applied.");
+            said.is_some()
+        });
         step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
     }
 
