@@ -311,8 +311,9 @@ The Clear all button in the Show section removes every mark from the photos in v
 
 When a newer version is out, an "Update to 0.2.0" button shows at the right end of the status bar (D-134). It opens the update dialog, which names the version and links to its release page. Install downloads the new version and checks its signature. Cerno then replaces the running copy with it (D-135). The status bar button then says "Restart to update". A restart closes Cerno the way closing the window does. Then the new version opens on the same folder. Not now closes the dialog and leaves the button in the status bar.
 
+- While the download runs, a bar shows how much has arrived, and Stop ends it. Esc and a click outside leave the dialog open, so a download never goes on unseen. Once the file is checked, Cerno puts it in place, which can't be stopped.
 - When the download fails, its signature doesn't match, the disk is full or Cerno can't write the file, the running version stays as it is. A warning says why.
-- On Linux only an AppImage can update itself. Any other Cerno on Linux, such as one built from source, has a button that opens the release page in place of Install.
+- On Linux only an AppImage in a folder Cerno can write to can update itself. Any other Cerno on Linux, such as one built from source, has a button that opens the release page in place of Install.
 - On a Mac, Cerno can't replace itself while it runs from the `.dmg` or another place it can't write to. The dialog then asks you to move Cerno to Applications first.
 - A check at start that can't reach GitHub shows nothing.
 

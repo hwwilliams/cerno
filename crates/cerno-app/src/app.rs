@@ -1966,13 +1966,12 @@ impl App {
     /// Draws the update dialog when it's open, and takes in an install that has ended.
     fn show_update_dialog(&mut self, ctx: &egui::Context) {
         self.installing.poll();
-        let Some(release) = self.updates.newer() else {
-            return;
-        };
         let state = self.installing.state();
-        match self.update_dialog.show(ctx, release, &self.offer, state) {
+        match self.update_dialog.show(ctx, &self.offer, state) {
             Some(Asked::Install) => {
-                if let Offer::Install(installer) = &self.offer {
+                if let (Offer::Install(installer), Some(release)) =
+                    (&self.offer, self.update_dialog.release())
+                {
                     self.installing.start(ctx, installer, release);
                 }
             }
@@ -1998,8 +1997,8 @@ impl App {
         if self.installing.is_done() {
             self.restart.ask(self.opened_root().map(Path::to_path_buf));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else {
-            self.update_dialog.open();
+        } else if let Some(release) = self.updates.newer() {
+            self.update_dialog.open(release.clone());
         }
     }
 
@@ -2116,8 +2115,8 @@ impl Drop for App {
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
-        // A download stops, and a file being put in place is finished as the install is dropped.
-        self.installing.stop();
+        // A download stops, and a file being put in place is finished.
+        self.installing.finish();
         self.export.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
@@ -5151,6 +5150,77 @@ mod tests {
         harness.get_by_label(RESTART).click();
         harness.run_ok();
         assert_eq!(restart.take(), Some(Some(tmp.path().to_path_buf())));
+    }
+
+    /// A window that knows of Cerno 99.0.0 and installs it with `installer`, with the update
+    /// dialog open.
+    fn offering_an_update(installer: crate::installing::Installer) -> Harness<'static, App> {
+        use crate::update::FOUND;
+        let release = cerno_update::Release {
+            version: cerno_update::Version::parse("99.0.0").unwrap(),
+            page: "https://example.com/v99.0.0".into(),
+            notes: String::new(),
+            files: Vec::new(),
+        };
+        let json = release.to_json();
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(FOUND, json);
+            let app = App::new(&cc.egui_ctx, None, None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            app.with_install(Offer::Install(installer), Restart::default())
+        });
+        harness.run_ok();
+        harness.get_by_label("Update to 99.0.0").click();
+        harness.run_ok();
+        harness
+    }
+
+    #[test]
+    fn stop_and_closing_the_window_both_stop_a_download() {
+        use crate::installing::{Installer, Step};
+        use crate::update_dialog::{INSTALL, STOP};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for close in [false, true] {
+            let heard = Arc::new(AtomicBool::new(false));
+            let told = heard.clone();
+            let installer: Installer = Arc::new(move |_, stop, progress| {
+                progress(Step::Arrived {
+                    arrived: 1,
+                    size: 10,
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                told.store(stop.load(Ordering::Relaxed), Ordering::Relaxed);
+                Err(cerno_update::Error::Stopped)
+            });
+            let mut harness = offering_an_update(installer);
+            harness.get_by_label(INSTALL).click();
+            step_until(&mut harness, |harness| {
+                harness.query_by_label(STOP).is_some()
+            });
+            if close {
+                drop(harness);
+            } else {
+                // Away first, since a second click where Install was counts as a double click.
+                harness.hover_at(egui::pos2(5.0, 5.0));
+                harness.step();
+                harness.get_by_label(STOP).click();
+                step_until(&mut harness, |harness| {
+                    harness.query_by_label(INSTALL).is_some()
+                });
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !heard.load(Ordering::Relaxed) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the download never heard Stop ({close})"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     #[test]
