@@ -1244,6 +1244,111 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
 }
 
 #[test]
+fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
+    let tmp = four_with_marks();
+    let mut settings = with_targets(&["./picks", "./family", "./prints"]);
+    settings.targets[0].name = "A name too long to show in full, however wide the window is".into();
+    // Only the lit key has its name in the narrow window.
+    for width in [1200.0, 560.0] {
+        let mut harness = open_to_mark(tmp.path(), settings.clone());
+        wait_for_label(&mut harness, "1 to delete · 2 to move");
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let mut seen = Vec::new();
+        for (name, count) in [("p0001", "1 selected"), ("p0000", "2 selected")] {
+            harness
+                .get_by_label_contains(&format!("{name}  ·"))
+                .click_modifiers(egui::Modifiers::COMMAND);
+            harness.run();
+            let selected = harness.get_by_label(count).rect();
+            let counts = harness.get_by_label("1 to delete · 2 to move").rect();
+            let keys = mark_keys(&harness);
+            assert!(selected.left() >= 0.0, "at {width}: {selected}");
+            assert!(selected.right() <= counts.left(), "at {width}");
+            assert!(keys.iter().all(|key| key.rect.left() >= counts.right()));
+            assert!(keys.iter().all(|key| key.rect.right() <= width));
+            seen.push(keys.iter().map(|key| key.rect).collect::<Vec<_>>());
+        }
+        assert_eq!(seen[0], seen[1], "the keys move at {width}");
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label_contains("selected").is_none());
+    }
+}
+
+#[test]
+fn the_count_of_photos_selected_takes_its_room_from_the_mark_keys() {
+    let tmp = four_with_marks();
+    let settings = with_targets(&["./picks", "./family", "./prints"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    wait_for_label(&mut harness, "1 to delete · 2 to move");
+    let keys_width = |harness: &Harness<'_, App>| -> f32 {
+        mark_keys(harness).iter().map(|key| key.rect.width()).sum()
+    };
+    let named = keys_width(&harness);
+    // The narrowest window, to 10 points, where every key has its name.
+    let mut width = 1200.0;
+    loop {
+        assert!(width > 300.0, "the keys keep their names");
+        harness.set_size(egui::vec2(width - 10.0, 500.0));
+        harness.run();
+        if keys_width(&harness) < named - 1.0 {
+            break;
+        }
+        width -= 10.0;
+    }
+    harness.set_size(egui::vec2(width, 500.0));
+    harness.run();
+    assert!((keys_width(&harness) - named).abs() < 1.0);
+    harness
+        .get_by_label_contains("p0001  ·")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    harness.run();
+    harness.get_by_label("1 selected");
+    assert!(keys_width(&harness) < named - 1.0, "at {width}");
+}
+
+#[test]
+fn the_mark_keys_keep_their_names_as_the_count_of_photos_selected_gains_a_digit() {
+    let tmp = numbered(12);
+    let settings = with_targets(&["./picks", "./family", "./prints"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    press(&mut harness, egui::Key::G);
+    let select = |harness: &mut Harness<'_, App>, i: usize| {
+        harness
+            .get_by_label_contains(&format!("p{i:04}  ·"))
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+    };
+    // The last one is at the top, so it shows in the narrow window too.
+    for i in 3..12 {
+        select(&mut harness, i);
+    }
+    harness.get_by_label("9 selected");
+    let keys_width = |harness: &Harness<'_, App>| -> f32 {
+        mark_keys(harness).iter().map(|key| key.rect.width()).sum()
+    };
+    let named = keys_width(&harness);
+    // The narrowest window, to 1 point, where every key has its name.
+    let mut width = 1200.0;
+    for step in [20.0, 1.0] {
+        loop {
+            assert!(width > 300.0, "the keys keep their names");
+            harness.set_size(egui::vec2(width - step, 700.0));
+            harness.run();
+            if keys_width(&harness) < named - 1.0 {
+                break;
+            }
+            width -= step;
+        }
+    }
+    harness.set_size(egui::vec2(width, 700.0));
+    harness.run();
+    select(&mut harness, 0);
+    harness.get_by_label("10 selected");
+    assert!((keys_width(&harness) - named).abs() < 1.0, "at {width}");
+}
+
+#[test]
 fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
     let tmp = four_with_marks();
     // Too many for their names, in a wide window, and too narrow for them.
@@ -2414,7 +2519,54 @@ fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
     }
 }
 
-/// The box in the strip that holds the thumbnail of the photo with `label`.
+#[test]
+fn a_selected_photo_has_a_white_outline_and_the_current_one_shows_both() {
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(300, 200, RED)),
+        ("b.jpg", jpeg(300, 200, RED)),
+        ("c.jpg", jpeg(300, 200, RED)),
+    ]);
+    let mut harness = open(tmp.path());
+    for label in ["a  ·", "b  ·"] {
+        harness
+            .get_by_label_contains(label)
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+    }
+    let (blue, white, film) = (rgb(look::HERE), [255, 255, 255], rgb(look::FILM));
+    // In the strip, then the grid.
+    for _ in 0..2 {
+        // The landscape photo fills its box. The gap is 1 point across. The current photo's blue is
+        // 2 points across with 1 point of white outside it, and a selected photo's white is 2
+        // points across.
+        let photo = |label: &str| thumbnail(&harness, label);
+        let (both, selected, neither) = (photo("a  ·"), photo("b  ·"), photo("c  ·"));
+        let at = |photo: egui::Rect, out: f32| [photo.right() + out, photo.left() - out];
+        let mut checks = vec![((both.right() + 0.5, both.center().y), film)];
+        for (photo, out, colour) in [
+            (both, 2.5, blue),
+            (both, 3.5, white),
+            (selected, 2.5, white),
+            (selected, 3.5, film),
+            (neither, 2.5, film),
+        ] {
+            checks.extend(at(photo, out).map(|x| ((x, photo.center().y), colour)));
+        }
+        wait_for_pixels(&mut harness, &checks, |_| true);
+        // Screen readers say which photos are selected.
+        let label = |name: &str| {
+            let label = format!("{name}  ·");
+            let node = harness.get_by_label_contains(&label);
+            node.accesskit_node().label().unwrap_or_default()
+        };
+        assert!(label("a").ends_with("  ·  Selected"));
+        assert!(label("b").ends_with("  ·  Selected"));
+        assert!(!label("c").contains("Selected"));
+        press(&mut harness, egui::Key::G);
+    }
+}
+
+/// The box in the strip or the grid that holds the thumbnail of the photo with `label`.
 fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
     // Without the line under it. Its shape is 3:2.
