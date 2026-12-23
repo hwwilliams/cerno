@@ -607,7 +607,15 @@ fn link_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Wen
         Ok(true) => file.is_at(hidden),
         _ => Err(new_name_taken()),
     };
-    let remove_old = || or_changed(remove_if(from, is_it));
+    let remove_old = || {
+        // Its new name has to be safe before the old one goes.
+        sync_names(to).map_err(|e| match exists(from) {
+            // The new name may be the last one, so it stays.
+            Ok(false) => io::ErrorKind::NotFound.into(),
+            _ => e,
+        })?;
+        or_changed(remove_if(from, is_it))
+    };
     let went = finish(remove_old, to, |path| file.is_at(path))?;
     Ok((went, None))
 }
@@ -1248,14 +1256,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_original_stays_when_the_name_of_its_copy_isnt_safe() {
+    fn the_old_name_stays_when_the_new_one_isnt_safe() {
+        for way in [copy_then_remove, link_then_remove] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::write(&from, "mine").unwrap();
+            hooks::NO_SYNC.set(true);
+            way(&from, &to).unwrap_err();
+            assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_last_link_stays_when_its_name_isnt_safe() {
         let tmp = tempfile::tempdir().unwrap();
         let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
         fs::write(&from, "mine").unwrap();
         hooks::NO_SYNC.set(true);
-        copy_then_remove(&from, &to).unwrap_err();
-        assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        let old = from.clone();
+        hooks::on_copy(move |_| fs::remove_file(&old).unwrap());
+        assert_eq!(link_then_remove(&from, &to).unwrap().0, Went::Doubled);
+        assert_eq!(fs::read_to_string(&to).unwrap(), "mine");
     }
 
     #[test]
