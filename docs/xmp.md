@@ -63,6 +63,11 @@ A photo marked for target 1 with a crop:
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark or turn `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked or turned (D-92).
 
+## When Cerno reads it
+
+- **When its photo comes into view.** Cerno reads the mark and the turn in the background.
+- **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
+
 ## What happens to it
 
 - **Applying a delete** sends the RAF, the JPEG and the sidecar to the system trash together (D-03, D-130). The sidecar keeps the delete mark, so a restored photo is still marked.
