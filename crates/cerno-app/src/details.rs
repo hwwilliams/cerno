@@ -18,8 +18,9 @@ use crate::task::Task;
 /// How long a batch of the rest is read for. A photo stepped to meanwhile waits for it to end.
 const BATCH: Duration = Duration::from_millis(20);
 
-/// The most photos in a batch, which is about what the cache gives in that time.
-const MOST_IN_BATCH: usize = 1000;
+/// The most photos in a batch, so that few are copied for one that ends before their turn. The cache
+/// gives more than this in that time.
+const MOST_IN_BATCH: usize = 500;
 
 /// The shot details of the photos read since the top folder was opened.
 pub struct Details {
