@@ -1,0 +1,933 @@
+//! The Export dialog: which photos to export, at what size, where to and under what names (D-44 to
+//! D-52). Export starts the export in the background, and the dialog closes.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use cerno_core::export::{Export, OutputFolder, exported_size};
+use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
+use cerno_core::settings::name_parts;
+use cerno_core::{ExportFolder, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings};
+
+use crate::details::Details;
+use crate::export_run::{IfExists, Job, Order, Protected, folder_text};
+use crate::list::{self, Row};
+use crate::marks::Marks;
+use crate::run::count;
+use crate::selection::Selection;
+use crate::settings_dialog::export::{folder_advice, pattern_advice};
+use crate::settings_dialog::metadata::line_name;
+use crate::settings_dialog::presets::{preset_advice, typed_numbers, typed_preset};
+use crate::show::{Filter, Show};
+
+/// The most bytes a file name can have on most disks.
+const MOST_NAME_BYTES: usize = 255;
+
+/// The highest number the export adds to a name a file already has (`IfExists::Number`), as the export
+/// run tries.
+const MOST_NUMBER: u32 = 10_000;
+
+/// How much of a file name a problem shows.
+const SHOWN_CHARS: usize = 40;
+
+/// What `{preset}` and the summary call a size typed in the dialog.
+const CUSTOM: &str = "Custom";
+
+/// What the dialog needs from the window.
+pub struct Window<'a> {
+    /// The photo the window is on.
+    pub current: Option<&'a Row>,
+    /// Every photo in view, and the filter.
+    pub show: &'a Show,
+    pub selection: &'a Selection,
+    pub marks: &'a Marks,
+    pub details: &'a Details,
+    pub settings: &'a Settings,
+    /// What to say while the scan may still find photos. None once it can't.
+    pub looking: Option<&'static str>,
+    pub scanned: &'a Scanned,
+    /// The open folder.
+    pub root: &'a Path,
+    /// The export folder set in Settings, which the folder's view leaves out (D-31).
+    pub export_folder: &'a ExportFolder,
+}
+
+/// Which photos the export takes (D-44).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Which {
+    /// The photo the window was on, by its key.
+    This(PathBuf),
+    Selected,
+    /// The photos in view that a filter would show.
+    Group(Filter),
+    /// Every photo in view.
+    All,
+}
+
+impl Window<'_> {
+    /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
+    /// no photos isn't offered.
+    pub fn photo_choices(&self) -> Vec<(Which, String)> {
+        let mut choices = Vec::new();
+        if let Some(row) = self.current {
+            let this = Which::This(row.key.clone());
+            choices.push((this, format!("This photo ({})", row.name)));
+        }
+        let in_view = self.show.photos().iter();
+        let selected = in_view
+            .filter(|row| self.selection.contains(&row.key))
+            .count();
+        if selected > 0 {
+            choices.push((Which::Selected, format!("Selected photos ({selected})")));
+        }
+        for choice in self.show.choices() {
+            let name = match &choice.filter {
+                _ if choice.count == 0 => continue,
+                Filter::All => continue,
+                Filter::Unmarked => "Unmarked photos".to_owned(),
+                Filter::Delete => "Photos marked for delete".to_owned(),
+                Filter::Target(_) => format!("Photos marked for {}", choice.label()),
+            };
+            let label = format!("{name} ({})", choice.count);
+            choices.push((Which::Group(choice.filter.clone()), label));
+        }
+        let all = self.show.photos().len();
+        if all > 0 {
+            choices.push((Which::All, format!("All photos in view ({all})")));
+        }
+        choices
+    }
+
+    /// The choice the dialog starts with: the selection when there is one, then the group the filter
+    /// shows, then the first choice.
+    pub fn first_choice(&self, choices: &[(Which, String)]) -> Option<Which> {
+        let offered = |which: &Which| offers(choices, which);
+        let group = Which::Group(self.show.filter().clone());
+        [Which::Selected, group]
+            .into_iter()
+            .find(offered)
+            .or_else(|| choices.first().map(|(which, _)| which.clone()))
+    }
+
+    /// The photos that `which` takes, in the order of the view.
+    pub fn photos(&self, which: &Which) -> Vec<&Row> {
+        let in_view = self.show.photos().iter();
+        match which {
+            Which::This(key) => in_view.filter(|row| row.key == *key).collect(),
+            Which::Selected => in_view
+                .filter(|row| self.selection.contains(&row.key))
+                .collect(),
+            Which::Group(filter) => in_view
+                .filter(|row| filter.shows(self.marks, &row.key))
+                .collect(),
+            Which::All => in_view.collect(),
+        }
+    }
+}
+
+/// Whether `choices` has `which`.
+pub fn offers(choices: &[(Which, String)], which: &Which) -> bool {
+    choices.iter().any(|(offered, _)| offered == which)
+}
+
+/// The size an export is made at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeChoice {
+    /// The preset with this place in Settings' list.
+    Preset(usize),
+    /// The size typed in the dialog.
+    Custom,
+}
+
+/// The choices made in the dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    /// None when the window offers no photos.
+    pub which: Option<Which>,
+    pub size: SizeChoice,
+    /// The custom size's long side, quality and maximum MB, as typed.
+    pub custom: [String; 3],
+    /// Whether a RAF+JPEG pair starts from its RAF (D-23).
+    pub from_raf: bool,
+    pub folder: String,
+    pub pattern: String,
+    pub if_exists: IfExists,
+}
+
+impl Picked {
+    /// What the dialog starts with: the photos `window` offers first, the first preset, and the folder
+    /// and the pattern from Settings.
+    pub fn new(window: &Window) -> Picked {
+        let settings = window.settings;
+        let presets = &settings.presets;
+        let custom = presets
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Preset::defaults().remove(0));
+        Picked {
+            which: window.first_choice(&window.photo_choices()),
+            size: if presets.is_empty() {
+                SizeChoice::Custom
+            } else {
+                SizeChoice::Preset(0)
+            },
+            custom: typed_numbers(&custom),
+            from_raf: false,
+            folder: settings.export_folder.clone(),
+            pattern: settings.name_pattern.clone(),
+            if_exists: IfExists::default(),
+        }
+    }
+
+    /// The preset that `size` picks, or what to do about it when it can't be used.
+    fn preset(&self, settings: &Settings) -> Result<Preset, &'static str> {
+        match self.size {
+            SizeChoice::Preset(i) => match settings.presets.get(i) {
+                Some(preset) => match preset.problem() {
+                    Some(problem) => Err(preset_advice(problem)),
+                    None => Ok(preset.clone()),
+                },
+                None => Err("Pick a size."),
+            },
+            SizeChoice::Custom => typed_preset(CUSTOM, self.custom.each_ref().map(String::as_str)),
+        }
+    }
+}
+
+/// What an export with the choices made would do, and what keeps it from starting.
+pub struct Plan<'a> {
+    pub photos: Vec<&'a Row>,
+    pub preset: Result<Preset, &'static str>,
+    output: Option<OutputFolder>,
+    /// The names of the photos, once they can be given.
+    named: Option<Rc<(Vec<Named>, Names)>>,
+    /// What keeps the export from starting, in the order of the fields.
+    pub problems: Vec<String>,
+    /// What the export waits for before it can start.
+    pub waiting: Option<&'static str>,
+}
+
+impl<'a> Plan<'a> {
+    /// The plan for the choices `picked`. `cache` has the names given last, and takes the names given
+    /// now.
+    pub fn new(picked: &Picked, window: &'a Window, cache: &mut NameCache) -> Plan<'a> {
+        let settings = window.settings;
+        let photos = (picked.which.as_ref()).map_or_else(Vec::new, |which| window.photos(which));
+        let mut problems = Vec::new();
+        let preset = picked.preset(settings);
+        if let Err(advice) = preset {
+            problems.push(advice.to_owned());
+        }
+        // The metadata line shows above the folder and the pattern.
+        if let Err(error) = MetadataChoices::from_settings(settings).credits() {
+            problems.push(format!(
+                "{}. Shorten it in Settings.",
+                sentence(&error.to_string())
+            ));
+        }
+        let output = output_folder(picked.folder.trim()).map_err(|advice| problems.push(advice));
+        let preset_name = preset.as_ref().map_or(CUSTOM, |preset| &preset.name);
+        let pattern = Pattern::new(picked.pattern.trim(), preset_name);
+        let pattern = pattern.map_err(|problem| problems.push(pattern_advice(&problem)));
+        let uses_date = name_parts(picked.pattern.trim())
+            .is_ok_and(|parts| parts.contains(&NamePart::Tag(NameTag::Date)));
+        // With a filter on, its group may be the one to start with once the marks are known.
+        let by_mark =
+            matches!(picked.which, Some(Which::Group(_))) || *window.show.filter() != Filter::All;
+        let reading_marks = by_mark && window.show.is_reading();
+        let reading_dates = uses_date && photos.iter().any(|row| !window.details.is_done(&row.key));
+        let waiting = (window.looking)
+            .or(reading_marks.then_some("Reading marks…"))
+            .or(reading_dates.then_some("Reading the dates the photos were taken…"));
+        let named = match (&output, &pattern) {
+            (Ok(output), Ok(pattern)) if waiting.is_none() => {
+                let from = NamedFrom {
+                    pattern: picked.pattern.trim(),
+                    preset: preset_name,
+                    output,
+                    details: uses_date.then(|| window.details.version()),
+                };
+                Some(cache.named(&from, &photos, || {
+                    let of = photos.iter().map(|row| {
+                        let date = uses_date.then(|| {
+                            let taken = window.details.get(&row.key).and_then(|d| d.taken);
+                            date_of(taken, &row.photo)
+                        });
+                        let of = NameOf {
+                            base: row.photo.base(),
+                            date: date.flatten(),
+                        };
+                        (output.for_photo(folder_of(row)), of)
+                    });
+                    name_all(pattern, of)
+                }))
+            }
+            _ => None,
+        };
+        if let Some(named) = &named {
+            let (named, _) = &**named;
+            let repeated = repeats(named);
+            if repeated > 0 && !settings.number_repeated_names {
+                problems.push(format!(
+                    "{} would repeat a name. Add {{name}} or {{n}} to the pattern, or turn on \
+                     numbering in Settings.",
+                    count(repeated, "file"),
+                ));
+            }
+            // A file already there with the name gets the export a number at the end, which can make the
+            // name longer.
+            let longest = |named: &Named| match picked.if_exists {
+                IfExists::Number => file_name(&named.stem, MOST_NUMBER),
+                _ => name_of(named),
+            };
+            if let Some(long) = named
+                .iter()
+                .map(longest)
+                .find(|n| n.len() > MOST_NAME_BYTES)
+            {
+                let long: String = long.to_string_lossy().chars().take(SHOWN_CHARS).collect();
+                problems.push(format!(
+                    "The file names are too long, such as {long}…. Shorten the pattern."
+                ));
+            }
+        }
+        Plan {
+            photos,
+            preset,
+            output: output.ok(),
+            named: named.filter(|_| problems.is_empty()),
+            problems,
+            waiting,
+        }
+    }
+
+    /// Whether Export can start the export.
+    pub fn is_ready(&self) -> bool {
+        !self.photos.is_empty() && self.problems.is_empty() && self.waiting.is_none()
+    }
+
+    /// The line that sums up the export: how many photos go where, at what size, how many are converted
+    /// from RAF, and the first file name (D-23).
+    pub fn summary(&self, picked: &Picked) -> String {
+        let Ok(preset) = &self.preset else {
+            return String::new();
+        };
+        if self.photos.is_empty() {
+            return "No photos to export.".to_owned();
+        }
+        let size = match preset.long_side() {
+            Some(long) => format!("at most {long} px on the long side"),
+            None => "full size".to_owned(),
+        };
+        let mut text = format!(
+            "{} to {}, {size}, {}.",
+            list::photos(self.photos.len()),
+            folder_text(picked.folder.trim()),
+            quality(preset),
+        );
+        let converted = (self.photos.iter())
+            .filter(|row| is_converted(row, picked.from_raf))
+            .count();
+        if converted > 0 {
+            text += &format!(" {converted} converted from RAF.");
+        }
+        if let Some(named) = &self.named {
+            let (named, _) = &**named;
+            let first = name_of(&named[0]);
+            text += &format!(" First file: {}.", first.to_string_lossy());
+            let repeated = repeats(named);
+            if repeated > 0 {
+                text += &format!(
+                    " {} a name, so a number is added to the end: _2, _3…",
+                    match repeated {
+                        1 => "1 file repeats".to_owned(),
+                        n => format!("{n} files repeat"),
+                    }
+                );
+            }
+        }
+        text
+    }
+
+    /// Everything the export needs. None until it's ready, and when the scan doesn't have the open
+    /// folder.
+    pub fn order(self, picked: &Picked, window: &Window) -> Option<Order> {
+        if !self.is_ready() {
+            return None;
+        }
+        let (preset, output, named) = (self.preset.ok()?, self.output?, self.named?);
+        let (named, names) = Rc::try_unwrap(named).unwrap_or_else(|named| (*named).clone());
+        let protected = Protected::new(window.scanned, window.root, window.export_folder)?;
+        let settings = window.settings;
+        let jobs = (self.photos.iter().zip(named))
+            .map(|(row, named)| Job {
+                photo: row.photo.clone(),
+                named,
+            })
+            .collect();
+        Some(Order {
+            jobs,
+            names,
+            export: Export {
+                long: preset.long_side(),
+                // `problem` has checked that it's from 50 to 100.
+                quality: u8::try_from(preset.quality).unwrap_or(u8::MAX),
+                most_bytes: preset.max_bytes(),
+                from_raf: picked.from_raf,
+                sharpen: settings.sharpen_raws,
+            },
+            metadata: MetadataChoices::from_settings(settings),
+            output,
+            folder_text: folder_text(picked.folder.trim()),
+            if_exists: picked.if_exists,
+            protected,
+        })
+    }
+}
+
+/// The file name `named` gives.
+fn name_of(named: &Named) -> OsString {
+    file_name(&named.stem, named.number)
+}
+
+/// What a plan's names were given from, apart from the photos.
+#[derive(Debug, Clone)]
+struct NamedFrom<'a> {
+    pattern: &'a str,
+    preset: &'a str,
+    output: &'a OutputFolder,
+    /// The details' version, when the names have the dates the photos were taken.
+    details: Option<u64>,
+}
+
+/// The names a plan gave last, and what they were given from. A plan made again with the same choices
+/// and photos takes them, rather than naming every photo again each frame. That also saves reading the
+/// disk for each photo with no date in its EXIF.
+#[derive(Default)]
+pub struct NameCache {
+    from: Option<(String, String, OutputFolder, Option<u64>)>,
+    keys: Vec<PathBuf>,
+    named: Option<Rc<(Vec<Named>, Names)>>,
+}
+
+impl NameCache {
+    /// The names for `photos` given from `from`, from those given last when they're for the same ones.
+    /// Otherwise `give` gives them.
+    fn named(
+        &mut self,
+        from: &NamedFrom,
+        photos: &[&Row],
+        give: impl FnOnce() -> (Vec<Named>, Names),
+    ) -> Rc<(Vec<Named>, Names)> {
+        let same_from = self
+            .from
+            .as_ref()
+            .is_some_and(|(pattern, preset, output, details)| {
+                (pattern.as_str(), preset.as_str(), output, *details)
+                    == (from.pattern, from.preset, from.output, from.details)
+            });
+        let same_photos = self.keys.iter().eq(photos.iter().map(|row| &row.key));
+        if let Some(named) = self.named.as_ref().filter(|_| same_from && same_photos) {
+            return named.clone();
+        }
+        let named = Rc::new(give());
+        self.from = Some((
+            from.pattern.to_owned(),
+            from.preset.to_owned(),
+            from.output.clone(),
+            from.details,
+        ));
+        self.keys = photos.iter().map(|row| row.key.clone()).collect();
+        self.named = Some(named.clone());
+        named
+    }
+}
+
+/// The output folder typed as `folder`, or what to do about it.
+fn output_folder(folder: &str) -> Result<OutputFolder, String> {
+    let draft = Settings {
+        export_folder: folder.to_owned(),
+        ..Settings::default()
+    };
+    if let Some(problem) = draft.export_folder_problem() {
+        return Err(folder_advice(problem).to_owned());
+    }
+    OutputFolder::new(folder, list::home())
+        .map_err(|_| "Cerno can't find your home folder. Start the folder with ./ or /.".to_owned())
+}
+
+/// The folder that holds the photo in `row`.
+fn folder_of(row: &Row) -> &Path {
+    row.key.parent().unwrap_or(Path::new(""))
+}
+
+/// Whether the export of the photo in `row` starts from its RAF.
+fn is_converted(row: &Row, from_raf: bool) -> bool {
+    let photo = &row.photo;
+    photo.raf().is_some() && (from_raf || photo.jpg().is_none())
+}
+
+/// `text` with its first letter in upper case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The quality of `preset`, as the dialog says it.
+fn quality(preset: &Preset) -> String {
+    match preset.max_mb {
+        0 => format!("quality {}", preset.quality),
+        mb => format!(
+            "quality up to {}, lowered to fit under {mb} MB",
+            preset.quality
+        ),
+    }
+}
+
+/// How a size choice reads: its name, and the size of a photo that's `full` in size when exported at
+/// it, or else its long side. Then its quality.
+pub fn size_label(name: &str, preset: &Preset, full: Option<(u32, u32)>) -> String {
+    let size = match (full, preset.long_side()) {
+        (Some(full), long) => {
+            let (width, height) = exported_size(full, long);
+            let megapixels = f64::from(width) * f64::from(height) / 1e6;
+            format!("{width} × {height} px ({megapixels:.1} MP)")
+        }
+        (None, Some(long)) => format!("{long} px on the long side"),
+        (None, None) => "full size".to_owned(),
+    };
+    format!("{name}: {size}, {}", quality(preset))
+}
+
+/// The line that says what export removes from each file's metadata, and what it adds (D-12, D-52).
+pub fn metadata_line(settings: &Settings) -> String {
+    let removed: Vec<_> = settings
+        .remove_metadata
+        .iter()
+        .map(|kind| line_name(*kind))
+        .collect();
+    let mut text = match removed.as_slice() {
+        [] => "Nothing is removed.".to_owned(),
+        [one] => format!("Removes the {one}."),
+        [first @ .., last] => format!("Removes the {} and {last}.", first.join(", ")),
+    };
+    let added: Vec<_> = [
+        (!settings.artist.trim().is_empty()).then_some("artist name"),
+        (!settings.copyright.trim().is_empty()).then_some("copyright line"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !added.is_empty() {
+        text += &format!(" Adds the {}.", added.join(" and "));
+    }
+    text + " Change this in Settings."
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use cerno_core::{Mark, Scan, write_mark};
+
+    use super::*;
+    use crate::thumbs::tests::jpeg;
+
+    /// A scanned folder of photos, with the window's parts for them.
+    struct Shoot {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        rows: Vec<Row>,
+        show: Show,
+        marks: Marks,
+        details: Details,
+        selection: Selection,
+        settings: Settings,
+        scan: Scan,
+    }
+
+    /// A folder with a 60 × 40 JPEG for each of `marks`, named from a on, with that mark. Every mark
+    /// has been read.
+    fn shoot(marks: &[Option<Mark>]) -> Shoot {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap().join("shoot");
+        fs::create_dir(&root).unwrap();
+        for name in ["a", "b", "c", "d", "e"].iter().take(marks.len()) {
+            fs::write(root.join(format!("{name}.jpg")), jpeg(60, 40)).unwrap();
+        }
+        let mut scan = Scan::start(root.clone(), || {});
+        while scan.wait() {}
+        let rows = list::rows(scan.scanned(), &root);
+        let ctx = eframe::egui::Context::default();
+        let mut read = Marks::new(&ctx);
+        for (row, mark) in rows.iter().zip(marks) {
+            write_mark(&row.photo, mark.as_ref()).unwrap();
+            read.read_now(row);
+        }
+        let settings = Settings::default();
+        let mut show = Show::default();
+        show.set_photos(rows.clone());
+        show.update(&read, &settings.targets);
+        Shoot {
+            _tmp: tmp,
+            root,
+            rows,
+            show,
+            marks: read,
+            details: Details::new(&ctx, None),
+            selection: Selection::default(),
+            settings,
+            scan,
+        }
+    }
+
+    impl Shoot {
+        fn window(&self) -> Window<'_> {
+            Window {
+                current: self.rows.first(),
+                show: &self.show,
+                selection: &self.selection,
+                marks: &self.marks,
+                details: &self.details,
+                settings: &self.settings,
+                looking: None,
+                scanned: self.scan.scanned(),
+                root: &self.root,
+                export_folder: &ExportFolder::None,
+            }
+        }
+
+        fn labels(&self) -> Vec<String> {
+            let choices = self.window().photo_choices();
+            choices.into_iter().map(|(_, label)| label).collect()
+        }
+
+        fn names(&self, which: &Which) -> String {
+            let window = self.window();
+            let photos = window.photos(which);
+            photos.iter().map(|row| row.name.as_str()).collect()
+        }
+    }
+
+    fn file_names(plan: &Plan) -> Vec<String> {
+        let (named, _) = &**plan.named.as_ref().unwrap();
+        let name = |named: &Named| name_of(named).to_string_lossy().into_owned();
+        named.iter().map(name).collect()
+    }
+
+    #[test]
+    fn each_choice_of_photos_with_some_is_offered_with_its_count() {
+        let mut shoot = shoot(&[None, Some(Mark::Delete), None, Some(Mark::Delete), None]);
+        assert_eq!(
+            shoot.labels(),
+            [
+                "This photo (a)",
+                "Unmarked photos (3)",
+                "Photos marked for delete (2)",
+                "All photos in view (5)"
+            ]
+        );
+        assert_eq!(shoot.names(&Which::This(shoot.rows[0].key.clone())), "a");
+        assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ace");
+        assert_eq!(shoot.names(&Which::Group(Filter::Delete)), "bd");
+        assert_eq!(shoot.names(&Which::All), "abcde");
+
+        shoot.selection.toggle(&shoot.rows[4].key);
+        shoot.selection.toggle(&shoot.rows[1].key);
+        assert_eq!(shoot.labels()[1], "Selected photos (2)");
+        // In the order of the view.
+        assert_eq!(shoot.names(&Which::Selected), "be");
+    }
+
+    #[test]
+    fn the_selection_is_chosen_first_then_the_filter_then_this_photo() {
+        let mut shoot = shoot(&[None, Some(Mark::Delete), None]);
+        let first = |shoot: &Shoot| {
+            let window = shoot.window();
+            window.first_choice(&window.photo_choices())
+        };
+        assert_eq!(first(&shoot), Some(Which::This(shoot.rows[0].key.clone())));
+        shoot.show.pick(Filter::Delete);
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
+        shoot.selection.toggle(&shoot.rows[2].key);
+        assert_eq!(first(&shoot), Some(Which::Selected));
+    }
+
+    #[test]
+    fn with_no_photos_nothing_is_chosen_and_export_stays_off() {
+        let shoot = shoot(&[]);
+        let window = shoot.window();
+        assert!(window.photo_choices().is_empty());
+        let picked = Picked::new(&window);
+        assert_eq!(picked.which, None);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(!plan.is_ready());
+        assert_eq!(plan.summary(&picked), "No photos to export.");
+    }
+
+    #[test]
+    fn the_summary_says_how_many_go_where_and_the_first_file_name() {
+        let shoot = shoot(&[None, None, None]);
+        let window = shoot.window();
+        let picked = Picked {
+            which: Some(Which::All),
+            size: SizeChoice::Preset(4),
+            ..Picked::new(&window)
+        };
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(plan.is_ready(), "{:?}", plan.problems);
+        assert_eq!(
+            file_names(&plan),
+            ["a_share.jpg", "b_share.jpg", "c_share.jpg"]
+        );
+        assert_eq!(
+            plan.summary(&picked),
+            "3 photos to ./export, at most 2048 px on the long side, quality 85. First file: \
+             a_share.jpg."
+        );
+        let picked = Picked {
+            folder: "./".to_owned(),
+            size: SizeChoice::Preset(2),
+            ..picked
+        };
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert_eq!(
+            plan.summary(&picked),
+            "3 photos to each photo's own folder, full size, quality up to 95, lowered to fit \
+             under 10 MB. First file: a_under-10-mb.jpg."
+        );
+    }
+
+    #[test]
+    fn repeated_names_get_a_number_or_keep_export_off_as_settings_say() {
+        let mut shoot = shoot(&[None, None, None]);
+        let picked = Picked {
+            which: Some(Which::All),
+            pattern: "{preset}".to_owned(),
+            ..Picked::new(&shoot.window())
+        };
+        let window = shoot.window();
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(plan.is_ready());
+        assert_eq!(
+            file_names(&plan),
+            ["24-mp.jpg", "24-mp_2.jpg", "24-mp_3.jpg"]
+        );
+        assert!(plan.summary(&picked).ends_with(
+            "First file: 24-mp.jpg. 2 files repeat a name, so a number is added to the end: _2, _3…"
+        ));
+
+        shoot.settings.number_repeated_names = false;
+        let window = shoot.window();
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(!plan.is_ready());
+        assert_eq!(
+            plan.problems,
+            [
+                "2 files would repeat a name. Add {name} or {n} to the pattern, or turn on numbering \
+              in Settings."
+            ]
+        );
+        let picked = Picked {
+            pattern: "{preset}_{n}".to_owned(),
+            ..picked
+        };
+        assert!(Plan::new(&picked, &window, &mut NameCache::default()).is_ready());
+    }
+
+    #[test]
+    fn what_settings_would_refuse_keeps_export_off_and_says_why() {
+        let mut shoot = shoot(&[None]);
+        shoot.settings.presets[0].quality = 40;
+        shoot.settings.artist = "x".repeat(1001);
+        let window = shoot.window();
+        let picked = Picked {
+            folder: "export".to_owned(),
+            pattern: "{name".to_owned(),
+            ..Picked::new(&window)
+        };
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
+        assert!(!plan.is_ready());
+        assert_eq!(
+            plan.problems,
+            [
+                "Type a quality from 50 to 100.",
+                "The artist name is longer than 1000 characters. Shorten it in Settings.",
+                "Start the folder with ./, ~/ or /.",
+                "Close {name with a }.",
+            ]
+        );
+        assert_eq!(plan.summary(&picked), "");
+    }
+
+    #[test]
+    fn a_custom_size_is_read_as_a_preset_is() {
+        let shoot = shoot(&[None]);
+        let window = shoot.window();
+        let custom = |numbers: [&str; 3]| {
+            let picked = Picked {
+                size: SizeChoice::Custom,
+                custom: numbers.map(str::to_owned),
+                ..Picked::new(&window)
+            };
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
+            (plan.preset.clone(), file_names_or_problems(&plan))
+        };
+        let (preset, names) = custom(["1000", "80", "2"]);
+        assert_eq!(preset, Ok(Preset::new(CUSTOM, 1000, 80, 2)));
+        assert_eq!(names, ["a_custom.jpg"]);
+        assert_eq!(
+            custom(["big", "80", ""]).0,
+            Err("Type the long side as a whole number of pixels, or 0 for full size.")
+        );
+        assert_eq!(
+            custom(["0", "", ""]).0,
+            Err("Type a quality from 50 to 100.")
+        );
+    }
+
+    fn file_names_or_problems(plan: &Plan) -> Vec<String> {
+        match plan.named {
+            Some(_) => file_names(plan),
+            None => plan.problems.clone(),
+        }
+    }
+
+    #[test]
+    fn a_name_too_long_for_a_file_keeps_export_off() {
+        let shoot = shoot(&[None]);
+        let window = shoot.window();
+        let ready = |if_exists, xs| {
+            let picked = Picked {
+                pattern: format!("{{name}}{}", "x".repeat(xs)),
+                if_exists,
+                ..Picked::new(&window)
+            };
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
+            if let Some(problem) = plan.problems.first() {
+                assert!(problem.ends_with("…. Shorten the pattern."), "{problem}");
+            }
+            plan.is_ready()
+        };
+        // With a and .jpg, one byte too many, then just right.
+        assert!(!ready(IfExists::Skip, MOST_NAME_BYTES - 4));
+        assert!(ready(IfExists::Skip, MOST_NAME_BYTES - 5));
+        // A file already there may get it _10000 too.
+        assert!(!ready(IfExists::Number, MOST_NAME_BYTES - 10));
+        assert!(ready(IfExists::Number, MOST_NAME_BYTES - 11));
+    }
+
+    #[test]
+    fn names_given_before_are_given_again_only_for_the_same_photos_and_choices() {
+        let mut shoot = shoot(&[None, None]);
+        let mut cache = NameCache::default();
+        let names = |shoot: &Shoot, cache: &mut NameCache, which, pattern: &str| {
+            let window = shoot.window();
+            let picked = Picked {
+                which: Some(which),
+                pattern: pattern.to_owned(),
+                ..Picked::new(&window)
+            };
+            file_names(&Plan::new(&picked, &window, cache))
+        };
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{name}"),
+            ["a.jpg", "b.jpg"]
+        );
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{n}"),
+            ["001.jpg", "002.jpg"]
+        );
+        let b = Which::This(shoot.rows[1].key.clone());
+        assert_eq!(names(&shoot, &mut cache, b, "{n}"), ["001.jpg"]);
+        // The same photos in another order are named again.
+        shoot.rows.reverse();
+        shoot.show.set_photos(shoot.rows.clone());
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{name}"),
+            ["b.jpg", "a.jpg"]
+        );
+    }
+
+    #[test]
+    fn the_order_has_the_size_and_names_chosen() {
+        let mut shoot = shoot(&[None, None]);
+        shoot.settings.sharpen_raws = false;
+        let window = shoot.window();
+        let picked = Picked {
+            which: Some(Which::All),
+            size: SizeChoice::Preset(2),
+            from_raf: true,
+            if_exists: IfExists::Skip,
+            ..Picked::new(&window)
+        };
+        let order = Plan::new(&picked, &window, &mut NameCache::default())
+            .order(&picked, &window)
+            .unwrap();
+        let export = &order.export;
+        assert_eq!(export.long, None);
+        assert_eq!(export.quality, 95);
+        assert_eq!(export.most_bytes, Some(10_000_000));
+        assert!(export.from_raf && !export.sharpen);
+        assert_eq!(order.if_exists, IfExists::Skip);
+        let files: Vec<_> = order.jobs.iter().map(|job| job.named.file()).collect();
+        let export = shoot.root.join("export");
+        assert_eq!(
+            files,
+            [
+                export.join("a_under-10-mb.jpg"),
+                export.join("b_under-10-mb.jpg")
+            ]
+        );
+    }
+
+    #[test]
+    fn each_size_says_how_big_the_first_photo_comes_out() {
+        let share = Preset::new("Share", 2048, 85, 0);
+        assert_eq!(
+            size_label("Share", &share, Some((6000, 4000))),
+            "Share: 2048 × 1365 px (2.8 MP), quality 85"
+        );
+        assert_eq!(
+            size_label("Share", &share, Some((1000, 1500))),
+            "Share: 1000 × 1500 px (1.5 MP), quality 85"
+        );
+        assert_eq!(
+            size_label("Share", &share, None),
+            "Share: 2048 px on the long side, quality 85"
+        );
+        let under = Preset::new("Under 10 MB", 0, 95, 10);
+        assert_eq!(
+            size_label("Under 10 MB", &under, None),
+            "Under 10 MB: full size, quality up to 95, lowered to fit under 10 MB"
+        );
+    }
+
+    #[test]
+    fn the_metadata_line_says_what_is_removed_and_added() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            metadata_line(&settings),
+            "Removes the GPS location and serial numbers. Change this in Settings."
+        );
+        settings.remove_metadata.insert(cerno_core::Metadata::Lens);
+        settings.copyright = "© me".to_owned();
+        assert_eq!(
+            metadata_line(&settings),
+            "Removes the GPS location, serial numbers and lens. Adds the copyright line. Change \
+             this in Settings."
+        );
+        settings.remove_metadata.clear();
+        settings.artist = "Me".to_owned();
+        assert_eq!(
+            metadata_line(&settings),
+            "Nothing is removed. Adds the artist name and copyright line. Change this in Settings."
+        );
+    }
+}

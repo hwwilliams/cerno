@@ -36,16 +36,13 @@ pub(super) struct Row {
 
 impl Row {
     fn new(key: u64, preset: &Preset) -> Row {
+        let [long_side, quality, max_mb] = typed_numbers(preset);
         Row {
             key,
             name: preset.name.clone(),
-            long_side: preset.long_side.to_string(),
-            quality: preset.quality.to_string(),
-            // Empty for no limit.
-            max_mb: match preset.max_mb {
-                0 => String::new(),
-                mb => mb.to_string(),
-            },
+            long_side,
+            quality,
+            max_mb,
         }
     }
 
@@ -110,6 +107,48 @@ fn advice(problem: Problem) -> &'static str {
         }
         Problem::Preset(PresetProblem::Quality) => "Type a quality from 50 to 100.",
     }
+}
+
+/// The preset called `name`, with its long side, quality and maximum MB as typed. Gives what to do
+/// about the first problem when it can't be used.
+pub(crate) fn typed_preset(
+    name: &str,
+    [long_side, quality, max_mb]: [&str; 3],
+) -> Result<Preset, &'static str> {
+    let row = Row {
+        key: 0,
+        name: name.to_owned(),
+        long_side: long_side.to_owned(),
+        quality: quality.to_owned(),
+        max_mb: max_mb.to_owned(),
+    };
+    let preset = row.preset(name.to_owned());
+    match row
+        .number_problem()
+        .or(preset.problem().map(Problem::Preset))
+    {
+        Some(problem) => Err(advice(problem)),
+        None => Ok(preset),
+    }
+}
+
+/// The long side, quality and maximum MB of `preset`, as the fields show them. The maximum is empty
+/// for no limit.
+pub(crate) fn typed_numbers(preset: &Preset) -> [String; 3] {
+    let max_mb = match preset.max_mb {
+        0 => String::new(),
+        mb => mb.to_string(),
+    };
+    [
+        preset.long_side.to_string(),
+        preset.quality.to_string(),
+        max_mb,
+    ]
+}
+
+/// What to do about `problem` with a preset that Settings has.
+pub(crate) fn preset_advice(problem: PresetProblem) -> &'static str {
+    advice(Problem::Preset(problem))
 }
 
 /// The field in the row with `key` that holds `what`: its name or one of its numbers.
