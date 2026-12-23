@@ -167,13 +167,8 @@ impl Details {
     pub fn sequence(&self, key: &Path) -> Option<u32> {
         // One from before the photo changed may be of another photo.
         let loaded = self.up_to_date(key)?;
-        Some(
-            loaded
-                .details
-                .as_ref()
-                .and_then(|d| d.sequence)
-                .unwrap_or(0),
-        )
+        let frame = loaded.details.as_ref().and_then(|d| d.frame);
+        Some(frame.map_or(0, |frame| frame.number))
     }
 
     /// Has the details of a photo that changed read again when they're next asked for. Those from

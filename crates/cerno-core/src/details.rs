@@ -23,6 +23,9 @@ const FOCUS_PIXEL: u16 = 0x1023;
 /// Their tag for a frame's number in its burst or bracket: `SequenceNumber`, as exiftool calls it.
 const SEQUENCE_NUMBER: u16 = 0x1101;
 
+/// Their tag for how many photos the camera had taken: `ImageCount`, as exiftool calls it.
+const IMAGE_COUNT: u16 = 0x1438;
+
 /// What a photo's EXIF says of the shot. Each detail is None when the EXIF doesn't give it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShotDetails {
@@ -42,9 +45,21 @@ pub struct ShotDetails {
     /// from (0, 0) at its top left to (1, 1) at its bottom right. `orient_point` turns it as the
     /// photo's picture is turned.
     pub focus: Option<[f64; 2]>,
-    /// The frame's number in its burst or bracket, from 1 on. None for a single shot.
-    pub sequence: Option<u32>,
+    /// The frame's place in its burst or bracket, as the camera took it. None for a single shot.
+    pub frame: Option<Frame>,
 }
+
+/// A frame of a burst or bracket, as a Fujifilm camera numbers it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Frame {
+    /// Its number in the burst, from 1 on. A 0 stands for a single shot.
+    pub number: u32,
+    /// How many photos the camera had taken by then, which starts over after `IMAGE_COUNT_MAX`.
+    pub image_count: Option<u32>,
+}
+
+/// The highest `Frame::image_count`. Some cameras set the bit above it, which exiftool leaves out too.
+pub const IMAGE_COUNT_MAX: u32 = 0x7fff;
 
 /// The photo's shot details, from the EXIF of its JPEG. A photo with only a RAF, or whose JPEG gives
 /// none, uses the EXIF in the RAF's built-in preview. A photo with no EXIF gives no details. When a
@@ -91,10 +106,7 @@ impl ShotDetails {
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
             taken: camera_time(exif),
             focus: focus(exif),
-            // A single shot has a 0.
-            sequence: maker_notes(exif)
-                .and_then(|note| number(note, SEQUENCE_NUMBER))
-                .filter(|n| *n > 0),
+            frame: maker_notes(exif).and_then(frame),
         }
     }
 
@@ -180,6 +192,16 @@ fn focus(exif: &Exif) -> Option<[f64; 2]> {
     Some([part(x, width), part(y, height)])
 }
 
+/// The frame of a burst or bracket that Fujifilm maker notes are from. None when they're from a single
+/// shot, which has a 0.
+fn frame(note: &[u8]) -> Option<Frame> {
+    let sequence = number(note, SEQUENCE_NUMBER).filter(|n| *n > 0)?;
+    Some(Frame {
+        number: sequence,
+        image_count: number(note, IMAGE_COUNT).map(|count| count & IMAGE_COUNT_MAX),
+    })
+}
+
 /// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
 /// exiftool's tables.
 fn film_simulation(note: &[u8]) -> Option<&'static str> {
@@ -241,6 +263,7 @@ pub(crate) mod tests {
                         maker_notes_of(&[
                             (FOCUS_PIXEL, &[1899, 1778]),
                             (SEQUENCE_NUMBER, &[3]),
+                            (IMAGE_COUNT, &[1217]),
                             (FILM_MODE, &[0x600]),
                         ]),
                         0,
@@ -429,15 +452,26 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_frame_of_a_burst_or_bracket_has_a_number() {
-        let sequence = |tags: &[(u16, u16)]| {
+        let frame = |tags: &[(u16, u16)]| {
             let tmp = tempfile::tempdir().unwrap();
             let jpeg = jpeg_with_maker_notes(&solid_jpeg(64, 48, [0; 3]), notes(tags));
             let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
-            shot_details(&p).unwrap().sequence
+            shot_details(&p).unwrap().frame
         };
-        assert_eq!(sequence(&[(SEQUENCE_NUMBER, 2)]), Some(2));
-        assert_eq!(sequence(&[(SEQUENCE_NUMBER, 0)]), None);
-        assert_eq!(sequence(&[(FILM_MODE, 0)]), None);
+        let second = |image_count| {
+            let number = 2;
+            Some(Frame {
+                number,
+                image_count,
+            })
+        };
+        assert_eq!(frame(&[(SEQUENCE_NUMBER, 2)]), second(None));
+        for count in [1217, 0x8000 | 1217] {
+            let tags = [(SEQUENCE_NUMBER, 2), (IMAGE_COUNT, count)];
+            assert_eq!(frame(&tags), second(Some(1217)));
+        }
+        assert_eq!(frame(&[(SEQUENCE_NUMBER, 0), (IMAGE_COUNT, 1217)]), None);
+        assert_eq!(frame(&[(FILM_MODE, 0)]), None);
     }
 
     #[test]
@@ -477,6 +511,7 @@ pub(crate) mod tests {
                 .args(["-FocalLength", "-LensModel", "-DateTimeOriginal"])
                 .args(["-FilmMode#", "-Saturation#", "-FocusPixel"])
                 .args(["-ImageWidth", "-ImageHeight", "-SequenceNumber"])
+                .arg("-ImageCount")
                 .arg(file)
                 .output()
                 .expect("exiftool is installed");
@@ -512,8 +547,11 @@ pub(crate) mod tests {
                 [part(x, theirs[9]), part(y, theirs[10])]
             });
             assert_eq!(ours.focus, focus, "{name}");
-            let sequence: u32 = theirs[11].parse().unwrap();
-            assert_eq!(ours.sequence.unwrap_or(0), sequence, "{name}");
+            let frame = Frame {
+                number: theirs[11].parse().unwrap(),
+                image_count: Some(theirs[12].parse().unwrap()),
+            };
+            assert_eq!(ours.frame, Some(frame).filter(|f| f.number > 0), "{name}");
         }
     }
 }
