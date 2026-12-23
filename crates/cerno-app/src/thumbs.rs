@@ -62,9 +62,6 @@ struct Queue {
     /// Leaves out the thumbnails asked for before the window started over or their photo turned
     /// or changed.
     generations: Generations,
-    /// The keys of the photos that turned or changed and haven't been made since. The cache can't tell
-    /// when their file kept its size and time.
-    changed: HashSet<PathBuf>,
     stop: bool,
 }
 
@@ -253,9 +250,7 @@ impl Thumbs {
     /// Has the thumbnail of a photo that turned or changed made again when it's next asked for. The
     /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        let mut queue = lock(&self.shared);
-        queue.generations.change(key);
-        queue.changed.insert(key.to_path_buf());
+        lock(&self.shared).generations.change(key);
     }
 }
 
@@ -285,7 +280,7 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
                 }
                 if let Some(job) = queue.wanted.pop() {
                     queue.making.insert(job.key.clone());
-                    let changed = queue.changed.remove(&job.key);
+                    let changed = queue.generations.make(&job.key);
                     break (job, changed);
                 }
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -604,7 +599,6 @@ pub(crate) mod tests {
                 }
                 assert!(Instant::now() < deadline, "the old one still shows");
             }
-            assert!(lock(&thumbs.shared).changed.is_empty());
             thumbs.clear();
         }
     }

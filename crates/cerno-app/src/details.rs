@@ -26,9 +26,6 @@ pub struct Details {
     loading: Option<Loading>,
     /// Leaves out the details asked for before the window started over or their photo changed.
     generations: Generations,
-    /// The keys of the photos that changed and haven't been read since. The cache can't tell when their
-    /// file kept its size and time.
-    changed: HashSet<PathBuf>,
 }
 
 /// The one photo being read. The next one starts once it's done, so the photo that's current by then
@@ -51,7 +48,6 @@ impl Details {
             current: None,
             loading: None,
             generations: Generations::default(),
-            changed: HashSet::new(),
         }
     }
 
@@ -99,7 +95,7 @@ impl Details {
             return;
         };
         let (cache, photo) = (self.cache.clone(), photo.clone());
-        let changed = self.changed.remove(key);
+        let changed = self.generations.make(key);
         let task = Task::start(&self.ctx, "shot details", move || {
             let details = match cache {
                 Some(cache) if changed => cache.details_afresh(&photo),
@@ -124,7 +120,6 @@ impl Details {
     /// before show until the new ones come.
     pub fn renew(&mut self, key: &Path) {
         self.generations.change(key);
-        self.changed.insert(key.to_path_buf());
         self.failed.remove(key);
     }
 
