@@ -21,7 +21,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Automated tests
 
-Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux and macOS for every pull request and every push to `main`. Unit tests sit next to their code. They cover:
+Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux and macOS for every pull request and every push to `main`. The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week. Unit tests sit next to their code. They cover:
 
 - **Pairing:** each photo kind, mixed-case extensions, and other files in the folder (#1).
 - **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2). The background scan sends folders before times, and stops when cancelled.
@@ -34,6 +34,7 @@ Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warni
 - **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
+- **Filter by mark:** the photos each filter shows and its count, photos that stay in view after a new mark or an undo, and a mark that can't be written (#11).
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.

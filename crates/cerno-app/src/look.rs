@@ -40,8 +40,10 @@ pub const VIEW: Color32 = Color32::from_gray(0x26);
 pub const FILM: Color32 = Color32::from_gray(0x0c);
 /// A button.
 const RAISED: Color32 = Color32::from_gray(0x33);
-/// The current folder's row, and a control under the mouse.
+/// The row of the current folder and filter, and a control under the mouse.
 pub const ROW: Color32 = Color32::from_gray(0x3d);
+/// The width of the blue bar at the left of the current folder and filter (D-119).
+pub const CURRENT_BAR: f32 = 3.0;
 /// A control held down, or with keyboard focus.
 const PRESSED: Color32 = Color32::from_gray(0x4a);
 /// The lines between areas of the window.
@@ -218,6 +220,17 @@ pub fn warning_page(ui: &mut egui::Ui, text: &str) {
     let warning = Warning::new(ui, text, space.width());
     let rect = egui::Rect::from_min_size(warning.middle_of(space), warning.size());
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| warning.show(ui));
+}
+
+/// The row for where you are in a list: lit all the way across, with a blue bar at its left edge
+/// (D-119).
+pub fn current_row(across: egui::Rangef, row: egui::Rangef) -> Vec<egui::Shape> {
+    let lit = egui::Rect::from_x_y_ranges(across, row);
+    let bar = lit.with_max_x(lit.left() + CURRENT_BAR);
+    vec![
+        egui::Shape::rect_filled(lit, 0.0, ROW),
+        egui::Shape::rect_filled(bar, 0.0, HERE),
+    ]
 }
 
 /// Adds a text box to `ui`, with an outline that shows where it is (D-120), and in blue whether it
