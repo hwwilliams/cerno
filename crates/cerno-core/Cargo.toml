@@ -33,7 +33,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 # user's number, which names their trash on a disk, and says on macOS whether a folder is on a network
 # drive. On Linux it also gives the user of the program on the other end of Cerno's socket (D-141).
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "net", "process", "std"] }
-# Hears SIGTERM, SIGHUP and SIGINT on a thread, so Cerno can end its marker first (D-156).
+# Hears SIGTERM, SIGHUP and SIGINT on a thread, so Cerno can end its marker first (D-157).
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).
 toml_edit = "0.25.22"
