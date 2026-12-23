@@ -175,15 +175,15 @@ impl Show {
 
     /// Takes in the folder's photos, as the scan has them now. Gives the keys of those that are gone.
     pub fn set_photos(&mut self, photos: Vec<Row>) -> HashSet<PathBuf> {
-        let before = std::mem::take(&mut self.photos);
         // Whole strings hash faster than paths, which go part by part.
-        let there: HashSet<&OsStr> = photos.iter().map(|row| row.key.as_os_str()).collect();
-        let gone = (before.iter()).filter(|row| !there.contains(row.key.as_os_str()));
-        let gone: Vec<&Row> = gone.collect();
-        // Another photo may come by the name of one of them. One kept before the scan found it isn't
-        // gone.
-        carry_over(&mut self.settled, &gone, &photos);
-        let gone = gone.into_iter().map(|row| row.key.clone()).collect();
+        let there: HashMap<&OsStr, &Row> = (photos.iter())
+            .map(|row| (row.key.as_os_str(), row))
+            .collect();
+        if self.filter != Filter::All {
+            carry_over(&mut self.settled, &self.photos, &there);
+        }
+        let gone = (self.photos.iter()).filter(|row| !there.contains_key(row.key.as_os_str()));
+        let gone = gone.map(|row| row.key.clone()).collect();
         self.photos = photos;
         self.stale = true;
         gone
@@ -239,21 +239,27 @@ impl Show {
     }
 }
 
-/// Takes the photos that are `gone` out of `settled`. One that got or lost its JPEG has another key, and
-/// is among `photos` with the same RAF. It goes on as it was.
-fn carry_over(settled: &mut HashMap<PathBuf, bool>, gone: &[&Row], photos: &[Row]) {
-    if gone.is_empty() {
+/// Brings `settled` up to date with the photos that are `there` now, by their keys, after those from
+/// `before`. A photo is the same one as long as it has its RAF, whatever its key is now, and goes on as
+/// it was. Where two become one, it shows when either did. One kept before the scan found it isn't in
+/// either, and stays.
+fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], there: &HashMap<&OsStr, &Row>) {
+    // Gone, or now without the RAF it had. Another photo may have its key then.
+    let has_moved = |row: &&Row| {
+        let now = there.get(row.key.as_os_str());
+        now.is_none_or(|now| row.photo.raf().is_some() && now.photo.raf() != row.photo.raf())
+    };
+    let moved: Vec<_> = (before.iter().filter(has_moved))
+        .filter_map(|row| Some((row.photo.raf(), settled.remove(&row.key)?)))
+        .collect();
+    if moved.is_empty() {
         return;
     }
-    let by_raf = photos
-        .iter()
-        .filter_map(|row| Some((row.photo.raf()?, row)));
+    let by_raf = (there.values()).filter_map(|row| Some((row.photo.raf()?, *row)));
     let by_raf: HashMap<&Path, &Row> = by_raf.collect();
-    for row in gone {
-        if let Some(shows) = settled.remove(&row.key)
-            && let Some(now) = row.photo.raf().and_then(|raf| by_raf.get(raf))
-        {
-            settled.insert(now.key.clone(), shows);
+    for (raf, shows) in moved {
+        if let Some(now) = raf.and_then(|raf| by_raf.get(raf)) {
+            *settled.entry(now.key.clone()).or_insert(false) |= shows;
         }
     }
 }
@@ -443,6 +449,37 @@ mod tests {
             assert_eq!(folder.update().unwrap(), "ab");
         }
         assert_eq!(folder.pick(Filter::Unmarked), "b");
+    }
+
+    #[test]
+    fn a_photo_whose_files_pair_up_another_way_stays_in_view() {
+        let mut folder = folder(&[None, None], &[]);
+        let b = folder.rows[1].clone();
+        let jpg = folder.rows[0].key.clone();
+        let [jpeg, raf] = ["jpeg", "raf"].map(|extension| jpg.with_extension(extension));
+        let row = |files: &[&PathBuf], duplicate| Row {
+            key: files[0].clone(),
+            name: files[0].file_name().unwrap().to_string_lossy().into_owned(),
+            photo: cerno_core::pair(files.iter().copied().cloned()).remove(0),
+            duplicate,
+            ..b.clone()
+        };
+        // Another JPEG takes the RAF of a photo in view, which stays with its RAF.
+        let pair = row(&[&jpg, &raf], false);
+        folder.rows = vec![pair.clone(), b.clone()];
+        folder.read_all();
+        folder.show.set_photos(folder.rows.clone());
+        assert_eq!(folder.pick(Filter::Unmarked), "a.jpgb");
+        folder.marks.set(&pair, Some(Mark::Delete));
+        let now = [row(&[&jpg], true), row(&[&jpeg, &raf], false), b.clone()];
+        folder.marks.set(&now[1], Some(Mark::Delete));
+        folder.show.set_photos(now.to_vec());
+        assert_eq!(folder.update().unwrap(), "a.jpegb");
+        // A JPEG in view gets the RAF of a photo that's hidden.
+        folder.marks.set(&now[0], None);
+        assert_eq!(folder.pick(Filter::Unmarked), "a.jpgb");
+        folder.show.set_photos(vec![pair, b.clone()]);
+        assert_eq!(folder.update().unwrap(), "a.jpgb");
     }
 
     #[test]

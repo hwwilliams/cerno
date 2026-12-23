@@ -126,5 +126,7 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
         );
         // A frame at 60 Hz has 16.7 ms.
         assert!(at(0.99) < 16.0, "p99 was {:.1} ms", at(0.99));
+        // The one that takes in all the photos can be left out of the 99%.
+        assert!(at(1.0) < 25.0, "the worst frame took {:.1} ms", at(1.0));
     }
 }
