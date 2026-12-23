@@ -75,9 +75,10 @@ pub fn start(folder: &Path) -> io::Result<Start> {
         Err(TryLockError::Error(e)) => return Err(e),
     }
     let socket = folder.join(SOCKET);
-    match fs::remove_file(&socket) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    if let Err(e) = fs::remove_file(&socket)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
     }
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
@@ -90,9 +91,10 @@ pub fn start(folder: &Path) -> io::Result<Start> {
 
 /// Makes `folder` with only its user able to open it, or checks that one already there is like that.
 fn make_private(folder: &Path) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(folder) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-        _ => {}
+    if let Err(e) = DirBuilder::new().mode(0o700).create(folder)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
     }
     let found = fs::symlink_metadata(folder)?;
     let problem = if !found.is_dir() {
@@ -256,11 +258,13 @@ fn answer(stream: &mut UnixStream, mailbox: &Mailbox) -> bool {
     let request = from_this_user(stream)
         .and_then(|()| read_request(stream))
         .and_then(|bytes| Request::from_bytes(&bytes));
-    let reply = match &request {
-        Ok(_) => "ok\n".to_owned(),
-        Err(why) => format!("no {why}\n"),
+    let (reply, taken) = match request {
+        Ok(request) => {
+            mailbox.put(request);
+            ("ok\n".to_owned(), true)
+        }
+        Err(why) => (format!("no {why}\n"), false),
     };
-    let taken = request.map(|request| mailbox.put(request)).is_ok();
     // The sender may have gone, and it's told nothing then.
     let _ = stream.set_write_timeout(Some(READ_WAIT));
     let _ = stream.write_all(reply.as_bytes());
@@ -275,27 +279,28 @@ fn from_this_user(stream: &UnixStream) -> Result<(), String> {
     }
 }
 
+/// Reads a request, keeping a byte past the longest so that `Request::from_bytes` can refuse it.
 fn read_request(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     let deadline = Instant::now() + READ_WAIT;
-    read_all(stream, OPEN.len() + LONGEST_PATH, deadline).map_err(|e| match e.kind() {
+    read_all(stream, OPEN.len() + LONGEST_PATH + 1, deadline).map_err(|e| match e.kind() {
         io::ErrorKind::TimedOut => "the request didn't arrive in time".into(),
-        io::ErrorKind::FileTooLarge => "the path is longer than 4,096 bytes".into(),
         _ => format!("the request can't be read: {e}"),
     })
 }
 
-/// Reads what `stream` sends until it ends, up to `limit` bytes and until `deadline`. What comes past the
-/// limit is read and dropped, since a socket closed with bytes unread would lose the reply.
+/// Reads what `stream` sends until it ends or `deadline` passes, and gives the first `limit` bytes. The
+/// rest is read and dropped, since a socket closed with bytes unread would lose the reply.
 fn read_all(stream: &mut UnixStream, limit: usize, deadline: Instant) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut part = [0; 4096];
     loop {
         stream.set_read_timeout(Some(time_left(deadline)?))?;
         match stream.read(&mut part) {
-            Ok(0) if bytes.len() > limit => return Err(io::ErrorKind::FileTooLarge.into()),
             Ok(0) => return Ok(bytes),
-            Ok(n) if bytes.len() <= limit => bytes.extend_from_slice(&part[..n]),
-            Ok(_) => {}
+            Ok(n) => {
+                let room = limit.saturating_sub(bytes.len());
+                bytes.extend_from_slice(&part[..n.min(room)]);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -339,9 +344,10 @@ pub fn send(folder: &Path, request: &Request, wait: Duration) -> io::Result<Resu
     stream.shutdown(Shutdown::Write)?;
     let reply = read_all(&mut stream, LONGEST_REPLY, deadline)?;
     let reply = String::from_utf8_lossy(&reply);
-    match reply.strip_suffix('\n') {
-        Some("ok") => Ok(Ok(())),
-        Some(no) if no.starts_with("no ") => Ok(Err(no[3..].to_owned())),
+    let reply = reply.strip_suffix('\n');
+    match reply.map(|reply| (reply, reply.strip_prefix("no "))) {
+        Some(("ok", _)) => Ok(Ok(())),
+        Some((_, Some(why))) => Ok(Err(why.to_owned())),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the open Cerno gave a reply that this one doesn't know",
@@ -403,8 +409,7 @@ mod tests {
     #[test]
     fn a_socket_left_without_its_lock_is_replaced() {
         let (_tmp, folder) = runtime();
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        make_private(&folder).unwrap();
         drop(UnixListener::bind(folder.join(SOCKET)).unwrap());
         assert!(UnixStream::connect(folder.join(SOCKET)).is_err());
         let claimed = claim(&folder);
@@ -511,12 +516,10 @@ mod tests {
         let (server, woken) = serve(&folder);
         let file = tmp.path().join("a.jpg");
         fs::write(&file, b"").unwrap();
+        let gone = tmp.path().join("gone");
         let refused = [
             (file.clone(), format!("{} isn't a folder", file.display())),
-            (
-                tmp.path().join("gone"),
-                format!("{} isn't a folder", tmp.path().join("gone").display()),
-            ),
+            (gone.clone(), format!("{} isn't a folder", gone.display())),
             ("shoot".into(), "the path isn't a full path".into()),
             ("".into(), "the path isn't a full path".into()),
         ];
@@ -607,8 +610,7 @@ mod tests {
     #[test]
     fn a_send_waits_for_a_cerno_that_has_the_lock_but_isnt_listening_yet() {
         let (_tmp, folder) = runtime();
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        make_private(&folder).unwrap();
         let later = {
             let folder = folder.clone();
             thread::spawn(move || {
