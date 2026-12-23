@@ -992,6 +992,31 @@ fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
     wait_for_mark(&photo, None);
 }
 
+#[test]
+fn undo_finds_a_photo_whose_jpeg_was_replaced_by_one_with_another_extension() {
+    let tmp = shoot(&[("sub/a.raf", 1), ("sub/a.jpg", 1), ("sub/b.jpg", 2)]);
+    let sub = tmp.path().join("sub");
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(&sub.join("a.jpg"), Some(cerno_core::Mark::Delete));
+    fs::rename(sub.join("a.jpg"), sub.join("a.jpeg")).unwrap();
+    until(&mut harness, "a.jpeg", |harness| {
+        harness.state().rows()[0].key == sub.join("a.jpeg")
+    });
+    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
+    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
+    press_in_one_frame(&mut harness, &[undo, X]);
+    harness.run();
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    press_undo(&mut harness);
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
+    // The top folder is still the one in view.
+    harness.get_by_label_contains("a · RAF+JPG · in sub");
+    drop(harness);
+    wait_for_mark(&sub.join("a.jpeg"), None);
+}
+
 /// On a Mac, both sidecars would be the same file.
 #[cfg(target_os = "linux")]
 #[test]
