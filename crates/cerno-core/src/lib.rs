@@ -25,7 +25,7 @@ pub mod xmp;
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
-pub use details::{ShotDetails, shot_details};
+pub use details::{Frame, ShotDetails, shot_details};
 pub use file::touched;
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
