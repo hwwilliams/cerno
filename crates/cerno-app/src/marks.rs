@@ -8,6 +8,7 @@
 //! What it has done comes back in the order it did it.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -128,8 +129,9 @@ pub struct Marks {
     /// Lets a test send what the worker would.
     #[cfg(test)]
     send: mpsc::Sender<Done>,
-    /// The photos asked for, by their row's key, and the number of the last time each one was.
-    asked: HashMap<PathBuf, u64>,
+    /// The photos asked for, by their row's key, and the number of the last time each one was. Thousands
+    /// are looked up at once, and whole strings hash faster than paths, which go part by part.
+    asked: HashMap<OsString, u64>,
     asks: u64,
     /// The marks read or made so far. A photo that isn't here hasn't been read yet.
     marks: HashMap<PathBuf, Held>,
@@ -195,7 +197,7 @@ struct Queue {
     /// more has been read since.
     reads: VecDeque<PathBuf>,
     /// The photos to read, by those keys, as last heard of, with the numbers they were asked for by.
-    photos: HashMap<PathBuf, (u64, Photo)>,
+    photos: HashMap<OsString, (u64, Photo)>,
     /// The generation that `reads` belongs to.
     generation: u64,
     /// Set when the window closes. The writes are still finished then.
@@ -330,7 +332,7 @@ impl Marks {
                 Done::Read { generation, marks } if generation == self.generation => {
                     for (key, ask, read) in marks {
                         // Unless it was forgotten since, and perhaps asked for again.
-                        if self.asked.get(&key) == Some(&ask) {
+                        if self.asked.get(key.as_os_str()) == Some(&ask) {
                             self.take_in(key, read);
                         }
                     }
@@ -408,7 +410,7 @@ impl Marks {
     /// Cerno's own writes come by here too, and read back the same. A photo not asked for yet is left
     /// until it is.
     pub fn renew(&mut self, key: PathBuf, photo: Photo) {
-        let Some(&ask) = self.asked.get(&key) else {
+        let Some(&ask) = self.asked.get(key.as_os_str()) else {
             return;
         };
         if !self.marks.contains_key(&key) {
@@ -418,7 +420,7 @@ impl Marks {
         // Before the photos not read yet, which can be a whole tree.
         let mut queue = lock(&self.shared);
         queue.reads.push_front(key.clone());
-        queue.photos.insert(key, (ask, photo));
+        queue.photos.insert(key.into(), (ask, photo));
         self.shared.wake.notify_one();
     }
 
@@ -430,9 +432,9 @@ impl Marks {
         }
         let mut queue = lock(&self.shared);
         for key in keys {
-            self.asked.remove(key);
+            self.asked.remove(key.as_os_str());
             self.marks.remove(key);
-            queue.photos.remove(key);
+            queue.photos.remove(key.as_os_str());
         }
         self.version += 1;
     }
@@ -441,12 +443,12 @@ impl Marks {
     pub fn want(&mut self, rows: &[Row]) {
         let mut queue = lock(&self.shared);
         for row in rows {
-            if !self.asked.contains_key(&row.key) {
+            if !self.asked.contains_key(row.key.as_os_str()) {
                 self.asks += 1;
-                self.asked.insert(row.key.clone(), self.asks);
+                self.asked.insert(row.key.clone().into(), self.asks);
                 queue.reads.push_back(row.key.clone());
                 let photo = (self.asks, row.photo.clone());
-                queue.photos.insert(row.key.clone(), photo);
+                queue.photos.insert(row.key.clone().into(), photo);
             }
         }
         self.shared.wake.notify_one();
@@ -648,7 +650,7 @@ impl Queue {
             return Some(Job::Edit(edit));
         }
         while let Some(key) = self.reads.pop_front() {
-            if let Some((ask, photo)) = self.photos.remove(&key) {
+            if let Some((ask, photo)) = self.photos.remove(key.as_os_str()) {
                 return Some(Job::Read {
                     key,
                     ask,
@@ -859,7 +861,11 @@ pub(crate) mod tests {
 
     /// What the worker sends when it has read `mark` for the photo, as it was asked for last.
     fn late(marks: &Marks, row: &Row, mark: Option<Mark>) -> (PathBuf, u64, Held) {
-        (row.key.clone(), marks.asked[&row.key], unturned(mark))
+        (
+            row.key.clone(),
+            marks.asked[row.key.as_os_str()],
+            unturned(mark),
+        )
     }
 
     fn keys(rows: &[Row]) -> HashSet<PathBuf> {
@@ -870,8 +876,8 @@ pub(crate) mod tests {
     fn take_reads(marks: &Marks) -> Vec<(PathBuf, u64, Photo)> {
         let mut queue = lock(&marks.shared);
         let keys = std::mem::take(&mut queue.reads).into_iter();
-        let mut take = |key| {
-            let (ask, photo) = queue.photos.remove(&key)?;
+        let mut take = |key: PathBuf| {
+            let (ask, photo) = queue.photos.remove(key.as_os_str())?;
             Some((key, ask, photo))
         };
         keys.filter_map(&mut take).collect()
@@ -1698,7 +1704,10 @@ pub(crate) mod tests {
         // The worker is often quicker than this thread, so it takes a few tries.
         for _ in 0..200 {
             marks.want(&rows);
-            while lock(&marks.shared).photos.contains_key(&rows[0].key) {}
+            while lock(&marks.shared)
+                .photos
+                .contains_key(rows[0].key.as_os_str())
+            {}
             marks.forget(&keys(&rows[1..]));
             while !marks.is_known(&rows[0].key) {
                 assert!(Instant::now() < deadline, "its mark never came");
