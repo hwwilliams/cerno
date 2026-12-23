@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 
-use crate::folders::cerno_folder;
+use crate::folders::absolute;
 
 /// How many days of logs are kept, besides today's (D-141).
 pub const KEEP_DAYS: i64 = 14;
@@ -23,12 +23,12 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let home = || absolute(&var, "HOME");
     if macos {
-        let home = var("HOME").map(PathBuf::from).filter(|p| p.is_absolute())?;
-        return Some(home.join("Library/Logs/Cerno"));
+        return Some(home()?.join("Library/Logs/Cerno"));
     }
-    let state = cerno_folder(false, "", ".local/state", "XDG_STATE_HOME", var)?;
-    Some(state.join("logs"))
+    let state = absolute(&var, "XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")))?;
+    Some(state.join("cerno/logs"))
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
@@ -65,8 +65,7 @@ fn log_files(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, u64)>> {
 
 /// The newest log file in `folder`, which a crash report reads from. None when there is none.
 pub fn newest(folder: &Path) -> Option<PathBuf> {
-    let files = log_files(folder).ok()?;
-    files.into_iter().next_back().map(|(_, path, _)| path)
+    log_files(folder).ok()?.pop().map(|(_, path, _)| path)
 }
 
 /// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`. Then
