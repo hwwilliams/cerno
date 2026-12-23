@@ -75,9 +75,6 @@ const TRIES: usize = 3;
 /// What errors call the file.
 const FILE: &str = "the settings file";
 
-/// What an export file-name pattern can hold in braces, such as `{name}` (D-46).
-pub const NAME_TAGS: [&str; 4] = ["name", "preset", "date", "n"];
-
 /// Where the settings are kept: `settings.toml` in the system's folder for settings (D-114). That
 /// is `~/Library/Application Support/cerno` on macOS, and on Linux `$XDG_CONFIG_HOME/cerno`, or
 /// `~/.config/cerno` when that isn't set. None when there is no home folder.
@@ -200,56 +197,15 @@ impl Settings {
             .map(TargetProblem::SameAs)
     }
 
-    /// Why the export folder can't be used. None when it can.
+    /// Why the export folder can't be used. None when it can. `./` alone is each photo's own
+    /// folder.
     pub fn export_folder_problem(&self) -> Option<FolderProblem> {
-        let folder = self.export_folder.as_str();
-        if folder.trim().is_empty() {
-            return Some(FolderProblem::Empty);
-        }
-        if folder.contains(char::REPLACEMENT_CHARACTER) {
-            return Some(FolderProblem::NotText);
-        }
-        // `./` alone is each photo's own folder.
-        if let Some(inside) = folder.strip_prefix("./") {
-            let mut parts = Path::new(inside).components();
-            if parts.any(|part| part == Component::ParentDir) {
-                return Some(FolderProblem::NotInside);
-            }
-        } else if folder != "." && !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
-            return Some(FolderProblem::NotFull);
-        }
-        None
+        folder_shape(&self.export_folder, true)
     }
 
     /// Why the file-name pattern can't be used. None when it can.
     pub fn pattern_problem(&self) -> Option<PatternProblem> {
-        let pattern = self.name_pattern.as_str();
-        if pattern.trim().is_empty() {
-            return Some(PatternProblem::Empty);
-        }
-        if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
-            return Some(PatternProblem::Character(c));
-        }
-        let unknown = |text: &str| Some(PatternProblem::Unknown(text.to_owned()));
-        let mut rest = pattern;
-        while let Some(start) = rest.find(['{', '}']) {
-            rest = &rest[start..];
-            if rest.starts_with('}') {
-                return unknown("}");
-            }
-            // A tag runs from `{` to the next brace, which closes it.
-            let Some(end) = rest[1..].find(['{', '}']).map(|end| end + 1) else {
-                return unknown(rest);
-            };
-            if !rest[end..].starts_with('}') {
-                return unknown(&rest[..end]);
-            }
-            if !NAME_TAGS.contains(&&rest[1..end]) {
-                return unknown(&rest[..=end]);
-            }
-            rest = &rest[end + 1..];
-        }
-        None
+        name_parts(&self.name_pattern).err()
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
@@ -402,9 +358,7 @@ impl Settings {
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
         let overlay = section(viewing, "overlay");
-        for detail in Detail::ALL {
-            set(overlay, detail.key(), self.overlay.contains(&detail));
-        }
+        set_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
 
         let export = section(doc.as_table_mut(), "export");
         set(export, "folder", self.export_folder.as_str());
@@ -415,9 +369,7 @@ impl Settings {
         set(metadata, "artist", self.artist.as_str());
         set(metadata, "copyright", self.copyright.as_str());
         let remove = section(metadata, "remove");
-        for kind in Metadata::ALL {
-            set(remove, kind.key(), self.remove_metadata.contains(&kind));
-        }
+        set_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
 
         let cache = section(doc.as_table_mut(), "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -537,14 +489,8 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             settings.copies_in_bursts = on;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
-            for detail in Detail::ALL {
-                let path = format!("viewing.overlay.{}", detail.key());
-                match switch(overlay, &path)? {
-                    Some(true) => settings.overlay.insert(detail),
-                    Some(false) => settings.overlay.remove(&detail),
-                    None => continue,
-                };
-            }
+            let (all, key) = (&Detail::ALL, Detail::key);
+            read_switches(overlay, "viewing.overlay", all, key, &mut settings.overlay)?;
         }
     }
     if let Some(export) = get(doc.as_table(), "export", "a table", Item::as_table_like)? {
@@ -568,13 +514,14 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             copyright.clone_into(&mut settings.copyright);
         }
         if let Some(remove) = get(metadata, "metadata.remove", "a table", Item::as_table_like)? {
-            for kind in Metadata::ALL {
-                match switch(remove, &format!("metadata.remove.{}", kind.key()))? {
-                    Some(true) => settings.remove_metadata.insert(kind),
-                    Some(false) => settings.remove_metadata.remove(&kind),
-                    None => continue,
-                };
-            }
+            let (all, key) = (&Metadata::ALL, Metadata::key);
+            read_switches(
+                remove,
+                "metadata.remove",
+                all,
+                key,
+                &mut settings.remove_metadata,
+            )?;
         }
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
@@ -610,6 +557,37 @@ fn get<'a, T>(
 /// The setting at `path` that's on or off, as `get` reads it.
 fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
     get(table, path, "true or false", Item::as_bool)
+}
+
+/// Reads a table of switches, one for each of `all`, into `set`. `key` names each one in the
+/// table, and `path` is the table's own. A switch that isn't there leaves `set` as it is.
+fn read_switches<T: Ord + Copy>(
+    table: &dyn TableLike,
+    path: &str,
+    all: &[T],
+    key: fn(T) -> &'static str,
+    set: &mut BTreeSet<T>,
+) -> Result<(), String> {
+    for item in all {
+        match switch(table, &format!("{path}.{}", key(*item)))? {
+            Some(true) => set.insert(*item),
+            Some(false) => set.remove(item),
+            None => continue,
+        };
+    }
+    Ok(())
+}
+
+/// Writes a switch in `table` for each of `all`, on when `set` has it. `key` names each one.
+fn set_switches<T: Ord + Copy>(
+    table: &mut dyn TableLike,
+    all: &[T],
+    key: fn(T) -> &'static str,
+    set: &BTreeSet<T>,
+) {
+    for item in all {
+        self::set(table, key(*item), set.contains(item));
+    }
 }
 
 /// Why a save can count on each table being one: `parse` read the file, or it's a new one.
@@ -671,24 +649,116 @@ pub fn full_folder<'a>(folder: &'a str, home: Option<&Path>) -> Cow<'a, Path> {
 /// Why photos can't be moved to `folder`, whichever target has it. A mark in a sidecar may name one
 /// that Settings never had.
 pub(crate) fn folder_problem(folder: &str) -> Option<TargetProblem> {
-    if folder.trim().is_empty() {
-        return Some(TargetProblem::NoFolder);
-    }
-    if folder.contains(char::REPLACEMENT_CHARACTER) || !xmp::can_hold(folder) {
+    let shape = folder_shape(folder, false);
+    if shape != Some(FolderProblem::Empty) && !xmp::can_hold(folder) {
         return Some(TargetProblem::BadCharacter);
+    }
+    shape.map(|problem| match problem {
+        FolderProblem::Empty => TargetProblem::NoFolder,
+        FolderProblem::NotText => TargetProblem::BadCharacter,
+        FolderProblem::NotInside => TargetProblem::NotInside,
+        FolderProblem::NotFull => TargetProblem::NotFull,
+    })
+}
+
+/// What's wrong with the way `folder` is written, as a move target or export folder has it.
+/// `own_folder` says whether `./` alone, or `.`, may name the photo's own folder.
+fn folder_shape(folder: &str, own_folder: bool) -> Option<FolderProblem> {
+    if folder.trim().is_empty() {
+        return Some(FolderProblem::Empty);
+    }
+    if folder.contains(char::REPLACEMENT_CHARACTER) {
+        return Some(FolderProblem::NotText);
+    }
+    if own_folder && folder == "." {
+        return None;
     }
     if let Some(inside) = folder.strip_prefix("./") {
         let mut parts = Path::new(inside).components();
         let names = parts
             .clone()
             .any(|part| matches!(part, Component::Normal(_)));
-        if !names || parts.any(|part| part == Component::ParentDir) {
-            return Some(TargetProblem::NotInside);
+        if !(names || own_folder) || parts.any(|part| part == Component::ParentDir) {
+            return Some(FolderProblem::NotInside);
         }
     } else if !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
-        return Some(TargetProblem::NotFull);
+        return Some(FolderProblem::NotFull);
     }
     None
+}
+
+/// The parts of an export file-name pattern, in order (D-46). Text between tags is one part.
+pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
+    if pattern.trim().is_empty() {
+        return Err(PatternProblem::Empty);
+    }
+    if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
+        return Err(PatternProblem::Character(c));
+    }
+    let unknown = |text: String| Err(PatternProblem::Unknown(text));
+    let mut parts = Vec::new();
+    let mut pieces = pattern.split('{');
+    // Each piece after the first starts with a tag, which runs to the first `}`.
+    let mut rest = pieces.next().unwrap_or_default();
+    for piece in pieces {
+        if rest.contains('}') {
+            return unknown("}".to_owned());
+        }
+        if !rest.is_empty() {
+            parts.push(NamePart::Text(rest));
+        }
+        let Some((tag, after)) = piece.split_once('}') else {
+            return unknown(format!("{{{piece}"));
+        };
+        let Some(tag) = NameTag::ALL.into_iter().find(|t| t.key() == tag) else {
+            return unknown(format!("{{{tag}}}"));
+        };
+        parts.push(NamePart::Tag(tag));
+        rest = after;
+    }
+    if rest.contains('}') {
+        return unknown("}".to_owned());
+    }
+    if !rest.is_empty() {
+        parts.push(NamePart::Text(rest));
+    }
+    Ok(parts)
+}
+
+/// A part of an export file-name pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamePart<'a> {
+    /// Text, written as it is.
+    Text(&'a str),
+    /// A tag in braces, which export fills in.
+    Tag(NameTag),
+}
+
+/// What an export file-name pattern can hold in braces (D-46).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameTag {
+    /// `{name}`
+    Name,
+    /// `{preset}`
+    Preset,
+    /// `{date}`
+    Date,
+    /// `{n}`
+    N,
+}
+
+impl NameTag {
+    pub const ALL: [NameTag; 4] = [NameTag::Name, NameTag::Preset, NameTag::Date, NameTag::N];
+
+    /// What the pattern has in braces for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            NameTag::Name => "name",
+            NameTag::Preset => "preset",
+            NameTag::Date => "date",
+            NameTag::N => "n",
+        }
+    }
 }
 
 /// Why a move target can't be used.
@@ -727,8 +797,7 @@ pub enum PatternProblem {
     Empty,
     /// It has this character, which a file name can't hold.
     Character(char),
-    /// It has this in braces, which isn't one of `NAME_TAGS`, or a brace that isn't closed or
-    /// opened.
+    /// It has this in braces, which isn't a `NameTag`, or a brace that isn't closed or opened.
     Unknown(String),
 }
 
@@ -1347,6 +1416,24 @@ maker_notes = false
             };
             assert_eq!(settings.pattern_problem(), problem, "{pattern:?}");
         }
+    }
+
+    #[test]
+    fn a_pattern_is_split_into_text_and_tags() {
+        use NamePart::*;
+        assert_eq!(
+            name_parts("{date} trip {name}_{n}.v2").unwrap(),
+            [
+                Tag(NameTag::Date),
+                Text(" trip "),
+                Tag(NameTag::Name),
+                Text("_"),
+                Tag(NameTag::N),
+                Text(".v2"),
+            ]
+        );
+        assert_eq!(name_parts("{preset}").unwrap(), [Tag(NameTag::Preset)]);
+        assert_eq!(name_parts("holiday").unwrap(), [Text("holiday")]);
     }
 
     #[test]
