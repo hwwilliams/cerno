@@ -212,6 +212,7 @@ body.strip .im{height:var(--th)}
 .t.cmp .fr{outline:2px dashed var(--acc);outline-offset:1px}
 .xx{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--red);stroke-width:4;stroke-linecap:round;overflow:visible}
 .xx path{vector-effect:non-scaling-stroke}
+.xx .edge{stroke:var(--film);stroke-width:6}
 .reb{position:relative;display:flex;align-items:center;gap:6px;height:var(--reb);flex:none;font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap}
 .reb i{font-style:normal;display:none}
 .t.on .no{color:#fff}
@@ -299,11 +300,13 @@ body.full main{grid-template:"view" minmax(0,1fr)/minmax(0,1fr)}
 .warn{font-weight:700;color:var(--warn)}
 .unsaved::before,.warn::before{content:'';display:inline-block;width:18px;height:18px;margin-right:8px;vertical-align:-3px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5 23 21.5H1Z' fill='%23ff9a3d' stroke='%23ff9a3d' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 9v6' stroke='%231d1600' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='18.6' r='1.5' fill='%231d1600'/%3E%3C/svg%3E") center/contain no-repeat}
 .fr .b{position:absolute;top:5px;right:5px;width:22px;height:22px}
-.mk.short button:not(.on) span{display:none}
+.mk .lit{display:none;align-self:center;width:124px;padding-left:4px;overflow:hidden;text-overflow:ellipsis}
+.mk.short button span{display:none}
+.mk.short .lit{display:block}
 .trow kbd{justify-self:start}
 .bdrow input[type=range]{width:140px;accent-color:#cfcfcf}
 #treeBtn{display:none;flex:none}
-@media (max-width:1240px){.mk button:not(.on) span{display:none}}
+@media (max-width:1240px){.mk button span{display:none}.mk .lit{display:block}}
 @media (max-width:760px){
  :root{--th:80px}
  header{gap:8px;padding:8px 12px}
@@ -629,7 +632,8 @@ function renderTree(){
 const burst=f=>{const l=ALL.filter(x=>x.scene===f.scene&&x.fd===f.fd);return l.length>1?{n:l.length,i:l.indexOf(f)}:null};
 const key=m=>`<kbd class="mk1 ${m==='x'?'x':'m'}">${m==='x'?'X':m}</kbd>`;
 // Settings picks how a photo marked for delete shows: a red dot in its corner, or a red cross over it.
-const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/></svg>':'<span class="b x">✕</span>';
+const CROSS='M11 9Q82 47 139 93M140 7Q66 55 9 91';
+const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="'+CROSS+'"/><path d="'+CROSS+'"/></svg>':'<span class="b x">✕</span>';
 // The picture carries only the delete mark. The line under it holds the number, the kind, the edits and the move target.
 function thumb(f,i){
  const b=burst(f),x=f.mark==='x';
@@ -662,9 +666,10 @@ function renderStatus(){
  const f=cur(),fs=frames();renderFilter();
  const bb=f&&burst(f);
  $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${f.ss}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
- const mb=(m,l)=>`<button type="button" data-m="${m}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
- $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark');
- // With more than five targets the names don't fit, so only the lit key keeps its name.
+ const mb=(m,l)=>`<button type="button" data-m="${m}" title="${m==='x'?'X':m} ${esc(l)}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
+ $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+'<span class="lit"></span>';
+ const on=$('#mk .on'),lit=$('#mk .lit');lit.textContent=on?on.querySelector('span').textContent:'';lit.title=on?on.title:'';
+ // With more than five targets the names don't fit, so only the lit mark's shows, after the last key. The keys stay put.
  $('#mk').classList.toggle('short',T.filter(t=>t.dir).length>5);
  $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'')+(S.flt!=='all'?` · ${fltName(S.flt)}`:'');
  const n=fs.filter(x=>x.mark).length,sc=scope(),more=F.some(d=>!sc.includes(d)&&marked(d));$('#bApply').textContent=n?`Apply ${n} ${n===1?'mark':'marks'}`:'Apply marks';$('#bApply').disabled=$('#bClear').disabled=!n&&!more;

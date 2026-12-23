@@ -129,7 +129,7 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
 
 /// An error for a photo that has none of its files left where they were.
 fn refuse_gone(photo: &Photo) -> io::Result<()> {
-    for file in photo.files() {
+    for file in photo.images() {
         if exists(file)? {
             return Ok(());
         }
