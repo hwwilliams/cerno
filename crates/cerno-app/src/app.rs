@@ -22,7 +22,7 @@ use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
 use crate::focus;
-use crate::installing::{Installing, Offer, Restart, State};
+use crate::installing::{Installing, Offer, Restart};
 use crate::key_list::{COMMAND_Z, KeyList};
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
@@ -1963,15 +1963,14 @@ impl App {
         self.notice.show(ctx);
     }
 
-    /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
-    /// the photos that went are let go of, the folders are read again, and a message says how it went.
+    /// Draws the update dialog when it's open, and takes in an install that has ended.
     fn show_update_dialog(&mut self, ctx: &egui::Context) {
         self.installing.poll();
         let Some(release) = self.updates.newer() else {
             return;
         };
         let state = self.installing.state();
-        match self.update_dialog.show(ctx, release, &self.offer, &state) {
+        match self.update_dialog.show(ctx, release, &self.offer, state) {
             Some(Asked::Install) => {
                 if let Offer::Install(installer) = &self.offer {
                     self.installing.start(ctx, installer, release);
@@ -1985,7 +1984,7 @@ impl App {
     /// What the button at the right end of the status bar says, once a newer version is found
     /// (D-134). None while there's no newer version.
     fn update_text(&self) -> Option<String> {
-        if self.installing.state() == State::Done {
+        if self.installing.is_done() {
             return Some(RESTART.to_owned());
         }
         let release = self.updates.newer()?;
@@ -1996,7 +1995,7 @@ impl App {
     /// it restarts Cerno on it, closing the way closing the window does. Then main starts the new
     /// version on the same folder.
     fn update_clicked(&mut self, ctx: &egui::Context) {
-        if self.installing.state() == State::Done {
+        if self.installing.is_done() {
             self.restart.ask(self.opened_root().map(Path::to_path_buf));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
@@ -2004,6 +2003,8 @@ impl App {
         }
     }
 
+    /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
+    /// the photos that went are let go of, the folders are read again, and a message says how it went.
     fn show_mark_dialogs(&mut self, ctx: &egui::Context) {
         let (Some(scan), Some(root)) = (&self.scan, &self.root) else {
             return;

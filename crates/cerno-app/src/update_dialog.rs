@@ -1,6 +1,7 @@
 //! The update dialog: the newer version, a link to its release page, and Install (D-135). The
 //! "Update to …" button in the status bar opens it.
 
+use cerno_core::settings::MB;
 use cerno_update::{Release, Version};
 use eframe::egui;
 
@@ -53,12 +54,12 @@ impl UpdateDialog {
         ctx: &egui::Context,
         release: &Release,
         offer: &Offer,
-        state: &State,
+        state: State<'_>,
     ) -> Option<Asked> {
         if !self.open {
             return None;
         }
-        if *state == State::Done {
+        if state == State::Done {
             self.open = false;
             return None;
         }
@@ -89,7 +90,7 @@ impl UpdateDialog {
         room: egui::Vec2,
         release: &Release,
         offer: &Offer,
-        state: &State,
+        state: State<'_>,
     ) -> Option<Click> {
         ui.set_width(room.x.min(WIDTH));
         ui.heading(format!("Cerno {} is out", release.version));
@@ -114,12 +115,8 @@ impl UpdateDialog {
         }
         match state {
             State::Running { arrived, size } => {
-                let share = *arrived as f32 / (*size).max(1) as f32;
-                let text = format!(
-                    "Downloading {} of {}",
-                    megabytes(*arrived),
-                    megabytes(*size)
-                );
+                let share = arrived as f32 / size.max(1) as f32;
+                let text = format!("Downloading {} of {}", megabytes(arrived), megabytes(size));
                 ui.add(egui::ProgressBar::new(share.min(1.0)).text(text));
             }
             State::Failed(why) => {
@@ -138,7 +135,7 @@ impl UpdateDialog {
 
     /// The line at the foot of the dialog: Install or the release page, and Not now. While the
     /// download runs, Stop.
-    fn foot(&mut self, ui: &mut egui::Ui, offer: &Offer, state: &State) -> Option<Click> {
+    fn foot(&mut self, ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
         let mut clicked = None;
         // One line high. By itself, it would take all the height that's left.
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
@@ -191,7 +188,7 @@ enum Click {
 
 /// `bytes` in megabytes, with one decimal.
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    format!("{:.1} MB", bytes as f64 / MB as f64)
 }
 
 #[cfg(test)]
@@ -207,9 +204,31 @@ mod tests {
     struct Shown {
         dialog: UpdateDialog,
         offer: Offer,
-        state: State,
+        state: Owned,
         asked: Vec<Asked>,
         opened: Vec<String>,
+    }
+
+    /// A `State` that the test can hold.
+    enum Owned {
+        Idle,
+        Running(u64, u64),
+        Failed(String),
+        Done,
+    }
+
+    impl Owned {
+        fn state(&self) -> State<'_> {
+            match self {
+                Owned::Idle => State::Idle,
+                Owned::Running(arrived, size) => State::Running {
+                    arrived: *arrived,
+                    size: *size,
+                },
+                Owned::Failed(why) => State::Failed(why),
+                Owned::Done => State::Done,
+            }
+        }
     }
 
     fn release() -> Release {
@@ -226,7 +245,7 @@ mod tests {
         Offer::Install(installer)
     }
 
-    fn shown(offer: Offer, state: State) -> Harness<'static, Shown> {
+    fn shown(offer: Offer, state: Owned) -> Harness<'static, Shown> {
         let mut dialog = UpdateDialog::default();
         dialog.open();
         let release = release();
@@ -240,7 +259,7 @@ mod tests {
                 let ctx = ui.ctx().clone();
                 let asked = shown
                     .dialog
-                    .show(&ctx, &release, &shown.offer, &shown.state);
+                    .show(&ctx, &release, &shown.offer, shown.state.state());
                 shown.asked.extend(asked);
                 ctx.output(|output| {
                     for command in &output.commands {
@@ -269,7 +288,7 @@ mod tests {
 
     #[test]
     fn the_dialog_names_the_version_and_links_to_its_page() {
-        let harness = shown(install(), State::Idle);
+        let harness = shown(install(), Owned::Idle);
         harness.get_by_label("Cerno 99.0.0 is out");
         harness.get_by_label(&format!("You have Cerno {}.", Version::current()));
         harness.get_by_label("What's new in 99.0.0");
@@ -277,7 +296,7 @@ mod tests {
 
     #[test]
     fn install_asks_the_window_to_install_and_not_now_closes() {
-        let mut harness = shown(install(), State::Idle);
+        let mut harness = shown(install(), Owned::Idle);
         click(&mut harness, INSTALL);
         assert_eq!(harness.state().asked, [Asked::Install]);
         assert!(harness.state().dialog.is_open());
@@ -287,10 +306,7 @@ mod tests {
 
     #[test]
     fn a_running_download_shows_its_progress_and_only_stop_ends_it() {
-        let state = State::Running {
-            arrived: 25_000_000,
-            size: 100_000_000,
-        };
+        let state = Owned::Running(25_000_000, 100_000_000);
         let mut harness = shown(install(), state);
         harness.get_by_label("Downloading 25.0 MB of 100.0 MB");
         assert!(harness.query_by_label(INSTALL).is_none());
@@ -303,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_failed_install_says_why_and_that_this_copy_stays() {
-        let state = State::Failed("the download's signature doesn't match: bad".into());
+        let state = Owned::Failed("the download's signature doesn't match: bad".into());
         let harness = shown(install(), state);
         let text = format!(
             "The download's signature doesn't match: bad. Cerno {} stays as it is.",
@@ -315,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_cant_replace_itself_opens_the_release_page() {
-        let mut harness = shown(Offer::ReleasePage, State::Idle);
+        let mut harness = shown(Offer::ReleasePage, Owned::Idle);
         assert!(harness.query_by_label(INSTALL).is_none());
         click(&mut harness, OPEN_PAGE);
         assert_eq!(harness.state().opened, ["https://example.com/v99.0.0"]);
@@ -324,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_mac_copy_outside_applications_is_asked_to_move_there() {
-        let harness = shown(Offer::MoveToApplications, State::Idle);
+        let harness = shown(Offer::MoveToApplications, Owned::Idle);
         assert!(harness.query_by_label(INSTALL).is_none());
         harness.get_by_label_contains("Move Cerno to Applications");
         harness.get_by_label(NOT_NOW);
@@ -332,8 +348,8 @@ mod tests {
 
     #[test]
     fn the_dialog_closes_once_the_install_is_done() {
-        let mut harness = shown(install(), State::Idle);
-        harness.state_mut().state = State::Done;
+        let mut harness = shown(install(), Owned::Idle);
+        harness.state_mut().state = Owned::Done;
         harness.run_ok();
         assert!(!harness.state().dialog.is_open());
     }
