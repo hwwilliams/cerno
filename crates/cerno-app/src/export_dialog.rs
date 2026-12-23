@@ -2,7 +2,8 @@
 //! D-52). Export starts the export in the background, and the dialog closes.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use cerno_core::export::{Export, OutputFolder, exported_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
@@ -22,6 +23,13 @@ use crate::show::{Filter, Show};
 
 /// The most bytes a file name can have on most disks.
 const MOST_NAME_BYTES: usize = 255;
+
+/// The highest number the export adds to a name a file already has (`IfExists::Number`), as the export
+/// run tries.
+const MOST_NUMBER: u32 = 10_000;
+
+/// How much of a file name a problem shows.
+const SHOWN_CHARS: usize = 40;
 
 /// What `{preset}` and the summary call a size typed in the dialog.
 const CUSTOM: &str = "Custom";
@@ -48,8 +56,8 @@ pub struct Window<'a> {
 /// Which photos the export takes (D-44).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Which {
-    /// The photo the window is on.
-    This,
+    /// The photo the window was on, by its key.
+    This(PathBuf),
     Selected,
     /// The photos in view that a filter would show.
     Group(Filter),
@@ -63,7 +71,8 @@ impl Window<'_> {
     pub fn photo_choices(&self) -> Vec<(Which, String)> {
         let mut choices = Vec::new();
         if let Some(row) = self.current {
-            choices.push((Which::This, format!("This photo ({})", row.name)));
+            let this = Which::This(row.key.clone());
+            choices.push((this, format!("This photo ({})", row.name)));
         }
         let in_view = self.show.photos().iter();
         let selected = in_view
@@ -105,7 +114,7 @@ impl Window<'_> {
     pub fn photos(&self, which: &Which) -> Vec<&Row> {
         let in_view = self.show.photos().iter();
         match which {
-            Which::This => self.current.into_iter().collect(),
+            Which::This(key) => in_view.filter(|row| row.key == *key).collect(),
             Which::Selected => in_view
                 .filter(|row| self.selection.contains(&row.key))
                 .collect(),
@@ -192,7 +201,7 @@ pub struct Plan<'a> {
     pub preset: Result<Preset, &'static str>,
     output: Option<OutputFolder>,
     /// The names of the photos, once they can be given.
-    named: Option<(Vec<Named>, Names)>,
+    named: Option<Rc<(Vec<Named>, Names)>>,
     /// What keeps the export from starting, in the order of the fields.
     pub problems: Vec<String>,
     /// What the export waits for before it can start.
@@ -200,7 +209,9 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub fn new(picked: &Picked, window: &'a Window) -> Plan<'a> {
+    /// The plan for the choices `picked`. `cache` has the names given last, and takes the names given
+    /// now.
+    pub fn new(picked: &Picked, window: &'a Window, cache: &mut NameCache) -> Plan<'a> {
         let settings = window.settings;
         let photos = (picked.which.as_ref()).map_or_else(Vec::new, |which| window.photos(which));
         let mut problems = Vec::new();
@@ -208,42 +219,54 @@ impl<'a> Plan<'a> {
         if let Err(advice) = preset {
             problems.push(advice.to_owned());
         }
-        let output = output_folder(picked.folder.trim()).map_err(|advice| problems.push(advice));
-        let preset_name = preset.as_ref().map_or(CUSTOM, |preset| &preset.name);
-        let pattern = Pattern::new(picked.pattern.trim(), preset_name);
-        let pattern = pattern.map_err(|problem| problems.push(pattern_advice(&problem)));
+        // The metadata line shows above the folder and the pattern.
         if let Err(error) = MetadataChoices::from_settings(settings).credits() {
             problems.push(format!(
                 "{}. Shorten it in Settings.",
                 sentence(&error.to_string())
             ));
         }
+        let output = output_folder(picked.folder.trim()).map_err(|advice| problems.push(advice));
+        let preset_name = preset.as_ref().map_or(CUSTOM, |preset| &preset.name);
+        let pattern = Pattern::new(picked.pattern.trim(), preset_name);
+        let pattern = pattern.map_err(|problem| problems.push(pattern_advice(&problem)));
         let uses_date = name_parts(picked.pattern.trim())
             .is_ok_and(|parts| parts.contains(&NamePart::Tag(NameTag::Date)));
-        let reading_marks =
-            matches!(picked.which, Some(Which::Group(_))) && window.show.is_reading();
+        // With a filter on, its group may be the one to start with once the marks are known.
+        let by_mark =
+            matches!(picked.which, Some(Which::Group(_))) || *window.show.filter() != Filter::All;
+        let reading_marks = by_mark && window.show.is_reading();
         let reading_dates = uses_date && photos.iter().any(|row| !window.details.is_done(&row.key));
         let waiting = (window.looking)
             .or(reading_marks.then_some("Reading marks…"))
             .or(reading_dates.then_some("Reading the dates the photos were taken…"));
         let named = match (&output, &pattern) {
             (Ok(output), Ok(pattern)) if waiting.is_none() => {
-                let of = photos.iter().map(|row| {
-                    let date = uses_date.then(|| {
-                        let taken = window.details.get(&row.key).and_then(|d| d.taken);
-                        date_of(taken, &row.photo)
+                let from = NamedFrom {
+                    pattern: picked.pattern.trim(),
+                    preset: preset_name,
+                    output,
+                    details: uses_date.then(|| window.details.version()),
+                };
+                Some(cache.named(&from, &photos, || {
+                    let of = photos.iter().map(|row| {
+                        let date = uses_date.then(|| {
+                            let taken = window.details.get(&row.key).and_then(|d| d.taken);
+                            date_of(taken, &row.photo)
+                        });
+                        let of = NameOf {
+                            base: row.photo.base(),
+                            date: date.flatten(),
+                        };
+                        (output.for_photo(folder_of(row)), of)
                     });
-                    let of = NameOf {
-                        base: row.photo.base(),
-                        date: date.flatten(),
-                    };
-                    (output.for_photo(folder_of(row)), of)
-                });
-                Some(name_all(pattern, of))
+                    name_all(pattern, of)
+                }))
             }
             _ => None,
         };
-        if let Some((named, _)) = &named {
+        if let Some(named) = &named {
+            let (named, _) = &**named;
             let repeated = repeats(named);
             if repeated > 0 && !settings.number_repeated_names {
                 problems.push(format!(
@@ -252,14 +275,20 @@ impl<'a> Plan<'a> {
                     count(repeated, "file"),
                 ));
             }
+            // A file already there with the name gets the export a number at the end, which can make the
+            // name longer.
+            let longest = |named: &Named| match picked.if_exists {
+                IfExists::Number => file_name(&named.stem, MOST_NUMBER),
+                _ => name_of(named),
+            };
             if let Some(long) = named
                 .iter()
-                .map(name_of)
+                .map(longest)
                 .find(|n| n.len() > MOST_NAME_BYTES)
             {
-                let long = long.to_string_lossy();
+                let long: String = long.to_string_lossy().chars().take(SHOWN_CHARS).collect();
                 problems.push(format!(
-                    "The file name {long} is too long. Shorten the pattern."
+                    "The file names are too long, such as {long}…. Shorten the pattern."
                 ));
             }
         }
@@ -303,7 +332,8 @@ impl<'a> Plan<'a> {
         if converted > 0 {
             text += &format!(" {converted} converted from RAF.");
         }
-        if let Some((named, _)) = &self.named {
+        if let Some(named) = &self.named {
+            let (named, _) = &**named;
             let first = name_of(&named[0]);
             text += &format!(" First file: {}.", first.to_string_lossy());
             let repeated = repeats(named);
@@ -326,7 +356,8 @@ impl<'a> Plan<'a> {
         if !self.is_ready() {
             return None;
         }
-        let (preset, output, (named, names)) = (self.preset.ok()?, self.output?, self.named?);
+        let (preset, output, named) = (self.preset.ok()?, self.output?, self.named?);
+        let (named, names) = Rc::try_unwrap(named).unwrap_or_else(|named| (*named).clone());
         let protected = Protected::new(window.scanned, window.root, window.export_folder)?;
         let settings = window.settings;
         let jobs = (self.photos.iter().zip(named))
@@ -358,6 +389,59 @@ impl<'a> Plan<'a> {
 /// The file name `named` gives.
 fn name_of(named: &Named) -> OsString {
     file_name(&named.stem, named.number)
+}
+
+/// What a plan's names were given from, apart from the photos.
+#[derive(Debug, Clone)]
+struct NamedFrom<'a> {
+    pattern: &'a str,
+    preset: &'a str,
+    output: &'a OutputFolder,
+    /// The details' version, when the names have the dates the photos were taken.
+    details: Option<u64>,
+}
+
+/// The names a plan gave last, and what they were given from. A plan made again with the same choices
+/// and photos takes them, rather than naming every photo again each frame. That also saves reading the
+/// disk for each photo with no date in its EXIF.
+#[derive(Default)]
+pub struct NameCache {
+    from: Option<(String, String, OutputFolder, Option<u64>)>,
+    keys: Vec<PathBuf>,
+    named: Option<Rc<(Vec<Named>, Names)>>,
+}
+
+impl NameCache {
+    /// The names for `photos` given from `from`, from those given last when they're for the same ones.
+    /// Otherwise `give` gives them.
+    fn named(
+        &mut self,
+        from: &NamedFrom,
+        photos: &[&Row],
+        give: impl FnOnce() -> (Vec<Named>, Names),
+    ) -> Rc<(Vec<Named>, Names)> {
+        let same_from = self
+            .from
+            .as_ref()
+            .is_some_and(|(pattern, preset, output, details)| {
+                (pattern.as_str(), preset.as_str(), output, *details)
+                    == (from.pattern, from.preset, from.output, from.details)
+            });
+        let same_photos = self.keys.iter().eq(photos.iter().map(|row| &row.key));
+        if let Some(named) = self.named.as_ref().filter(|_| same_from && same_photos) {
+            return named.clone();
+        }
+        let named = Rc::new(give());
+        self.from = Some((
+            from.pattern.to_owned(),
+            from.preset.to_owned(),
+            from.output.clone(),
+            from.details,
+        ));
+        self.keys = photos.iter().map(|row| row.key.clone()).collect();
+        self.named = Some(named.clone());
+        named
+    }
 }
 
 /// The output folder typed as `folder`, or what to do about it.
@@ -530,7 +614,7 @@ mod tests {
     }
 
     fn file_names(plan: &Plan) -> Vec<String> {
-        let (named, _) = plan.named.as_ref().unwrap();
+        let (named, _) = &**plan.named.as_ref().unwrap();
         let name = |named: &Named| name_of(named).to_string_lossy().into_owned();
         named.iter().map(name).collect()
     }
@@ -547,7 +631,7 @@ mod tests {
                 "All photos in view (5)"
             ]
         );
-        assert_eq!(shoot.names(&Which::This), "a");
+        assert_eq!(shoot.names(&Which::This(shoot.rows[0].key.clone())), "a");
         assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ace");
         assert_eq!(shoot.names(&Which::Group(Filter::Delete)), "bd");
         assert_eq!(shoot.names(&Which::All), "abcde");
@@ -566,7 +650,7 @@ mod tests {
             let window = shoot.window();
             window.first_choice(&window.photo_choices())
         };
-        assert_eq!(first(&shoot), Some(Which::This));
+        assert_eq!(first(&shoot), Some(Which::This(shoot.rows[0].key.clone())));
         shoot.show.pick(Filter::Delete);
         shoot.show.update(&shoot.marks, &shoot.settings.targets);
         assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
@@ -581,7 +665,7 @@ mod tests {
         assert!(window.photo_choices().is_empty());
         let picked = Picked::new(&window);
         assert_eq!(picked.which, None);
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(!plan.is_ready());
         assert_eq!(plan.summary(&picked), "No photos to export.");
     }
@@ -595,7 +679,7 @@ mod tests {
             size: SizeChoice::Preset(4),
             ..Picked::new(&window)
         };
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(plan.is_ready(), "{:?}", plan.problems);
         assert_eq!(
             file_names(&plan),
@@ -611,7 +695,7 @@ mod tests {
             size: SizeChoice::Preset(2),
             ..picked
         };
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert_eq!(
             plan.summary(&picked),
             "3 photos to each photo's own folder, full size, quality up to 95, lowered to fit \
@@ -628,7 +712,7 @@ mod tests {
             ..Picked::new(&shoot.window())
         };
         let window = shoot.window();
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(plan.is_ready());
         assert_eq!(
             file_names(&plan),
@@ -640,7 +724,7 @@ mod tests {
 
         shoot.settings.number_repeated_names = false;
         let window = shoot.window();
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(!plan.is_ready());
         assert_eq!(
             plan.problems,
@@ -653,7 +737,7 @@ mod tests {
             pattern: "{preset}_{n}".to_owned(),
             ..picked
         };
-        assert!(Plan::new(&picked, &window).is_ready());
+        assert!(Plan::new(&picked, &window, &mut NameCache::default()).is_ready());
     }
 
     #[test]
@@ -667,15 +751,15 @@ mod tests {
             pattern: "{name".to_owned(),
             ..Picked::new(&window)
         };
-        let plan = Plan::new(&picked, &window);
+        let plan = Plan::new(&picked, &window, &mut NameCache::default());
         assert!(!plan.is_ready());
         assert_eq!(
             plan.problems,
             [
                 "Type a quality from 50 to 100.",
+                "The artist name is longer than 1000 characters. Shorten it in Settings.",
                 "Start the folder with ./, ~/ or /.",
                 "Close {name with a }.",
-                "The artist name is longer than 1000 characters. Shorten it in Settings.",
             ]
         );
         assert_eq!(plan.summary(&picked), "");
@@ -691,7 +775,7 @@ mod tests {
                 custom: numbers.map(str::to_owned),
                 ..Picked::new(&window)
             };
-            let plan = Plan::new(&picked, &window);
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
             (plan.preset.clone(), file_names_or_problems(&plan))
         };
         let (preset, names) = custom(["1000", "80", "2"]);
@@ -718,19 +802,57 @@ mod tests {
     fn a_name_too_long_for_a_file_keeps_export_off() {
         let shoot = shoot(&[None]);
         let window = shoot.window();
-        // With a and .jpg, one byte too many.
-        let picked = Picked {
-            pattern: format!("{{name}}{}", "x".repeat(MOST_NAME_BYTES - 4)),
-            ..Picked::new(&window)
+        let ready = |if_exists, xs| {
+            let picked = Picked {
+                pattern: format!("{{name}}{}", "x".repeat(xs)),
+                if_exists,
+                ..Picked::new(&window)
+            };
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
+            if let Some(problem) = plan.problems.first() {
+                assert!(problem.ends_with("…. Shorten the pattern."), "{problem}");
+            }
+            plan.is_ready()
         };
-        let plan = Plan::new(&picked, &window);
-        assert_eq!(plan.problems.len(), 1);
-        assert!(plan.problems[0].ends_with("is too long. Shorten the pattern."));
-        let picked = Picked {
-            pattern: format!("{{name}}{}", "x".repeat(MOST_NAME_BYTES - 5)),
-            ..picked
+        // With a and .jpg, one byte too many, then just right.
+        assert!(!ready(IfExists::Skip, MOST_NAME_BYTES - 4));
+        assert!(ready(IfExists::Skip, MOST_NAME_BYTES - 5));
+        // A file already there may get it _10000 too.
+        assert!(!ready(IfExists::Number, MOST_NAME_BYTES - 10));
+        assert!(ready(IfExists::Number, MOST_NAME_BYTES - 11));
+    }
+
+    #[test]
+    fn names_given_before_are_given_again_only_for_the_same_photos_and_choices() {
+        let mut shoot = shoot(&[None, None]);
+        let mut cache = NameCache::default();
+        let names = |shoot: &Shoot, cache: &mut NameCache, which, pattern: &str| {
+            let window = shoot.window();
+            let picked = Picked {
+                which: Some(which),
+                pattern: pattern.to_owned(),
+                ..Picked::new(&window)
+            };
+            file_names(&Plan::new(&picked, &window, cache))
         };
-        assert!(Plan::new(&picked, &window).is_ready());
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{name}"),
+            ["a.jpg", "b.jpg"]
+        );
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{n}"),
+            ["001.jpg", "002.jpg"]
+        );
+        let b = Which::This(shoot.rows[1].key.clone());
+        assert_eq!(names(&shoot, &mut cache, b, "{n}"), ["001.jpg"]);
+        // The same photos in another order are named again.
+        shoot.rows.reverse();
+        shoot.show.set_photos(shoot.rows.clone());
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(
+            names(&shoot, &mut cache, Which::All, "{name}"),
+            ["b.jpg", "a.jpg"]
+        );
     }
 
     #[test]
@@ -745,7 +867,9 @@ mod tests {
             if_exists: IfExists::Skip,
             ..Picked::new(&window)
         };
-        let order = Plan::new(&picked, &window).order(&picked, &window).unwrap();
+        let order = Plan::new(&picked, &window, &mut NameCache::default())
+            .order(&picked, &window)
+            .unwrap();
         let export = &order.export;
         assert_eq!(export.long, None);
         assert_eq!(export.quality, 95);
