@@ -1,10 +1,10 @@
-//! The Marking section of the Settings dialog: the move targets (D-17), and whether marking a photo
-//! goes on to the next one (D-18).
+//! The Marking section of the Settings dialog: the move targets (D-17), whether marking a photo goes on
+//! to the next one (D-18), and how a photo marked for delete shows (D-111).
 
 use std::path::PathBuf;
 
 use cerno_core::settings::TARGETS;
-use cerno_core::{MoveTarget, Settings, TargetProblem};
+use cerno_core::{DeleteMark, MoveTarget, Settings, TargetProblem};
 use eframe::egui;
 
 use super::{Open, SettingsDialog};
@@ -18,6 +18,14 @@ const BROWSE_WIDTH: f32 = 72.0;
 
 /// The narrowest section that has a target's fields side by side.
 const SIDE_BY_SIDE: f32 = 340.0;
+
+/// What the section calls `mark`.
+fn name(mark: DeleteMark) -> &'static str {
+    match mark {
+        DeleteMark::Dot => "A red dot in its corner",
+        DeleteMark::Cross => "A red cross over the photo",
+    }
+}
 
 /// The section's buttons that need more than what the open dialog holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,6 +107,12 @@ impl Open {
         ui.add_space(16.0);
         ui.label(look::bold_text("After marking"));
         look::checkbox(ui, &mut self.draft.go_to_next, "Go to the next photo");
+
+        ui.add_space(16.0);
+        ui.label(look::bold_text("A photo marked for delete shows"));
+        for mark in DeleteMark::ALL {
+            look::radio(ui, &mut self.draft.delete_mark, mark, name(mark));
+        }
         clicked
     }
 
@@ -195,7 +209,7 @@ mod tests {
 
     use super::super::Section;
     use super::super::tests::{
-        click, click_outside, click_save, dialog, is_off, open_at, shown, type_in,
+        click, click_outside, click_save, dialog, is_off, is_ticked, open_at, shown, type_in,
     };
     use super::*;
 
@@ -370,16 +384,40 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_has_an_outline() {
+    fn how_a_photo_marked_for_delete_shows_can_be_picked() {
+        let (_tmp, file, mut harness) = open("");
+        let on = |harness: &_| DeleteMark::ALL.map(|mark| is_ticked(harness, name(mark)));
+        assert_eq!(on(&harness), [true, false], "it's a dot by default");
+        for (picked, expected) in [
+            (DeleteMark::Cross, [false, true]),
+            (DeleteMark::Dot, [true, false]),
+        ] {
+            click(&mut harness, name(picked));
+            click_save(&mut harness);
+            assert_eq!(saved(&file).delete_mark, picked);
+            harness.state_mut().open();
+            harness.run();
+            assert_eq!(on(&harness), expected);
+        }
+    }
+
+    #[test]
+    fn a_checkbox_and_a_choice_have_an_outline() {
         let _turn = crate::graphics_turn::wait();
-        let (_tmp, _file, mut harness) = open("");
-        let row = harness.get_by_label("Go to the next photo").rect();
-        let image = harness.render().unwrap();
-        // Across the middle of the box, which is at the left of the row.
-        let y = row.center().y as u32;
-        let across = (row.left() as u32..row.left() as u32 + 20).map(|x| image.get_pixel(x, y).0);
-        let edge = look::EDGE.to_array();
-        assert!(across.filter(|pixel| *pixel == edge).count() >= 2);
+        // Neither is on, since a tick has pixels like the outline's.
+        let (_tmp, _file, mut harness) = open("[marking]\ngo_to_next = false\n");
+        for label in ["Go to the next photo", name(DeleteMark::Cross)] {
+            let row = harness.get_by_label(label).rect();
+            let image = harness.render().unwrap();
+            // The box or circle is 14 points wide, at the left of the row.
+            let (left, middle) = (row.left() as u32, row.center().y as u32);
+            let near = |pixel: &[u8; 4]| pixel[0].abs_diff(look::EDGE.r()) < 32;
+            let pixels = (left..left + 14)
+                .flat_map(|x| (middle - 7..middle + 7).map(move |y| (x, y)))
+                .map(|(x, y)| image.get_pixel(x, y).0);
+            let count = pixels.filter(near).count();
+            assert!(count > 10, "{label}: {count}");
+        }
     }
 
     #[test]
@@ -454,7 +492,11 @@ mod tests {
         let mut dialog = dialog(None, None, "/none".into());
         dialog.section = Section::Marking;
         let harness = shown(dialog);
-        for label in ["Add a target", "Go to the next photo"] {
+        for label in [
+            "Add a target",
+            "Go to the next photo",
+            name(DeleteMark::Cross),
+        ] {
             assert!(is_off(&harness, label), "{label}");
         }
     }
