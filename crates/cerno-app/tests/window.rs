@@ -1000,6 +1000,17 @@ fn u_held_down_keeps_its_way_and_says_only_once_that_none_is_left() {
     let first = message(&harness);
     hold(&mut harness, egui::Modifiers::NONE);
     assert_eq!(message(&harness), first, "the same message still shows");
+    // Pressed once more with nothing left, let go, and then held the other way, all in one frame.
+    harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
+    press(&mut harness, egui::Key::End);
+    press_in_one_frame(&mut harness, &[(egui::Key::U, egui::Modifiers::NONE)]);
+    let back = key(egui::Key::U, true, egui::Modifiers::SHIFT);
+    harness.input_mut().events.push(back);
+    harness.run_steps(2);
+    assert_eq!(pictured(&harness), "p0002");
+    hold(&mut harness, egui::Modifiers::SHIFT);
+    assert_eq!(pictured(&harness), "p0001");
+    hold(&mut harness, egui::Modifiers::SHIFT);
     // Pressed again, it goes the other way.
     harness.event(key(egui::Key::U, false, egui::Modifiers::NONE));
     press(&mut harness, egui::Key::U);

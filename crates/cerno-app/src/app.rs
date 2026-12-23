@@ -100,6 +100,8 @@ enum Act {
     /// U: the next unmarked photo, or with Shift the previous one.
     Unmarked {
         back: bool,
+        /// The key is held down from before.
+        repeat: bool,
     },
     /// X, 1–9 and 0.
     Mark(MarkKey),
@@ -1138,10 +1140,7 @@ impl App {
                     return true;
                 }
                 if *key == egui::Key::U && !*repeat {
-                    self.held_u = HeldU {
-                        back: shift,
-                        ended: false,
-                    };
+                    self.held_u.back = shift;
                 }
                 // Held down, these act once, rather than back and forth, or past fit and out.
                 let once = |act| (!*repeat).then_some(act);
@@ -1151,8 +1150,9 @@ impl App {
                 let act = match key {
                     _ if undo => once(Act::Undo),
                     _ if let Some(mark) = mark => once(Act::Mark(mark)),
-                    egui::Key::U => (!self.held_u.ended).then_some(Act::Unmarked {
+                    egui::Key::U => Some(Act::Unmarked {
                         back: self.held_u.back,
+                        repeat: *repeat,
                     }),
                     egui::Key::G if !full_view => once(Act::Layout),
                     egui::Key::Enter => once(Act::FullView),
@@ -1199,7 +1199,6 @@ impl App {
                     || matches!(
                         key,
                         egui::Key::G
-                            | egui::Key::U
                             | egui::Key::Enter
                             | egui::Key::H
                             | egui::Key::I
@@ -1241,7 +1240,12 @@ impl App {
                     // The way out shows at first.
                     self.moved_at = ctx.input(|i| i.time);
                 }
-                Act::Unmarked { back } => self.go_to_unmarked(back),
+                Act::Unmarked { back, repeat } => {
+                    self.held_u.ended &= repeat;
+                    if !self.held_u.ended {
+                        self.go_to_unmarked(back);
+                    }
+                }
                 Act::Mark(key) => self.mark(key),
                 Act::Undo => self.undo(),
                 Act::Turn(turn) => self.turn(turn),
