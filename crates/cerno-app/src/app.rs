@@ -2941,6 +2941,36 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_another_app_changed_isnt_applied_and_shows_after_that() {
+        let tmp = shoot(&["a.jpg"]);
+        mark_deletes(tmp.path(), &["a"]);
+        let mut app = with_picks(tmp.path()).with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        read_marks(&mut app);
+        let mut harness = plan_open(app, "Apply 1 mark");
+        // The plan is made by now, and nothing has gone yet.
+        let (tell, written) = std::sync::mpsc::channel();
+        let ctx = harness.ctx.clone();
+        harness.state_mut().apply.start_once(&ctx, written);
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        cerno_core::write_mark(&a, Some(&Mark::Move("./picks".into()))).unwrap();
+        tell.send(()).unwrap();
+        step_until(&mut harness, |harness| {
+            let problem = "Can't apply the mark of a: its mark has changed";
+            harness.query_by_label(problem).is_some()
+        });
+        assert!(tmp.path().join("a.jpg").exists());
+        assert!(!tmp.path().join("Trash").exists());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        step_until(&mut harness, |harness| {
+            let group = "Move to Target 1, ./picks, 1 photo, 1 file";
+            harness.query_by_label(group).is_some()
+        });
+    }
+
+    #[test]
     fn with_a_filter_on_the_plan_covers_only_the_photos_shown() {
         let (_tmp, mut app) = deletes_shown();
         app.pick_filter(Filter::Unmarked);
