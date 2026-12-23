@@ -225,6 +225,8 @@ pub struct App {
     apply: ApplyDialog,
     /// What `more_marked` gave last, and what it was worked out from.
     more_marked: Option<((u64, Option<Instant>), bool)>,
+    /// The marks in every folder are to be read again, once the scan has found their photos.
+    read_all: bool,
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
@@ -278,6 +280,7 @@ impl App {
             key_list: KeyList::default(),
             apply: ApplyDialog::default(),
             more_marked: None,
+            read_all: false,
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
@@ -320,6 +323,7 @@ impl App {
         self.scan = Some(Scan::start(folder.clone(), move || wake.request_repaint()));
         self.show_folder(folder.clone());
         self.root = Some(folder);
+        self.read_all = false;
         self.stale = false;
         self.built_at = None;
         self.opens += 1;
@@ -351,6 +355,14 @@ impl App {
             self.name_slot = None;
         }
         self.marks.want(self.show.photos());
+        let scanned = scan.scanned();
+        if self.read_all
+            && (scanned.is_listed() || scanned.is_done())
+            && let Some(root) = &self.root
+        {
+            self.marks.want(&list::rows(scanned, root));
+            self.read_all = false;
+        }
         self.stale = false;
         self.picked_folder = false;
         self.built_at = Some(Instant::now());
@@ -1625,8 +1637,9 @@ impl App {
         self.current.start_at(next.map(|row| row.key.clone()));
         let wake = self.ctx.clone();
         self.scan = Some(Scan::start(root, move || wake.request_repaint()));
-        // A photo that failed may have a mark that another app changed.
+        // Another app may have changed marks in the meantime, also in folders that aren't in view.
         self.marks.read_again();
+        self.read_all = true;
         self.stale = true;
         self.built_at = None;
         self.in_view = true;
@@ -2291,6 +2304,31 @@ mod tests {
         assert!(!more(tmp.path(), &marks));
         assert!(more(&day1, &marks));
         assert!(!more(&day2, &marks));
+    }
+
+    #[test]
+    fn a_mark_that_comes_to_another_folder_during_a_run_is_seen() {
+        let tmp = shoot(&["day1/b.jpg", "day2/c.jpg"]);
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(tmp.path().to_path_buf()), None);
+        settle(&mut app);
+        app.select_folder(tmp.path().join("day1"));
+        app.refresh();
+        // Every mark has been read, as it has once the dialog was open.
+        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
+        for row in &rows {
+            app.marks.read_now(row);
+        }
+        assert!(!app.more_marked());
+        cerno_core::write_mark(&rows[1].photo, Some(&Mark::Delete)).unwrap();
+        app.read_again(&HashSet::new());
+        settle(&mut app);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.more_marked() {
+            assert!(Instant::now() < deadline, "the new mark was never read");
+            std::thread::sleep(Duration::from_millis(1));
+            app.marks.poll();
+        }
     }
 
     fn names(app: &App) -> Vec<&str> {
