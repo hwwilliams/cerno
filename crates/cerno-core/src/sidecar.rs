@@ -118,7 +118,8 @@ pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Befo
     write_locked(photo, |old| {
         let had = old.map_or(Ok(None), xmp::mark)?;
         let new = xmp::with_mark(old, mark)?;
-        // A target that Cerno wouldn't write can't be written back, so its text is kept.
+        // A mark that can't be written back keeps its text instead, such as one whose edit would
+        // leave XML that isn't well-formed.
         let back = xmp::with_mark(new.as_deref(), had.as_ref()).ok();
         let keep = new.is_none() || back.as_ref().map(Option::as_deref) != Some(old);
         before = Some(Before {
@@ -772,18 +773,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_target_cerno_wouldnt_write_can_be_cleared_and_put_back() {
+    fn a_target_xml_cant_hold_is_left_alone() {
         let tmp = folder(&[("a.jpg", "")]);
         let path = tmp.path().join("a.xmp");
         write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
+        // XML 1.0 can't hold a control character, even as a reference (#216).
         let theirs = fs::read_to_string(&path)
             .unwrap()
             .replace("./picks", "&#1;picks");
         fs::write(&path, &theirs).unwrap();
-        let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
-        assert_eq!(before.mark(), Some(&moved("\u{1}picks")));
-        assert_eq!(names(tmp.path()), ["a.jpg"]);
-        put_back(&photo(tmp.path(), "a"), &before).unwrap();
+        let a = photo(tmp.path(), "a");
+        assert_eq!(
+            read_mark(&a).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let err = write_mark_keeping(&a, None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
     }
 
