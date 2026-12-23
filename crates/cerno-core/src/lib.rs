@@ -26,6 +26,7 @@ mod sharpen;
 pub mod sidecar;
 pub mod stream;
 pub mod thumb;
+mod tiff_sizes;
 pub mod trash;
 pub mod view;
 pub mod watch;
