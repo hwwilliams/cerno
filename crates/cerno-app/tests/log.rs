@@ -64,11 +64,11 @@ fn click_when_still(harness: &mut Harness<'_, App>, label: &str) {
 }
 
 #[test]
-fn applying_marks_logs_each_photo_and_why_one_stayed() {
+fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let logs = home.join("logs");
-    let log = LogFile::start(logs.clone(), LevelFilter::Info, Homes::new(&[home.into()]))
+    let log = LogFile::start(logs.clone(), LevelFilter::Debug, Homes::new(&[home.into()]))
         .install()
         .unwrap();
     assert_eq!(log.folder(), logs);
@@ -120,5 +120,9 @@ fn applying_marks_logs_each_photo_and_why_one_stayed() {
     ] {
         assert!(lines.contains(&expected), "{expected}\n{text}");
     }
+    // At `debug`, how long the picture on screen took (D-143).
+    let loaded =
+        |l: &&str| l.starts_with("debug Took ") && l.contains(" ms to load ~/shoot/a.jpg at ");
+    assert!(lines.iter().any(loaded), "{text}");
     assert!(!text.contains(home.to_str().unwrap()), "{text}");
 }
