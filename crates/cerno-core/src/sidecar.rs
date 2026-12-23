@@ -130,17 +130,16 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
 /// An error for a photo that has none of its files left where they were. A link counts while it leads to
 /// a file.
 fn refuse_gone(photo: &Photo) -> io::Result<()> {
+    let gone = io::Error::new(io::ErrorKind::NotFound, "the photo isn't there any more");
+    let mut error = None;
     for file in photo.images() {
         match fs::metadata(file) {
             Ok(meta) if meta.is_file() => return Ok(()),
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => error = Some(e),
             _ => {}
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "the photo isn't there any more",
-    ))
+    Err(error.unwrap_or(gone))
 }
 
 /// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
@@ -324,11 +323,14 @@ fn replace(
 }
 
 /// Gives an error when the photo has gone, and deletes the sidecar just written at `target` with
-/// `contents`. One that another app has changed since stays, and so does one that was reached through a
-/// link, since it may be another photo's.
+/// `contents`. It stays while anything still has the name of one of the photo's files, such as a link to a
+/// disk that isn't connected. One that another app has changed since stays, and so does one that was
+/// reached through a link, since it may be another photo's.
 fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Result<()> {
     refuse_gone(photo).inspect_err(|_| {
+        let mut files = photo.images();
         if !target.linked
+            && files.all(|file| exists(file).is_ok_and(|there| !there))
             && let Ok(Some(now)) = read(&target.path)
             && now.text.as_bytes() == contents
         {
@@ -612,6 +614,27 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_photo_whose_link_breaks_during_a_write_keeps_its_sidecar() {
+        // A link to itself can't be followed at all, and the other one leads nowhere.
+        for (to, other) in [("a.raf", true), ("a.raf", false), ("nowhere", false)] {
+            let tmp = folder(&[("real", ""), ("a.xmp", &OTHER_APP.replace("RATING", "2"))]);
+            let raf = tmp.path().join("a.raf");
+            std::os::unix::fs::symlink("real", &raf).unwrap();
+            if other {
+                fs::write(tmp.path().join("a.jpg"), "").unwrap();
+            }
+            let a = photo(tmp.path(), "a");
+            // Right after the new sidecar is in place, as Cerno looks for the photo again.
+            let target = Target::of(&tmp.path().join("a.xmp"), "the sidecar").unwrap();
+            let contents = fs::read(&target.path).unwrap();
+            fs::remove_file(&raf).unwrap();
+            std::os::unix::fs::symlink(to, &raf).unwrap();
+            assert_eq!(take_back_if_gone(&a, &target, &contents).is_ok(), other);
+            assert_eq!(fs::read(&target.path).unwrap(), contents);
+        }
+    }
+
     #[test]
     fn a_link_or_a_folder_with_the_photos_name_isnt_the_photo() {
         let tmp = folder(&[("real", "")]);
