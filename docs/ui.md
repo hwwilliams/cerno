@@ -34,7 +34,7 @@ The tree starts at a top folder picked with the Open folder button or given on t
 
 The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count, which follows the marks as they change. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls. In a short window, the section scrolls too.
 
-**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
+**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. In a panel too narrow for that, it reads "Apply 10". Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
 
 - The title bar and the status bar name the filter while it's on.
 - The filter stays on when you pick another folder (D-127).
@@ -129,6 +129,7 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 - A key held down marks one photo.
 - Some keyboards need Shift to type a digit, such as a French one. The digit keys mark without Shift there too.
 - Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in the selected folder. The tree opens to show that folder. A photo that the filter hides shows again, until you change the filter or the folder (D-127). Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
+- After Clear all, Ctrl/Cmd+Z puts back every mark it took off, in one step. The view stays where it is (D-132).
 - The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds. An undo that couldn't be written can be tried again.
 - 0 on a photo whose sidecar can't be read says why.
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
@@ -281,7 +282,13 @@ A line at the bottom sums up the export: how many photos, the size, how many are
 
 ### Clear marks (dialog)
 
-The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). A checkbox adds the marks in other folders. Crops stay. Ctrl/Cmd+Z brings the cleared marks back.
+The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
+
+- The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
+- When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
+- Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
+- Enter presses Clear marks once it's on. Esc, Cancel and a click outside close the dialog.
+- A message then says how many marks were cleared. When some couldn't be, one message counts them and gives the reason for the first.
 
 ## Key map (draft)
 
