@@ -374,7 +374,7 @@ fn missing_folder(folder: &Path, why: &str) -> io::Error {
 
 /// Makes `folder` when it isn't there, and with `parents`, the folders it's in. Gives the ones it made,
 /// each before those inside it.
-fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn make_folder(folder: &Path, parents: bool) -> io::Result<Vec<PathBuf>> {
     let missing: Vec<&Path> = (folder.ancestors())
         .take_while(|folder| !folder.is_dir())
         .collect();

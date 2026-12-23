@@ -3,16 +3,17 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::apply::make_folder;
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
 use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
 use crate::pairing::{Photo, file_type};
 use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
-use crate::preview::{Preview, camera_orientation, exif_block, whole_jpeg};
-use crate::settings::MB;
+use crate::preview::{Preview, camera_orientation, exif_block, jpeg_header, whole_jpeg};
+use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{shown_orientation, sidecar_path};
 use crate::thumb::Rgb;
 
@@ -57,6 +58,70 @@ pub enum Source {
 /// turned by the orientation in the sidecar, or else by the camera's (D-105).
 pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source)> {
     made_picture(photo, export).map(|made| (made.rgb, made.source))
+}
+
+/// The width and height of the picture an export of `photo` starts from, upright and at full size.
+/// That's its camera JPEG, or its RAF when `from_raf` says so or it has no JPEG. A RAF gives its raw's
+/// size, or its preview's when the header doesn't give the raw's. Only the files' headers are read.
+pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
+    let turned = shown_orientation(photo).or_else(|| camera_orientation(photo).ok());
+    let raf = photo.raf().filter(|_| from_raf || photo.jpg().is_none());
+    match (raf, photo.jpg()) {
+        (Some(raf), _) => Ok(raf_sizes(raf, turned)?.full),
+        (None, Some(jpg)) => {
+            let header = jpeg_header(jpg)?;
+            let size = header.size.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "the JPEG gives no size")
+            })?;
+            Ok(upright(size, turned.or(header.orientation).unwrap_or(1)))
+        }
+        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+    }
+}
+
+/// The width and height of an export at most `long` px on its long side, of a picture `full` in size.
+/// None is full size. A smaller picture keeps its own size.
+pub fn exported_size(full: (u32, u32), long: Option<u32>) -> (u32, u32) {
+    let (width, height) = full;
+    let side = Size::long_side(long.unwrap_or(u32::MAX)).long(full);
+    let scale = f64::from(side) / f64::from(width.max(height).max(1));
+    let short = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+    match width >= height {
+        true => (side, short(height)),
+        false => (short(width), side),
+    }
+}
+
+/// The folder that an export of a photo in `photo_folder` goes to, for the output folder `folder` as
+/// Settings writes it (D-45). One that starts with `./` is inside the photo's folder, and `./` alone
+/// is that folder. `home` is the user's home folder, for one that starts with `~/`.
+pub fn output_folder(
+    folder: &str,
+    photo_folder: &Path,
+    home: Option<&Path>,
+) -> io::Result<PathBuf> {
+    if export_folder_shape(folder).is_some() {
+        let why = format!("photos can't be exported to the folder \"{folder}\"");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    if folder.starts_with("~/") && home.is_none() {
+        return Err(io::Error::other("there is no home folder"));
+    }
+    let path = match folder.strip_prefix("./") {
+        // A second `/` would make what's joined a full path of its own.
+        Some(rest) => photo_folder.join(rest.trim_start_matches('/')),
+        None => full_folder(folder, home).into_owned(),
+    };
+    // Without the `.` parts, which can't be made as folders.
+    Ok(path.components().collect())
+}
+
+/// Makes the output folder at `path` when it isn't there, for the output folder `folder` as Settings
+/// writes it. For one inside the photo's folder, the folders between are made too. For any other,
+/// only the last folder is made, so nothing is written where a disk that isn't connected would be
+/// (D-129).
+pub fn make_output_folder(path: &Path, folder: &str) -> io::Result<()> {
+    make_folder(path, folder.starts_with("./")).map(drop)
 }
 
 /// The picture `export_picture` makes, with what the export's metadata needs.
@@ -411,6 +476,92 @@ mod tests {
                 assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
             }
         }
+    }
+
+    #[test]
+    fn the_full_size_is_that_of_the_file_the_export_starts_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = solid_jpeg(300, 200, RED);
+        let turned = camera_jpeg(&solid_jpeg(600, 400, BLUE), Some(6), None, 0);
+        let kinds: [(Files, bool, (u32, u32)); 5] = [
+            (&[("a.jpg", solid_jpeg(600, 400, BLUE))], false, (600, 400)),
+            (&[("a.jpg", turned.clone())], true, (400, 600)),
+            (
+                &[("a.raf", raf_claiming(&preview, 900, 600))],
+                false,
+                (900, 600),
+            ),
+            (
+                &[("a.raf", raf_with(&preview)), ("a.jpg", turned.clone())],
+                false,
+                (400, 600),
+            ),
+            // The header doesn't give the raw's size, so the preview is the most there is. It's
+            // turned as the camera JPEG is.
+            (
+                &[("a.raf", raf_with(&preview)), ("a.jpg", turned)],
+                true,
+                (200, 300),
+            ),
+        ];
+        for (i, (files, from_raf, size)) in kinds.into_iter().enumerate() {
+            let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+            let p = photo(dir.path(), files);
+            assert_eq!(full_size(&p, from_raf).unwrap(), size, "kind {i}");
+            // A RAF that claims a raw it doesn't have can't be developed.
+            if let Ok((rgb, _)) = export_picture(&p, &sized(None, from_raf)) {
+                assert_eq!((rgb.width, rgb.height), size, "kind {i}");
+            }
+        }
+        // A turn in the sidecar wins over the file's orientation.
+        let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+        let p = photo(dir.path(), &[("a.jpg", solid_jpeg(600, 400, BLUE))]);
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        assert_eq!(full_size(&p, false).unwrap(), (400, 600));
+    }
+
+    #[test]
+    fn the_exported_size_keeps_the_shape_and_never_grows() {
+        assert_eq!(exported_size((7728, 5152), Some(2048)), (2048, 1365));
+        assert_eq!(exported_size((5152, 7728), Some(2048)), (1365, 2048));
+        assert_eq!(exported_size((7728, 5152), None), (7728, 5152));
+        assert_eq!(exported_size((600, 400), Some(6000)), (600, 400));
+        assert_eq!(exported_size((4000, 1), Some(100)), (100, 1));
+    }
+
+    #[test]
+    fn the_output_folder_is_inside_the_photos_folder_or_one_for_all() {
+        let shoot = Path::new("/photos/shoot");
+        let home = Some(Path::new("/home/u"));
+        let at = |folder: &str| output_folder(folder, shoot, home).map_err(|e| e.kind());
+        assert_eq!(at("./export"), Ok(PathBuf::from("/photos/shoot/export")));
+        assert_eq!(at("./a/./b/"), Ok(PathBuf::from("/photos/shoot/a/b")));
+        assert_eq!(at("./"), Ok(PathBuf::from("/photos/shoot")));
+        assert_eq!(at("~/out"), Ok(PathBuf::from("/home/u/out")));
+        assert_eq!(at("/srv/out"), Ok(PathBuf::from("/srv/out")));
+        for wrong in ["export", "./../out", "", "/a\0b"] {
+            assert_eq!(at(wrong), Err(io::ErrorKind::InvalidInput), "{wrong:?}");
+        }
+        assert!(output_folder("~/out", shoot, None).is_err());
+    }
+
+    #[test]
+    fn an_output_folder_is_made_as_a_move_target_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Inside the photo's folder, with the folders between.
+        let inside = tmp.path().join("a").join("b");
+        make_output_folder(&inside, "./a/b").unwrap();
+        assert!(inside.is_dir());
+        make_output_folder(&inside, "./a/b").unwrap();
+        // Any other only has its last folder made.
+        let far = tmp.path().join("gone").join("out");
+        let full = far.to_str().unwrap().to_owned();
+        let e = make_output_folder(&far, &full).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        assert!(!tmp.path().join("gone").exists());
+        let near = tmp.path().join("out");
+        make_output_folder(&near, near.to_str().unwrap()).unwrap();
+        assert!(near.is_dir());
     }
 
     #[test]
