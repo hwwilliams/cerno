@@ -37,6 +37,25 @@ pub fn show<T>(
     modal
 }
 
+/// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
+/// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
+/// behind it. A focus the user moved elsewhere stays. `waiting` holds whether `finish` was off in the
+/// last frame, so `back` may have the focus in its place.
+pub fn focus_finish(
+    ui: &egui::Ui,
+    waiting: &mut bool,
+    ready: bool,
+    (finish, back): (&egui::Response, &egui::Response),
+) {
+    let focus = ui.ctx().memory(egui::Memory::focused);
+    let was_waiting = std::mem::replace(waiting, !ready);
+    if ready && (focus.is_none() || was_waiting && focus == Some(back.id)) {
+        finish.request_focus();
+    } else if !ready && focus.is_none_or(|id| id == finish.id) {
+        back.request_focus();
+    }
+}
+
 /// Drops each Enter or Space that repeats while the key is held, or that has another key with it. egui
 /// takes them all for a click on the button with the focus. So holding the keys that open a dialog would
 /// press its button before anybody has seen it.

@@ -141,15 +141,7 @@ impl Open {
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
             }
-            // The keyboard is always in the dialog. It's on Clear once that is on, unless it was moved to
-            // something else.
-            let focus = ui.ctx().memory(egui::Memory::focused);
-            let was_waiting = std::mem::replace(&mut self.waiting, !ready);
-            if ready && (focus.is_none() || was_waiting && focus == Some(cancel.id)) {
-                clear.request_focus();
-            } else if !ready && focus.is_none_or(|id| id == clear.id) {
-                cancel.request_focus();
-            }
+            dialog::focus_finish(ui, &mut self.waiting, ready, (&clear, &cancel));
         });
         clicked
     }

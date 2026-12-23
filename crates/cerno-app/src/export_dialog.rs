@@ -4,19 +4,24 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::thread;
 
-use cerno_core::export::{Export, OutputFolder, exported_size};
+use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
 use cerno_core::{ExportFolder, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings};
 
+use eframe::egui;
+
 use crate::details::Details;
-use crate::export_run::{IfExists, Job, Order, Protected, folder_text};
+use crate::dialog;
+use crate::export_run::{ExportRun, IfExists, Job, Order, Outcome, Protected, folder_text};
 use crate::list::{self, Row};
+use crate::look;
 use crate::marks::Marks;
 use crate::run::count;
 use crate::selection::Selection;
-use crate::settings_dialog::export::{folder_advice, pattern_advice};
+use crate::settings_dialog::export::{FOLDER, PATTERN, folder_advice, pattern_advice};
 use crate::settings_dialog::metadata::line_name;
 use crate::settings_dialog::presets::{preset_advice, typed_numbers, typed_preset};
 use crate::show::{Filter, Show};
@@ -527,10 +532,403 @@ pub fn metadata_line(settings: &Settings) -> String {
     text + " Change this in Settings."
 }
 
+/// The width of what's in the dialog, in a window with room for it.
+const WIDTH: f32 = 560.0;
+
+/// The room the line at the foot of the dialog and the space above it take.
+const FOOT: f32 = 48.0;
+
+/// The choices for a file that has the export's name, and what the dialog calls each (D-45).
+const IF_EXISTS: [(IfExists, &str); 3] = [
+    (IfExists::Number, "Add a number: _2, _3…"),
+    (IfExists::Skip, "Skip that photo"),
+    (IfExists::Replace, "Replace the file"),
+];
+
+/// The titles of the custom size's fields, and their hints.
+const CUSTOM_FIELDS: [(&str, &str); 3] = [
+    ("Long side (px, 0 = full)", "0"),
+    ("Quality", "50–100"),
+    ("Max MB", "none"),
+];
+
+/// The dialog, open or closed, and the export it started.
+#[derive(Default)]
+pub struct ExportDialog {
+    /// E was pressed, and the dialog opens when it's next drawn.
+    opening: bool,
+    open: Option<Open>,
+    run: Option<ExportRun>,
+}
+
+/// What the dialog holds while it's open.
+struct Open {
+    picked: Picked,
+    /// What it opened with, which tells whether anything was changed (D-39).
+    start: Picked,
+    /// A click outside found changes, so the dialog asks to export or cancel (D-39).
+    ask: bool,
+    /// Export was off in the last frame, so Cancel may have the keyboard focus in its place.
+    waiting: bool,
+    /// The photos were picked in the dialog. Until they are, they follow what the window offers first.
+    chosen: bool,
+    /// A text field had the keyboard focus last, and nothing else has had it since.
+    in_field: bool,
+    /// A text field has the keyboard focus this frame, or gave it up.
+    field_now: bool,
+    /// The size of the first photo's picture, once it's been read.
+    full: Option<FullSize>,
+    names: NameCache,
+}
+
+/// The size of a photo's picture, for the sizes the dialog offers.
+struct FullSize {
+    key: PathBuf,
+    /// Whether the export starts from its RAF.
+    from_raf: bool,
+    /// None when it can't be read.
+    size: Option<(u32, u32)>,
+}
+
+enum Click {
+    Cancel,
+    Export,
+}
+
+impl ExportDialog {
+    pub fn is_open(&self) -> bool {
+        self.opening || self.open.is_some()
+    }
+
+    pub fn open(&mut self) {
+        self.opening |= self.open.is_none();
+    }
+
+    /// Whether an export is running. Another can't start until it ends (D-47).
+    pub fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// Finishes the photo the export is at, and exports no more.
+    pub fn stop(&self) {
+        self.run.iter().for_each(ExportRun::stop);
+    }
+
+    /// How the export went, once, when it has ended. An error means that Cerno panicked outside a photo.
+    pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
+        let outcome = self.run.as_mut()?.poll()?;
+        self.run = None;
+        Some(outcome)
+    }
+
+    /// Draws the dialog when it's open. Call it after the window, so it's over that. Export starts the
+    /// export, and closes the dialog.
+    pub fn show(&mut self, ctx: &egui::Context, window: &Window) {
+        if std::mem::take(&mut self.opening) {
+            let picked = Picked::new(window);
+            self.open = Some(Open {
+                start: picked.clone(),
+                picked,
+                ask: false,
+                waiting: false,
+                chosen: false,
+                in_field: false,
+                field_now: false,
+                full: None,
+                names: NameCache::default(),
+            });
+        }
+        let running = self.is_running();
+        let Some(open) = &mut self.open else { return };
+        dialog::only_new_presses(ctx);
+        let choices = window.photo_choices();
+        if !open.chosen {
+            // A selection, or the filter's group once its marks are read (D-44).
+            let first = window.first_choice(&choices);
+            open.start.which.clone_from(&first);
+            open.picked.which = first;
+        } else if !(open.picked.which.as_ref()).is_some_and(|which| offers(&choices, which)) {
+            // The photos picked are gone, or no longer in the group. Export is off until others are.
+            open.picked.which = None;
+        }
+        let room = dialog::room(ctx);
+        let modal = dialog::show(ctx, "export", |ui| {
+            open.contents(ui, room, window, &choices, running)
+        });
+        let (outside, close) = (modal.backdrop_response.clicked(), modal.should_close());
+        let (clicked, plan) = modal.inner;
+        open.chosen |= open.picked.which != open.start.which;
+        let changed = open.picked != open.start;
+        if !changed {
+            open.ask = false;
+        }
+        match clicked {
+            Some(Click::Export) => {
+                if let Some(order) = plan.order(&open.picked, window) {
+                    self.run = Some(ExportRun::start(ctx, order));
+                    self.open = None;
+                }
+            }
+            Some(Click::Cancel) => self.open = None,
+            None => {
+                if outside && changed {
+                    open.ask = true;
+                } else if close {
+                    self.open = None;
+                }
+            }
+        }
+    }
+}
+
+impl Open {
+    /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked, and the plan made
+    /// with the choices as they are now.
+    fn contents<'w>(
+        &mut self,
+        ui: &mut egui::Ui,
+        room: egui::Vec2,
+        window: &'w Window,
+        choices: &[(Which, String)],
+        running: bool,
+    ) -> (Option<Click>, Plan<'w>) {
+        ui.set_width(room.x.min(WIDTH));
+        ui.heading("Export");
+        ui.weak("Files are saved as sRGB JPEGs.");
+        ui.add_space(8.0);
+        // Made before the choices are drawn, so they leave room for what it says under them. A choice
+        // changed this frame shows in the next one.
+        let plan = Plan::new(&self.picked, window, &mut self.names);
+        let width = ui.available_width();
+        let warnings: Vec<_> = (plan.problems.iter())
+            .map(|problem| look::Warning::new(ui, problem, width))
+            .collect();
+        let summary = plan.problems.is_empty().then(|| {
+            let text = egui::WidgetText::from(plan.summary(&self.picked));
+            text.into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                width,
+                egui::TextStyle::Body,
+            )
+        });
+        let gap = ui.spacing().item_spacing.y;
+        let heights = warnings
+            .iter()
+            .map(look::Warning::size)
+            .chain(summary.iter().map(|s| s.size()));
+        let under: f32 = heights.map(|size| size.y + gap).sum();
+        let used = ui.min_rect().height();
+        let before = self.picked.clone();
+        self.field_now = false;
+        egui::ScrollArea::vertical()
+            .max_height((room.y - used - under - FOOT).max(0.0))
+            .show(ui, |ui| self.choices(ui, window, choices, &plan));
+        if self.picked != before {
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(8.0);
+        for warning in &warnings {
+            warning.show(ui);
+        }
+        if let Some(summary) = summary {
+            ui.label(summary);
+        }
+        ui.separator();
+        (self.foot(ui, &plan, running), plan)
+    }
+
+    /// The choices: the photos, the size, where the files go and what they're called.
+    fn choices(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: &Window,
+        choices: &[(Which, String)],
+        plan: &Plan,
+    ) {
+        let picked = &mut self.picked;
+        let title = ui.label(look::bold_text("Photos"));
+        let chosen = choices
+            .iter()
+            .find(|(which, _)| Some(which) == picked.which.as_ref());
+        let none = match choices.is_empty() {
+            true => "No photos",
+            false => "Pick the photos",
+        };
+        let text = chosen.map_or(none, |(_, label)| label.as_str());
+        egui::ComboBox::from_id_salt("export photos")
+            .selected_text(text)
+            .width(ui.available_width().min(WIDTH))
+            .show_ui(ui, |ui| {
+                for (which, label) in choices {
+                    ui.selectable_value(&mut picked.which, Some(which.clone()), label);
+                }
+            })
+            .response
+            .labelled_by(title.id);
+
+        ui.add_space(12.0);
+        ui.label(look::bold_text("Size"));
+        let first = plan.photos.first();
+        let from_raf = picked.from_raf;
+        let full = first.and_then(|row| {
+            let known = (self.full.as_ref())
+                .filter(|full| full.key == row.key && full.from_raf == from_raf);
+            if known.is_none() {
+                // Only the file's headers are read, once for each photo.
+                self.full = Some(FullSize {
+                    key: row.key.clone(),
+                    from_raf,
+                    size: full_size(&row.photo, from_raf).ok(),
+                });
+            }
+            self.full.as_ref()?.size
+        });
+        for (i, preset) in window.settings.presets.iter().enumerate() {
+            let label = match preset.problem() {
+                Some(_) => format!("{} (can't be used)", preset.name),
+                None => size_label(&preset.name, preset, full),
+            };
+            look::radio(ui, &mut picked.size, SizeChoice::Preset(i), &label);
+        }
+        let custom = typed_preset(CUSTOM, picked.custom.each_ref().map(String::as_str));
+        let label = match custom {
+            Ok(custom) => size_label(CUSTOM, &custom, full),
+            Err(_) => CUSTOM.to_owned(),
+        };
+        look::radio(ui, &mut picked.size, SizeChoice::Custom, &label);
+        if picked.size == SizeChoice::Custom {
+            ui.horizontal_wrapped(|ui| {
+                for ((title, hint), text) in CUSTOM_FIELDS.iter().zip(&mut picked.custom) {
+                    let title = ui.weak(*title);
+                    let field = egui::TextEdit::singleline(text)
+                        .hint_text(*hint)
+                        .desired_width(64.0);
+                    let field = look::text_box(ui, field).labelled_by(title.id);
+                    self.field_now |= field.has_focus() || field.lost_focus();
+                }
+            });
+        }
+        if let (Some(first), Some(_), 2..) = (first, full, plan.photos.len()) {
+            ui.weak(format!(
+                "The sizes are those of {}, the first photo.",
+                first.name
+            ));
+        }
+
+        ui.add_space(12.0);
+        ui.label(look::bold_text("For a RAF+JPEG pair, start from"));
+        look::radio(
+            ui,
+            &mut picked.from_raf,
+            false,
+            "The camera JPEG, which keeps the film simulation",
+        );
+        look::radio(ui, &mut picked.from_raf, true, "The RAF, converted");
+        ui.weak(
+            "A photo with only a RAF is always converted. A photo with only a JPEG always uses it.",
+        );
+
+        ui.add_space(12.0);
+        ui.weak(metadata_line(window.settings));
+
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        for (title, text, hint, note) in [
+            (
+                FOLDER,
+                &mut picked.folder,
+                "./export or ~/path",
+                "./ means inside each photo's own folder. A fixed folder starts with ~/ or /.",
+            ),
+            (
+                PATTERN,
+                &mut picked.pattern,
+                "{name}_{preset}",
+                "Text and tags: {name}, {preset}, {date} and {n}.",
+            ),
+        ] {
+            let title = ui.label(look::bold_text(title));
+            let field = egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .desired_width(width);
+            let field = look::text_box(ui, field).labelled_by(title.id);
+            self.field_now |= field.has_focus() || field.lost_focus();
+            ui.weak(note);
+            ui.add_space(8.0);
+        }
+
+        let title = ui.label(look::bold_text("If a file with that name exists"));
+        let chosen = IF_EXISTS
+            .iter()
+            .find(|(choice, _)| *choice == picked.if_exists);
+        egui::ComboBox::from_id_salt("export if exists")
+            .selected_text(chosen.map_or("", |(_, text)| *text))
+            .show_ui(ui, |ui| {
+                for (choice, text) in IF_EXISTS {
+                    ui.selectable_value(&mut picked.if_exists, choice, text);
+                }
+            })
+            .response
+            .labelled_by(title.id);
+    }
+
+    /// The line at the foot of the dialog: Export and Cancel, and what Export waits for.
+    fn foot(&mut self, ui: &mut egui::Ui, plan: &Plan, running: bool) -> Option<Click> {
+        let mut clicked = None;
+        // One line high. By itself, it would take all the height that's left.
+        let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(line, from_right, |ui| {
+            let text = match plan.photos.len() {
+                0 => "Export".to_owned(),
+                n => format!("Export {}", list::photos(n)),
+            };
+            let ready = plan.is_ready() && !running;
+            let export = ui.add_enabled(ready, look::finish_button(&text));
+            if export.clicked() {
+                clicked = Some(Click::Export);
+            }
+            let cancel = ui.button("Cancel");
+            if cancel.clicked() {
+                clicked = Some(Click::Cancel);
+            }
+            // Enter in a text field gives up its focus. While Export is off, the focus stays off Cancel
+            // then, so pressing Enter again doesn't throw the options away.
+            let focus = ui.ctx().memory(egui::Memory::focused);
+            if self.field_now {
+                self.in_field = true;
+            } else if focus.is_some() {
+                self.in_field = false;
+            }
+            if ready || !self.in_field {
+                dialog::focus_finish(ui, &mut self.waiting, ready, (&export, &cancel));
+            } else {
+                self.waiting = true;
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.shrink_clip_rect(ui.max_rect());
+                if self.ask {
+                    let text = match ready {
+                        true => "You changed the options. Export, or Cancel.",
+                        false => "You changed the options. Cancel leaves without exporting.",
+                    };
+                    look::Warning::new(ui, text, f32::INFINITY).show(ui);
+                } else if let Some(waiting) = plan.waiting {
+                    ui.spinner();
+                    ui.weak(waiting);
+                } else if running {
+                    ui.weak("An export is running. Export waits for it to end.");
+                }
+            });
+        });
+        clicked
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use cerno_core::{Mark, Scan, write_mark};
 
