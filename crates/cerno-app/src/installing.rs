@@ -17,9 +17,10 @@ use crate::task::Task;
 pub const PUBLIC_KEY: Option<&str> = None;
 
 /// Downloads `release`'s file for this system, checks its signature and puts it in place of this
-/// copy. It stops when the flag is set, and tells the bytes that have arrived so far.
+/// copy. It stops when the flag is set, and tells the bytes that have arrived so far, with the
+/// file's size.
 pub type Installer =
-    Arc<dyn Fn(&Release, &AtomicBool, &mut dyn FnMut(u64)) -> Result<(), Error> + Send + Sync>;
+    Arc<dyn Fn(&Release, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<(), Error> + Send + Sync>;
 
 /// What the update dialog offers this copy of Cerno.
 #[derive(Clone)]
@@ -58,6 +59,8 @@ fn installer(place: Place, key: &'static str) -> Installer {
             .download_path()
             .ok_or_else(|| cant_replace("this copy can't replace itself"))?;
         place.remove_leftovers();
+        let size = download.file.size;
+        let progress = |arrived| progress(arrived, size);
         cerno_update::fetch(&Client::new(), download, &to, key, stop, progress)?;
         place.replace_with(&to)
     })
@@ -85,14 +88,14 @@ impl Restart {
 }
 
 /// How the install stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State<'a> {
     /// Not started, or stopped.
     Idle,
     /// Downloading: the bytes that have arrived, and the file's size.
     Running { arrived: u64, size: u64 },
     /// It failed, and why. The running copy is as it was.
-    Failed(String),
+    Failed(&'a str),
     /// The new version is in place, and runs once Cerno restarts.
     Done,
 }
@@ -100,81 +103,95 @@ pub enum State {
 /// The install, running or ended.
 #[derive(Default)]
 pub struct Installing {
-    running: Option<Running>,
-    ended: Option<Result<(), String>>,
+    phase: Phase,
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Running(Running),
+    /// It ended, and why it failed when it did.
+    Ended(Result<(), String>),
 }
 
 struct Running {
     /// Waited for as the window closes, once told to stop, so a file is never left half replaced.
     task: Task<Result<(), Error>>,
     stop: Arc<AtomicBool>,
-    arrived: Arc<AtomicU64>,
-    size: u64,
+    /// The bytes that have arrived, and the file's size.
+    progress: Arc<[AtomicU64; 2]>,
 }
+
+/// How many bytes arrive between two repaints of the progress, at most: a tenth of the "MB" shown.
+const REPAINT_EVERY: u64 = 100_000;
 
 impl Installing {
     /// Starts installing `release` with `installer`, unless an install is running or done.
     pub fn start(&mut self, window: &egui::Context, installer: &Installer, release: &Release) {
-        if self.running.is_some() || self.state() == State::Done {
+        if matches!(self.phase, Phase::Running(_)) || self.is_done() {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let arrived = Arc::new(AtomicU64::new(0));
-        let size = System::current()
-            .and_then(|system| release.download_for(system))
-            .map_or(0, |download| download.file.size);
+        let progress = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
         let task = {
             let (installer, release) = (installer.clone(), release.clone());
-            let (stop, arrived, ctx) = (stop.clone(), arrived.clone(), window.clone());
+            let (stop, shown, ctx) = (stop.clone(), progress.clone(), window.clone());
             Task::start(window, "update", move || {
-                installer(&release, &stop, &mut |bytes| {
-                    arrived.store(bytes, Ordering::Relaxed);
-                    ctx.request_repaint();
+                installer(&release, &stop, &mut |arrived, size| {
+                    let before = shown[0].swap(arrived, Ordering::Relaxed);
+                    shown[1].store(size, Ordering::Relaxed);
+                    if before / REPAINT_EVERY != arrived / REPAINT_EVERY {
+                        ctx.request_repaint();
+                    }
                 })
             })
         };
-        self.ended = None;
-        self.running = Some(Running {
+        self.phase = Phase::Running(Running {
             task,
             stop,
-            arrived,
-            size,
+            progress,
         });
     }
 
     /// Asks a running install to stop. A file being put in place is finished first.
     pub fn stop(&self) {
-        if let Some(running) = &self.running {
+        if let Phase::Running(running) = &self.phase {
             running.stop.store(true, Ordering::Relaxed);
         }
     }
 
     /// Takes in an install that has ended. Call it each frame.
     pub fn poll(&mut self) {
-        let Some(result) = self.running.as_mut().and_then(|r| r.task.poll()) else {
+        let Phase::Running(running) = &mut self.phase else {
             return;
         };
-        self.running = None;
-        self.ended = match result {
-            Ok(Ok(())) => Some(Ok(())),
-            Ok(Err(Error::Stopped)) => None,
-            Ok(Err(e)) => Some(Err(e.to_string())),
-            Err(_) => Some(Err("the update stopped partway".into())),
+        let Some(result) = running.task.poll() else {
+            return;
+        };
+        self.phase = match result {
+            Ok(Ok(())) => Phase::Ended(Ok(())),
+            Ok(Err(Error::Stopped)) => Phase::Idle,
+            Ok(Err(e)) => Phase::Ended(Err(e.to_string())),
+            Err(_) => Phase::Ended(Err("the update stopped partway".into())),
         };
     }
 
-    pub fn state(&self) -> State {
-        if let Some(running) = &self.running {
-            return State::Running {
-                arrived: running.arrived.load(Ordering::Relaxed),
-                size: running.size,
-            };
+    pub fn state(&self) -> State<'_> {
+        match &self.phase {
+            Phase::Idle => State::Idle,
+            Phase::Running(running) => State::Running {
+                arrived: running.progress[0].load(Ordering::Relaxed),
+                size: running.progress[1].load(Ordering::Relaxed),
+            },
+            Phase::Ended(Ok(())) => State::Done,
+            Phase::Ended(Err(why)) => State::Failed(why),
         }
-        match &self.ended {
-            None => State::Idle,
-            Some(Ok(())) => State::Done,
-            Some(Err(why)) => State::Failed(why.clone()),
-        }
+    }
+
+    /// Whether the new version is in place.
+    pub fn is_done(&self) -> bool {
+        matches!(self.phase, Phase::Ended(Ok(())))
     }
 }
 
@@ -217,7 +234,7 @@ mod tests {
     fn settle(installing: &mut Installing) {
         let deadline = Instant::now() + Duration::from_secs(10);
         installing.poll();
-        while installing.running.is_some() {
+        while matches!(installing.phase, Phase::Running(_)) {
             assert!(Instant::now() < deadline, "the install never ended");
             std::thread::sleep(Duration::from_millis(1));
             installing.poll();
@@ -230,7 +247,7 @@ mod tests {
         let asked = count.clone();
         let installer: Installer = Arc::new(move |_, _, progress| {
             asked.fetch_add(1, Ordering::Relaxed);
-            progress(1000);
+            progress(1000, 1000);
             Ok(())
         });
         let mut installing = Installing::default();
@@ -264,7 +281,7 @@ mod tests {
     fn stop_ends_the_install_and_leaves_nothing_to_say() {
         let (started, wait) = mpsc::channel();
         let installer: Installer = Arc::new(move |_, stop, progress| {
-            progress(10);
+            progress(10, 1000);
             let _ = started.send(());
             let deadline = Instant::now() + Duration::from_secs(10);
             while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
@@ -278,8 +295,7 @@ mod tests {
         let State::Running { arrived, size } = installing.state() else {
             panic!("{:?}", installing.state());
         };
-        assert_eq!(arrived, 10);
-        assert_eq!(size, if System::current().is_some() { 1000 } else { 0 });
+        assert_eq!((arrived, size), (10, 1000));
         installing.stop();
         settle(&mut installing);
         assert_eq!(installing.state(), State::Idle);
