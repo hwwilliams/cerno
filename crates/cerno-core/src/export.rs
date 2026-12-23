@@ -1,15 +1,18 @@
 //! Saves a photo as a resized sRGB JPEG in another folder (D-51). The photo's own files never
 //! change.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
-use crate::pairing::Photo;
+use crate::file::{Id, exists, folder_of, place_new, replace};
+use crate::pairing::{Photo, file_type};
 use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
 use crate::preview::{Preview, camera_orientation, whole_jpeg};
 use crate::settings::MB;
-use crate::sidecar::shown_orientation;
+use crate::sidecar::{shown_orientation, sidecar_path};
 use crate::thumb::Rgb;
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
@@ -157,12 +160,111 @@ fn with_header(jpeg: &[u8], header: &[u8]) -> Vec<u8> {
     [&jpeg[..2], header, &jpeg[2..]].concat()
 }
 
+/// What to do when the export's file name is taken. Either way, a name of the photo's own files is
+/// an error of the kind `AlreadyExists`, so another name can be tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfTaken {
+    /// Leave the file that's there. The export is an error of the kind `AlreadyExists`.
+    Keep,
+    /// Put the export in its place. A photo's own files are never replaced (D-45).
+    Replace,
+}
+
+/// What an export saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub width: u32,
+    pub height: u32,
+    /// The file's size in bytes.
+    pub bytes: u64,
+    /// The JPEG quality it was saved at, lower than asked when it had to fit a size limit.
+    pub quality: u8,
+    pub source: Source,
+}
+
+/// Saves `photo` as a JPEG at `to`, as `export` says, in a folder that's there already. The file
+/// gets its name only once it's whole, so a failure leaves nothing behind (`file::place_new` has
+/// the one exception). The photo's own files never change.
+pub fn export_photo(
+    photo: &Photo,
+    export: &Export,
+    to: &Path,
+    if_taken: IfTaken,
+) -> io::Result<Exported> {
+    // Checked first too, so a name that won't do costs no picture. `save` checks again.
+    if is_own_file(photo, to)? {
+        return Err(own_file());
+    }
+    if if_taken == IfTaken::Keep && exists(to)? {
+        let why = "a file with that name is already there";
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+    }
+    let (rgb, source) = export_picture(photo, export)?;
+    let (width, height) = (rgb.width, rgb.height);
+    let (file, quality) = encode(&rgb, export, &[])?;
+    drop(rgb);
+    save(photo, &file, to, if_taken)?;
+    Ok(Exported {
+        width,
+        height,
+        bytes: file.len() as u64,
+        quality,
+        source,
+    })
+}
+
+/// Writes `file` at `to`, whole or not at all, so a full disk or a failed write leaves nothing.
+/// `to` is never one of `photo`'s own files, which is checked again just before a replace.
+fn save(photo: &Photo, file: &[u8], to: &Path, if_taken: IfTaken) -> io::Result<()> {
+    if is_own_file(photo, to)? {
+        return Err(own_file());
+    }
+    match if_taken {
+        IfTaken::Keep => place_new(to, file),
+        IfTaken::Replace => {
+            // The new file keeps the old one's permissions, as a sidecar does.
+            let permissions = fs::metadata(to).ok().map(|meta| meta.permissions());
+            let still_wanted = || Ok(!is_own_file(photo, to)?);
+            match replace(to, permissions.as_ref(), file, still_wanted)? {
+                true => Ok(()),
+                false => Err(own_file()),
+            }
+        }
+    }
+}
+
+fn own_file() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "that's the name of one of the photo's own files",
+    )
+}
+
+/// Whether `to` is one of `photo`'s files, or a name the next scan would give to the photo: its
+/// base name in its folder, with a RAF, JPEG or sidecar extension in any letter case. A file
+/// counts by what it is as well as by its name, so a link to one or another name for it counts.
+fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
+    let sidecar = sidecar_path(photo);
+    let file = Id::of(to);
+    if file.is_some() && (photo.files().chain(sidecar.as_deref())).any(|path| Id::of(path) == file)
+    {
+        return Ok(true);
+    }
+    if to.file_stem() != Some(photo.base()) || file_type(to).is_none() {
+        return Ok(false);
+    }
+    let key = photo.key().expect("a photo has a RAF or a JPEG");
+    Ok(fs::canonicalize(folder_of(to))? == fs::canonicalize(folder_of(key))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::details::tests::sample_folder;
     use crate::preview::tests::{
         camera_jpeg, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
+    use crate::sidecar::tests::names;
     use crate::thumb::Turn;
     use exif::{Tag, Value};
 
@@ -431,6 +533,410 @@ mod tests {
         let (soft, _) = export_picture(&p, &export(6000, false)).unwrap();
         assert_eq!((soft.width, soft.height), (sharp.width, sharp.height));
         assert!(soft.pixels != sharp.pixels);
+    }
+
+    /// Each file in `folder`, with its size and a sum of its bytes.
+    fn contents(folder: &Path) -> Vec<(String, usize, u64)> {
+        let files = names(folder)
+            .into_iter()
+            .filter(|n| folder.join(n).is_file());
+        files
+            .map(|n| {
+                let bytes = fs::read(folder.join(&n)).unwrap();
+                let mut sum = std::hash::DefaultHasher::new();
+                std::hash::Hasher::write(&mut sum, &bytes);
+                (n, bytes.len(), std::hash::Hasher::finish(&sum))
+            })
+            .collect()
+    }
+
+    /// The photo made of the files in `folder`, its sidecar included.
+    fn all_of(folder: &Path) -> Photo {
+        crate::pairing::pair(names(folder).iter().map(|n| folder.join(n))).remove(0)
+    }
+
+    #[test]
+    fn an_export_saves_a_whole_jpeg_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(600, 400, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a_share.jpg");
+        let export = Export {
+            quality: 85,
+            ..sized(Some(300), false)
+        };
+        let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+        let file = fs::read(&to).unwrap();
+        assert_eq!(
+            saved,
+            Exported {
+                width: 300,
+                height: 200,
+                bytes: file.len() as u64,
+                quality: 85,
+                source: Source::Jpeg,
+            }
+        );
+        assert_eq!(decoded_size(&file), (300, 200));
+        assert_eq!(names(out.path()), ["a_share.jpg"]);
+    }
+
+    #[test]
+    fn a_taken_name_is_kept_or_replaced_as_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "someone's file").unwrap();
+        let e = export_photo(&p, &sized(None, false), &to, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert!(e.to_string().contains("already there"), "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"someone's file");
+        assert_eq!(names(out.path()), ["taken.jpg"], "no hidden file is left");
+        export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn the_photos_own_files_are_never_written_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&solid_jpeg(60, 40, RED))),
+                ("a.jpg", solid_jpeg(60, 40, BLUE)),
+            ],
+        );
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let p = all_of(tmp.path());
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("a.jpg"), tmp.path().join("link.jpg")).unwrap();
+        fs::hard_link(tmp.path().join("a.raf"), tmp.path().join("hard.raf")).unwrap();
+        let before = contents(tmp.path());
+        let own = [
+            "a.jpg",
+            "a.raf",
+            "a.xmp",
+            "sub/../a.jpg",
+            "link.jpg",
+            "hard.raf",
+        ];
+        for (name, if_taken) in own
+            .iter()
+            .flat_map(|n| [(n, IfTaken::Keep), (n, IfTaken::Replace)])
+        {
+            let to = tmp.path().join(name);
+            let e = export_photo(&p, &sized(None, false), &to, if_taken).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
+            assert!(e.to_string().contains("own files"), "{name}: {e}");
+            assert_eq!(contents(tmp.path()), before, "{name}");
+        }
+        // `save` refuses them too, when it's called on its own.
+        let e = save(&p, b"x", &tmp.path().join("a.jpg"), IfTaken::Replace).unwrap_err();
+        assert!(e.to_string().contains("own files"), "{e}");
+        assert_eq!(contents(tmp.path()), before);
+        // Another name in the same folder is fine, and the photo's files stay as they were.
+        export_photo(
+            &p,
+            &sized(None, false),
+            &tmp.path().join("a_export.jpg"),
+            IfTaken::Keep,
+        )
+        .unwrap();
+        let mut after = contents(tmp.path());
+        after.retain(|(name, _, _)| name != "a_export.jpg");
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_name_the_next_scan_would_give_the_photo_isnt_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A RAF with no JPEG or sidecar yet.
+        let p = photo(tmp.path(), &[("a.raf", raf_with(&solid_jpeg(60, 40, RED)))]);
+        for name in ["a.jpg", "a.JPG", "a.jpeg", "a.xmp", "a.XMP", "a.RAF"] {
+            for if_taken in [IfTaken::Keep, IfTaken::Replace] {
+                let to = tmp.path().join(name);
+                let e = export_photo(&p, &sized(None, false), &to, if_taken).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
+                assert!(e.to_string().contains("own files"), "{name}: {e}");
+                assert_eq!(names(tmp.path()), ["a.raf"], "{name}");
+            }
+        }
+        // Another base name, or the same one in another folder, is fine.
+        fs::create_dir(tmp.path().join("out")).unwrap();
+        for name in ["b.jpg", "a_2.jpg", "A.jpg", "out/a.jpg"] {
+            let to = tmp.path().join(name);
+            export_photo(&p, &sized(None, false), &to, IfTaken::Keep).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("shared.jpg");
+        fs::write(&to, "old").unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o664)).unwrap();
+        export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        assert_eq!(
+            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+            0o664
+        );
+    }
+
+    #[test]
+    fn an_export_that_fails_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a.jpg");
+        assert!(export_photo(&p, &sized(None, false), &to, IfTaken::Keep).is_err());
+        // Too big at quality 50.
+        let p = photo(tmp.path(), &[("b.jpg", solid_jpeg(60, 40, BLUE))]);
+        let tiny = Export {
+            most_bytes: Some(10),
+            ..sized(None, false)
+        };
+        let e = export_photo(&p, &tiny, &to, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+        // A folder that isn't there.
+        let gone = out.path().join("gone/a.jpg");
+        let e = export_photo(&p, &sized(None, false), &gone, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(names(out.path()).is_empty());
+    }
+
+    /// Runs `on_a_full_disk` with a disk of its own, which takes a user namespace. Some systems
+    /// don't allow one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_fills_up_leaves_no_half_file() {
+        crate::file::tests::on_small_disk("export::tests::on_a_full_disk");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by a_disk_that_fills_up_leaves_no_half_file"]
+    fn on_a_full_disk() {
+        let Some(disk) = crate::file::tests::small_disk() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let file = vec![0xAB; 2_000_000];
+        let e = save(&p, &file, &disk.join("a.jpg"), IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull, "{e}");
+        assert!(names(&disk).is_empty());
+        // A file being replaced stays as it was.
+        fs::write(disk.join("a.jpg"), "old").unwrap();
+        let e = save(&p, &file, &disk.join("a.jpg"), IfTaken::Replace).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull, "{e}");
+        assert_eq!(names(&disk), ["a.jpg"]);
+        assert_eq!(fs::read(disk.join("a.jpg")).unwrap(), b"old");
+    }
+
+    /// A folder for files made from the samples, under `target/` on the disk, since the temp folder
+    /// may be held in memory.
+    fn on_disk() -> tempfile::TempDir {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&target).unwrap();
+        tempfile::tempdir_in(target).unwrap()
+    }
+
+    /// The sample photo `name` made of the files with these extensions.
+    fn sample(name: &str, extensions: &[&str]) -> Photo {
+        let files = extensions
+            .iter()
+            .map(|ext| sample_folder().join(format!("{name}.{ext}")));
+        crate::pairing::pair(files).remove(0)
+    }
+
+    /// The JPEG at `path`, decoded whole.
+    fn decoded(path: &Path) -> Rgb {
+        let jpeg = fs::read(path).unwrap();
+        let preview = Preview {
+            jpeg,
+            shape: None,
+            orientation: 1,
+        };
+        picture(&preview, u32::MAX).unwrap()
+    }
+
+    /// `rgb` turned by an EXIF orientation.
+    fn turned(rgb: &Rgb, orientation: u16) -> Rgb {
+        let (width, height, pixels) =
+            crate::thumb::orient(rgb.width, rgb.height, rgb.pixels.clone(), orientation);
+        Rgb {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// How far apart two pictures of the same size are, as the mean difference of each colour.
+    fn difference(a: &Rgb, b: &Rgb) -> f64 {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let sum: u64 = (a.pixels.iter().zip(&b.pixels))
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum();
+        sum as f64 / a.pixels.len() as f64
+    }
+
+    #[test]
+    #[ignore]
+    fn each_sample_kind_exports_at_a_preset_and_at_full_size() {
+        let out = on_disk();
+        let kinds: [(&[&str], bool, [Source; 2]); 4] = [
+            (&["jpg"], false, [Source::Jpeg; 2]),
+            (&["raf"], false, [Source::RafPreview, Source::Raw]),
+            (&["raf", "jpg"], false, [Source::Jpeg; 2]),
+            (&["raf", "jpg"], true, [Source::RafPreview, Source::Raw]),
+        ];
+        for (n, (extensions, from_raf, sources)) in kinds.into_iter().enumerate() {
+            let p = sample("2026-12-20_0003", extensions);
+            for (long, size, source) in [(Some(2048), 2048, sources[0]), (None, 7728, sources[1])] {
+                let to = out.path().join(format!("{n}-{size}.jpg"));
+                let export = sized(long, from_raf);
+                let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+                let size_saved = decoded_size(&fs::read(&to).unwrap());
+                let what = format!("{extensions:?} from_raf {from_raf} at {long:?}");
+                let (w, h) = crate::thumb::fit(7728, 5152, size);
+                let expected = (w as usize, h as usize);
+                assert_eq!(size_saved, expected, "{what}");
+                assert_eq!(saved.source, source, "{what}");
+                assert_eq!(saved.bytes, fs::metadata(&to).unwrap().len());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_pair_exported_from_its_jpeg_matches_that_jpeg() {
+        let out = on_disk();
+        let pair = sample("2026-12-20_0004", &["raf", "jpg"]);
+        let jpg = sample("2026-12-20_0004", &["jpg"]);
+        // Sizes the RAF's preview could fill, and the whole JPEG.
+        for long in [2048, 4416, 7728] {
+            let to = out.path().join(format!("{long}.jpg"));
+            let export = Export {
+                quality: 100,
+                ..sized(Some(long), false)
+            };
+            assert_eq!(
+                export_photo(&pair, &export, &to, IfTaken::Keep)
+                    .unwrap()
+                    .source,
+                Source::Jpeg
+            );
+            let camera = crate::load_picture(&jpg, Size::long_side(long))
+                .unwrap()
+                .rgb;
+            let d = difference(&decoded(&to), &camera);
+            assert!(d < 1.0, "{long}: {d:.2}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn sample_portraits_and_turned_photos_export_upright() {
+        let out = on_disk();
+        // The camera turned this one 90° to the left.
+        let pair = sample("2026-12-20_0001", &["raf", "jpg"]);
+        // As the browser shows it, upright: the camera JPEG, or the RAF's preview.
+        let jpg = sample("2026-12-20_0001", &["jpg"]);
+        let raf = sample("2026-12-20_0001", &["raf"]);
+        for (from_raf, shown) in [(false, jpg), (true, raf)] {
+            let to = out.path().join(format!("portrait-{from_raf}.jpg"));
+            export_photo(&pair, &sized(Some(2048), from_raf), &to, IfTaken::Keep).unwrap();
+            let exported = decoded(&to);
+            assert_eq!((exported.width, exported.height), (1365, 2048));
+            let shown = crate::load_picture(&shown, Size::long_side(2048))
+                .unwrap()
+                .rgb;
+            let d = difference(&exported, &shown);
+            // Saving it again as a JPEG changes it a little. Upside down would change it far more.
+            let upside_down = difference(&exported, &turned(&shown, 3));
+            assert!(
+                d < 4.0 && upside_down > 4.0 * d,
+                "from_raf {from_raf}: {d:.2}, {upside_down:.2}"
+            );
+        }
+        // A copy turned 90° to the right in its sidecar.
+        let copy = on_disk();
+        fs::copy(
+            sample_folder().join("2026-12-20_0003.jpg"),
+            copy.path().join("a.jpg"),
+        )
+        .unwrap();
+        let p = crate::pairing::pair([copy.path().join("a.jpg")]).remove(0);
+        let before = out.path().join("before.jpg");
+        export_photo(&p, &sized(Some(2048), false), &before, IfTaken::Keep).unwrap();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let after = out.path().join("after.jpg");
+        export_photo(&p, &sized(Some(2048), false), &after, IfTaken::Keep).unwrap();
+        // Turned right, and for comparison turned left, which has the same size.
+        let before = decoded(&before);
+        let [right, left] = [6, 8].map(|orientation| turned(&before, orientation));
+        let after = decoded(&after);
+        assert_eq!((after.width, after.height), (1365, 2048));
+        let [d, wrong] = [right, left].map(|turned| difference(&after, &turned));
+        assert!(d < 4.0 && wrong > 4.0 * d, "{d:.2}, {wrong:.2}");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_export_with_a_size_limit_is_never_bigger() {
+        let out = on_disk();
+        let p = sample("2026-12-20_0004", &["jpg"]);
+        for (long, most) in [(None, 10_000_000), (None, 3_000_000), (Some(2048), 300_000)] {
+            let to = out.path().join(format!("{most}.jpg"));
+            let export = Export {
+                quality: 95,
+                most_bytes: Some(most),
+                ..sized(long, false)
+            };
+            let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+            let bytes = fs::metadata(&to).unwrap().len();
+            assert!(bytes <= most, "{bytes} > {most}");
+            assert!(saved.quality >= LOWEST_QUALITY);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_sample_pairs_files_stay_the_same_byte_for_byte() {
+        let dir = on_disk();
+        for ext in ["raf", "jpg"] {
+            let from = sample_folder().join(format!("2026-12-20_0003.{ext}"));
+            fs::copy(from, dir.path().join(format!("a.{ext}"))).unwrap();
+        }
+        crate::turn_photo(&all_of(dir.path()), Turn::Left).unwrap();
+        let p = all_of(dir.path());
+        let before = contents(dir.path());
+        // Into the photo's own folder, from each file, at a preset and at full size.
+        for (n, (long, from_raf)) in [
+            (Some(2048), false),
+            (None, false),
+            (Some(2048), true),
+            (None, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let to = dir.path().join(format!("export-{n}.jpg"));
+            export_photo(&p, &sized(long, from_raf), &to, IfTaken::Replace).unwrap();
+        }
+        for name in ["a.raf", "a.jpg", "a.xmp"] {
+            let to = dir.path().join(name);
+            let e = export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+            assert!(e.to_string().contains("own files"), "{name}: {e}");
+        }
+        let mut after = contents(dir.path());
+        after.retain(|(name, _, _)| !name.starts_with("export-"));
+        assert_eq!(after, before);
     }
 
     #[test]

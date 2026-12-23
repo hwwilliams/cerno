@@ -237,6 +237,18 @@ pub(crate) fn write_new(
     written
 }
 
+/// Writes `contents` to a new file at `path`, whole or not at all. They go to a hidden file in the
+/// same folder first, which then gets its name, so a crash or a full disk leaves no part of the
+/// file under it. A disk that can neither rename without replacing nor give a file a second name
+/// is the exception: the file is copied to its name there, and a crash can leave part of it. It
+/// never takes the place of anything: when the name is taken, even by a link, the error is
+/// `AlreadyExists`.
+pub(crate) fn place_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    TempFile::holding(folder_of(path), None, contents)?.place(path)?;
+    sync_folder(path);
+    Ok(())
+}
+
 /// Makes a new file at `path`. When `private`, only its owner can read it for now.
 fn create_new(path: &Path, private: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
@@ -1103,6 +1115,45 @@ pub(crate) mod hooks {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Runs the ignored test `test`, given by its full name, on a disk of 1 MB, which it finds with
+    /// `small_disk`. The test runs in a namespace of its own, where the disk is mounted. It's
+    /// skipped when this system can't make one, as some don't allow it, and fails when the test does.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn on_small_disk(test: &str) {
+        use std::process::Command;
+        let disk = tempfile::tempdir().unwrap();
+        let mount = r#"mount -t tmpfs -o size=1m tmpfs "$CERNO_SMALL_DISK""#;
+        let run = |script: &str| {
+            Command::new("unshare")
+                .args(["-Urm", "sh", "-c", script])
+                .env("CERNO_SMALL_DISK", disk.path())
+                .env("CERNO_TESTS", std::env::current_exe().unwrap())
+                .env("CERNO_TEST", test)
+                .output()
+        };
+        if !run(mount).is_ok_and(|output| output.status.success()) {
+            println!("skipped: this system can't give the test a small disk");
+            return;
+        }
+        let test = r#""$CERNO_TESTS" --exact "$CERNO_TEST" --ignored --nocapture"#;
+        let output = run(&format!("{mount} && {test}")).unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed") && !said.contains("skipped"),
+            "{said}"
+        );
+    }
+
+    /// The disk of 1 MB for a test that `on_small_disk` runs, or None when it's run another way.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn small_disk() -> Option<PathBuf> {
+        let disk = std::env::var_os("CERNO_SMALL_DISK").map(PathBuf::from);
+        if disk.is_none() {
+            println!("skipped: only the test that makes a small disk runs this one");
+        }
+        disk
+    }
 
     #[cfg(unix)]
     #[test]
