@@ -17,6 +17,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are copies of the sample set, made in `target/`.
+- `cargo test --release -p cerno-app --test export_speed -- --ignored --nocapture` times each frame while the window steps through 3,000 photos and marks some of them, as all 3,000 export behind it. It measures 20 seconds, then presses Stop. The photos link to the sample set, and the links and the exported files are made in `target/`.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A RAF+JPG pair shot in Adobe RGB, to check that its export looks the same in another app as the camera JPEG (D-51).
