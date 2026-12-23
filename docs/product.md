@@ -166,6 +166,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-150 | At `info`, the log has the version, the system and the folder that opened, written at start. Then it has the settings file's path, and whether Cerno could read it (D-125). It names each photo that Apply moved or trashed, and each one it couldn't, with the reason. It has each export and its result, every warning shown on screen, and the update check and its result (D-134). At `debug`, it adds how long each picture took to load and to develop, and what the cache added and dropped. |
 | D-151 | The path of the home folder shows as `~` in every line of the log. That holds for Cerno's own lines and other libraries' lines, error messages included. The log still names photos and folders, so the user can read it before sending it to anyone. |
 | D-152 | Lines go to the log file on a background thread, so culling never waits on the disk (D-09). A `debug` line costs next to nothing when the level is `info`. When the disk falls so far behind that the queue fills, new lines are dropped, and the file then says how many were lost. |
+| D-153 | While an export runs, a slim bar along the bottom of full view shows its count and a Stop button (user, 2026-12-23). The bar sits under the picture, and it goes away when the export ends. The user picked it over leaving full view as it was, and over a count with no Stop. |
 
 ## Scope
 
