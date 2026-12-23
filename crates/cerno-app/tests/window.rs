@@ -893,6 +893,191 @@ fn marks_show_on_the_cells_and_in_the_status_bar() {
     assert_eq!(lit_keys(&harness), [""; 0]);
 }
 
+#[test]
+fn a_mark_and_a_turn_from_another_app_show() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.jpg");
+    put(tmp.path(), "a.jpg", &split_jpeg(RED, BLUE));
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::I);
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    // Another app writes a rating of -1, which is a delete mark (D-16).
+    put(tmp.path(), "a.xmp", rated(-1).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  marked for delete");
+    put(tmp.path(), "a.xmp", rated(3).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    let photo = cerno_core::pair([file]).remove(0);
+    cerno_core::turn_photo(&photo, cerno_core::Turn::Right).unwrap();
+    wait_for_both_upright(&mut harness, "a  ·");
+}
+
+/// A sidecar as another app writes it, with this rating.
+fn rated(rating: i32) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}"/>
+ </rdf:RDF>
+</x:xmpmeta>"#
+    )
+}
+
+#[test]
+fn a_photo_that_takes_the_name_of_a_marked_one_has_no_mark() {
+    let tmp = shoot(&[("sub/a.jpg", 1), (".other/a.jpg", 2)]);
+    let sub = tmp.path().join("sub");
+    mark(&sub.join("a.jpg"), cerno_core::Mark::Delete);
+    // Long enough ago that Cerno doesn't keep an eye on it.
+    let sidecar = File::options().write(true).open(sub.join("a.xmp"));
+    (sidecar.unwrap().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    let mut harness = open(tmp.path());
+    let label = "a  ·  JPG only  ·  sub";
+    wait_for_label(&mut harness, &format!("{label}  ·  marked for delete"));
+    // Another folder takes the place of its own, so nothing happens to the sidecar itself.
+    fs::rename(&sub, tmp.path().join(".gone")).unwrap();
+    fs::rename(tmp.path().join(".other"), &sub).unwrap();
+    wait_for_label(&mut harness, label);
+}
+
+#[test]
+fn a_photo_that_takes_the_name_of_one_that_went_out_of_view_is_filtered_by_its_own_mark() {
+    let files = ["x/a.jpg", "x/b.jpg", "x/c.jpg", "x/d.jpg", "y/e.jpg"];
+    let tmp = shoot(&files.map(|file| (file, 1)));
+    let x = tmp.path().join("x");
+    mark(&x.join("a.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(tmp.path());
+    harness.get_by_label("x").click();
+    harness.run();
+    pick_filter(&mut harness, "Show Unmarked, 3 photos");
+    assert_eq!(cells(&harness), ["b", "c", "d"]);
+    harness.get_by_label("y").click();
+    harness.run();
+    for file in ["a.jpg", "a.xmp"] {
+        fs::remove_file(x.join(file)).unwrap();
+    }
+    // The folder's count in the tree.
+    wait_for_label(&mut harness, "3");
+    harness.get_by_label("x").click();
+    harness.run();
+    assert_eq!(cells(&harness), ["b", "c", "d"]);
+    put(&x, "a.jpg", b"");
+    until(&mut harness, "a", |harness| {
+        cells(harness) == ["a", "b", "c", "d"]
+    });
+}
+
+#[test]
+fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
+    let tmp = shoot(&[("sub/a.raf", 1), ("sub/b.jpg", 2)]);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(
+        &tmp.path().join("sub/a.raf"),
+        Some(cerno_core::Mark::Delete),
+    );
+    put(&tmp.path().join("sub"), "a.jpg", b"");
+    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
+    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
+    press_in_one_frame(&mut harness, &[undo, X]);
+    harness.run();
+    let photo = tmp.path().join("sub/a.jpg");
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    press_undo(&mut harness);
+    harness.get_by_label("Mark undone.");
+    // The top folder is still the one in view.
+    harness.get_by_label_contains("a · RAF+JPG · in sub");
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
+    drop(harness);
+    wait_for_mark(&photo, None);
+}
+
+#[test]
+fn undo_finds_a_photo_whose_jpeg_was_replaced_by_one_with_another_extension() {
+    let tmp = shoot(&[("sub/a.raf", 1), ("sub/a.jpg", 1), ("sub/b.jpg", 2)]);
+    let sub = tmp.path().join("sub");
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
+    press(&mut harness, egui::Key::X);
+    wait_for_mark(&sub.join("a.jpg"), Some(cerno_core::Mark::Delete));
+    fs::rename(sub.join("a.jpg"), sub.join("a.jpeg")).unwrap();
+    until(&mut harness, "a.jpeg", |harness| {
+        harness.state().rows()[0].key == sub.join("a.jpeg")
+    });
+    wait_for_label(&mut harness, "a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    // The mark is gone at once, so a key pressed in the same moment marks the photo again.
+    let undo = (egui::Key::Z, egui::Modifiers::COMMAND);
+    press_in_one_frame(&mut harness, &[undo, X]);
+    harness.run();
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub  ·  marked for delete");
+    press_undo(&mut harness);
+    harness.get_by_label("a  ·  RAF+JPG  ·  sub");
+    // The top folder is still the one in view.
+    harness.get_by_label_contains("a · RAF+JPG · in sub");
+    drop(harness);
+    wait_for_mark(&sub.join("a.jpeg"), None);
+}
+
+/// On a Mac, both sidecars would be the same file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mark_goes_to_the_sidecar_that_another_app_put_first() {
+    let tmp = shoot(&[("a.jpg", 1)]);
+    let root = tmp.path();
+    fs::write(root.join("a.xmp"), rated(3)).unwrap();
+    let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
+    let mut harness = open_to_mark(root, with_targets(&[]));
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    // The photo goes by a.XMP from now on, as its name comes first (D-72).
+    put(root, "a.XMP", rated(3).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.XMP", |_| deletes("a.XMP"));
+}
+
+/// As above.
+#[cfg(target_os = "linux")]
+#[test]
+fn undo_goes_to_the_sidecar_that_another_app_put_first() {
+    let tmp = shoot(&[("a.jpg", 1)]);
+    let root = tmp.path();
+    fs::write(root.join("a.xmp"), rated(3)).unwrap();
+    let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
+    let mut harness = open_to_mark(root, with_targets(&[]));
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    put(root, "a.XMP", rated(-1).as_bytes());
+    // Long enough for Cerno to hear of it, since it shows nothing new.
+    let heard = Instant::now();
+    until(&mut harness, "a second", |_| {
+        heard.elapsed() > Duration::from_secs(1)
+    });
+    press_undo(&mut harness);
+    until(&mut harness, "no mark in a.XMP", |_| !deletes("a.XMP"));
+    assert!(deletes("a.xmp"));
+}
+
+#[test]
+fn a_zoomed_photo_stays_where_it_is_when_another_app_rates_it() {
+    let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // Some apps write the camera's orientation along with the rating.
+    let upright = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1" xmp:Rating"#;
+    let sidecar = rated(-1).replace("xmp:Rating", upright);
+    put(tmp.path(), "photo.xmp", sidecar.as_bytes());
+    press(&mut harness, egui::Key::I);
+    wait_for_text(&mut harness, "Delete");
+    // The picture loads again behind the one that shows.
+    for _ in 0..50 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+}
+
 /// A mark key in the status bar.
 #[derive(Debug, PartialEq)]
 struct MarkKey {
@@ -4332,6 +4517,17 @@ fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3
     wait_for_pixels(harness, &checks, |_| true);
 }
 
+/// Waits until the current photo, a `split_jpeg` of red and blue, shows turned right in the picture and
+/// in the thumbnail, whose cell has `label`.
+fn wait_for_both_upright(harness: &mut Harness<'_, App>, label: &str) {
+    let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let checks = [picture, thumbnail(harness, label)].map(|space| {
+        let (at, by) = (space.center(), space.height() * 0.3);
+        [((at.x, at.y - by), RED), ((at.x, at.y + by), BLUE)]
+    });
+    wait_for_pixels(harness, checks.as_flattened(), |_| true);
+}
+
 #[test]
 fn the_bracket_keys_turn_the_photo_in_full_view_and_four_turns_bring_it_back() {
     let bytes = split_jpeg(RED, BLUE);
@@ -4357,16 +4553,6 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("photo.jpg"), &bytes).unwrap();
-    let upright = |harness: &mut Harness<'_, App>| {
-        let mut checks = Vec::new();
-        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
-        for space in [picture, thumbnail(harness, "photo  ·")] {
-            let (at, by) = (space.center(), space.height() * 0.3);
-            checks.push(((at.x, at.y - by), RED));
-            checks.push(((at.x, at.y + by), BLUE));
-        }
-        wait_for_pixels(harness, &checks, |_| true);
-    };
     let mut harness = open_cached(tmp.path(), cache.path());
     let thumb = thumbnail(&harness, "photo  ·").center();
     // The thumbnail is in the cache as the camera shot it.
@@ -4376,7 +4562,7 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     ];
     wait_for_pixels(&mut harness, &before, |_| true);
     press_in_one_frame(&mut harness, &[RIGHT]);
-    upright(&mut harness);
+    wait_for_both_upright(&mut harness, "photo  ·");
     // Turned and marked in one moment, and the window closed right after, it keeps both.
     press_in_one_frame(&mut harness, &[LEFT, X, RIGHT]);
     harness.step();
@@ -4389,7 +4575,7 @@ fn a_turn_shows_on_the_picture_and_the_thumbnail_and_stays_after_a_restart() {
     let mut harness = open_cached(tmp.path(), cache.path());
     // The mark dims the thumbnail.
     press_in_one_frame(&mut harness, &[(egui::Key::Num0, egui::Modifiers::NONE)]);
-    upright(&mut harness);
+    wait_for_both_upright(&mut harness, "photo  ·");
     assert_eq!(fs::read(tmp.path().join("photo.jpg")).unwrap(), bytes);
 }
 
