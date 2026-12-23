@@ -4784,6 +4784,64 @@ fn the_frames_of_a_burst_share_a_line_and_the_status_bar_gives_their_place() {
 }
 
 #[test]
+fn the_frames_left_of_a_burst_stay_one_when_its_first_goes() {
+    let tmp = numbered_frames(&[1, 2, 3, 0]);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "p2  ·  JPG only  ·  Burst 3 of 3");
+    fs::remove_file(tmp.path().join("p0.jpg")).unwrap();
+    wait_for_label(&mut harness, "p1 · JPG only · Burst 1 of 2");
+    assert_eq!(burst_line(&mut harness, "p1  ·"), Some([4, 0]));
+    assert_eq!(burst_line(&mut harness, "p2  ·"), Some([0, 4]));
+    fs::remove_file(tmp.path().join("p1.jpg")).unwrap();
+    wait_for_label(&mut harness, "p2 · JPG only");
+    assert_eq!(burst_line(&mut harness, "p2  ·"), None);
+}
+
+#[test]
+fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() {
+    let tmp = numbered_frames(&[1, 2, 3]);
+    let copy = jpeg(60, 40, [90; 3]);
+    fs::write(tmp.path().join("p1-edit.jpg"), copy).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.toml");
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(Some(file), cerno_core::Settings::default(), None)
+    });
+    let (whole, start, end, none) = (Some([0, 0]), Some([4, 0]), Some([0, 4]), None);
+    // Each photo's place as its cell gives it, and its line.
+    let off = [
+        ("  ·  Burst 1 of 3", start),
+        ("  ·  Burst 2 of 3", end),
+        ("", none),
+        ("  ·  Burst 3 of 3", Some([4, 4])),
+    ];
+    let on = [
+        ("  ·  Burst 1 of 4", start),
+        ("  ·  Burst 2 of 4", whole),
+        ("  ·  Burst 3 of 4", whole),
+        ("  ·  Burst 4 of 4", end),
+    ];
+    for (n, expected) in [off, on, off].into_iter().enumerate() {
+        if n > 0 {
+            press(&mut harness, egui::Key::Comma);
+            harness.get_by_label("Viewing").click();
+            harness.run();
+            (harness.get_by_label("Show edited copies as part of a burst")).click();
+            harness.run();
+            save_settings(&mut harness);
+        }
+        press(&mut harness, egui::Key::Home);
+        for (name, (place, line)) in ["p0", "p1", "p1-edit", "p2"].iter().zip(expected) {
+            let cell = format!("{name}  ·  JPG only{place}");
+            // The status bar has one space where the cell has two.
+            wait_for_label(&mut harness, &cell.replace("  ", " "));
+            assert_eq!(burst_line(&mut harness, &cell), line, "{name}");
+            press(&mut harness, egui::Key::D);
+        }
+    }
+}
+
+#[test]
 fn the_text_after_a_burst_place_stays_put_from_frame_to_frame() {
     let tmp = tempfile::tempdir().unwrap();
     let frames = numbered_frames(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);

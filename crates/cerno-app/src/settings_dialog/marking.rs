@@ -209,7 +209,8 @@ mod tests {
 
     use super::super::Section;
     use super::super::tests::{
-        click, click_outside, click_save, dialog, is_off, is_ticked, open_at, shown, type_in,
+        click, click_outside, click_save, dialog, is_off, is_ticked, open_at, shown,
+        switch_is_kept, type_in,
     };
     use super::*;
 
@@ -373,14 +374,9 @@ mod tests {
 
     #[test]
     fn going_to_the_next_photo_can_be_turned_off_and_on() {
-        let (_tmp, file, mut harness) = open("");
-        for on in [false, true] {
-            click(&mut harness, "Go to the next photo");
-            click_save(&mut harness);
-            assert_eq!(saved(&file).go_to_next, on);
-            harness.state_mut().open();
-            harness.run();
-        }
+        switch_is_kept(Section::Marking, "Go to the next photo", true, |settings| {
+            settings.go_to_next
+        });
     }
 
     #[test]
