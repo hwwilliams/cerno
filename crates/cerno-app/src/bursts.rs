@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 
-use cerno_core::{Folder, bursts};
+use cerno_core::{Folder, Frame, bursts};
 
 use crate::list::Row;
 
@@ -53,28 +53,39 @@ pub struct Bursts {
 }
 
 impl Bursts {
-    /// Finds the bursts in `folder` and its subfolders. `number` gives a photo's number by its key, as
-    /// `Details::sequence` does. While some numbers haven't been read, the photos they decide on keep
-    /// the places they had `before`, so a burst shows whole or not at all.
+    /// Finds the bursts in `folder` and its subfolders. `frame_of` gives a photo's frame by its key,
+    /// as `Details::frame` does. While some haven't been read, the photos they decide on keep
+    /// the places they had `before`, so a burst shows whole or not at all. An edited copy has a place
+    /// only with `copies` on (D-131).
     pub fn find(
         folder: &Folder,
-        number: &impl Fn(&Path) -> Option<u32>,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
+        copies: bool,
         before: &Bursts,
     ) -> Bursts {
         let mut bursts = Bursts {
             places: HashMap::new(),
             count: before.count,
         };
-        bursts.add(folder, number, before);
+        bursts.add(folder, frame_of, copies, before);
         bursts
     }
 
-    fn add(&mut self, folder: &Folder, number: &impl Fn(&Path) -> Option<u32>, before: &Bursts) {
-        for run in bursts(folder.photos(), |photo| number(photo.key()?)) {
+    fn add(
+        &mut self,
+        folder: &Folder,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
+        copies: bool,
+        before: &Bursts,
+    ) {
+        for mut run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
             self.count += 1;
+            run.photos.retain(|member| copies || !member.is_copy);
             let frames = run.photos.len();
-            for (photo, frame) in run.photos.into_iter().zip(1..) {
-                let Some(key) = photo.key() else { continue };
+            for (member, frame) in run.photos.iter().zip(1..) {
+                let Some(key) = member.photo.key() else {
+                    continue;
+                };
                 let place = if run.is_burst {
                     Place {
                         burst: self.count,
@@ -90,7 +101,7 @@ impl Bursts {
             }
         }
         for folder in folder.children() {
-            self.add(folder, number, before);
+            self.add(folder, frame_of, copies, before);
         }
     }
 
@@ -125,6 +136,8 @@ mod tests {
     struct Shoot {
         tmp: tempfile::TempDir,
         numbers: HashMap<String, u32>,
+        /// The setting for edited copies.
+        copies: bool,
         bursts: Bursts,
     }
 
@@ -134,6 +147,7 @@ mod tests {
             let mut shoot = Shoot {
                 tmp: tempfile::tempdir().unwrap(),
                 numbers: HashMap::new(),
+                copies: false,
                 bursts: Bursts::default(),
             };
             for (photo, number) in photos {
@@ -156,12 +170,16 @@ mod tests {
         /// The places after an update, of these photos.
         fn update<const N: usize>(&mut self, photos: [&str; N]) -> [String; N] {
             let folder = cerno_core::scan_tree(self.tmp.path()).unwrap();
-            let number = |key: &Path| {
+            let frame = |key: &Path| {
                 let photo = key.strip_prefix(self.tmp.path()).unwrap();
                 let photo = photo.with_extension("");
-                self.numbers.get(photo.to_str().unwrap()).copied()
+                let number = *self.numbers.get(photo.to_str().unwrap())?;
+                Some((number > 0).then_some(Frame {
+                    number,
+                    image_count: None,
+                }))
             };
-            self.bursts = Bursts::find(&folder, &number, &self.bursts);
+            self.bursts = Bursts::find(&folder, &frame, self.copies, &self.bursts);
             photos.map(|photo| {
                 let place = self.bursts.place(&self.path(photo));
                 place.map_or("-".to_owned(), |place| place.label().replace("Burst ", ""))
@@ -176,6 +194,19 @@ mod tests {
             shoot.update(["a", "b", "x/c", "x/d", "x/e"]),
             ["1 of 2", "2 of 2", "-", "1 of 2", "2 of 2"]
         );
+    }
+
+    #[test]
+    fn an_edited_copy_has_a_place_only_when_the_setting_is_on() {
+        let mut shoot = Shoot::new(&[("a", 1), ("b", 2), ("b-edit", 0), ("c", 3)]);
+        let all = ["a", "b", "b-edit", "c"];
+        assert_eq!(shoot.update(all), ["1 of 3", "2 of 3", "-", "3 of 3"]);
+        shoot.copies = true;
+        assert_eq!(shoot.update(all), ["1 of 4", "2 of 4", "3 of 4", "4 of 4"]);
+        // While a number is unread, the others keep their places. The copy goes at once.
+        shoot.copies = false;
+        shoot.numbers.remove("c");
+        assert_eq!(shoot.update(all), ["1 of 4", "2 of 4", "-", "4 of 4"]);
     }
 
     #[test]
