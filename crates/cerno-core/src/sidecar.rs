@@ -337,10 +337,24 @@ fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Res
 /// Deletes the sidecar at `path`, as long as it's still as Cerno read it (`old`). `false` means
 /// it changed, so nothing was deleted. It's looked at again where no other app can save over it.
 pub(crate) fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
+    remove_when(path, old, || Ok(()))
+}
+
+/// Does what `remove` does, unless `may_go` gives an error once the sidecar is out of reach of other
+/// apps. Then it gets its name back.
+pub(crate) fn remove_when(
+    path: &Path,
+    old: &Sidecar,
+    may_go: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     if !unchanged(path, Some(old))? {
         return Ok(false);
     }
-    let removed = match file::remove_if(path, |hidden| unchanged(hidden, Some(old))) {
+    let is_it = |hidden: &Path| {
+        let same = unchanged(hidden, Some(old))?;
+        may_go().map(|()| same)
+    };
+    let removed = match file::remove_if(path, is_it) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
         other => other?,
     };
