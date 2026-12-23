@@ -6,14 +6,15 @@
 //! when one entry claims more than the whole file. rawler couldn't read such an entry anyway.
 //!
 //! The walk follows rawler's: the TIFF in the preview's EXIF with its SubIFDs and EXIF IFD, the
-//! Fujifilm IFD at the raw's offset, and the maker notes. Where rawler would give up, the walk
-//! goes on, so it checks at least every entry that rawler reads.
+//! Fujifilm IFD at the raw's offset, and the maker notes. It finds each IFD where rawler does,
+//! which means its sums of offsets wrap at 32 bits as rawler's do. Where rawler would give up, the
+//! walk goes on, so it checks at least every entry that rawler reads.
 
 /// Where the RAF header keeps the preview's offset, and the raw's.
 const PREVIEW_AT: usize = 84;
 const RAW_AT: usize = 100;
 /// The EXIF TIFF starts this far into the preview, past its JPEG and APP1 markers.
-const EXIF_IN_PREVIEW: u64 = 12;
+const EXIF_IN_PREVIEW: u32 = 12;
 
 const SUB_IFDS: u16 = 0x014a;
 const EXIF_IFD: u16 = 0x8769;
@@ -23,6 +24,8 @@ const MAKER_NOTE: u16 = 0x927c;
 /// How many IFDs rawler reads after the first one in a chain, and how many entries in one IFD.
 const MOST_CHAINED: usize = 11;
 const MOST_ENTRIES: usize = 4096;
+/// rawler gives up on an IFD after this many entries in a row that it can't read.
+const MOST_FAILURES: usize = 5;
 
 /// The size of one value of each TIFF type, as a shift. An unknown type counts as bytes.
 const SHIFTS: [u8; 13] = [0, 0, 0, 1, 2, 3, 0, 0, 1, 2, 3, 2, 3];
@@ -32,13 +35,16 @@ const TYPE_UNDEFINED: u16 = 7;
 
 /// An error when an entry in one of the RAF's TIFF structures claims more bytes than the file.
 pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
-    let walk = Walk { file: raf };
+    let mut walk = Walk {
+        file: raf,
+        seen: Vec::new(),
+    };
     // The RAF header stores its numbers big-endian.
-    let header = |at| walk.u32(at, true).map(u64::from);
-    if let Some(preview) = header(PREVIEW_AT) {
-        walk.root(preview + EXIF_IN_PREVIEW, &[SUB_IFDS, EXIF_IFD])?;
+    let (preview, raw) = (walk.u32(PREVIEW_AT, true), walk.u32(RAW_AT, true));
+    if let Some(preview) = preview {
+        walk.root(preview.wrapping_add(EXIF_IN_PREVIEW), &[SUB_IFDS, EXIF_IFD])?;
     }
-    if let Some(raw) = header(RAW_AT) {
+    if let Some(raw) = raw {
         walk.root(raw, &[FUJI_IFD])?;
     }
     Ok(())
@@ -46,28 +52,32 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
 
 struct Walk<'a> {
     file: &'a [u8],
+    /// The sub-IFDs already checked in the current TIFF, as one bit for each place in the file.
+    seen: Vec<u64>,
 }
 
 /// Where an IFD's values are counted from, and how its numbers are stored.
 #[derive(Clone, Copy)]
 struct Frame {
-    base: u64,
-    corr: i64,
+    base: u32,
+    corr: i32,
     big: bool,
 }
 
 impl Walk<'_> {
     /// Walks the TIFF that starts at `base`: its chain of IFDs, and one level of the sub-IFDs that
     /// `subs` name.
-    fn root(&self, base: u64, subs: &[u16]) -> Result<(), String> {
-        let at = usize::try_from(base).ok();
-        let big = match at.and_then(|at| self.file.get(at..at + 2)) {
+    fn root(&mut self, base: u32, subs: &[u16]) -> Result<(), String> {
+        let Some(at) = self.place(base, 0) else {
+            return Ok(());
+        };
+        let big = match self.file.get(at..at.saturating_add(2)) {
             Some(b"II") => false,
             Some(b"MM") => true,
             _ => return Ok(()),
         };
         let frame = Frame { base, corr: 0, big };
-        let Some(at) = at else { return Ok(()) };
+        self.seen.fill(0);
         if self.u16(at + 2, big) != Some(42) {
             return Ok(());
         }
@@ -76,7 +86,7 @@ impl Walk<'_> {
             if next == 0 {
                 break;
             }
-            next = self.ifd(frame, next.into(), subs, true)?;
+            next = self.ifd(frame, next, subs, true)?;
         }
         Ok(())
     }
@@ -84,16 +94,17 @@ impl Walk<'_> {
     /// Checks the IFD at `offset`, then the sub-IFDs that `subs` name. `notes` says whether to
     /// check maker notes it points at too, which rawler does for every IFD but those in the notes.
     /// Gives the offset of the next IFD in the chain, or 0.
-    fn ifd(&self, frame: Frame, offset: u64, subs: &[u16], notes: bool) -> Result<u32, String> {
-        let Some(start) = self.place(frame.base + offset) else {
+    fn ifd(&mut self, frame: Frame, offset: u32, subs: &[u16], notes: bool) -> Result<u32, String> {
+        let Some(start) = self.place(frame.base, offset) else {
             return Ok(0);
         };
         let Some(count) = self.u16(start, frame.big) else {
             return Ok(0);
         };
-        let mut sub_offsets = Vec::new();
-        let mut note_place = None;
         let count = usize::from(count).min(MOST_ENTRIES);
+        let mut next_at = start + 2 + 12 * count;
+        let mut failures = 0;
+        let mut note_place = None;
         for n in 0..count {
             let at = start + 2 + 12 * n;
             let (Some(tag), Some(kind), Some(values)) = (
@@ -112,54 +123,92 @@ impl Walk<'_> {
             }
             // A value of 4 bytes or fewer is kept in the entry itself.
             let value_at = if size <= 4 {
-                (at as u64 + 8).checked_sub(frame.base)
+                (at as u32).wrapping_add(8).wrapping_sub(frame.base)
             } else {
-                self.u32(at + 8, frame.big)
-                    .map(|v| corrected(v.into(), frame.corr))
+                match self.u32(at + 8, frame.big) {
+                    Some(offset) => corrected(offset, frame.corr),
+                    None => break,
+                }
             };
-            let Some(value_at) = value_at else { continue };
+            // rawler drops an entry whose values it can't place or read. After the fifth such
+            // entry in a row, it reads the next IFD's offset from just past that entry.
+            let readable = value_at != u32::MAX
+                && frame
+                    .base
+                    .checked_add(value_at)
+                    .is_some_and(|place| u64::from(place) + size <= self.file.len() as u64);
+            failures = if readable { 0 } else { failures + 1 };
+            if failures == MOST_FAILURES {
+                next_at = at + 12;
+                break;
+            }
             if subs.contains(&tag) {
-                sub_offsets.extend(self.sub_offsets(frame, kind, values, value_at));
+                self.sub_ifds(frame, kind, values, value_at)?;
             }
             if notes && tag == MAKER_NOTE && kind == TYPE_UNDEFINED {
                 note_place = Some((value_at, values));
             }
         }
-        let next = self.u32(start + 2 + 12 * count, frame.big).unwrap_or(0);
-        for sub in sub_offsets {
-            self.ifd(frame, corrected(sub, frame.corr), &[], true)?;
-        }
+        let next = self.u32(next_at, frame.big).unwrap_or(0);
         if let Some((offset, length)) = note_place {
             self.maker_notes(frame, offset, length)?;
         }
         Ok(next)
     }
 
-    /// Where the sub-IFDs that an entry points at start, as rawler reads them: a list of longs, or
-    /// the first byte of an unknown type, or the place of undefined bytes.
-    fn sub_offsets(&self, frame: Frame, kind: u16, values: u32, value_at: u64) -> Vec<u64> {
-        let Some(at) = self.place(frame.base + value_at) else {
-            return Vec::new();
+    /// Checks the sub-IFDs that an entry points at, found as rawler finds them: a list of longs,
+    /// the place of undefined bytes, or the first byte of an unknown type. Each sub-IFD is checked
+    /// once, however many entries point at it, which keeps a damaged file from repeating the work.
+    fn sub_ifds(
+        &mut self,
+        frame: Frame,
+        kind: u16,
+        values: u32,
+        value_at: u32,
+    ) -> Result<(), String> {
+        let Some(at) = self.place(frame.base, value_at) else {
+            return Ok(());
         };
-        match kind {
-            TYPE_LONG => (0..values as usize)
-                .map_while(|n| self.u32(at + 4 * n, frame.big).map(u64::from))
-                .collect(),
-            TYPE_UNDEFINED => vec![value_at],
-            0 | 13.. => self
-                .file
-                .get(at)
-                .map(|&b| u64::from(b))
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
+        let count = match kind {
+            TYPE_LONG => values as usize,
+            TYPE_UNDEFINED | 0 | 13.. => 1,
+            _ => 0,
+        };
+        for n in 0..count {
+            let offset = match kind {
+                TYPE_LONG => match self.u32(at + 4 * n, frame.big) {
+                    Some(offset) => offset,
+                    None => break,
+                },
+                TYPE_UNDEFINED => value_at,
+                _ => self.file[at].into(),
+            };
+            let offset = corrected(offset, frame.corr);
+            let Some(place) = self.place(frame.base, offset) else {
+                continue;
+            };
+            if self.first_visit(place) {
+                self.ifd(frame, offset, &[], true)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Whether this is the first time the walk of the current TIFF reaches a sub-IFD at `place`.
+    fn first_visit(&mut self, place: usize) -> bool {
+        if self.seen.is_empty() {
+            self.seen = vec![0; self.file.len().div_ceil(64)];
+        }
+        let (word, bit) = (place / 64, 1 << (place % 64));
+        let first = self.seen[word] & bit == 0;
+        self.seen[word] |= bit;
+        first
     }
 
     /// Checks the IFD in maker notes that are `length` bytes at `offset`. rawler skips a header
     /// that names the camera's maker, and some makers count from the notes' own start.
-    fn maker_notes(&self, frame: Frame, offset: u64, length: u32) -> Result<(), String> {
-        let Some(at) = self.place(frame.base + offset) else {
+    fn maker_notes(&mut self, frame: Frame, offset: u32, length: u32) -> Result<(), String> {
+        let Some(at) = self.place(frame.base, offset) else {
             return Ok(());
         };
         let end = at.saturating_add(length as usize).min(self.file.len());
@@ -185,14 +234,19 @@ impl Walk<'_> {
         };
         if starts(b"PENTAX") {
             let big = order(skip + 8).unwrap_or(true);
-            let corr = offset as i64;
-            self.ifd(Frame { corr, big, ..frame }, offset + 10, &[], false)?;
+            let corr = offset as i32;
+            self.ifd(
+                Frame { corr, big, ..frame },
+                offset.wrapping_add(10),
+                &[],
+                false,
+            )?;
             return Ok(());
         }
         if starts(b"Nikon\0\x02") {
             let big = order(skip + 10).unwrap_or(true);
             let notes = Frame {
-                base: frame.base + offset + 10,
+                base: frame.base.wrapping_add(offset).wrapping_add(10),
                 corr: 0,
                 big,
             };
@@ -209,13 +263,21 @@ impl Walk<'_> {
             big = true;
             skip += 2;
         }
-        self.ifd(Frame { big, ..frame }, offset + skip as u64, &[], false)?;
+        self.ifd(
+            Frame { big, ..frame },
+            offset.wrapping_add(skip as u32),
+            &[],
+            false,
+        )?;
         Ok(())
     }
 
-    /// `at` as a place in the file, if the file reaches it.
-    fn place(&self, at: u64) -> Option<usize> {
-        usize::try_from(at).ok().filter(|&at| at < self.file.len())
+    /// The place in the file `offset` bytes past `base`, if the file reaches it. The sum wraps at
+    /// 32 bits, as rawler's does.
+    fn place(&self, base: u32, offset: u32) -> Option<usize> {
+        usize::try_from(base.wrapping_add(offset))
+            .ok()
+            .filter(|&at| at < self.file.len())
     }
 
     fn u16(&self, at: usize, big: bool) -> Option<u16> {
@@ -237,9 +299,9 @@ impl Walk<'_> {
     }
 }
 
-/// An offset moved by a correction, as rawler moves it.
-fn corrected(offset: u64, corr: i64) -> u64 {
-    (offset as i64 + corr).max(0) as u64
+/// An offset moved by a correction, as rawler moves it, wrapping at 32 bits.
+fn corrected(offset: u32, corr: i32) -> u32 {
+    offset.wrapping_add_signed(corr)
 }
 
 #[cfg(test)]
@@ -261,14 +323,7 @@ pub(crate) mod tests {
         raf.resize(120, 0);
         raf.extend_from_slice(b"II*\0");
         raf.extend_from_slice(&8u32.to_le_bytes());
-        raf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        for &(tag, kind, count, value) in entries {
-            raf.extend_from_slice(&tag.to_le_bytes());
-            raf.extend_from_slice(&kind.to_le_bytes());
-            raf.extend_from_slice(&count.to_le_bytes());
-            raf.extend_from_slice(&value.to_le_bytes());
-        }
-        raf.extend_from_slice(&0u32.to_le_bytes());
+        raf.extend_from_slice(&ifd(entries));
         raf.extend_from_slice(tail);
         raf
     }
@@ -351,6 +406,28 @@ pub(crate) mod tests {
         let exif = ifd(&[(MAKER_NOTE, TYPE_UNDEFINED, notes.len() as u32, at)]);
         let raf = raf_with(&[(EXIF_IFD, TYPE_LONG, 1, 26)], &[exif, notes].concat());
         assert_eq!(check(&raf), Ok(()));
+    }
+
+    #[test]
+    fn an_ifd_offset_that_wraps_past_32_bits_is_followed() {
+        // The first IFD's offset wraps to 80 bytes before the TIFF, as rawler's sum does.
+        let mut raf = raf_with(&[(0x010f, 2, 4, 0)], &[]);
+        raf[124..128].copy_from_slice(&(-80i32 as u32).to_le_bytes());
+        let bad = ifd(&[(0x010f, 7, u32::MAX, 0)]);
+        raf[40..40 + bad.len()].copy_from_slice(&bad);
+        let err = check(&raf).unwrap_err();
+        assert!(err.contains("4294967295 bytes"), "{err}");
+    }
+
+    #[test]
+    fn the_next_ifd_after_five_unreadable_entries_is_checked() {
+        // rawler gives up after five entries whose values sit at u32::MAX. It then reads the next
+        // IFD's offset from the sixth entry's first 4 bytes, which point past this IFD.
+        let mut entries: Vec<_> = (0..5).map(|n| (0x0100 + n, 5, 1, u32::MAX)).collect();
+        entries.push((8 + 2 + 7 * 12 + 4, 0, 0, 0));
+        entries.push((0x0200, 2, 4, 0));
+        let raf = raf_with(&entries, &ifd(&[(0x829a, 5, u32::MAX, 0)]));
+        assert!(check(&raf).is_err());
     }
 
     #[test]
