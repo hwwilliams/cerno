@@ -36,16 +36,13 @@ pub(super) struct Row {
 
 impl Row {
     fn new(key: u64, preset: &Preset) -> Row {
+        let [long_side, quality, max_mb] = typed_numbers(preset);
         Row {
             key,
             name: preset.name.clone(),
-            long_side: preset.long_side.to_string(),
-            quality: preset.quality.to_string(),
-            // Empty for no limit.
-            max_mb: match preset.max_mb {
-                0 => String::new(),
-                mb => mb.to_string(),
-            },
+            long_side,
+            quality,
+            max_mb,
         }
     }
 
@@ -133,6 +130,20 @@ pub(crate) fn typed_preset(
         Some(problem) => Err(advice(problem)),
         None => Ok(preset),
     }
+}
+
+/// The long side, quality and maximum MB of `preset`, as the fields show them. The maximum is empty
+/// for no limit.
+pub(crate) fn typed_numbers(preset: &Preset) -> [String; 3] {
+    let max_mb = match preset.max_mb {
+        0 => String::new(),
+        mb => mb.to_string(),
+    };
+    [
+        preset.long_side.to_string(),
+        preset.quality.to_string(),
+        max_mb,
+    ]
 }
 
 /// What to do about `problem` with a preset that Settings has.
