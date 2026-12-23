@@ -15,6 +15,8 @@ pub const CERNO_NS: &str = "https://github.com/hwwilliams/cerno/xmp/1.0/";
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+/// The namespace the `xml` prefix always has, as in `xml:lang`.
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const BOM: char = '\u{feff}';
 
 /// A photo's mark (D-16). A photo has at most one.
@@ -230,7 +232,7 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 let empty = matches!(event, Event::Empty(_));
                 scopes.push(declarations(tag)?);
                 let name = tag.name();
-                let (ns, local) = resolve(&scopes, name.as_ref(), true);
+                let (ns, local) = resolve(&scopes, name.as_ref(), true)?;
                 doc.count_use(&ns);
                 count_attribute_uses(&scopes, tag, &mut doc)?;
                 depth += 1;
@@ -326,32 +328,35 @@ fn count_attribute_uses(
     for attr in tag.attributes() {
         let attr = attr.map_err(invalid)?;
         if !is_declaration(attr.key.as_ref()) {
-            doc.count_use(&resolve(scopes, attr.key.as_ref(), false).0);
+            doc.count_use(&resolve(scopes, attr.key.as_ref(), false)?.0);
         }
     }
     Ok(())
 }
 
 /// Splits a name into its namespace URI and local name. An attribute with no prefix has no
-/// namespace, while an element takes the default one.
+/// namespace, while an element takes the default one. A prefix nothing declares is an error:
+/// declaring it later would give the name a namespace, and could make two attributes the same.
 fn resolve<'n>(
     scopes: &[Vec<(String, String)>],
     name: &'n str,
     element: bool,
-) -> (String, &'n str) {
+) -> io::Result<(String, &'n str)> {
     let (prefix, local) = match name.split_once(':') {
         Some(split) => split,
         None if element => ("", name),
-        None => return (String::new(), name),
+        None => return Ok((String::new(), name)),
     };
-    let uri = scopes
-        .iter()
-        .rev()
-        .flatten()
-        .find(|(p, _)| p == prefix)
-        .map(|(_, uri)| uri.clone())
-        .unwrap_or_default();
-    (uri, local)
+    if prefix == "xml" {
+        return Ok((XML_NS.to_owned(), local));
+    }
+    let uri = scopes.iter().rev().flatten().find(|(p, _)| p == prefix);
+    match uri {
+        Some((_, uri)) => Ok((uri.clone(), local)),
+        // An element with no prefix and no default namespace has no namespace.
+        None if prefix.is_empty() && local == name => Ok((String::new(), local)),
+        None => Err(invalid(format_args!("the prefix of {name} isn't declared"))),
+    }
 }
 
 /// An attribute's value, with its entities replaced.
@@ -386,7 +391,7 @@ fn read_attributes(
             }
             continue;
         }
-        let (ns, local) = resolve(scopes, key, false);
+        let (ns, local) = resolve(scopes, key, false)?;
         // RDF's structural attributes say which resource this is. Any other is a property,
         // such as `rdf:type`, and belongs to another app.
         if ns == RDF_NS && ["about", "ID", "nodeID", "parseType"].contains(&local) {
@@ -886,6 +891,19 @@ mod tests {
             let err = mark(xml).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
         }
+    }
+
+    #[test]
+    fn a_prefix_nothing_declares_is_an_error() {
+        // Declaring xmp for the new mark would have made a second xmp:Rating (#156).
+        let undeclared = BRIDGE.replace("xmlns:xmp=", "s:xmp=");
+        let err = with_mark(Some(&undeclared), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let lang = wrap(
+            r#"xmlns:dc="http://purl.org/dc/elements/1.1/""#,
+            r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#,
+        );
+        assert!(mark(&lang).is_ok(), "the xml prefix needs no declaration");
     }
 
     #[test]
