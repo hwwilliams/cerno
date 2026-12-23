@@ -20,26 +20,18 @@ pub struct Run<'a> {
 /// before, so a burst with frames missing is still one. A frame on its own isn't a burst. A duplicate
 /// (D-72) is passed over, since it repeats a number.
 pub fn bursts<'a>(photos: &'a [Photo], number: impl Fn(&Photo) -> Option<u32>) -> Vec<Run<'a>> {
-    let mut runs: Vec<Vec<(&Photo, Option<u32>)>> = Vec::new();
-    for photo in photos.iter().filter(|photo| !photo.is_duplicate()) {
-        let frame = (photo, number(photo));
-        match runs.last_mut() {
-            Some(run) if run.last().is_some_and(|last| may_follow(last.1, frame.1)) => {
-                run.push(frame);
-            }
-            _ => runs.push(vec![frame]),
-        }
-    }
-    runs.into_iter()
-        .filter_map(|run| {
-            let is_known = run.iter().all(|(_, number)| number.is_some());
-            let is_burst = is_known && run[0].1 == Some(1) && run.len() > 1;
-            (is_burst || !is_known).then(|| Run {
-                photos: run.into_iter().map(|(photo, _)| photo).collect(),
-                is_burst,
-            })
+    let photos = photos.iter().filter(|photo| !photo.is_duplicate());
+    let frames: Vec<_> = photos.map(|photo| (photo, number(photo))).collect();
+    let runs = frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next));
+    runs.filter_map(|run| {
+        let is_known = run.iter().all(|(_, number)| number.is_some());
+        let is_burst = is_known && run[0].1 == Some(1) && run.len() > 1;
+        (is_burst || !is_known).then(|| Run {
+            photos: run.iter().map(|(photo, _)| *photo).collect(),
+            is_burst,
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Whether a frame numbered `next` can be in the same burst as the one `before` it. One that hasn't
