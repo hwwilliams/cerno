@@ -65,6 +65,11 @@ pub(crate) fn develop_raw(
     long: u32,
     sharpened: bool,
 ) -> io::Result<Rgb> {
+    // A develop takes up to 1.2 GB of memory, so tests develop one raw at a time.
+    #[cfg(test)]
+    let _one = tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // Read whole rather than mapped into memory, where a card pulled out while it's read would
     // end the app.
@@ -314,7 +319,7 @@ fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rawler::CFA;
     use rawler::cfa::PlaneColor;
     use rawler::decoders::Camera;
@@ -323,6 +328,9 @@ mod tests {
     use rawler::rawimage::{BlackLevel, WhiteLevel};
 
     use super::*;
+
+    /// Held while a test develops a raw.
+    pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use crate::maker_notes::tests::maker_notes;
     use crate::preview::raf_preview;
     use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};

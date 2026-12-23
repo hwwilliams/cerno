@@ -6,8 +6,8 @@ use std::io;
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::pairing::Photo;
-use crate::picture::{Size, invalid, is_bigger, picture, raw_size, size, upright};
-use crate::preview::{Preview, camera_orientation, raf_preview, whole_jpeg};
+use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
+use crate::preview::{Preview, camera_orientation, whole_jpeg};
 use crate::settings::MB;
 use crate::sidecar::shown_orientation;
 use crate::thumb::Rgb;
@@ -62,10 +62,12 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
             Ok((jpeg_picture(&jpeg, export)?, Source::Jpeg))
         }
         (Some(raf), _) => {
-            let preview = raf_preview(raf)?.turned_by(turned);
-            let (w, h) = size(&preview).map_err(invalid)?;
-            let bigger = raw_size(raf, (w, h)).filter(|&size| is_bigger(size, (w, h)));
-            let full = upright(bigger.unwrap_or((w, h)), preview.orientation);
+            let RafSizes {
+                preview,
+                size: (w, h),
+                full,
+                ..
+            } = raf_sizes(raf, turned)?;
             let long = export.size().long(full);
             if long <= w.max(h) {
                 return Ok((jpeg_picture(&preview, export)?, Source::RafPreview));
@@ -96,8 +98,8 @@ pub fn encode(rgb: &Rgb, export: &Export, header: &[u8]) -> io::Result<(Vec<u8>,
     let Some(most) = export.most_bytes.filter(|&most| whole(&first) > most) else {
         return Ok((with_header(&first, header), quality));
     };
-    // The highest quality that fits, halving the qualities left each time. The file grows with
-    // the quality.
+    // The highest quality that fits, halving the qualities left each time. That counts on the
+    // file growing with the quality, which it nearly always does.
     let mut best = None;
     let mut at_lowest = whole(&first);
     let (mut low, mut high) = (LOWEST_QUALITY, quality - 1);
@@ -114,11 +116,19 @@ pub fn encode(rgb: &Rgb, export: &Export, header: &[u8]) -> io::Result<(Vec<u8>,
         }
     }
     let Some((file, quality)) = best else {
-        let mb = |bytes: u64| bytes as f64 / MB as f64;
+        // The size rounded up and the limit down, so the two never read the same.
+        let hundredths = |bytes: u64, up: bool| {
+            let n = if up {
+                bytes.div_ceil(MB / 100)
+            } else {
+                bytes / (MB / 100)
+            };
+            format!("{}.{:02} MB", n / 100, n % 100)
+        };
         let why = format!(
-            "it's {:.1} MB even at quality {LOWEST_QUALITY}, more than the {:.1} MB limit",
-            mb(at_lowest),
-            mb(most),
+            "it's {} even at quality {LOWEST_QUALITY}, more than the {} limit",
+            hundredths(at_lowest, true),
+            hundredths(most, false),
         );
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, why));
     };
@@ -390,6 +400,37 @@ mod tests {
         let e = encode(&rgb, &export, &[]).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
         assert!(e.to_string().contains("at quality 50"), "{e}");
+        // A file a byte over the limit doesn't read as the same size.
+        let over = Export {
+            most_bytes: Some(sizes[0] - 1),
+            ..export
+        };
+        let close = encode(&rgb, &over, &[]).unwrap_err().to_string();
+        let mb = |n: u64| format!("{}.{:02} MB", n / 1_000_000, n % 1_000_000 / 10_000);
+        assert!(close.contains(&mb(sizes[0] + 9_999)), "{close}");
+        assert!(close.contains(&mb(sizes[0] - 1)), "{close}");
+    }
+
+    /// A RAF exported past its preview develops its raw at the size asked for, sharpened only when
+    /// asked (D-108). Needs `test-photos/`, which isn't in git.
+    #[test]
+    #[ignore]
+    fn a_sample_raf_past_its_preview_exports_its_developed_raw() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
+        let export = |long, sharpen| Export {
+            long: Some(long),
+            sharpen,
+            ..sized(None, true)
+        };
+        let long_side = |rgb: &Rgb| rgb.width.max(rgb.height);
+        let (preview, source) = export_picture(&p, &export(4416, true)).unwrap();
+        assert_eq!((long_side(&preview), source), (4416, Source::RafPreview));
+        let (sharp, source) = export_picture(&p, &export(6000, true)).unwrap();
+        assert_eq!((long_side(&sharp), source), (6000, Source::Raw));
+        let (soft, _) = export_picture(&p, &export(6000, false)).unwrap();
+        assert_eq!((soft.width, soft.height), (sharp.width, sharp.height));
+        assert!(soft.pixels != sharp.pixels);
     }
 
     #[test]
