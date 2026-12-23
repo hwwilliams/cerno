@@ -632,7 +632,8 @@ function renderTree(){
 const burst=f=>{const l=ALL.filter(x=>x.scene===f.scene&&x.fd===f.fd);return l.length>1?{n:l.length,i:l.indexOf(f)}:null};
 const key=m=>`<kbd class="mk1 ${m==='x'?'x':'m'}">${m==='x'?'X':m}</kbd>`;
 // Settings picks how a photo marked for delete shows: a red dot in its corner, or a red cross over it.
-const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/><path d="M11 9Q82 47 139 93M140 7Q66 55 9 91"/></svg>':'<span class="b x">✕</span>';
+const CROSS='M11 9Q82 47 139 93M140 7Q66 55 9 91';
+const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="'+CROSS+'"/><path d="'+CROSS+'"/></svg>':'<span class="b x">✕</span>';
 // The picture carries only the delete mark. The line under it holds the number, the kind, the edits and the move target.
 function thumb(f,i){
  const b=burst(f),x=f.mark==='x';
@@ -666,8 +667,8 @@ function renderStatus(){
  const bb=f&&burst(f);
  $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${f.ss}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
  const mb=(m,l)=>`<button type="button" data-m="${m}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
- const lit=!f?'':!f.mark?'No mark':f.mark==='x'?'Delete':tName(f.mark);
- $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+`<span class="lit">${esc(lit)}</span>`;
+ $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+'<span class="lit"></span>';
+ $('#mk .lit').textContent=$('#mk .on span')?.textContent??'';
  // With more than five targets the names don't fit, so only the lit mark's shows, after the last key. The keys stay put.
  $('#mk').classList.toggle('short',T.filter(t=>t.dir).length>5);
  $('#pos').textContent=(S.sel.size?`${S.sel.size} selected · `:'')+(fs.length?`${S.i+1} of ${fs.length}`:'')+(S.flt!=='all'?` · ${fltName(S.flt)}`:'');
