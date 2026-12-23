@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cerno_core::{Folder, Photo, bursts};
+use cerno_core::{Folder, bursts};
 
 use crate::list::Row;
 
@@ -48,36 +48,38 @@ pub struct Bursts {
 impl Bursts {
     /// Finds the bursts in `folder` and its subfolders. `number` gives a photo's number by its key, as
     /// `Details::sequence` does. While some numbers haven't been read, the photos they decide on keep
-    /// the places they had, so a burst shows whole or not at all.
-    pub fn update(&mut self, folder: &Folder, number: &impl Fn(&Path) -> Option<u32>) {
-        let before = std::mem::take(&mut self.places);
-        self.add(folder, number, &before);
-    }
-
-    fn add(
-        &mut self,
+    /// the places they had `before`, so a burst shows whole or not at all.
+    pub fn find(
         folder: &Folder,
         number: &impl Fn(&Path) -> Option<u32>,
-        before: &HashMap<PathBuf, Place>,
-    ) {
-        for run in bursts(folder.photos(), |photo| number(key(photo)?)) {
+        before: &Bursts,
+    ) -> Bursts {
+        let mut bursts = Bursts {
+            places: HashMap::new(),
+            count: before.count,
+        };
+        bursts.add(folder, number, before);
+        bursts
+    }
+
+    fn add(&mut self, folder: &Folder, number: &impl Fn(&Path) -> Option<u32>, before: &Bursts) {
+        for run in bursts(folder.photos(), |photo| number(photo.key()?)) {
             self.count += 1;
             let frames = run.photos.len();
             for (photo, frame) in run.photos.into_iter().zip(1..) {
-                let Some(key) = key(photo) else { continue };
-                let place = Place {
-                    burst: self.count,
-                    frame,
-                    frames,
-                };
+                let Some(key) = photo.key() else { continue };
                 let place = if run.is_burst {
-                    Some(place)
+                    Place {
+                        burst: self.count,
+                        frame,
+                        frames,
+                    }
+                } else if let Some(place) = before.place(key) {
+                    place
                 } else {
-                    before.get(key).copied()
+                    continue;
                 };
-                if let Some(place) = place {
-                    self.places.insert(key.to_path_buf(), place);
-                }
+                self.places.insert(key.to_path_buf(), place);
             }
         }
         for folder in folder.children() {
@@ -91,21 +93,18 @@ impl Bursts {
         self.places.get(key).copied()
     }
 
-    /// The line under the photo at `index` of the `rows` shown. It joins those of its burst's frames
-    /// beside it, even with some hidden in between.
-    pub fn line(&self, rows: &[Row], index: usize) -> Option<Line> {
-        let burst = |i: usize| Some(self.place(&rows.get(i)?.key)?.burst);
-        let own = burst(index)?;
-        Some(Line {
-            before: index.checked_sub(1).and_then(burst) == Some(own),
-            after: burst(index + 1) == Some(own),
-        })
+    /// The place of the photo at `index` of the `rows` shown, and the line under it. The line joins
+    /// those of its burst's frames beside it, even with some hidden in between.
+    pub fn shown(&self, rows: &[Row], index: usize) -> Option<(Place, Line)> {
+        let place = |i: usize| self.place(&rows.get(i)?.key);
+        let own = place(index)?;
+        let shares = |other: Option<Place>| other.is_some_and(|other| other.burst == own.burst);
+        let line = Line {
+            before: shares(index.checked_sub(1).and_then(place)),
+            after: shares(place(index + 1)),
+        };
+        Some((own, line))
     }
-}
-
-/// The photo's key in the rows.
-fn key(photo: &Photo) -> Option<&Path> {
-    photo.jpg().or(photo.raf())
 }
 
 #[cfg(test)]
@@ -153,7 +152,7 @@ mod tests {
                 let photo = photo.with_extension("");
                 self.numbers.get(photo.to_str().unwrap()).copied()
             };
-            self.bursts.update(&folder, &number);
+            self.bursts = Bursts::find(&folder, &number, &self.bursts);
             photos.map(|photo| {
                 let place = self.bursts.place(&self.path(photo));
                 place.map_or("-".to_owned(), |place| place.label().replace("Burst ", ""))
@@ -209,8 +208,8 @@ mod tests {
         shoot.update([]);
         let lines = |shoot: &Shoot, names: &[&str]| {
             let rows = rows(shoot.tmp.path(), names);
-            let line = |i| match shoot.bursts.line(&rows, i) {
-                Some(line) => (line.before, line.after),
+            let line = |i| match shoot.bursts.shown(&rows, i) {
+                Some((_, line)) => (line.before, line.after),
                 None => panic!("no line under {}", rows[i].name),
             };
             (0..rows.len()).map(line).collect::<Vec<_>>()
@@ -227,11 +226,12 @@ mod tests {
         );
         // A photo from another folder came between, by its time.
         let between = rows(shoot.tmp.path(), &["a", "f", "b"]);
-        assert_eq!(shoot.bursts.line(&between, 1), None);
+        assert_eq!(shoot.bursts.shown(&between, 1), None);
         let alone = Line {
             before: false,
             after: false,
         };
-        assert_eq!(shoot.bursts.line(&between, 0), Some(alone));
+        let line = shoot.bursts.shown(&between, 0).map(|(_, line)| line);
+        assert_eq!(line, Some(alone));
     }
 }

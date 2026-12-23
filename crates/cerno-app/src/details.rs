@@ -87,6 +87,7 @@ impl Details {
             let comes_near = was.is_none() || i == 0 && was != Some(0);
             if comes_near && (self.loaded.get(*key)).is_some_and(|l| l.details.is_none()) {
                 self.loaded.remove(*key);
+                self.version += 1;
                 // It may be left again before its turn comes.
                 if self.rest.iter().all(|(rest, _)| rest != key) {
                     self.rest.push_back((key.to_path_buf(), (*photo).clone()));
