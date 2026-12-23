@@ -303,6 +303,8 @@ fn carry_out(
     };
     let mut folders = Folders::default();
     let jobs = std::mem::take(&mut order.jobs);
+    let photos = count(jobs.len(), "photo");
+    log::info!("Exporting {photos} to {}", outcome.folder_text);
     for job in jobs {
         if progress.stop.load(Ordering::Relaxed) {
             outcome.stopped = true;
@@ -324,6 +326,8 @@ fn carry_out(
                 if fails_the_folder(&error, &job.named.folder) {
                     folders.fail(&job.named.folder, &error);
                 }
+                let photo = job.photo.key().unwrap_or(Path::new("")).display();
+                log::warn!("Can't export {photo}: {error}");
                 let name = job.photo.base().to_string_lossy().into_owned();
                 outcome.failed.push((name, error));
             }
