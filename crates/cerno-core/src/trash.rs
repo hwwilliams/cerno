@@ -149,8 +149,7 @@ struct Home {
 /// The trash in the user's home folder.
 #[cfg(not(target_os = "macos"))]
 fn home_trash(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    // Only a full path counts, as the XDG specification says.
-    let absolute = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let absolute = |name| crate::folders::absolute(&var, name);
     let data =
         absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")))?;
     Some(data.join("Trash"))
