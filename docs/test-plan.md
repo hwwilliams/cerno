@@ -69,6 +69,8 @@ Unit tests sit next to their code. They cover:
 - **Exported metadata:** made-up files test what each choice removes, and the default choices (#147). They also cover the rebuilt maker notes, a block that won't read, the corrected size and orientation, and the artist and copyright. Ignored tests give copies of the samples a GPS location, since none has one. They export each source and check the files with exiftool for any location or serial number. They also check that each choice removes only its own tags, that the film simulation still reads, and that exiftool and exiv2 both show the artist and copyright.
 - **Clear marks:** the count in the dialog with a filter on and with other folders added, and clear then undo leaving every sidecar byte for byte (#13). That covers a sidecar Cerno deleted (D-42), one another app wrote (D-85), one with a turn, one reached through a link and one another app renamed. A clearing that partly fails gives one message, and its undo can be tried again.
 
+- **One Cerno for each user:** a second start hands over its folder or brings the window to the front, `--new-window` and a missing `$XDG_RUNTIME_DIR` start a window of their own, and a socket left without its lock is replaced (D-140). The socket refuses a folder that others can open, a path that's too long, has a NUL or names no folder, and a sender that stalls. A flood of requests leaves the last one. The window opens a folder that arrives once marks are applied, an export ends, or a dialog with unsaved changes closes (D-142). Each test has a runtime folder of its own in a temp folder, and only `main` reads `$XDG_RUNTIME_DIR`, so a test never reaches a Cerno that's open on the desktop.
+
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
 
 ### Testing the window
@@ -80,6 +82,26 @@ Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold th
   - Run `env -u WAYLAND_DISPLAY DISPLAY=:99 target/release/cerno <folder>`. Without `WAYLAND_DISPLAY`, Cerno draws through X11.
   - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
   - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
+
+### Fuzz tests
+
+The fuzz tests feed Cerno's file readers thousands of damaged and unusual files (#156). A test fails on a panic, on a hang, or when it uses too much memory. The tests live in `fuzz/`, a crate outside the workspace, because cargo-fuzz needs nightly Rust and Cerno builds on stable.
+
+- **jpeg** and **raf** read the capture time, the shot details, the thumbnail and the picture from a damaged file. Each reads the file alone, then paired with an intact one.
+- **develop** develops the raw in a damaged RAF.
+- **sidecar** reads a mark and a turn from any text, then writes a mark and a turn into it. Both have to read back the same. roxmltree, a second XML reader, checks that every byte outside Cerno's fields stays as it was (D-85), and that valid XML stays valid.
+- **settings** opens any text as `settings.toml`, saves it and opens it again. The settings it saved have to load back the same.
+
+The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
+
+To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root. Add the test's limits from the Fuzz workflow after `--`:
+
+```
+cargo run --manifest-path fuzz/Cargo.toml --example seeds
+cargo +nightly fuzz run sidecar -- -max_total_time=600
+```
+
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
 
 ## Speed targets
 
@@ -106,11 +128,12 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Changes by other apps:** photos copied from a card into the open folder join the view. A folder on a network drive opens with the message about other computers' changes.
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
+- **One Cerno:** with Cerno open, `cerno <another folder>` opens that folder in the same window, on Wayland and on X11 (see [Testing the window](#testing-the-window)). After `kill -9` of the open Cerno, the next start opens normally. On a Mac, a folder dropped on the Dock icon opens in the window.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Commit both files and merge them to `main`.
+1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
 4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
