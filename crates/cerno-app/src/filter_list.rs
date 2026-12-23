@@ -23,8 +23,11 @@ const GAP: f32 = 8.0;
 /// How far the outline of the row with keyboard focus goes past its text on both sides.
 const FOCUS_SPACE: f32 = 4.0;
 
-/// The height of the line under the filters, with the button that applies the marks.
+/// The height of the line under the filters, with the buttons that apply and clear the marks.
 pub const BUTTONS_HEIGHT: f32 = 36.0;
+
+/// The words on the button that clears the marks.
+const CLEAR: &str = "Clear all";
 
 /// The least height the section can be drawn in: its heading and one filter.
 pub const LEAST_HEIGHT: f32 = PADDING + 2.0 * ROW_HEIGHT;
@@ -75,21 +78,44 @@ pub fn show(ui: &mut egui::Ui, choices: &[Choice], picked: &Filter) -> Option<Fi
     .inner
 }
 
-/// Draws the button that opens the plan (D-112), in `ui`. `marked` photos are in it, and with `on` it can
-/// be clicked. Gives whether it was.
-pub fn apply_button(ui: &mut egui::Ui, marked: usize, on: bool) -> bool {
+/// A button under the filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    /// Apply marks, which opens the plan.
+    Apply,
+    /// Clear all, which opens the Clear marks dialog.
+    Clear,
+}
+
+/// Draws the buttons that open the plan and the Clear marks dialog (D-112), side by side in `ui`.
+/// `marked` photos are in the plan, and with `on` they can be clicked. Gives the one that was.
+pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool) -> Option<Pressed> {
     let text = match marked {
         0 => "Apply marks".to_owned(),
         n => format!("Apply {}", count(n, "mark")),
     };
-    // As wide as the section.
+    // As wide as the section. Clear all keeps the room for its name, and Apply takes the rest.
     let space = ui.max_rect();
     let size = egui::vec2(space.width(), ui.spacing().interact_size.y);
     let line = egui::Rect::from_center_size(space.center(), size);
-    let button = ui.add_enabled_ui(on, |ui| ui.put(line, look::finish_button(&text).truncate()));
+    let clear_text = egui::WidgetText::from(CLEAR);
+    let clear_text = clear_text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
+    let clear_width = clear_text.size().x + 2.0 * ui.spacing().button_padding.x;
+    let apply_line = line.with_max_x(line.right() - clear_width - ui.spacing().item_spacing.x);
+    let clear_line = line.with_min_x(line.right() - clear_width);
+    let (apply, clear) = ui
+        .add_enabled_ui(on, |ui| {
+            let apply = ui.put(apply_line, look::finish_button(&text).truncate());
+            (apply, ui.put(clear_line, egui::Button::new(CLEAR)))
+        })
+        .inner;
     // The dialog has a button with the same words, which moves the photos.
-    look::name_for_readers(&button.inner, format!("{text}, shows the plan first"));
-    button.inner.on_hover_text(COMMAND_ENTER).clicked()
+    look::name_for_readers(&apply, format!("{text}, shows the plan first"));
+    if apply.on_hover_text(COMMAND_ENTER).clicked() {
+        return Some(Pressed::Apply);
+    }
+    let clear = clear.on_hover_text("Clears every mark in view, once you confirm");
+    clear.clicked().then_some(Pressed::Clear)
 }
 
 /// One filter: the key of its mark, its name and its count. The current one's row is lit, with a blue

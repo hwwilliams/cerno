@@ -2,6 +2,7 @@
 //! Kept apart from drawing, so it can be tested.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use cerno_core::Kind;
@@ -315,6 +316,41 @@ pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     with_file(rows, path).or_else(|| rows.iter().position(other))
 }
 
+/// Finds the rows of many photos again at once, as `find_again` and then `row_of` would one by one. A
+/// clearing that undo takes back can be thousands of photos.
+pub struct FindAgain<'a> {
+    by_file: HashMap<&'a Path, &'a Row>,
+    /// Photos with one kind of file, by folder and base name, for one that has lost its other file.
+    by_name: HashMap<(Option<&'a Path>, Option<&'a OsStr>), &'a Row>,
+}
+
+impl<'a> FindAgain<'a> {
+    pub fn new(rows: &'a [Row]) -> FindAgain<'a> {
+        let by_file = rows
+            .iter()
+            .flat_map(|row| files(row).map(move |file| (file, row)));
+        let single = |row: &&Row| !row.duplicate && row.kind != Kind::RafJpg;
+        let by_name = rows.iter().filter(single);
+        FindAgain {
+            by_file: by_file.collect(),
+            by_name: by_name.map(|row| (name_of(&row.key), row)).collect(),
+        }
+    }
+
+    /// The row the photo that was `was` has now.
+    pub fn row(&self, was: &Row) -> Option<&'a Row> {
+        let by_file = files(was).find_map(|file| self.by_file.get(file).copied());
+        // A second file of the same kind is another photo (D-72).
+        let by_name = || self.by_name.get(&name_of(&was.key)).copied();
+        by_file.or_else(|| by_name().filter(|row| row.kind != was.kind))
+    }
+}
+
+/// A photo's folder and base name, by its row's key.
+fn name_of(key: &Path) -> (Option<&Path>, Option<&OsStr>) {
+    (key.parent(), key.file_stem())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +370,44 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// The row of a photo with these files.
+    fn photo_row(files: &[&str]) -> Row {
+        let photo = cerno_core::pair(files.iter().map(PathBuf::from)).remove(0);
+        Row {
+            key: photo.key().unwrap().to_path_buf(),
+            name: photo.base().to_string_lossy().into_owned(),
+            kind: photo.kind(),
+            subfolder: None,
+            duplicate: false,
+            photo,
+        }
+    }
+
+    #[test]
+    fn many_photos_are_found_again_as_one_would_be() {
+        let now = [
+            photo_row(&["/s/a.raf", "/s/a.jpg"]),
+            photo_row(&["/s/b.raf"]),
+            photo_row(&["/s/c.jpg"]),
+        ];
+        let was = [
+            photo_row(&["/s/a.jpg"]),
+            photo_row(&["/s/b.jpg"]),
+            photo_row(&["/s/c.JPG"]),
+            photo_row(&["/s/d.jpg"]),
+        ];
+        let find = FindAgain::new(&now);
+        for was in &was {
+            let one = find_again(&now, was).or_else(|| row_of(&now, &was.key));
+            assert_eq!(find.row(was).map(|row| &row.key), one.map(|i| &now[i].key));
+        }
+        let found: Vec<_> = was
+            .iter()
+            .map(|was| find.row(was).map(|r| &r.name))
+            .collect();
+        assert_eq!(found, [Some(&"a".into()), Some(&"b".into()), None, None]);
     }
 
     fn name<'a>(current: &Current, rows: &'a [Row]) -> Option<&'a str> {
