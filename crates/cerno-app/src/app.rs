@@ -2157,11 +2157,9 @@ impl App {
             let text = format!("{} opens once {until}.", display_name(&waiting.folder));
             if waiting.said.as_deref() != Some(text.as_str()) {
                 self.notice.say(text.clone());
-                self.waiting = Some(Waiting {
-                    folder: waiting.folder.clone(),
-                    photo: waiting.photo.clone(),
-                    said: Some(text),
-                });
+                if let Some(waiting) = &mut self.waiting {
+                    waiting.said = Some(text);
+                }
             }
             return;
         }
@@ -2207,13 +2205,23 @@ impl App {
         }
     }
 
+    /// What comes last in each frame, in full view too: the dialogs, and over them the hint for a drop.
+    fn end_frame(&mut self, ctx: &egui::Context) {
+        self.keep_viewed();
+        self.show_dialogs(ctx);
+        self.drop_hint(ctx);
+    }
+
     /// While something is dragged over the window, says which folder a drop opens (D-161).
     fn drop_hint(&self, ctx: &egui::Context) {
-        let Some(hovered) = ctx.input(|i| i.raw.hovered_files.first().cloned()) else {
+        let Some(path) = ctx.input(|i| i.raw.hovered_files.first().map(|f| f.path.clone())) else {
             return;
         };
-        let text = match hovered.path {
-            Some(path) => format!("Drop to open {}", display_name(&folder_and_photo(path).0)),
+        let text = match &path {
+            Some(path) => format!(
+                "Drop to open {}",
+                display_name(folder_of(path).unwrap_or(path))
+            ),
             None => "Drop to open the folder".to_owned(),
         };
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
@@ -2224,7 +2232,8 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| ui.heading(text));
+                let frame = egui::Frame::popup(ui.style()).inner_margin(crate::dialog::MARGIN);
+                frame.show(ui, |ui| ui.heading(text));
             });
     }
 
@@ -2352,9 +2361,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
-            self.keep_viewed();
-            self.show_dialogs(&ctx);
-            self.drop_hint(&ctx);
+            self.end_frame(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -2369,9 +2376,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(around)
             .show(ui, |ui| self.browser(ui));
-        self.keep_viewed();
-        self.show_dialogs(&ctx);
-        self.drop_hint(&ctx);
+        self.end_frame(&ctx);
     }
 
     /// eframe calls this when the window closes, and on macOS when the system quits Cerno, as at a
@@ -3034,18 +3039,22 @@ fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
     egui::WidgetText::from(text).into_galley(ui, truncate, max, egui::TextStyle::Body)
 }
 
-/// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
-/// The folder that a path dropped on the window or sent by the system opens, and the photo shown in
-/// it (D-161). A file stands for the folder it's in, and only a photo is shown.
+/// The folder that a path dropped on the window or sent by the system opens (D-161). A file stands for
+/// the folder it's in.
+fn folder_of(path: &Path) -> Option<&Path> {
+    path.parent().filter(|_| path.is_file())
+}
+
+/// `folder_of(path)`, and the photo shown once it opens, which only a photo gives (D-161).
 fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
-    let folder = match path.parent() {
-        Some(folder) if path.is_file() => folder.to_path_buf(),
-        _ => return (path, None),
+    let Some(folder) = folder_of(&path).map(Path::to_path_buf) else {
+        return (path, None);
     };
     let photo = (!cerno_core::pair([path.clone()]).is_empty()).then_some(path);
     (folder, photo)
 }
 
+/// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
 pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -3862,9 +3871,8 @@ mod tests {
 
     /// Drops `paths` on the window together.
     fn drop_on(harness: &mut Harness<'_, App>, paths: &[&Path]) {
-        let dropped = paths.iter().map(|path| Dropped(path.to_path_buf()));
-        harness.input_mut().dropped_files = dropped
-            .map(|file| Arc::new(file) as egui::DroppedFileHandle)
+        harness.input_mut().dropped_files = (paths.iter())
+            .map(|path| Arc::new(Dropped(path.to_path_buf())) as egui::DroppedFileHandle)
             .collect();
         harness.step();
     }
