@@ -479,10 +479,7 @@ fn the_button_under_the_filters_opens_the_plan() {
     harness
         .get_by_label("Include marks in other folders (1)")
         .click();
-    wait_for(&mut harness, "Apply 2 marks");
-    // The dialog has another size now, and moves to the middle again.
-    harness.run();
-    harness.get_by_label("Apply 2 marks").click();
+    click_apply(&mut harness, "Apply 2 marks");
     wait_for(&mut harness, "Done: 2 to the trash (2 files).");
     // Now no photo has one.
     wait(&mut harness, "no marks", |h| {
