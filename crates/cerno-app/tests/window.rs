@@ -1244,6 +1244,69 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
 }
 
 #[test]
+fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
+    let tmp = four_with_marks();
+    let mut settings = with_targets(&["./picks", "./family", "./prints"]);
+    settings.targets[0].name = "A name too long to show in full, however wide the window is".into();
+    // Only the lit key has its name in the narrow window.
+    for width in [1200.0, 560.0] {
+        let mut harness = open_to_mark(tmp.path(), settings.clone());
+        wait_for_label(&mut harness, "1 to delete · 2 to move");
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        let mut seen = Vec::new();
+        for (name, count) in [("p0001", "1 selected"), ("p0000", "2 selected")] {
+            harness
+                .get_by_label_contains(&format!("{name}  ·"))
+                .click_modifiers(egui::Modifiers::COMMAND);
+            harness.run();
+            let selected = harness.get_by_label(count).rect();
+            let counts = harness.get_by_label("1 to delete · 2 to move").rect();
+            let keys = mark_keys(&harness);
+            assert!(selected.left() >= 0.0, "at {width}: {selected}");
+            assert!(selected.right() <= counts.left(), "at {width}");
+            assert!(keys.iter().all(|key| key.rect.left() >= counts.right()));
+            assert!(keys.iter().all(|key| key.rect.right() <= width));
+            seen.push(keys.iter().map(|key| key.rect).collect::<Vec<_>>());
+        }
+        assert_eq!(seen[0], seen[1], "the keys move at {width}");
+        press(&mut harness, egui::Key::Escape);
+        assert!(harness.query_by_label_contains("selected").is_none());
+    }
+}
+
+#[test]
+fn the_count_of_photos_selected_takes_its_room_from_the_mark_keys() {
+    let tmp = four_with_marks();
+    let settings = with_targets(&["./picks", "./family", "./prints"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    wait_for_label(&mut harness, "1 to delete · 2 to move");
+    let keys_width = |harness: &Harness<'_, App>| -> f32 {
+        mark_keys(harness).iter().map(|key| key.rect.width()).sum()
+    };
+    let named = keys_width(&harness);
+    // The narrowest window, to 10 points, where every key has its name.
+    let mut width = 1200.0;
+    loop {
+        harness.set_size(egui::vec2(width - 10.0, 500.0));
+        harness.run();
+        if keys_width(&harness) < named - 1.0 {
+            break;
+        }
+        width -= 10.0;
+    }
+    harness.set_size(egui::vec2(width, 500.0));
+    harness.run();
+    assert!((keys_width(&harness) - named).abs() < 1.0);
+    harness
+        .get_by_label_contains("p0001  ·")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    harness.run();
+    harness.get_by_label("1 selected");
+    assert!(keys_width(&harness) < named - 1.0, "at {width}");
+}
+
+#[test]
 fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
     let tmp = four_with_marks();
     // Too many for their names, in a wide window, and too narrow for them.

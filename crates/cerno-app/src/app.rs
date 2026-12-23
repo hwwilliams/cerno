@@ -680,18 +680,31 @@ impl App {
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
         let known = row.is_some_and(|row| self.marks.is_known(&row.key));
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
+        let photos = self.show.photos().len();
+        let width = |job| ui.fonts_mut(|fonts| fonts.layout_job(job)).size().x;
+        // At its widest, so selecting another photo doesn't change the keys.
+        let selected = (!self.selection.is_empty())
+            .then(|| width(count_status(ui, &[(photos, SELECTED)])) + slots.dot);
         let filter = self.filter_name(ui, FILTER_MAX);
-        let filter = filter.map_or(0.0, |name| name.size().x + slots.dot);
+        let filter = filter.map(|name| name.size().x + slots.dot);
+        let parts: Vec<f32> = selected.into_iter().chain(filter).collect();
         let mut clicked = None;
         let line = |ui: &mut egui::Ui| {
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, &slots, self.show.photos().len(), filter);
+            let room = room_for_keys(ui, &slots, photos, &parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
             ui.add_space(KEYS_LEFT);
             if !counts.is_empty() {
                 ui.label(count_status(ui, &counts));
             }
-            if self.show.picked().is_some() && !counts.is_empty() {
+            let selected = self.selection.len();
+            if selected > 0 {
+                if !counts.is_empty() {
+                    ui.weak("·");
+                }
+                ui.label(count_status(ui, &[(selected, SELECTED)]));
+            }
+            if self.show.picked().is_some() && (!counts.is_empty() || selected > 0) {
                 ui.weak("·");
             }
             // It gives way in a narrow window, where the title bar still has it.
@@ -2018,6 +2031,9 @@ struct StatusSlots {
 /// What stands between the parts of the status bar's text.
 const DOT: &str = " · ";
 
+/// After the number of photos selected, in the status bar.
+const SELECTED: &str = "selected";
+
 impl StatusSlots {
     fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -2087,19 +2103,20 @@ fn photo_status(
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the width of the `filter`'s name, so the keys
-/// stay as they are while stepping and marking.
+/// leave at their widest for this many `photos`, less the width of the other `parts` shown, such as
+/// the filter's name, each with the dot before it. So the keys stay as they are while stepping and
+/// marking.
 fn room_for_keys(
     ui: &egui::Ui,
     slots: &StatusSlots,
     photos: usize,
-    filter: f32,
+    parts: &[f32],
 ) -> mark_keys::Room {
     let counts = count_status(ui, &list::counts(photos, photos));
     let counts = ui.fonts_mut(|fonts| fonts.layout_job(counts)).size().x;
-    let gaps = if filter > 0.0 { 4.0 } else { 2.0 };
-    let gaps = gaps * ui.spacing().item_spacing.x + KEYS_LEFT;
-    let room = ui.available_width() - counts - filter - gaps;
+    // Each part is a dot and a text.
+    let gaps = (2 + 2 * parts.len()) as f32 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let room = ui.available_width() - counts - parts.iter().sum::<f32>() - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {
         0.0 => NAME_SLOT_MAX,
