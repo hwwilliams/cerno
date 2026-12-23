@@ -28,7 +28,7 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    log_file::state_folder(macos, var, "crashes")
+    Some(log_file::state_folder(macos, var)?.join("crashes"))
 }
 
 /// The name of a report written at `time`, such as `crash-2027-01-05-143012.txt`. A second report
@@ -36,7 +36,7 @@ fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<Pa
 pub fn report_name(time: NaiveDateTime, number: u32) -> String {
     let time = time.format("%Y-%m-%d-%H%M%S");
     match number {
-        0 | 1 => format!("crash-{time}.txt"),
+        1 => format!("crash-{time}.txt"),
         n => format!("crash-{time}-{n}.txt"),
     }
 }
@@ -146,19 +146,24 @@ pub struct Panic {
     /// The file, line and column, such as `crates/cerno-core/src/scan.rs:12:5`.
     pub place: Option<String>,
     pub thread: String,
-    pub backtrace: String,
 }
 
 /// The report's text up to the log, with each of `homes` shown as `~` (D-154). `system` comes
 /// first, as `system_details` gives it.
-pub fn report_text(system: &str, panic: &Panic, written: DateTime<Local>, homes: &Homes) -> String {
+pub fn report_text(
+    system: &str,
+    panic: &Panic,
+    backtrace: &str,
+    written: DateTime<Local>,
+    homes: &Homes,
+) -> String {
     let written = written.format("%Y-%m-%d %H:%M:%S %:z");
     let place = panic.place.as_deref().unwrap_or("unknown");
     let text = format!(
         "Cerno crash report, written {written}\n\n{system}\n\nError: {}\nPlace: {place}\nThread: {}\n\nBacktrace:\n{}\n",
         panic.message.trim_end(),
         panic.thread,
-        panic.backtrace.trim_end(),
+        backtrace.trim_end(),
     );
     homes.hide(&text).into_owned()
 }
@@ -181,18 +186,18 @@ pub fn log_section(log: Option<&Path>, homes: &Homes) -> String {
 /// folder is made first when it isn't there. A report never takes the place of another.
 pub fn write_report(folder: &Path, time: NaiveDateTime, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    for number in 1.. {
+    for number in 1..1000 {
         let path = folder.join(report_name(time, number));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(text.as_bytes())?;
                 return Ok(path);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && number < 1000 => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    unreachable!("the loop returns")
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]
@@ -315,11 +320,16 @@ mod tests {
             message: "can't open /home/ana/Photos/a.jpg\n".into(),
             place: Some("crates/cerno-core/src/scan.rs:12:5".into()),
             thread: "loader".into(),
-            backtrace: "   0: cerno::main\n             at /home/ana/.cargo/registry/x.rs:3:1"
-                .into(),
         };
+        let backtrace = "   0: cerno::main\n             at /home/ana/.cargo/registry/x.rs:3:1";
         let written = DateTime::parse_from_rfc3339("2027-01-05T14:30:12+01:00").unwrap();
-        let text = report_text("Cerno 0.1.0\nSystem: Linux", &panic, written.into(), &homes);
+        let text = report_text(
+            "Cerno 0.1.0\nSystem: Linux",
+            &panic,
+            backtrace,
+            written.into(),
+            &homes,
+        );
         assert!(!text.contains("/home/ana"), "{text}");
         let local = written
             .with_timezone(&Local)
