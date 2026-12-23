@@ -1900,7 +1900,12 @@ impl App {
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
-        if self.settings.show(ctx) {
+        self.settings.update_line = self.updates.line().cloned();
+        let emptied = self.settings.show(ctx);
+        if std::mem::take(&mut self.settings.check_asked) {
+            self.updates.check_now(ctx);
+        }
+        if emptied {
             self.thumbs.clear();
             self.details.clear();
             self.want_all_details();
@@ -4997,6 +5002,34 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
+        }
+    }
+
+    #[test]
+    fn check_now_in_settings_checks_with_the_switch_off_and_says_how_it_went() {
+        let checker: Checker = Arc::new(|| Ok(cerno_update::Checked::UpToDate));
+        let settings = Settings {
+            check_for_updates: false,
+            ..Settings::default()
+        };
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+            let mut app = app.with_checker(checker);
+            app.settings.section = Section::About;
+            app
+        });
+        harness.run_ok();
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Check now").click();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while harness.query_by_label("Cerno is up to date.").is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the check never said how it went"
+            );
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

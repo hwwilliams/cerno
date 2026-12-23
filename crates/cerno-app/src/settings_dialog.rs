@@ -12,7 +12,9 @@ use self::cache::Held;
 use crate::dialog;
 use crate::look;
 use crate::task::Task;
+use crate::update::Line;
 
+mod about;
 mod cache;
 pub(crate) mod export;
 mod marking;
@@ -41,15 +43,17 @@ pub enum Section {
     Export,
     Metadata,
     Cache,
+    About,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Marking,
         Section::Viewing,
         Section::Export,
         Section::Metadata,
         Section::Cache,
+        Section::About,
     ];
 
     fn name(self) -> &'static str {
@@ -59,6 +63,7 @@ impl Section {
             Section::Export => "Export",
             Section::Metadata => "Metadata",
             Section::Cache => "Cache",
+            Section::About => "About",
         }
     }
 
@@ -70,6 +75,7 @@ impl Section {
             Section::Export => "export",
             Section::Metadata => "metadata",
             Section::Cache => "cache",
+            Section::About => "about",
         }
     }
 
@@ -94,6 +100,10 @@ pub struct SettingsDialog {
     pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
     pub section: Section,
+    /// How the last Check now went, for the About section to say.
+    pub(crate) update_line: Option<Line>,
+    /// Whether Check now was clicked since the window last took this.
+    pub(crate) check_asked: bool,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -222,6 +232,8 @@ impl SettingsDialog {
                 .pick_folder()
             }),
             section: Section::default(),
+            update_line: None,
+            check_asked: false,
             open: None,
             held: cache.map(Held::new),
         }
@@ -325,8 +337,9 @@ impl SettingsDialog {
         let can_save = self.file.is_some();
         let default_folder = self.default_folder.as_deref();
         let held = self.held.as_ref();
+        let line = self.update_line.as_ref();
         let modal = dialog::show(ctx, "settings", |ui| {
-            open.contents(ui, size, section, can_save, default_folder, held)
+            open.contents(ui, size, section, can_save, default_folder, held, line)
         });
         if !open.is_changed() {
             open.ask = false;
@@ -364,6 +377,7 @@ impl SettingsDialog {
             Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
+            Some(Button::CheckNow) => self.check_asked = true,
             None => {}
         }
         emptied
@@ -378,6 +392,7 @@ enum Button {
     Marking(marking::Click),
     Export(export::Click),
     Cache(cache::Click),
+    CheckNow,
 }
 
 impl Open {
@@ -446,7 +461,7 @@ impl Open {
     fn has_problem(&self, section: Section) -> bool {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
-            Section::Viewing | Section::Metadata => false,
+            Section::Viewing | Section::Metadata | Section::About => false,
             Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
             Section::Cache => self.limit_mb().is_none(),
         }
@@ -466,6 +481,7 @@ impl Open {
         can_save: bool,
         default_folder: Option<&Path>,
         held: Option<&Held>,
+        update_line: Option<&Line>,
     ) -> Option<Button> {
         let (_, space) = ui.allocate_space(size);
         // What's too wide for a small window is cut off, rather than making the dialog wider.
@@ -524,6 +540,10 @@ impl Open {
                             clicked = self
                                 .cache_section(ui, can_save, default_folder, held)
                                 .map(Button::Cache);
+                        }
+                        Section::About => {
+                            let asked = self.about_section(ui, can_save, update_line);
+                            clicked = asked.then_some(Button::CheckNow);
                         }
                     });
                 });
@@ -1034,9 +1054,9 @@ mod tests {
     fn the_keyboard_alone_changes_the_limit() {
         let (_tmp, file, mut harness) = open("");
         settle(&mut harness);
-        // From the section, where the focus starts, past Browse… to the limit, and on past the button
-        // that empties the cache to Save.
-        for _ in 0..2 {
+        // From the section, where the focus starts, past About below it and Browse… to the limit, and
+        // on past the button that empties the cache to Save.
+        for _ in 0..3 {
             harness.key_press(egui::Key::Tab);
             harness.run();
         }
