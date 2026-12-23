@@ -334,13 +334,20 @@ impl SettingsDialog {
         }
         let size = SIZE.min(dialog::room(ctx));
         let section = &mut self.section;
-        let can_save = self.file.is_some();
-        let default_folder = self.default_folder.as_deref();
-        let held = self.held.as_ref();
-        let line = self.update_line.as_ref();
+        let around = Around {
+            can_save: self.file.is_some(),
+            default_folder: self.default_folder.as_deref(),
+            held: self.held.as_ref(),
+            update_line: self.update_line.as_ref(),
+        };
         let modal = dialog::show(ctx, "settings", |ui| {
-            open.contents(ui, size, section, can_save, default_folder, held, line)
+            open.contents(ui, size, section, &around)
         });
+        let Around {
+            default_folder,
+            held,
+            ..
+        } = around;
         if !open.is_changed() {
             open.ask = false;
         }
@@ -382,6 +389,15 @@ impl SettingsDialog {
         }
         emptied
     }
+}
+
+/// What the sections show from outside the open dialog.
+struct Around<'a> {
+    /// Whether there's a settings file to save to.
+    can_save: bool,
+    default_folder: Option<&'a Path>,
+    held: Option<&'a Held>,
+    update_line: Option<&'a Line>,
 }
 
 /// The buttons that need more than what the open dialog holds.
@@ -478,11 +494,9 @@ impl Open {
         ui: &mut egui::Ui,
         size: egui::Vec2,
         section: &mut Section,
-        can_save: bool,
-        default_folder: Option<&Path>,
-        held: Option<&Held>,
-        update_line: Option<&Line>,
+        around: &Around<'_>,
     ) -> Option<Button> {
+        let can_save = around.can_save;
         let (_, space) = ui.allocate_space(size);
         // What's too wide for a small window is cut off, rather than making the dialog wider.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(space));
@@ -538,11 +552,11 @@ impl Open {
                         Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
-                                .cache_section(ui, can_save, default_folder, held)
+                                .cache_section(ui, can_save, around.default_folder, around.held)
                                 .map(Button::Cache);
                         }
                         Section::About => {
-                            let asked = self.about_section(ui, can_save, update_line);
+                            let asked = self.about_section(ui, can_save, around.update_line);
                             clicked = asked.then_some(Button::CheckNow);
                         }
                     });

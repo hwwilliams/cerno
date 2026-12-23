@@ -1,13 +1,13 @@
 //! The window's side of updating: the check when Cerno starts, and Check now in Settings (D-134).
 //! The steps themselves are in the cerno-update crate.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, mpsc};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cerno_update::{Checked, Client, Error, LATEST, Release, Version};
 use eframe::egui;
+
+use crate::task::Task;
 
 /// The storage key for when a check last reached GitHub, in seconds since 1970.
 pub const CHECKED_AT: &str = "update_checked_at";
@@ -48,7 +48,10 @@ pub struct Updates {
     newer: Option<Release>,
     /// When a check last reached GitHub, in seconds since 1970.
     checked_at: Option<u64>,
-    running: Option<Running>,
+    /// A check on its own thread. It holds no files, so it's left to end by itself when the window
+    /// closes.
+    running: Option<Task<Result<Checked, Error>>>,
+    /// How the last Check now went. Checking while one runs, so it shows what that one finds.
     line: Option<Line>,
     /// The check at start has started, or wasn't wanted.
     started: bool,
@@ -56,14 +59,6 @@ pub struct Updates {
     pub(crate) start_after: Duration,
     /// The time now, in seconds since 1970. A field, so a test can set the clock.
     pub(crate) clock: fn() -> u64,
-}
-
-/// A check on its own thread. It holds no files, so it's left to end by itself when the window
-/// closes.
-struct Running {
-    done: mpsc::Receiver<thread::Result<Result<Checked, Error>>>,
-    /// Check now asked for it, or joined it, so the About section shows what it finds.
-    asked: bool,
 }
 
 impl Default for Updates {
@@ -83,9 +78,8 @@ impl Default for Updates {
 
 impl Updates {
     /// Checks with `checker` from now on.
-    pub fn with_checker(mut self, checker: Checker) -> Updates {
+    pub fn set_checker(&mut self, checker: Checker) {
         self.checker = Some(checker);
-        self
     }
 
     /// Takes what the last check found from `storage`. A release that isn't newer than this Cerno
@@ -130,19 +124,19 @@ impl Updates {
             .is_some_and(|time| time <= now && now - time < DAY);
         // Check now may have started one already.
         if wanted && !recent && self.running.is_none() {
-            self.start(ctx, false);
+            self.start(ctx);
         }
     }
 
     /// Checks now, for the Check now button. A check already running is shown when it ends.
     pub fn check_now(&mut self, ctx: &egui::Context) {
-        self.line = Some(Line::Checking);
-        match &mut self.running {
-            Some(running) => running.asked = true,
-            None => self.start(ctx, true),
-        }
-        if self.running.is_none() {
+        if self.checker.is_none() {
             self.line = Some(Line::Failed("this Cerno doesn't check for updates".into()));
+            return;
+        }
+        self.line = Some(Line::Checking);
+        if self.running.is_none() {
+            self.start(ctx);
         }
     }
 
@@ -156,33 +150,16 @@ impl Updates {
         self.line.as_ref()
     }
 
-    fn start(&mut self, ctx: &egui::Context, asked: bool) {
-        let Some(checker) = self.checker.clone() else {
-            return;
-        };
-        let (send, done) = mpsc::channel();
-        let ctx = ctx.clone();
-        let spawned = thread::Builder::new()
-            .name("update check".into())
-            .spawn(move || {
-                let _ = send.send(catch_unwind(AssertUnwindSafe(|| checker())));
-                ctx.request_repaint();
-            });
-        if spawned.is_ok() {
-            self.running = Some(Running { done, asked });
+    fn start(&mut self, ctx: &egui::Context) {
+        if let Some(checker) = self.checker.clone() {
+            self.running = Some(Task::start_detached(ctx, "update check", move || checker()));
         }
     }
 
     fn poll(&mut self) {
-        let Some(running) = &self.running else {
+        let Some(result) = self.running.as_mut().and_then(Task::poll) else {
             return;
         };
-        let result = match running.done.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err(Box::new("the check stopped") as _),
-        };
-        let asked = running.asked;
         self.running = None;
         let line = match result {
             Ok(Ok(checked)) => {
@@ -203,7 +180,7 @@ impl Updates {
             Err(_) => Line::Failed("the check stopped partway".into()),
         };
         // A check at start that fails shows nothing (D-134).
-        if asked {
+        if self.line == Some(Line::Checking) {
             self.line = Some(line);
         }
     }
@@ -263,7 +240,8 @@ mod tests {
         Updates {
             start_after: Duration::ZERO,
             clock: || NOW,
-            ..Updates::default().with_checker(checker)
+            checker: Some(checker),
+            ..Updates::default()
         }
     }
 
@@ -273,7 +251,7 @@ mod tests {
         updates.update(ctx, wanted);
         while updates.running.is_some() {
             assert!(Instant::now() < deadline, "the check never ended");
-            thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
             updates.update(ctx, wanted);
         }
     }

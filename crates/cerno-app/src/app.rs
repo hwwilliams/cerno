@@ -371,7 +371,7 @@ impl App {
     /// Checks for newer versions with `checker` (D-134). Without it, Cerno never goes online, so a
     /// test never reaches GitHub.
     pub fn with_checker(mut self, checker: Checker) -> App {
-        self.updates = std::mem::take(&mut self.updates).with_checker(checker);
+        self.updates.set_checker(checker);
         self
     }
 
@@ -4992,14 +4992,11 @@ mod tests {
                 app.updates.start_after = Duration::ZERO;
                 app
             });
-            let deadline = Instant::now() + Duration::from_secs(10);
             for _ in 0..20 {
                 harness.step();
             }
-            while on && asked.load(Ordering::Relaxed) == 0 {
-                assert!(Instant::now() < deadline, "the check never ran");
-                harness.step();
-                std::thread::sleep(Duration::from_millis(1));
+            if on {
+                step_until(&mut harness, |_| asked.load(Ordering::Relaxed) > 0);
             }
             assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
         }
@@ -5022,15 +5019,9 @@ mod tests {
         harness.key_press(egui::Key::Comma);
         harness.run_ok();
         harness.get_by_label("Check now").click();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while harness.query_by_label("Cerno is up to date.").is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the check never said how it went"
-            );
-            harness.step();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cerno is up to date.").is_some()
+        });
     }
 
     #[test]

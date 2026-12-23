@@ -127,6 +127,14 @@ pub fn first_that_fits(
     (texts.map(lay_out)).find(|text| !text.elided && text.size().x <= room)
 }
 
+/// `text` with its first letter in upper case, such as an error's message to start a sentence.
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// `text` in the typeface's bold.
 pub fn bold_text(text: &str) -> egui::RichText {
     egui::RichText::new(text).family(bold())
