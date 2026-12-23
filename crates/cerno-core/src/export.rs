@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::apply::make_folder;
 use crate::colour::to_srgb;
@@ -15,7 +15,7 @@ use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright}
 use crate::preview::{Preview, camera_orientation, exif_block, jpeg_header, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
 use crate::sidecar::{shown_orientation, sidecar_path};
-use crate::thumb::Rgb;
+use crate::thumb::{Rgb, fit};
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
 pub const LOWEST_QUALITY: u8 = 50;
@@ -82,46 +82,60 @@ pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
 /// The width and height of an export at most `long` px on its long side, of a picture `full` in size.
 /// None is full size. A smaller picture keeps its own size.
 pub fn exported_size(full: (u32, u32), long: Option<u32>) -> (u32, u32) {
-    let (width, height) = full;
     let side = Size::long_side(long.unwrap_or(u32::MAX)).long(full);
-    let scale = f64::from(side) / f64::from(width.max(height).max(1));
-    let short = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
-    match width >= height {
-        true => (side, short(height)),
-        false => (short(width), side),
-    }
+    fit(full.0, full.1, side)
 }
 
-/// The folder that an export of a photo in `photo_folder` goes to, for the output folder `folder` as
-/// Settings writes it (D-45). One that starts with `./` is inside the photo's folder, and `./` alone
-/// is that folder. `home` is the user's home folder, for one that starts with `~/`.
-pub fn output_folder(
-    folder: &str,
-    photo_folder: &Path,
-    home: Option<&Path>,
-) -> io::Result<PathBuf> {
-    if export_folder_shape(folder).is_some() {
-        let why = format!("photos can't be exported to the folder \"{folder}\"");
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-    }
-    if folder.starts_with("~/") && home.is_none() {
-        return Err(io::Error::other("there is no home folder"));
-    }
-    let path = match folder.strip_prefix("./") {
-        // A second `/` would make what's joined a full path of its own.
-        Some(rest) => photo_folder.join(rest.trim_start_matches('/')),
-        None => full_folder(folder, home).into_owned(),
-    };
-    // Without the `.` parts, which can't be made as folders.
-    Ok(path.components().collect())
+/// Where the output folder set in Settings puts exports (D-45).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputFolder {
+    /// The folder at this path inside each photo's own folder. An empty path is that folder.
+    Inside(PathBuf),
+    /// The folder at this full path, for every photo.
+    At(PathBuf),
 }
 
-/// Makes the output folder at `path` when it isn't there, for the output folder `folder` as Settings
-/// writes it. For one inside the photo's folder, the folders between are made too. For any other,
-/// only the last folder is made, so nothing is written where a disk that isn't connected would be
-/// (D-129).
-pub fn make_output_folder(path: &Path, folder: &str) -> io::Result<()> {
-    make_folder(path, folder.starts_with("./")).map(drop)
+impl OutputFolder {
+    /// The output folder `folder` as Settings writes it. One that starts with `./` is inside each
+    /// photo's folder, and `./` alone is that folder. `home` is the user's home folder, for one that
+    /// starts with `~/`.
+    pub fn new(folder: &str, home: Option<&Path>) -> io::Result<OutputFolder> {
+        if export_folder_shape(folder).is_some() {
+            let why = format!("photos can't be exported to the folder \"{folder}\"");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        // Without the `.` parts and a `/` at the end, which name no other folder.
+        let tidy = |path: &Path| -> PathBuf {
+            (path.components())
+                .filter(|part| *part != Component::CurDir)
+                .collect()
+        };
+        match folder.strip_prefix("./") {
+            // A second `/` would make the path a full one of its own.
+            Some(inside) => Ok(OutputFolder::Inside(tidy(Path::new(
+                inside.trim_start_matches('/'),
+            )))),
+            None if folder.starts_with("~/") && home.is_none() => {
+                Err(io::Error::other("there is no home folder"))
+            }
+            None => Ok(OutputFolder::At(tidy(&full_folder(folder, home)))),
+        }
+    }
+
+    /// The folder that an export of a photo in `photo_folder` goes to.
+    pub fn for_photo(&self, photo_folder: &Path) -> PathBuf {
+        match self {
+            OutputFolder::Inside(inside) => photo_folder.join(inside),
+            OutputFolder::At(at) => at.clone(),
+        }
+    }
+
+    /// Makes the folder at `path`, which `for_photo` gave, when it isn't there. For one inside the
+    /// photo's folder, the folders between are made too. For any other, only the last folder is made,
+    /// so nothing is written where a disk that isn't connected would be (D-129).
+    pub fn make(&self, path: &Path) -> io::Result<()> {
+        make_folder(path, matches!(self, OutputFolder::Inside(_))).map(drop)
+    }
 }
 
 /// The picture `export_picture` makes, with what the export's metadata needs.
@@ -533,34 +547,41 @@ mod tests {
     fn the_output_folder_is_inside_the_photos_folder_or_one_for_all() {
         let shoot = Path::new("/photos/shoot");
         let home = Some(Path::new("/home/u"));
-        let at = |folder: &str| output_folder(folder, shoot, home).map_err(|e| e.kind());
+        let at = |folder: &str| {
+            let output = OutputFolder::new(folder, home).map_err(|e| e.kind())?;
+            Ok(output.for_photo(shoot))
+        };
         assert_eq!(at("./export"), Ok(PathBuf::from("/photos/shoot/export")));
         assert_eq!(at("./a/./b/"), Ok(PathBuf::from("/photos/shoot/a/b")));
+        assert_eq!(at(".//a"), Ok(PathBuf::from("/photos/shoot/a")));
         assert_eq!(at("./"), Ok(PathBuf::from("/photos/shoot")));
+        assert_eq!(at("./."), Ok(PathBuf::from("/photos/shoot")));
         assert_eq!(at("~/out"), Ok(PathBuf::from("/home/u/out")));
-        assert_eq!(at("/srv/out"), Ok(PathBuf::from("/srv/out")));
+        assert_eq!(at("/srv/./out/"), Ok(PathBuf::from("/srv/out")));
         for wrong in ["export", "./../out", "", "/a\0b"] {
             assert_eq!(at(wrong), Err(io::ErrorKind::InvalidInput), "{wrong:?}");
         }
-        assert!(output_folder("~/out", shoot, None).is_err());
+        assert!(OutputFolder::new("~/out", None).is_err());
     }
 
     #[test]
     fn an_output_folder_is_made_as_a_move_target_is() {
         let tmp = tempfile::tempdir().unwrap();
         // Inside the photo's folder, with the folders between.
-        let inside = tmp.path().join("a").join("b");
-        make_output_folder(&inside, "./a/b").unwrap();
-        assert!(inside.is_dir());
-        make_output_folder(&inside, "./a/b").unwrap();
+        let inside = OutputFolder::new("./a/b", None).unwrap();
+        let path = inside.for_photo(tmp.path());
+        inside.make(&path).unwrap();
+        assert!(path.is_dir());
+        inside.make(&path).unwrap();
         // Any other only has its last folder made.
         let far = tmp.path().join("gone").join("out");
-        let full = far.to_str().unwrap().to_owned();
-        let e = make_output_folder(&far, &full).unwrap_err();
+        let output = OutputFolder::new(far.to_str().unwrap(), None).unwrap();
+        let e = output.make(&output.for_photo(tmp.path())).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
         assert!(!tmp.path().join("gone").exists());
         let near = tmp.path().join("out");
-        make_output_folder(&near, near.to_str().unwrap()).unwrap();
+        let output = OutputFolder::new(near.to_str().unwrap(), None).unwrap();
+        output.make(&output.for_photo(tmp.path())).unwrap();
         assert!(near.is_dir());
     }
 
