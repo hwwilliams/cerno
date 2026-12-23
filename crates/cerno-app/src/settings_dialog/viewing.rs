@@ -67,7 +67,9 @@ mod tests {
     use cerno_core::Settings;
     use egui_kittest::Harness;
 
-    use super::super::tests::{click, click_save, dialog, is_off, is_ticked, open_at, shown};
+    use super::super::tests::{
+        click, click_save, dialog, is_off, is_ticked, open_at, shown, switch_is_kept,
+    };
     use super::super::{Section, SettingsDialog};
     use super::*;
 
@@ -99,28 +101,18 @@ mod tests {
         }
     }
 
-    /// The switch called `label` starts as `default`, and a save keeps each change to it.
-    fn switch_is_kept(label: &str, default: bool, saved: impl Fn(&Settings) -> bool) {
-        let (_tmp, file, mut harness) = open_at(Section::Viewing, "");
-        assert_eq!(is_ticked(&harness, label), default);
-        for expected in [!default, default] {
-            click(&mut harness, label);
-            click_save(&mut harness);
-            assert_eq!(saved(&Settings::load(&file).unwrap()), expected);
-            harness.state_mut().open();
-            harness.run();
-            assert_eq!(is_ticked(&harness, label), expected);
-        }
-    }
-
     #[test]
     fn sharpening_can_be_turned_off_and_on() {
-        switch_is_kept(SHARPEN, true, |settings| settings.sharpen_raws);
+        switch_is_kept(Section::Viewing, SHARPEN, true, |settings| {
+            settings.sharpen_raws
+        });
     }
 
     #[test]
     fn edited_copies_can_be_shown_as_part_of_a_burst() {
-        switch_is_kept(COPIES, false, |settings| settings.copies_in_bursts);
+        switch_is_kept(Section::Viewing, COPIES, false, |settings| {
+            settings.copies_in_bursts
+        });
     }
 
     #[test]

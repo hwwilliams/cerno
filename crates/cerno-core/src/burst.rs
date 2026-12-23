@@ -13,7 +13,7 @@ pub struct Run<'a> {
 }
 
 /// A photo in a run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Member<'a> {
     pub photo: &'a Photo,
     /// It's an edited copy of the frame before it (D-131).
@@ -32,38 +32,25 @@ type Known = Option<Option<Frame>>;
 /// first frame too. It carries on past an edited copy of a frame. A frame on its own isn't a burst,
 /// even with a copy. A duplicate (D-72) is passed over, since it repeats a number.
 pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Known) -> Vec<Run<'a>> {
-    let shots = shots(photos.iter().filter(|photo| !photo.is_duplicate()), frame);
-    let runs = shots.chunk_by(|before, next| may_follow(before.frame, next.frame));
-    // A photo on its own can't be in a burst, whatever its number turns out to be.
-    let runs = runs.filter(|run| run.len() > 1);
+    let members = members(photos.iter().filter(|photo| !photo.is_duplicate()), frame);
+    let runs =
+        members.chunk_by(|(_, before), (next, frame)| next.is_copy || may_follow(*before, *frame));
+    // A frame on its own can't be in a burst, whatever its number turns out to be.
+    let runs = runs.filter(|run| run.iter().filter(|(member, _)| !member.is_copy).count() > 1);
     runs.map(|run| Run {
-        photos: run.iter().flat_map(Shot::members).collect(),
-        is_burst: run.iter().all(|shot| shot.frame.is_some()),
+        photos: run.iter().map(|(member, _)| *member).collect(),
+        is_burst: run.iter().all(|(_, frame)| frame.is_some()),
     })
     .collect()
 }
 
-/// A photo from the camera, with its edited copies.
-struct Shot<'a> {
-    photo: &'a Photo,
-    frame: Known,
-    copies: Vec<&'a Photo>,
-}
-
-impl<'a> Shot<'a> {
-    fn members(&self) -> impl Iterator<Item = Member<'a>> {
-        let copies = self.copies.iter().map(|copy| (*copy, true));
-        let photos = std::iter::once((self.photo, false)).chain(copies);
-        photos.map(|(photo, is_copy)| Member { photo, is_copy })
-    }
-}
-
-/// Puts each edited copy with the photo it's of, which is the nearest one before it that isn't a copy.
-fn shots<'a>(
+/// Tells which `photos` are edited copies, each of the nearest photo before it that isn't a copy. Each
+/// comes with the frame that the photo after it has to follow.
+fn members<'a>(
     photos: impl Iterator<Item = &'a Photo>,
     frame: impl Fn(&Photo) -> Known,
-) -> Vec<Shot<'a>> {
-    let mut shots: Vec<Shot> = Vec::new();
+) -> Vec<(Member<'a>, Known)> {
+    let mut members: Vec<(Member, Known)> = Vec::new();
     let mut original: Option<(&Photo, Known)> = None;
     for photo in photos {
         let own = frame(photo);
@@ -71,23 +58,20 @@ fn shots<'a>(
             Some((original, of)) if is_named_after(photo, original) => is_copy(of, own),
             _ => Some(false),
         };
-        if is_copy == Some(true)
-            && let Some(shot) = shots.last_mut()
-        {
-            shot.copies.push(photo);
-            continue;
-        }
         if is_copy == Some(false) {
             original = Some((photo, own));
         }
-        shots.push(Shot {
-            photo,
+        let frame = match is_copy {
+            Some(false) => own,
+            // The burst goes on from the frame before the copy.
+            Some(true) => members.last().and_then(|(_, before)| *before),
             // One that may be a copy or a frame is as good as unread.
-            frame: own.filter(|_| is_copy.is_some()),
-            copies: Vec::new(),
-        });
+            None => None,
+        };
+        let is_copy = is_copy == Some(true);
+        members.push((Member { photo, is_copy }, frame));
     }
-    shots
+    members
 }
 
 /// Whether a photo with the frame `own`, named after one with the frame `of`, is an edited copy of it. A

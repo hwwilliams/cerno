@@ -78,13 +78,14 @@ impl Bursts {
         copies: bool,
         before: &Bursts,
     ) {
-        for run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
+        for mut run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
             self.count += 1;
-            let members = run.photos.iter().filter(|m| copies || !m.is_copy);
-            let photos: Vec<_> = members.map(|member| member.photo).collect();
-            let frames = photos.len();
-            for (photo, frame) in photos.into_iter().zip(1..) {
-                let Some(key) = photo.key() else { continue };
+            run.photos.retain(|member| copies || !member.is_copy);
+            let frames = run.photos.len();
+            for (member, frame) in run.photos.iter().zip(1..) {
+                let Some(key) = member.photo.key() else {
+                    continue;
+                };
                 let place = if run.is_burst {
                     Place {
                         burst: self.count,
