@@ -272,6 +272,27 @@ fn a_folder_that_goes_while_it_shows_says_so() {
 }
 
 #[test]
+fn a_folder_that_goes_says_so_in_full_view_too_and_when_its_the_one_opened() {
+    for gone in ["", "x"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("open");
+        fs::create_dir_all(root.join("x")).unwrap();
+        put(&root, "x/b.jpg", &jpeg(30, 20, RED));
+        let mut harness = open(&root);
+        if !gone.is_empty() {
+            harness.get_by_label(gone).click();
+            harness.run();
+        }
+        enter_full_view(&mut harness);
+        fs::remove_dir_all(root.join(gone)).unwrap();
+        wait_for_text(&mut harness, "This folder isn't there any more.");
+        press(&mut harness, egui::Key::Enter);
+        wait_for_text(&mut harness, "This folder isn't there any more.");
+        assert!(harness.query_by_label_contains("Can't read").is_none());
+    }
+}
+
+#[test]
 fn a_missing_folder_says_why() {
     let tmp = tempfile::tempdir().unwrap();
     let harness = open(&tmp.path().join("gone"));

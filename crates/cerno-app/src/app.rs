@@ -1,6 +1,7 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,6 +97,9 @@ const KEYS_LEFT: f32 = 8.0;
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
 const HIDE_AFTER: f64 = 2.0;
+
+/// Shown in place of the photos of a folder that was there before.
+const FOLDER_GONE: &str = "This folder isn't there any more.";
 
 /// What a key does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -395,12 +399,13 @@ impl App {
         let targets = &self.settings.in_use.targets;
         if let Some(rows) = self.show.update(&self.marks, targets) {
             let before = self.current.index();
-            self.current.rebuilt(&self.rows, &rows);
+            let old = self.current.key().map(Path::to_path_buf);
+            let same = self.current.rebuilt(&self.rows, &rows);
             self.rows = rows;
             // A photo that got or lost its JPEG has another key, and is still zoomed as it was.
             if let (Some((seen, _)), Some(key)) = (&mut self.seen_shape, self.current.key())
-                && seen != key
-                && browse::row_of(&self.rows, seen) == self.current.index()
+                && same
+                && old.as_ref() == Some(seen)
             {
                 *seen = key.to_path_buf();
             }
@@ -484,6 +489,16 @@ impl App {
     fn selected_folder(&self) -> Option<&Folder> {
         let tree = self.scan.as_ref()?.scanned().tree()?;
         tree.find(self.selected.as_deref()?)
+    }
+
+    /// Whether the folder shown was there and isn't any more. The top folder stays in the tree then,
+    /// and says why it can't be read.
+    fn is_folder_gone(&self) -> bool {
+        let is_listed = (self.scan.as_ref()).is_some_and(|scan| scan.scanned().is_listed());
+        is_listed
+            && self.selected_folder().is_none_or(|folder| {
+                (folder.error()).is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+            })
     }
 
     fn current_row(&self) -> Option<&Row> {
@@ -699,7 +714,9 @@ impl App {
             look::warning_page(ui, &format!("Can't open {}: {e}", path.display()));
             return;
         }
-        if let Some(e) = self.selected_folder().and_then(Folder::error) {
+        if let Some(e) = self.selected_folder().and_then(Folder::error)
+            && !self.is_folder_gone()
+        {
             let path = self.selected.as_deref().unwrap_or(Path::new(""));
             look::warning_page(ui, &format!("Can't read {}: {e}", path.display()));
             return;
@@ -707,8 +724,8 @@ impl App {
         if self.rows.is_empty() {
             let text = if !scanned.is_listed() {
                 "Listing folders…".to_owned()
-            } else if self.selected_folder().is_none() {
-                "This folder isn't there any more.".to_owned()
+            } else if self.is_folder_gone() {
+                FOLDER_GONE.to_owned()
             } else {
                 let why = self.show.why_empty();
                 why.unwrap_or_else(|| "No photos in this folder.".to_owned())
@@ -788,7 +805,7 @@ impl App {
     fn has_no_focus_point(&self) -> bool {
         self.current_row().is_none_or(|Row { key, .. }| {
             let focus = self.details.get(key).and_then(|details| details.focus);
-            self.details.is_done(key) && focus.is_none()
+            !self.changed.contains(key) && self.details.is_done(key) && focus.is_none()
         })
     }
 
@@ -796,7 +813,8 @@ impl App {
     /// before.
     fn is_outdated(&self) -> bool {
         self.current.key().is_some_and(|key| {
-            self.marks.is_turning(key)
+            self.changed.contains(key)
+                || self.marks.is_turning(key)
                 || self.picture.is_outdated(key)
                 || !self.details.is_done(key)
         })
@@ -872,8 +890,12 @@ impl App {
         let zoom_key = std::mem::take(&mut self.zoom_key);
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
-            let why = self.show.why_empty();
-            let text = why.unwrap_or_else(|| "No photo to show.".to_owned());
+            let text = if self.is_folder_gone() {
+                FOLDER_GONE.to_owned()
+            } else {
+                let why = self.show.why_empty();
+                why.unwrap_or_else(|| "No photo to show.".to_owned())
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(space), |ui| {
                 in_the_middle(ui, text);
             });
@@ -2881,6 +2903,12 @@ mod tests {
         }
         let app = harness.state_mut();
         app.details.set_focus(&key, [0.5, 0.5]);
+        // Another change was seen, and nothing has been asked for again yet.
+        app.changed.insert(key.clone());
+        shift_z(&mut harness);
+        assert!(!harness.state().zoomed());
+        let app = harness.state_mut();
+        app.changed.clear();
         app.zoom.centre_on(egui::pos2(0.5, 0.5));
         // Its picture isn't there to say how it's turned.
         app.picture = Picture::with_workers(&app.ctx, Vec::new());
@@ -2892,6 +2920,12 @@ mod tests {
         wait_for_details(&mut harness);
         shift_z(&mut harness);
         assert!(!harness.state().zoomed());
+        // Unless it changed, and may have one now.
+        let app = harness.state_mut();
+        app.changed.insert(key);
+        app.zoom.centre_on(egui::pos2(0.5, 0.5));
+        shift_z(&mut harness);
+        assert!(harness.state().zoomed());
     }
 
     #[test]
