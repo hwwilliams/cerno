@@ -35,7 +35,12 @@ impl SettingsDialog {
 
 /// Whether something in the Export section of `settings` can't be used.
 pub(super) fn has_problem(settings: &Settings) -> bool {
-    settings.export_folder_problem().is_some() || settings.pattern_problem().is_some()
+    settings.export_folder_problem().is_some()
+        || settings.pattern_problem().is_some()
+        || settings
+            .presets
+            .iter()
+            .any(|preset| preset.problem().is_some())
 }
 
 /// What to do about `problem` with the output folder.
@@ -80,6 +85,16 @@ impl Open {
         }
         let edited = self.edited();
         let mut clicked = None;
+        ui.label(look::bold_text("Size presets"));
+        ui.weak(
+            "Long side sets the resolution: how many pixels the photo has. Quality sets the JPEG \
+             compression: how much detail is thrown away to make the file smaller. Max MB lowers \
+             the quality until the file fits.",
+        );
+        ui.add_space(8.0);
+        self.preset_rows(ui, &edited.presets);
+
+        ui.add_space(16.0);
         ui.label(look::bold_text("Where and how files are saved"));
         ui.weak("The export dialog starts with these.");
         ui.add_space(8.0);
