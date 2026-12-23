@@ -6,6 +6,7 @@ pub mod browse;
 pub mod bursts;
 pub mod clear_dialog;
 pub mod clipped;
+pub mod crash_warning;
 pub mod details;
 mod dialog;
 pub mod export_dialog;

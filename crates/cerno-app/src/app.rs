@@ -18,6 +18,7 @@ use crate::apply_dialog::{ApplyDialog, Window};
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
+use crate::crash_warning::CrashWarning;
 use crate::details::Details;
 use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
@@ -41,6 +42,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
+use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
@@ -273,6 +275,10 @@ pub struct App {
     /// opened.
     all_marks: bool,
     notice: Notice,
+    /// The warning that says how the last Cerno ended (D-159).
+    crash_warning: CrashWarning,
+    /// This Cerno's marker, which a normal close marks closed (D-156).
+    marker: Option<Arc<Marker>>,
     flash: Flash,
     held_keys: HeldKeys,
     held_u: HeldU,
@@ -306,6 +312,11 @@ impl Drop for Closing {
         log::logger().flush();
     }
 }
+
+/// Set by a test to make the next frame panic, as a bug in the window would (D-154).
+#[cfg(test)]
+pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// A folder from a later start, while something keeps it waiting.
 struct Waiting {
@@ -368,6 +379,8 @@ impl App {
             more_marked: None,
             all_marks: false,
             notice: Notice::default(),
+            crash_warning: CrashWarning::default(),
+            marker: None,
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
             held_u: HeldU::default(),
@@ -419,6 +432,14 @@ impl App {
     /// is off, since Cerno runs without a log file.
     pub fn with_log_folder(mut self, folder: Option<PathBuf>) -> App {
         self.settings.log_folder = folder;
+        self
+    }
+
+    /// Warns how the last Cerno ended, when that wasn't a normal close, and marks `marker` closed
+    /// when this window closes normally (D-156 to D-159).
+    pub fn with_crashes(mut self, last: Option<Ending>, marker: Option<Arc<Marker>>) -> App {
+        self.crash_warning = CrashWarning::new(last);
+        self.marker = marker;
         self
     }
 
@@ -1972,7 +1993,11 @@ impl App {
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
-        self.notice.show(ctx);
+        let (report, room) = self.crash_warning.show(ctx);
+        if let Some(report) = report {
+            self.other_apps.start(ctx, Action::ShowInFolder, report);
+        }
+        self.notice.show(ctx, room);
     }
 
     /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
@@ -2218,6 +2243,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(test)]
+        if PANIC_IN_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            panic!("set off on purpose in the window by a test");
+        }
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
         self.poll_marks();
@@ -2286,6 +2315,14 @@ impl eframe::App for App {
             .show(ui, |ui| self.browser(ui));
         self.keep_viewed();
         self.show_dialogs(&ctx);
+    }
+
+    /// eframe calls this when the window closes, and on macOS when the system quits Cerno, as at a
+    /// logout. A panic that isn't caught ends Cerno before it (D-157).
+    fn on_exit(&mut self) {
+        if let Some(marker) = &self.marker {
+            marker.finish();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -5670,5 +5707,211 @@ mod tests {
         let sidecars = ["a.xmp", "b.xmp", "c.xmp"].map(|name| tmp.path().join(name).exists());
         assert_eq!(sidecars, [false, true, false]);
         assert_eq!(app.selection.len(), 3);
+    }
+
+    /// Set in a child copy of the test binary, to the temp folder it works in.
+    const CRASH_CHILD: &str = "CERNO_APP_CRASH_TEST";
+
+    /// Runs the test `name` in this module alone, in a child copy of the test binary, with `folder`
+    /// as its temp folder, so its panic hook reaches no other test. Gives whether it passed and
+    /// what it wrote to standard error. It starts in the root folder, and fails after two minutes.
+    fn crash_child(name: &str, folder: &Path) -> (bool, String) {
+        let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
+        let test = format!("app::tests::{name}");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                test.as_str(),
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CRASH_CHILD, folder)
+            .current_dir("/")
+            .stdout(File::create(&out).unwrap())
+            .stderr(File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(120);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stderr = fs::read_to_string(&err).unwrap_or_default();
+                panic!("{name} didn't end within two minutes:\n{stderr}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let stdout = fs::read_to_string(&out).unwrap();
+        assert!(stdout.contains("running 1 test"), "{stdout}");
+        (status.success(), fs::read_to_string(&err).unwrap())
+    }
+
+    /// In the child: writes reports to `folder`/crashes with a marker there, and gives the window
+    /// on a photo in `folder`/shoot, with the marker.
+    fn crashing_window(folder: &Path) -> Harness<'static, App> {
+        let crashes = folder.join("crashes");
+        let marker = Arc::new(Marker::begin(&crashes).unwrap());
+        cerno_core::crash::Reports {
+            folder: crashes,
+            log_folder: None,
+            homes: cerno_core::log_file::Homes::new(&[folder.to_path_buf()]),
+            system: cerno_core::crash::system_details(),
+            marker: Some(marker.clone()),
+        }
+        .install();
+        let shoot = folder.join("shoot");
+        fs::create_dir(&shoot).unwrap();
+        File::create(shoot.join("a.jpg")).unwrap();
+        let mut app = App::new(&egui::Context::default(), Some(shoot), None);
+        settle(&mut app);
+        let app = app.with_crashes(None, Some(marker));
+        Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app))
+    }
+
+    /// The report in `crashes` and how the next start finds that the last Cerno ended.
+    fn crash_left(crashes: &Path) -> (String, Ending) {
+        let reports = cerno_core::crash::reports(crashes).unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let text = fs::read_to_string(&reports[0]).unwrap();
+        let ending = cerno_core::crash::last_ending(crashes).unwrap();
+        assert_eq!(ending.report(), Some(reports[0].as_path()));
+        (text, ending)
+    }
+
+    #[test]
+    fn a_panic_in_a_thumbnail_warns_at_the_next_start_and_shows_its_report() {
+        let name = "a_panic_in_a_thumbnail_warns_at_the_next_start_and_shows_its_report";
+        if let Some(folder) = std::env::var_os(CRASH_CHILD).map(PathBuf::from) {
+            crate::thumbs::PANIC.store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut harness = crashing_window(&folder);
+            let crashes = folder.join("crashes");
+            // The report ends with the log's part, which comes after the marker lists it.
+            let written = || {
+                let reports = cerno_core::crash::reports(&crashes).unwrap();
+                reports
+                    .first()
+                    .and_then(|report| fs::read_to_string(report).ok())
+                    .is_some_and(|text| text.ends_with("There's no log file to add.\n"))
+            };
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !written() {
+                assert!(Instant::now() < deadline, "no whole report came");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The window goes on, and then closes normally.
+            harness.run();
+            eframe::App::on_exit(harness.state_mut());
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (passed, stderr) = crash_child(name, tmp.path());
+        assert!(passed, "{stderr}");
+        let (text, ending) = crash_left(&tmp.path().join("crashes"));
+        assert!(text.contains("\nError: set off on purpose in a thumbnail by a test\n"));
+        assert!(text.contains("\nThread: thumbnails "), "{text}");
+        assert!(!text.contains(tmp.path().to_str().unwrap()), "{text}");
+        assert!(matches!(ending, Ending::HitError(_)), "{ending:?}");
+        let report = ending.report().unwrap().to_path_buf();
+
+        // The next start.
+        let mut app =
+            App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
+        let (send, asked) = mpsc::channel();
+        app.other_apps = OtherApps::with_run(move |action, file| {
+            send.send((action, file.to_path_buf())).unwrap();
+            Ok(())
+        });
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        harness.get_by_label("Cerno hit an error last time, and saved a report.");
+        harness
+            .get_by_label(crate::other_apps::SHOW_IN_FOLDER)
+            .click();
+        harness.run();
+        let picked = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(picked, (Action::ShowInFolder, report));
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        assert!(!harness.state().crash_warning.is_open());
+    }
+
+    #[test]
+    fn a_panic_in_the_window_counts_as_closing_on_an_error() {
+        let name = "a_panic_in_the_window_counts_as_closing_on_an_error";
+        if let Some(folder) = std::env::var_os(CRASH_CHILD).map(PathBuf::from) {
+            let mut harness = crashing_window(&folder);
+            harness.run();
+            PANIC_IN_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
+            harness.step();
+            unreachable!("the frame panics");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (passed, stderr) = crash_child(name, tmp.path());
+        assert!(!passed);
+        assert!(
+            stderr.contains("set off on purpose in the window"),
+            "{stderr}"
+        );
+        let (text, ending) = crash_left(&tmp.path().join("crashes"));
+        assert!(text.contains("\nError: set off on purpose in the window by a test\n"));
+        assert!(matches!(ending, Ending::ClosedOnError(_)), "{ending:?}");
+    }
+
+    #[test]
+    fn messages_go_above_the_crash_warning_until_it_closes() {
+        let ending = Ending::HitError(PathBuf::from("crash.txt"));
+        let mut app =
+            App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
+        app.notice.warn("Can't write a.xmp");
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let warning = harness
+            .get_by_label("Cerno hit an error last time, and saved a report.")
+            .rect();
+        let message = harness.get_by_label("Can't write a.xmp").rect();
+        assert!(
+            message.bottom() + crate::notice::BETWEEN < warning.top(),
+            "{message:?} {warning:?}"
+        );
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        let message = harness.get_by_label("Can't write a.xmp").rect();
+        assert!(message.bottom() > warning.top(), "{message:?} {warning:?}");
+    }
+
+    #[test]
+    fn a_message_that_doesnt_fit_above_the_crash_warning_waits() {
+        let ending = Ending::HitError(PathBuf::from("crash.txt"));
+        let mut app =
+            App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
+        app.notice
+            .warn("Can't write a.xmp, because the folder has gone");
+        let mut harness = Harness::builder()
+            .with_size([240.0, 150.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        assert!(
+            harness
+                .query_by_label_contains("Can't write a.xmp")
+                .is_none()
+        );
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        harness.get_by_label_contains("Can't write a.xmp");
     }
 }
