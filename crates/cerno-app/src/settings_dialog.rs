@@ -684,8 +684,8 @@ impl Save {
             problems.push(why.to_owned());
         }
         if export::has_problem(&now) {
-            let why = "The settings are saved, but the export folder or file names can't be \
-                       used, after they were changed by hand.";
+            let why = "The settings are saved, but a size preset, the export folder or the file \
+                       names can't be used, after they were changed by hand.";
             problems.push(why.to_owned());
         }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
