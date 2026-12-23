@@ -21,7 +21,19 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Automated tests
 
-Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux and macOS for every pull request and every push to `main`. The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week. Unit tests sit next to their code. They cover:
+Every commit passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux for every pull request and every push to `main`. It also runs clippy on the code that only the Mac app has.
+
+The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label. Add the label when a change:
+
+- touches code that only one system builds;
+- moves, trashes, watches or writes files;
+- adds or updates a dependency.
+
+A pull request with the label has to pass on a Mac before it merges. Never take the label off to get past a wait.
+
+The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week.
+
+Unit tests sit next to their code. They cover:
 
 - **Pairing:** each photo kind, mixed-case extensions, and other files in the folder (#1).
 - **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2). The background scan sends folders before times, and stops when cancelled.
