@@ -127,11 +127,14 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// An error for a photo that has none of its files left where they were.
+/// An error for a photo that has none of its files left where they were. A link counts while it leads to
+/// a file.
 fn refuse_gone(photo: &Photo) -> io::Result<()> {
     for file in photo.images() {
-        if exists(file)? {
-            return Ok(());
+        match fs::metadata(file) {
+            Ok(meta) if meta.is_file() => return Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
     Err(io::Error::new(
@@ -606,6 +609,23 @@ pub(crate) mod tests {
             read_mark(&photo(tmp.path(), "a")).unwrap(),
             Some(moved("./picks"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_folder_with_the_photos_name_isnt_the_photo() {
+        let tmp = folder(&[("real", "")]);
+        let file = tmp.path().join("a.jpg");
+        std::os::unix::fs::symlink("real", &file).unwrap();
+        let a = photo(tmp.path(), "a");
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        write_mark(&a, None).unwrap();
+        fs::remove_file(tmp.path().join("real")).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
     }
 
     #[test]
