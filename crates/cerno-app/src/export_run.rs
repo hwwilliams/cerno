@@ -141,12 +141,39 @@ pub struct Outcome {
 impl ExportRun {
     /// Starts exporting the photos in `order`.
     pub fn start(ctx: &egui::Context, order: Order) -> ExportRun {
+        ExportRun::start_with(ctx, order, export_photo)
+    }
+
+    /// Starts exporting the photos in `order`, for a test. Each photo waits for two words from `gate`,
+    /// or for it to close. On a channel with no room, the first word's send returns once the photo has
+    /// come to the gate, and the second lets it go on.
+    #[cfg(test)]
+    pub(crate) fn start_gated(
+        ctx: &egui::Context,
+        order: Order,
+        gate: std::sync::mpsc::Receiver<()>,
+    ) -> ExportRun {
+        ExportRun::start_with(ctx, order, move |photo, export, metadata, to, if_taken| {
+            let _ = gate.recv();
+            let _ = gate.recv();
+            export_photo(photo, export, metadata, to, if_taken)
+        })
+    }
+
+    /// Starts exporting the photos in `order`, with `export` saving each one.
+    fn start_with(
+        ctx: &egui::Context,
+        order: Order,
+        export: impl Fn(&Photo, &Export, &MetadataChoices, &Path, IfTaken) -> io::Result<Exported>
+        + Send
+        + 'static,
+    ) -> ExportRun {
         let total = order.jobs.len();
         let progress = Arc::new(Progress::default());
         let task = {
             let (progress, wake) = (progress.clone(), ctx.clone());
             Task::start(ctx, "export", move || {
-                carry_out(order, &progress, || wake.request_repaint(), export_photo)
+                carry_out(order, &progress, || wake.request_repaint(), export)
             })
         };
         ExportRun {
