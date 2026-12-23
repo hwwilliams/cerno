@@ -1,0 +1,89 @@
+//! Keeps to one Cerno for each user (D-140). A later start asks the Cerno that runs to open its folder.
+//! On Linux the request comes through a socket, and the window takes it from a mailbox.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+#[cfg(target_os = "linux")]
+mod socket;
+
+#[cfg(target_os = "linux")]
+pub use socket::{Claimed, Server, Start, folder, start};
+
+/// What a later start asks of the Cerno that runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Come to the front.
+    Front,
+    /// Open this folder, given as a full path, and come to the front.
+    Open(PathBuf),
+}
+
+/// The request that the window hasn't taken yet. A newer one takes the place of an older one. A request
+/// to come to the front leaves a folder waiting, since opening it brings the window to the front too.
+#[derive(Debug, Clone, Default)]
+pub struct Mailbox(Arc<Mutex<Held>>);
+
+#[derive(Debug, Default)]
+struct Held {
+    request: Option<Request>,
+    /// The window has closed, and takes no more requests.
+    closed: bool,
+}
+
+impl Mailbox {
+    /// Puts `request` in the mailbox. Gives false once it's closed, since no window takes it then.
+    pub fn put(&self, request: Request) -> bool {
+        let mut held = self.held();
+        if held.closed {
+            return false;
+        }
+        if request != Request::Front || held.request.is_none() {
+            held.request = Some(request);
+        }
+        true
+    }
+
+    pub fn take(&self) -> Option<Request> {
+        self.held().request.take()
+    }
+
+    /// Takes no more requests, for a window that has closed. Its process may still be finishing its work,
+    /// and a later start then waits for it to end (D-141).
+    pub fn close(&self) {
+        let mut held = self.held();
+        held.closed = true;
+        held.request = None;
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_request_takes_the_place_of_an_older_one_but_front_leaves_a_folder() {
+        let mailbox = Mailbox::default();
+        mailbox.put(Request::Front);
+        mailbox.put(Request::Open("/a".into()));
+        mailbox.put(Request::Front);
+        mailbox.put(Request::Open("/b".into()));
+        mailbox.put(Request::Front);
+        assert_eq!(mailbox.take(), Some(Request::Open("/b".into())));
+        assert_eq!(mailbox.take(), None);
+    }
+
+    #[test]
+    fn a_closed_mailbox_takes_no_more_requests() {
+        let mailbox = Mailbox::default();
+        assert!(mailbox.put(Request::Open("/a".into())));
+        mailbox.close();
+        assert_eq!(mailbox.take(), None);
+        assert!(!mailbox.put(Request::Front));
+        assert_eq!(mailbox.take(), None);
+    }
+}
