@@ -3,12 +3,17 @@
 //! rawler 0.8.0 makes a buffer as long as an entry's count says, then reads into it (#188). A
 //! damaged count can ask for up to 34 GB in one allocation, which ends the app when the system
 //! refuses it. So Cerno walks the same TIFF structures rawler walks in a RAF, and refuses the file
-//! when one entry claims more than the whole file. rawler couldn't read such an entry anyway.
+//! when one entry claims more than the whole file. rawler couldn't read such an entry anyway. It
+//! also refuses a file whose entries would make rawler keep more bytes in all than the file holds,
+//! plus 1 MiB. That takes many large entries, or one sub-IFD named many times.
 //!
 //! The walk follows rawler's: the TIFF in the preview's EXIF with its SubIFDs and EXIF IFD, the
 //! Fujifilm IFD at the raw's offset, and the maker notes. It finds each IFD where rawler does,
-//! which means its sums of offsets wrap at 32 bits as rawler's do. Where rawler would give up, the
-//! walk goes on, so it checks at least every entry that rawler reads.
+//! which means its sums of offsets wrap at 32 bits as rawler's do, and it reads the next IFD's
+//! offset from where rawler's reader stops. rawler gives up on a whole TIFF when one of its IFDs
+//! fails, but the walk goes on to the IFDs after it, which is safe because it checks more.
+
+use std::collections::HashMap;
 
 /// Where the RAF header keeps the preview's offset, and the raw's.
 const PREVIEW_AT: usize = 84;
@@ -27,6 +32,12 @@ const MOST_ENTRIES: usize = 4096;
 /// rawler gives up on an IFD after this many entries in a row that it can't read.
 const MOST_FAILURES: usize = 5;
 
+/// rawler keeps each entry it reads in a map, which takes about this many bytes besides the values.
+const ENTRY_BYTES: u64 = 64;
+/// How many bytes of entries rawler may keep beyond the length of the file. Each sample RAF makes
+/// it keep about 14 KB.
+const MOST_KEPT_BEYOND_FILE: u64 = 1 << 20;
+
 /// The size of one value of each TIFF type, as a shift. An unknown type counts as bytes.
 const SHIFTS: [u8; 13] = [0, 0, 0, 1, 2, 3, 0, 0, 1, 2, 3, 2, 3];
 
@@ -35,9 +46,15 @@ const TYPE_UNDEFINED: u16 = 7;
 
 /// An error when an entry in one of the RAF's TIFF structures claims more bytes than the file.
 pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
+    // rawler reads a file that starts any other way with another decoder, which this walk doesn't
+    // follow.
+    if !raf.starts_with(b"FUJIFILM") {
+        return Err("the file doesn't start the way a RAF does".into());
+    }
     let mut walk = Walk {
         file: raf,
-        seen: Vec::new(),
+        costs: HashMap::new(),
+        kept: 0,
     };
     // The RAF header stores its numbers big-endian.
     let (preview, raw) = (walk.u32(PREVIEW_AT, true), walk.u32(RAW_AT, true));
@@ -52,8 +69,11 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
 
 struct Walk<'a> {
     file: &'a [u8],
-    /// The sub-IFDs already checked in the current TIFF, as one bit for each place in the file.
-    seen: Vec<u64>,
+    /// The bytes that each sub-IFD already checked in the current TIFF makes rawler keep, by its
+    /// place in the file.
+    costs: HashMap<usize, u64>,
+    /// The bytes of entries rawler would keep from the file so far.
+    kept: u64,
 }
 
 /// Where an IFD's values are counted from, and how its numbers are stored.
@@ -77,7 +97,7 @@ impl Walk<'_> {
             _ => return Ok(()),
         };
         let frame = Frame { base, corr: 0, big };
-        self.seen.fill(0);
+        self.costs.clear();
         if self.u16(at + 2, big) != Some(42) {
             return Ok(());
         }
@@ -102,7 +122,8 @@ impl Walk<'_> {
             return Ok(0);
         };
         let count = usize::from(count).min(MOST_ENTRIES);
-        let mut next_at = start + 2 + 12 * count;
+        // rawler reads the next IFD's offset from where its reader stops after the last entry.
+        let mut next_at = start + 2;
         let mut failures = 0;
         let mut note_place = None;
         for n in 0..count {
@@ -112,34 +133,43 @@ impl Walk<'_> {
                 self.u16(at + 2, frame.big),
                 self.u32(at + 4, frame.big),
             ) else {
+                // rawler's reader runs to the end of the file, so it finds no next IFD.
+                next_at = usize::MAX;
                 break;
             };
             let shift = SHIFTS.get(usize::from(kind)).copied().unwrap_or(0);
             let size = u64::from(values) << shift;
-            if size > self.file.len() as u64 {
-                return Err(format!(
-                    "TIFF entry {tag:#06x} claims {size} bytes, more than the file holds"
-                ));
-            }
-            // A value of 4 bytes or fewer is kept in the entry itself.
-            let value_at = if size <= 4 {
+            // A value of 4 bytes or fewer is kept in the entry itself, so rawler doesn't read the
+            // entry's last 4 bytes.
+            let inline = size <= 4;
+            let value_at = if inline {
                 (at as u32).wrapping_add(8).wrapping_sub(frame.base)
             } else {
                 match self.u32(at + 8, frame.big) {
                     Some(offset) => corrected(offset, frame.corr),
-                    None => break,
+                    None => {
+                        next_at = usize::MAX;
+                        break;
+                    }
                 }
             };
-            // rawler drops an entry whose values it can't place or read. After the fifth such
-            // entry in a row, it reads the next IFD's offset from just past that entry.
-            let readable = value_at != u32::MAX
-                && frame
-                    .base
-                    .checked_add(value_at)
-                    .is_some_and(|place| u64::from(place) + size <= self.file.len() as u64);
+            // rawler drops an entry whose values it can't place before it makes the buffer.
+            let placed = value_at != u32::MAX && frame.base.checked_add(value_at).is_some();
+            if placed && size > self.file.len() as u64 {
+                return Err(format!(
+                    "TIFF entry {tag:#06x} claims {size} bytes, more than the file holds"
+                ));
+            }
+            let readable = placed
+                && u64::from(frame.base.wrapping_add(value_at)) + size <= self.file.len() as u64;
+            next_at = if !placed && inline { at + 8 } else { at + 12 };
+            if readable {
+                self.keep(ENTRY_BYTES + size)?;
+            }
+            // rawler drops an entry whose values it can't read too, and gives up on the IFD after
+            // the fifth such entry in a row.
             failures = if readable { 0 } else { failures + 1 };
             if failures == MOST_FAILURES {
-                next_at = at + 12;
                 break;
             }
             if subs.contains(&tag) {
@@ -157,8 +187,9 @@ impl Walk<'_> {
     }
 
     /// Checks the sub-IFDs that an entry points at, found as rawler finds them: a list of longs,
-    /// the place of undefined bytes, or the first byte of an unknown type. Each sub-IFD is checked
-    /// once, however many entries point at it, which keeps a damaged file from repeating the work.
+    /// the place of undefined bytes, or the first byte of an unknown type. rawler reads a sub-IFD
+    /// again each time a list names it, and keeps each copy. So the walk checks each sub-IFD once,
+    /// then counts what it keeps for each later time it's named.
     fn sub_ifds(
         &mut self,
         frame: Frame,
@@ -187,22 +218,29 @@ impl Walk<'_> {
             let Some(place) = self.place(frame.base, offset) else {
                 continue;
             };
-            if self.first_visit(place) {
-                self.ifd(frame, offset, &[], true)?;
+            match self.costs.get(&place) {
+                Some(&cost) => self.keep(cost)?,
+                None => {
+                    let before = self.kept;
+                    self.ifd(frame, offset, &[], true)?;
+                    self.costs.insert(place, self.kept - before);
+                }
             }
         }
         Ok(())
     }
 
-    /// Whether this is the first time the walk of the current TIFF reaches a sub-IFD at `place`.
-    fn first_visit(&mut self, place: usize) -> bool {
-        if self.seen.is_empty() {
-            self.seen = vec![0; self.file.len().div_ceil(64)];
+    /// Adds `bytes` to what rawler would keep, and gives an error when that's more than the file
+    /// allows.
+    fn keep(&mut self, bytes: u64) -> Result<(), String> {
+        self.kept += bytes;
+        let most = self.file.len() as u64 + MOST_KEPT_BEYOND_FILE;
+        if self.kept > most {
+            return Err(format!(
+                "the TIFF entries would take more than {most} bytes of memory"
+            ));
         }
-        let (word, bit) = (place / 64, 1 << (place % 64));
-        let first = self.seen[word] & bit == 0;
-        self.seen[word] |= bit;
-        first
+        Ok(())
     }
 
     /// Checks the IFD in maker notes that are `length` bytes at `offset`. rawler skips a header
@@ -353,7 +391,43 @@ pub(crate) mod tests {
         let raf = raf_with(&[(0x010f, 2, 6, 26)], b"X-T5\0\0");
         assert_eq!(check(&raf), Ok(()));
         assert_eq!(check(b"FUJIFILM"), Ok(()));
-        assert_eq!(check(&[]), Ok(()));
+    }
+
+    #[test]
+    fn a_file_that_isnt_a_raf_is_refused() {
+        assert!(check(&[]).is_err());
+        assert!(check(b"II*\0\x08\0\0\0").is_err());
+    }
+
+    #[test]
+    fn an_entry_whose_values_rawler_cant_place_passes() {
+        // rawler drops an entry whose values sit at u32::MAX before it makes the buffer.
+        let raf = raf_with(&[(0x010f, 2, 4, 0), (0x0110, 12, u32::MAX, u32::MAX)], &[]);
+        assert_eq!(check(&raf), Ok(()));
+    }
+
+    #[test]
+    fn entries_that_would_take_more_memory_than_the_file_are_refused() {
+        // 100 entries that each name the same 40,000 bytes.
+        let entries: Vec<_> = (0..100).map(|n| (0x0100 + n, 7, 40_000, 0)).collect();
+        let raf = raf_with(&entries, &vec![0; 40_000]);
+        let err = check(&raf).unwrap_err();
+        assert!(err.contains("memory"), "{err}");
+    }
+
+    #[test]
+    fn a_sub_ifd_named_many_times_counts_each_time() {
+        // A SubIFDs list names one IFD 1,000 times, and that IFD names 40,000 bytes.
+        let list_at = 8 + 2 + 12 + 4;
+        let sub_at = list_at + 4 * 1000;
+        let mut tail: Vec<u8> = std::iter::repeat_n(sub_at, 1000)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        tail.extend_from_slice(&ifd(&[(0x0100, 7, 40_000, 0)]));
+        tail.resize(tail.len() + 40_000, 0);
+        let raf = raf_with(&[(SUB_IFDS, TYPE_LONG, 1000, list_at)], &tail);
+        let err = check(&raf).unwrap_err();
+        assert!(err.contains("memory"), "{err}");
     }
 
     #[test]
@@ -427,6 +501,18 @@ pub(crate) mod tests {
         entries.push((8 + 2 + 7 * 12 + 4, 0, 0, 0));
         entries.push((0x0200, 2, 4, 0));
         let raf = raf_with(&entries, &ifd(&[(0x829a, 5, u32::MAX, 0)]));
+        assert!(check(&raf).is_err());
+    }
+
+    #[test]
+    fn the_next_ifd_after_an_inline_entry_rawler_cant_place_is_checked() {
+        // An IFD 80 bytes before the TIFF holds an entry that rawler reads, then an inline one
+        // whose place wraps past 32 bits. rawler stops reading that entry before its last 4 bytes,
+        // so it takes them as the next IFD's offset.
+        let mut raf = raf_with(&[(0x010f, 2, 4, 0)], &ifd(&[(0x829a, 5, u32::MAX, 0)]));
+        raf[124..128].copy_from_slice(&(-80i32 as u32).to_le_bytes());
+        let before = ifd(&[(0x0100, 5, 1, 0), (0x0101, 3, 1, 8 + 2 + 12 + 4)]);
+        raf[40..40 + before.len()].copy_from_slice(&before);
         assert!(check(&raf).is_err());
     }
 
