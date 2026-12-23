@@ -22,7 +22,7 @@ pub mod trash;
 pub mod view;
 pub mod xmp;
 
-pub use apply::{Moved, move_photo, trash_photo};
+pub use apply::{Moved, move_photo, target_folder, trash_photo};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
 pub use details::{ShotDetails, shot_details};
