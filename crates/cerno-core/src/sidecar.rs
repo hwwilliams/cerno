@@ -127,11 +127,14 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// An error for a photo that has none of its files left where they were.
+/// An error for a photo that has none of its files left where they were. A link counts while it leads to
+/// a file.
 fn refuse_gone(photo: &Photo) -> io::Result<()> {
     for file in photo.images() {
-        if exists(file)? {
-            return Ok(());
+        match fs::metadata(file) {
+            Ok(meta) if meta.is_file() => return Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
     Err(io::Error::new(
@@ -337,10 +340,24 @@ fn take_back_if_gone(photo: &Photo, target: &Target, contents: &[u8]) -> io::Res
 /// Deletes the sidecar at `path`, as long as it's still as Cerno read it (`old`). `false` means
 /// it changed, so nothing was deleted. It's looked at again where no other app can save over it.
 pub(crate) fn remove(path: &Path, old: &Sidecar) -> io::Result<bool> {
+    remove_when(path, old, || Ok(()))
+}
+
+/// Does what `remove` does, unless `may_go` gives an error once the sidecar is out of reach of other
+/// apps. Then it gets its name back.
+pub(crate) fn remove_when(
+    path: &Path,
+    old: &Sidecar,
+    may_go: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     if !unchanged(path, Some(old))? {
         return Ok(false);
     }
-    let removed = match file::remove_if(path, |hidden| unchanged(hidden, Some(old))) {
+    let is_it = |hidden: &Path| {
+        let same = unchanged(hidden, Some(old))?;
+        may_go().map(|()| same)
+    };
+    let removed = match file::remove_if(path, is_it) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
         other => other?,
     };
@@ -592,6 +609,23 @@ pub(crate) mod tests {
             read_mark(&photo(tmp.path(), "a")).unwrap(),
             Some(moved("./picks"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_folder_with_the_photos_name_isnt_the_photo() {
+        let tmp = folder(&[("real", "")]);
+        let file = tmp.path().join("a.jpg");
+        std::os::unix::fs::symlink("real", &file).unwrap();
+        let a = photo(tmp.path(), "a");
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        write_mark(&a, None).unwrap();
+        fs::remove_file(tmp.path().join("real")).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
     }
 
     #[test]
