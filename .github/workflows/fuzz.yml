@@ -36,13 +36,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
-      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm.
-      - run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y nasm
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. As in checks.yml,
+      # a stuck download is dropped and tried again.
+      - run: |
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz -> target
-          key: seeds
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo +"$NIGHTLY" fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo +"$NIGHTLY" test --manifest-path fuzz/Cargo.toml --locked
@@ -77,13 +80,15 @@ jobs:
             options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y nasm
+      - run: |
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - run: cargo +"$NIGHTLY" install cargo-fuzz --locked --version 0.13.2
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz -> target
-          key: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@v8
         with:
