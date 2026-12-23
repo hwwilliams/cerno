@@ -18,6 +18,7 @@ use crate::apply_dialog::{ApplyDialog, Window};
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
+use crate::crash_warning::CrashWarning;
 use crate::details::Details;
 use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
@@ -41,6 +42,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
+use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
@@ -273,6 +275,10 @@ pub struct App {
     /// opened.
     all_marks: bool,
     notice: Notice,
+    /// The warning that says how the last Cerno ended (D-158).
+    crash_warning: CrashWarning,
+    /// This Cerno's marker, which a normal close marks closed (D-156).
+    marker: Option<Arc<Marker>>,
     flash: Flash,
     held_keys: HeldKeys,
     held_u: HeldU,
@@ -306,6 +312,11 @@ impl Drop for Closing {
         log::logger().flush();
     }
 }
+
+/// Set by a test to make the next frame panic, as a bug in the window would (D-154).
+#[cfg(test)]
+pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// A folder from a later start, while something keeps it waiting.
 struct Waiting {
@@ -368,6 +379,8 @@ impl App {
             more_marked: None,
             all_marks: false,
             notice: Notice::default(),
+            crash_warning: CrashWarning::default(),
+            marker: None,
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
             held_u: HeldU::default(),
@@ -419,6 +432,14 @@ impl App {
     /// is off, since Cerno runs without a log file.
     pub fn with_log_folder(mut self, folder: Option<PathBuf>) -> App {
         self.settings.log_folder = folder;
+        self
+    }
+
+    /// Warns how the last Cerno ended, when that wasn't a normal close, and marks `marker` closed
+    /// when this window closes normally (D-156 to D-158).
+    pub fn with_crashes(mut self, last: Option<Ending>, marker: Option<Arc<Marker>>) -> App {
+        self.crash_warning = CrashWarning::new(last);
+        self.marker = marker;
         self
     }
 
@@ -1962,7 +1983,11 @@ impl App {
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
-        self.notice.show(ctx);
+        let (report, room) = self.crash_warning.show(ctx);
+        if let Some(report) = report {
+            self.other_apps.start(ctx, Action::ShowInFolder, report);
+        }
+        self.notice.show(ctx, room);
     }
 
     /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
@@ -2208,6 +2233,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(test)]
+        if PANIC_IN_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            panic!("set off on purpose in the window by a test");
+        }
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
         self.poll_marks();
@@ -2275,6 +2304,14 @@ impl eframe::App for App {
             .show(ui, |ui| self.browser(ui));
         self.keep_viewed();
         self.show_dialogs(&ctx);
+    }
+
+    /// eframe calls this when the window closes, and on macOS when the system quits Cerno, as at a
+    /// logout. A panic that isn't caught ends Cerno before it (D-157).
+    fn on_exit(&mut self) {
+        if let Some(marker) = &self.marker {
+            marker.finish();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

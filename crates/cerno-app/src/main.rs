@@ -11,6 +11,7 @@ use eframe::egui;
 use cerno_app::app::{App, LAST_FOLDER};
 use cerno_app::list;
 use cerno_app::run::Places;
+use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::{Cache, Settings, Trash, settings};
 use log::LevelFilter;
@@ -78,6 +79,10 @@ fn main() -> eframe::Result {
         std::env::consts::ARCH
     );
     report_settings(file.as_deref(), loaded.as_ref());
+    // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
+    // marker (D-156).
+    let (ending, marker) = start_crash_reports(log_folder.clone());
+    let finish = marker.clone();
     let given = args.folder;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -113,11 +118,17 @@ fn main() -> eframe::Result {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
             });
+            let app = app.with_crashes(ending, marker);
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
     if let Err(e) = &ended {
         log::error!("Can't open the window: {e}");
+    }
+    // The window has closed, or never opened, or lost its Wayland session (D-157). The window marks
+    // it closed as it goes, and this covers the others.
+    if let Some(marker) = &finish {
+        marker.finish();
     }
     // Later starts reach this Cerno until its window closes.
     #[cfg(target_os = "linux")]
@@ -233,6 +244,35 @@ fn start_log(level: LevelFilter) -> Option<PathBuf> {
         log::set_max_level(LevelFilter::Warn);
     }
     installed.map(|log| log.folder().to_path_buf())
+}
+
+/// Reads how the last Cerno ended, makes this one's marker, and writes a report for each panic
+/// from now on (D-154 to D-158). Gives the ending, and the marker to mark closed when this Cerno
+/// closes normally. With no home folder to hold them, there are no reports.
+fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<Arc<Marker>>) {
+    let Some(folder) = crash::default_folder() else {
+        return (None, None);
+    };
+    let last = crash::last_ending(&folder);
+    crash::keep_newest(&folder);
+    let marker = Marker::begin(&folder)
+        .inspect_err(|e| log::warn!("Can't keep a marker in {}: {e}", folder.display()))
+        .ok()
+        .map(Arc::new);
+    if let Some(marker) = &marker
+        && let Err(e) = crash::finish_on_signals(marker.clone())
+    {
+        log::warn!("Can't listen for the signals that ask Cerno to quit: {e}");
+    }
+    Reports {
+        folder,
+        log_folder,
+        homes: Homes::of_user(),
+        system: crash::system_details(),
+        marker: marker.clone(),
+    }
+    .install();
+    (last, marker)
 }
 
 /// Writes warnings and errors to the terminal, for a Cerno with no log file.
