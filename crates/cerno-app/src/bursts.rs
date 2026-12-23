@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 
-use cerno_core::{Folder, bursts};
+use cerno_core::{Folder, Frame, bursts};
 
 use crate::list::Row;
 
@@ -53,24 +53,29 @@ pub struct Bursts {
 }
 
 impl Bursts {
-    /// Finds the bursts in `folder` and its subfolders. `number` gives a photo's number by its key, as
-    /// `Details::sequence` does. While some numbers haven't been read, the photos they decide on keep
+    /// Finds the bursts in `folder` and its subfolders. `frame_of` gives a photo's frame by its key,
+    /// as `Details::frame` does. While some haven't been read, the photos they decide on keep
     /// the places they had `before`, so a burst shows whole or not at all.
     pub fn find(
         folder: &Folder,
-        number: &impl Fn(&Path) -> Option<u32>,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
         before: &Bursts,
     ) -> Bursts {
         let mut bursts = Bursts {
             places: HashMap::new(),
             count: before.count,
         };
-        bursts.add(folder, number, before);
+        bursts.add(folder, frame_of, before);
         bursts
     }
 
-    fn add(&mut self, folder: &Folder, number: &impl Fn(&Path) -> Option<u32>, before: &Bursts) {
-        for run in bursts(folder.photos(), |photo| number(photo.key()?)) {
+    fn add(
+        &mut self,
+        folder: &Folder,
+        frame_of: &impl Fn(&Path) -> Option<Option<Frame>>,
+        before: &Bursts,
+    ) {
+        for run in bursts(folder.photos(), |photo| frame_of(photo.key()?)) {
             self.count += 1;
             let frames = run.photos.len();
             for (photo, frame) in run.photos.into_iter().zip(1..) {
@@ -90,7 +95,7 @@ impl Bursts {
             }
         }
         for folder in folder.children() {
-            self.add(folder, number, before);
+            self.add(folder, frame_of, before);
         }
     }
 
@@ -156,12 +161,16 @@ mod tests {
         /// The places after an update, of these photos.
         fn update<const N: usize>(&mut self, photos: [&str; N]) -> [String; N] {
             let folder = cerno_core::scan_tree(self.tmp.path()).unwrap();
-            let number = |key: &Path| {
+            let frame = |key: &Path| {
                 let photo = key.strip_prefix(self.tmp.path()).unwrap();
                 let photo = photo.with_extension("");
-                self.numbers.get(photo.to_str().unwrap()).copied()
+                let number = *self.numbers.get(photo.to_str().unwrap())?;
+                Some((number > 0).then_some(Frame {
+                    number,
+                    image_count: None,
+                }))
             };
-            self.bursts = Bursts::find(&folder, &number, &self.bursts);
+            self.bursts = Bursts::find(&folder, &frame, &self.bursts);
             photos.map(|photo| {
                 let place = self.bursts.place(&self.path(photo));
                 place.map_or("-".to_owned(), |place| place.label().replace("Burst ", ""))

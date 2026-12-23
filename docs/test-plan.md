@@ -20,7 +20,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A portrait photo with the focus point off centre, to check where its square goes (D-98).
-  - A burst from continuous shooting, to check that its frames form one group (D-99).
+  - A burst from continuous shooting, to check that its frames form one group and that `ImageCount` goes up by one with each (D-99). If it goes up by more, Cerno leaves the first frame out of the group.
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
@@ -49,7 +49,7 @@ Unit tests sit next to their code. They cover:
 - **Developed raws:** sharpened only when Settings says so. A save that changes it develops the current photo's raw again, and pictures made from JPEGs stay (#54).
 - **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. Every photo in the folder has its details read, the current photo's and those near it first (#44). An ignored test compares every sample file with exiftool, which has to be installed.
 - **Focus point:** the point read from a RAF and from a JPEG, turned with the photo, and left out when it isn't on the photo (#51). The square sits on it in every view, and Shift+Z centres on it, after a turn too (#50). The ignored test above compares the sample files' points too.
-- **Bursts and brackets:** the groups that the numbers form, across folders, with a frame missing and with numbers still unread (#44). The line and the place in both layouts, with a filter too. These use files that the tests make. An ignored test checks the groups in the sample set.
+- **Bursts and brackets:** the groups that the numbers form, across folders, with any frame missing, with another burst right after and with numbers still unread (#44). The line and the place in both layouts, with a filter too. These use files that the tests make. An ignored test checks the groups in the sample set.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
 - **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet. They also skip photos that can't be marked (#46).
