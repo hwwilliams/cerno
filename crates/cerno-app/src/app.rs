@@ -1277,13 +1277,15 @@ impl App {
     /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
     /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
     /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
-    /// that can't be read doesn't count as unmarked, as in the filter.
+    /// that can't be read doesn't count as unmarked, as in the filter. A duplicate is passed over,
+    /// since it can't be marked (D-86).
     fn go_to_unmarked(&mut self, back: bool) {
         if self.rows.is_empty() {
             return;
         }
-        let unmarked =
-            |row: &Row| self.marks.read_now(row).is_none() && self.marks.is_known(&row.key);
+        let unmarked = |row: &Row| {
+            !row.duplicate && self.marks.read_now(row).is_none() && self.marks.is_known(&row.key)
+        };
         if self.current.seek(&self.rows, back, unmarked) {
             self.reveal = true;
             return;
