@@ -11,6 +11,7 @@ use exif::{Field, In, Rational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
 pub mod read;
+pub mod settings;
 pub mod sidecar;
 
 /// The folder this process writes its files to, under the crate's own `target`. Cerno's readers
@@ -79,6 +80,9 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     // Each sidecar starts with the byte that picks the mark and the turn to write.
     for (name, pick, xml) in sidecar::SEEDS {
         seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));
+    }
+    for (name, text) in settings::SEEDS {
+        seeds.push(("settings", name, text.as_bytes().to_vec()));
     }
     seeds
 }
