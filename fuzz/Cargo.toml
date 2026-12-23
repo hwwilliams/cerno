@@ -1,0 +1,63 @@
+# Cerno's fuzz tests (#156), run with `cargo +nightly fuzz run <test>` from the repository's root.
+# cargo-fuzz needs nightly Rust, so this crate stays out of the workspace, which builds on stable.
+[package]
+name = "cerno-fuzz"
+description = "Fuzz tests for the code that reads Cerno's photos, sidecars and settings."
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+cerno-core = { path = "../crates/cerno-core" }
+libfuzzer-sys = "0.4.10"
+# The seeds' EXIF and pictures, made as cerno-core's tests make theirs. The same versions as
+# cerno-core's.
+kamadak-exif = "0.6.2"
+turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Not part of Cerno's workspace.
+[workspace]
+
+# rawler 0.8.0 counts on a number wrapping round (see the workspace's Cargo.toml). cargo-fuzz turns
+# on debug assertions, and with them overflow checks, in every crate. Setting both here makes Cargo
+# turn the overflow checks off for rawler alone.
+[profile.release.package.rawler]
+debug-assertions = true
+overflow-checks = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "seeds"
+path = "src/bin/seeds.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raf"
+path = "fuzz_targets/raf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "develop"
+path = "fuzz_targets/develop.rs"
+test = false
+doc = false
+bench = false
