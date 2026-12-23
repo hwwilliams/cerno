@@ -36,21 +36,33 @@ pub(crate) fn pair(note: &[u8], tag: u16) -> Option<[u16; 2]> {
 /// the start of the notes. The IFD is a count, then 12 bytes for each entry: the tag, the type,
 /// how many values, and the values themselves when they fit in 4 bytes.
 fn entry(note: &[u8], tag: u16) -> Option<(u16, u32, [u8; 4])> {
-    let u16_at = |i: usize| Some(u16::from_le_bytes(note.get(i..i + 2)?.try_into().ok()?));
-    let u32_at = |i: usize| Some(u32::from_le_bytes(note.get(i..i + 4)?.try_into().ok()?));
+    entry_starts(note)?.find_map(|at| {
+        let at = at?;
+        if u16_at(note, at)? != tag {
+            return None;
+        }
+        let value = note.get(at + 8..at + 12)?.try_into().ok()?;
+        Some((u16_at(note, at + 2)?, u32_at(note, at + 4)?, value))
+    })
+}
+
+/// Where each entry of the Fujifilm maker notes starts, or None when they aren't Fujifilm's. An
+/// entry whose place won't count is None.
+fn entry_starts(note: &[u8]) -> Option<impl Iterator<Item = Option<usize>>> {
     if !note.starts_with(b"FUJIFILM") {
         return None;
     }
-    let ifd = usize::try_from(u32_at(8)?).ok()?;
-    let count = usize::from(u16_at(ifd)?);
-    (0..count).find_map(|n| {
-        let entry = ifd.checked_add(2 + 12 * n)?;
-        if u16_at(entry)? != tag {
-            return None;
-        }
-        let value = note.get(entry + 8..entry + 12)?.try_into().ok()?;
-        Some((u16_at(entry + 2)?, u32_at(entry + 4)?, value))
-    })
+    let ifd = usize::try_from(u32_at(note, 8)?).ok()?;
+    let count = usize::from(u16_at(note, ifd)?);
+    Some((0..count).map(move |n| ifd.checked_add(2 + 12 * n)))
+}
+
+fn u16_at(note: &[u8], i: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(note.get(i..i + 2)?.try_into().ok()?))
+}
+
+fn u32_at(note: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(note.get(i..i + 4)?.try_into().ok()?))
 }
 
 /// The tag of the camera's serial number in the Fujifilm maker notes.
@@ -76,16 +88,11 @@ struct Entry<'a> {
 /// read whole. An entry whose type Cerno doesn't know, or that points at another IFD, counts as
 /// one that won't read.
 fn entries(note: &[u8]) -> Option<Vec<Entry<'_>>> {
-    let u16_at = |i: usize| Some(u16::from_le_bytes(note.get(i..i + 2)?.try_into().ok()?));
-    let u32_at = |i: usize| Some(u32::from_le_bytes(note.get(i..i + 4)?.try_into().ok()?));
-    if !note.starts_with(b"FUJIFILM") {
-        return None;
-    }
-    let ifd = usize::try_from(u32_at(8)?).ok()?;
-    let count = usize::from(u16_at(ifd)?);
-    (0..count)
-        .map(|n| {
-            let at = ifd.checked_add(2 + 12 * n)?;
+    let u16_at = |i| u16_at(note, i);
+    let u32_at = |i| u32_at(note, i);
+    entry_starts(note)?
+        .map(|at| {
+            let at = at?;
             let (kind, count) = (u16_at(at + 2)?, u32_at(at + 4)?);
             let size = value_size(kind)?.checked_mul(usize::try_from(count).ok()?)?;
             let inline = size <= 4;
@@ -158,6 +165,7 @@ pub(crate) fn without(note: &[u8], left_out: &[u16]) -> Option<Vec<u8>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::preview::tests::holds;
     use std::slice;
 
     /// Fujifilm maker notes holding these tags, each a short.
@@ -186,7 +194,7 @@ pub(crate) mod tests {
 
     /// Fujifilm maker notes holding these entries: the tag, the type, how many values and their
     /// bytes. A value of more than 4 bytes goes after the IFD, then `extra`.
-    fn notes_with(entries: &[(u16, u16, u32, &[u8])], extra: &[u8]) -> Vec<u8> {
+    pub(crate) fn notes_with(entries: &[(u16, u16, u32, &[u8])], extra: &[u8]) -> Vec<u8> {
         let mut note = b"FUJIFILM".to_vec();
         note.extend(12u32.to_le_bytes());
         note.extend((entries.len() as u16).to_le_bytes());
@@ -218,10 +226,6 @@ pub(crate) mod tests {
             .iter()
             .map(|e| (e.tag, e.kind, e.count, e.value.to_vec()))
             .collect()
-    }
-
-    fn holds(bytes: &[u8], part: &[u8]) -> bool {
-        bytes.windows(part.len()).any(|w| w == part)
     }
 
     const SERIAL: &[u8] = b"FF02B4123456789 Y00001\0";
