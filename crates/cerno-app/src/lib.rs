@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod browse;
+pub mod bursts;
 pub mod clipped;
 pub mod details;
 mod dialog;
