@@ -76,12 +76,12 @@ fn main() -> eframe::Result {
     // What starts each log file and each crash report (D-162). The window adds to it once it opens.
     let has_cache = settings.cache_folder_or_default().is_some();
     let limit = has_cache.then(|| settings.cache_limit());
-    let details = Latest::new(Details::gather(None, limit));
+    let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
-    let (ending, marker) = start_crash_reports(log_folder.clone(), details);
+    let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
@@ -100,6 +100,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             opens.store(true, Ordering::Relaxed);
+            add_window(&details, cc);
             #[cfg(target_os = "macos")]
             cerno_app::menu::show();
             let last = cc
@@ -107,6 +108,9 @@ fn main() -> eframe::Result {
                 .and_then(|s| s.get_string(LAST_FOLDER))
                 .map(PathBuf::from);
             let cache = open_cache(&settings).map(Arc::new);
+            if let Some(cache) = &cache {
+                count_cache(&details, cache.clone());
+            }
             let folder = given.or(last);
             match &folder {
                 Some(folder) => log::info!("Opening {}", folder.display()),
@@ -121,7 +125,7 @@ fn main() -> eframe::Result {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
             });
-            let app = app.with_crashes(ending, marker);
+            let app = app.with_crashes(ending, marker).with_details(details);
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
@@ -297,6 +301,33 @@ fn start_crash_reports(
     }
     .install();
     (last, marker)
+}
+
+/// Adds what the window draws with to `details`, and says so in the log (D-162).
+fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
+    let adapter = cc
+        .wgpu_render_state
+        .as_ref()
+        .map(|state| state.adapter.get_info());
+    let screens = cc.winit_window().map_or_else(Vec::new, |window| {
+        let monitors = window.available_monitors();
+        monitors.map(|monitor| monitor.scale_factor()).collect()
+    });
+    details.set_window(cerno_app::system_info::window(adapter.as_ref(), screens));
+    let now = details.details();
+    log::info!("{}\n{}", now.graphics_line(), now.screens_line());
+}
+
+/// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
+/// moment (D-162).
+fn count_cache(details: &Latest, cache: Arc<Cache>) {
+    let details = details.clone();
+    let counting = std::thread::Builder::new()
+        .name("cache count".into())
+        .spawn(move || details.set_first_count(cache.size().ok()));
+    if let Err(e) = counting {
+        log::warn!("Can't count what the cache holds: {e}");
+    }
 }
 
 /// Writes warnings and errors to the terminal, for a Cerno with no log file.
