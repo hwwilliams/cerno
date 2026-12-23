@@ -2981,7 +2981,7 @@ mod tests {
         // The plan is made by now, and nothing has gone yet.
         let (tell, written) = std::sync::mpsc::channel();
         let ctx = harness.ctx.clone();
-        harness.state_mut().apply.start_once(&ctx, written);
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
         let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
         cerno_core::write_mark(&a, Some(&Mark::Move("./picks".into()))).unwrap();
         tell.send(()).unwrap();
