@@ -106,6 +106,17 @@ impl Window<'_> {
             .or_else(|| choices.first().map(|(which, _)| which.clone()))
     }
 
+    /// The first photo that `which` takes.
+    pub fn first_photo(&self, which: &Which) -> Option<&Row> {
+        let mut in_view = self.show.photos().iter();
+        match which {
+            Which::This => self.current,
+            Which::Selected => in_view.find(|row| self.selection.contains(&row.key)),
+            Which::Group(filter) => in_view.find(|row| filter.shows(self.marks, &row.key)),
+            Which::All => in_view.next(),
+        }
+    }
+
     /// The photos that `which` takes, in the order of the view.
     pub fn photos(&self, which: &Which) -> Vec<&Row> {
         let in_view = self.show.photos().iter();
@@ -543,28 +554,28 @@ impl ExportDialog {
                 full: None,
             });
         }
+        let running = self.is_running();
         let Some(open) = &mut self.open else { return };
         dialog::only_new_presses(ctx);
         let choices = window.photo_choices();
-        let offered = |which: &Which| choices.iter().any(|(offered, _)| offered == which);
-        if !open.picked.which.as_ref().is_some_and(offered) {
+        if !(open.picked.which.as_ref()).is_some_and(|which| offers(&choices, which)) {
             // The photos it was on are gone, or no longer in the group.
             let first = window.first_choice(&choices);
             open.start.which.clone_from(&first);
             open.picked.which = first;
         }
-        let running = self.run.is_some();
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "export", |ui| {
             open.contents(ui, room, window, &choices, running)
         });
+        let (outside, close) = (modal.backdrop_response.clicked(), modal.should_close());
+        let (clicked, plan) = modal.inner;
         let changed = open.picked != open.start;
         if !changed {
             open.ask = false;
         }
-        match modal.inner {
+        match clicked {
             Some(Click::Export) => {
-                let plan = Plan::new(&open.picked, window);
                 if let Some(order) = plan.order(&open.picked, window) {
                     self.run = Some(ExportRun::start(ctx, order));
                     self.open = None;
@@ -572,10 +583,9 @@ impl ExportDialog {
             }
             Some(Click::Cancel) => self.open = None,
             None => {
-                let outside = modal.backdrop_response.clicked();
                 if outside && changed {
                     open.ask = true;
-                } else if modal.should_close() {
+                } else if close {
                     self.open = None;
                 }
             }
@@ -584,15 +594,16 @@ impl ExportDialog {
 }
 
 impl Open {
-    /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked.
-    fn contents(
+    /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked, and the plan made
+    /// with the choices as they are now.
+    fn contents<'w>(
         &mut self,
         ui: &mut egui::Ui,
         room: egui::Vec2,
-        window: &Window,
+        window: &'w Window,
         choices: &[(Which, String)],
         running: bool,
-    ) -> Option<Click> {
+    ) -> (Option<Click>, Plan<'w>) {
         ui.set_width(room.x.min(WIDTH));
         ui.heading("Export");
         ui.weak("Files are saved as sRGB JPEGs.");
@@ -610,7 +621,7 @@ impl Open {
             ui.label(plan.summary(&self.picked));
         }
         ui.separator();
-        self.foot(ui, &plan, running)
+        (self.foot(ui, &plan, running), plan)
     }
 
     /// The choices: the photos, the size, where the files go and what they're called.
@@ -637,7 +648,7 @@ impl Open {
         let first = picked
             .which
             .as_ref()
-            .and_then(|which| window.photos(which).first().copied());
+            .and_then(|which| window.first_photo(which));
         let from_raf = picked.from_raf;
         let full = first.and_then(|row| {
             let known = (self.full.as_ref())
@@ -748,15 +759,7 @@ impl Open {
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
             }
-            // The keyboard is always in the dialog. It's on Export once that is on, unless it was moved
-            // to something else.
-            let focus = ui.ctx().memory(egui::Memory::focused);
-            let was_waiting = std::mem::replace(&mut self.waiting, !ready);
-            if ready && (focus.is_none() || was_waiting && focus == Some(cancel.id)) {
-                export.request_focus();
-            } else if !ready && focus.is_none_or(|id| id == export.id) {
-                cancel.request_focus();
-            }
+            dialog::focus_finish(ui, &mut self.waiting, ready, (&export, &cancel));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
                 if let Some(waiting) = plan.waiting {
