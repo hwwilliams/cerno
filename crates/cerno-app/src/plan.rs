@@ -15,6 +15,9 @@ pub struct Plan {
     groups: Vec<Group>,
     /// The photos left out this time, by their rows' keys. They keep their marks.
     left_out: HashSet<PathBuf>,
+    /// The groups left out as a whole. A photo that joins one later, once its mark is read, is left
+    /// out too.
+    groups_out: HashSet<(PathBuf, Place)>,
     others: usize,
     /// Some photos in the plan are in another folder than the one in view.
     has_others: bool,
@@ -28,6 +31,7 @@ pub struct Plan {
 pub struct Group {
     /// The folder they're in now.
     pub folder: PathBuf,
+    place: Place,
     pub action: Action,
     pub photos: Vec<Planned>,
 }
@@ -59,7 +63,7 @@ pub enum Included {
 }
 
 /// What puts photos in one group, in the order the groups come in.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Place {
     Trash,
     /// By the target's key.
@@ -120,6 +124,13 @@ fn full(folder: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
+impl Group {
+    /// What tells it from the other groups, also when the plan is made again.
+    fn id(&self) -> (PathBuf, Place) {
+        (self.folder.clone(), self.place.clone())
+    }
+}
+
 impl Plan {
     /// Makes the groups again from the photos and marks as they are now. What was left out stays out.
     pub fn update(&mut self, source: &Source) {
@@ -149,9 +160,10 @@ impl Plan {
             let folder = row.key.parent().unwrap_or(Path::new("")).to_path_buf();
             let (place, action) = source.action(mark);
             let group = groups
-                .entry((folder.clone(), place))
+                .entry((folder.clone(), place.clone()))
                 .or_insert_with(|| Group {
                     folder,
+                    place,
                     action,
                     photos: Vec::new(),
                 });
@@ -160,7 +172,19 @@ impl Plan {
                 mark: mark.clone(),
             });
         }
-        self.groups = groups.into_values().collect();
+        let old = std::mem::replace(&mut self.groups, groups.into_values().collect());
+        for group in self
+            .groups
+            .iter()
+            .filter(|g| self.groups_out.contains(&g.id()))
+        {
+            let before = old.iter().find(|old| old.id() == group.id());
+            let before: HashSet<&Path> = (before.iter().flat_map(|old| &old.photos))
+                .map(|photo| &*photo.row.key)
+                .collect();
+            let new = (group.photos.iter()).filter(|photo| !before.contains(&*photo.row.key));
+            self.left_out.extend(new.map(|photo| photo.row.key.clone()));
+        }
         if source.with_others {
             self.unread += self.others_unread;
         }
@@ -237,6 +261,10 @@ impl Plan {
             return;
         };
         let out = self.included_of(group) == Included::All;
+        match out {
+            true => self.groups_out.insert(group.id()),
+            false => self.groups_out.remove(&group.id()),
+        };
         for photo in &group.photos {
             if out {
                 self.left_out.insert(photo.row.key.clone());
@@ -417,6 +445,33 @@ mod tests {
             assert_eq!(shoot.plan.included().count(), count);
         }
         assert!(!shoot.plan.is_changed());
+    }
+
+    #[test]
+    fn a_photo_that_joins_a_group_left_out_is_left_out_too() {
+        let delete = Some(Mark::Delete);
+        let marks = [
+            delete.clone(),
+            move_to("./picks"),
+            delete.clone(),
+            None,
+            delete,
+        ];
+        let mut shoot = shoot(&marks, &[]);
+        // The marks of c and e are still being read.
+        shoot.update("ab", "ab");
+        shoot.plan.toggle_group(0);
+        shoot.update("abc", "abc");
+        assert_eq!(shoot.groups(), ["day1: trash: (a)(c)", "day2: ./picks: b"]);
+        // One taken in by itself stays in, and the group is still out for the next one.
+        shoot.plan.toggle(&shoot.key("c"));
+        shoot.update("abce", "abce");
+        assert_eq!(shoot.groups()[0], "day1: trash: (a)c(e)");
+        // Once the group is taken in, those that join it are in.
+        shoot.plan.toggle_group(0);
+        shoot.update("abc", "abc");
+        shoot.update("abce", "abce");
+        assert_eq!(shoot.groups()[0], "day1: trash: ace");
     }
 
     #[test]
