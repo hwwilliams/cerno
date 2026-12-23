@@ -281,7 +281,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
-| U / Shift+U | Next / previous unmarked photo (D-101) |
+| U / Shift+U | Next / previous unmarked photo, passing over duplicates, which can't be marked (D-101) |
 | [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
