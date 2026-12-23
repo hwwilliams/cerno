@@ -19,6 +19,7 @@ use chrono::{DateTime, Local, NaiveDate};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::absolute;
+use crate::system_info::Latest;
 
 /// How many days of logs are kept, besides today's (D-148).
 pub const KEEP_DAYS: i64 = 14;
@@ -271,14 +272,19 @@ struct Line {
 }
 
 impl Line {
-    /// A warning of Cerno's own, logged at `time`.
-    fn warn(time: SystemTime, text: String) -> Line {
+    /// A line of Cerno's own at `level`, logged at `time`.
+    fn cerno(time: SystemTime, level: Level, text: String) -> Line {
         Line {
             time,
-            level: Level::Warn,
+            level,
             library: None,
             text,
         }
+    }
+
+    /// A warning of Cerno's own, logged at `time`.
+    fn warn(time: SystemTime, text: String) -> Line {
+        Line::cerno(time, Level::Warn, text)
     }
 }
 
@@ -296,8 +302,20 @@ impl LogFile {
     /// Starts the thread that writes to the log files in `folder`, after deleting the old ones
     /// (D-148). Every line shows `homes` as `~`. Nothing is written until the first line.
     pub fn start(folder: PathBuf, level: LevelFilter, homes: Homes) -> LogFile {
+        LogFile::start_with(folder, level, homes, None)
+    }
+
+    /// As `start`, and each time a file is opened, at the first line of each start and of each day,
+    /// it starts with Cerno's version and the system's details (D-160).
+    pub fn start_with(
+        folder: PathBuf,
+        level: LevelFilter,
+        homes: Homes,
+        details: Option<Latest>,
+    ) -> LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
-        let writer = Writer::new(folder.clone(), homes);
+        let mut writer = Writer::new(folder.clone(), homes);
+        writer.details = details;
         let dropped = writer.dropped.clone();
         let today = Local::now().date_naive();
         thread::Builder::new()
@@ -395,6 +413,10 @@ struct Writer {
     file: Option<BufWriter<File>>,
     /// How many bytes all the files hold.
     total: u64,
+    /// The details that start each file it opens.
+    details: Option<Latest>,
+    /// The file was opened for the line being written, so the details go first.
+    opened: bool,
 }
 
 impl Writer {
@@ -406,6 +428,8 @@ impl Writer {
             day: None,
             file: None,
             total: 0,
+            details: None,
+            opened: false,
         }
     }
 
@@ -459,6 +483,12 @@ impl Writer {
             return;
         }
         let mut text = self.format(time, line);
+        if std::mem::take(&mut self.opened)
+            && let Some(details) = &self.details
+        {
+            let details = Line::cerno(line.time, Level::Info, details.text());
+            text = self.format(time, &details) + &text;
+        }
         // The room left for lines, past the room kept for the note that the log is full.
         let room = MOST_BYTES - NOTE_ROOM;
         let len = text.len() as u64;
@@ -515,6 +545,7 @@ impl Writer {
             .inspect_err(|e| eprintln!("cerno: can't write the log: {e}"))
             .ok()
             .map(BufWriter::new);
+        self.opened = self.file.is_some();
     }
 
     /// `line` as it goes in the file at `time`, ending with a line break. A message of several
@@ -861,6 +892,60 @@ mod tests {
         let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
         assert!(read("2027-01-05").ends_with(" info  late\n"));
         assert!(read("2027-01-06").ends_with(" info  early\n"));
+    }
+
+    #[test]
+    fn each_start_and_each_day_begins_with_the_details() {
+        use crate::system_info::{Details, Graphics, Window};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let latest = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), None));
+        let started = |latest: &Latest| {
+            let mut writer = writer(tmp.path());
+            writer.details = Some(latest.clone());
+            writer
+        };
+        let mut writer = started(&latest);
+        writer.write(&at("2027-01-05 23:58", "first"));
+        writer.write(&at("2027-01-05 23:59", "second"));
+        // The window opens, and the next day's file has what it draws with.
+        latest.update(|details| {
+            details.window = Some(Window {
+                graphics: Some(Graphics {
+                    name: "Test card".into(),
+                    driver: String::new(),
+                    api: "Vulkan".into(),
+                }),
+                screens: Some(vec![1.0]),
+            });
+        });
+        writer.write(&at("2027-01-06 00:01", "third"));
+        writer.save();
+        // Cerno starts again the same day, and adds to the file.
+        let mut again = started(&latest);
+        again.write(&at("2027-01-06 09:00", "fourth"));
+        again.save();
+        let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
+        let version = format!("Cerno {}, commit 1a2b3c4d5e6f", env!("CARGO_PKG_VERSION"));
+        let first = read("2027-01-05");
+        assert!(
+            first.starts_with("2027-01-05 23:58:00.000 info  "),
+            "{first}"
+        );
+        assert_eq!(first.matches(&version).count(), 1, "{first}");
+        let before = "\n    Graphics: not known before the window opens\n";
+        assert!(first.contains(before), "{first}");
+        assert!(first.ends_with(" info  first\n2027-01-05 23:59:00.000 info  second\n"));
+        let second = read("2027-01-06");
+        assert_eq!(second.matches(&version).count(), 2, "{second}");
+        assert_eq!(
+            second
+                .matches("\n    Graphics: Test card, Vulkan\n")
+                .count(),
+            2
+        );
+        assert!(second.contains(" info  third\n2027-01-06 09:00:00.000 info  Cerno "));
+        assert!(second.ends_with(" info  fourth\n"), "{second}");
     }
 
     #[test]

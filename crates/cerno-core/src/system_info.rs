@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::Cache;
 use crate::settings::MB;
@@ -38,6 +39,27 @@ pub struct Details {
     pub language: &'static str,
     /// The cache's size and limit. None when Cerno runs without a cache.
     pub cache: Option<CacheUse>,
+}
+
+/// The latest details, which the crash reports and the log read while the window adds to them.
+/// Clones share them.
+#[derive(Debug, Clone)]
+pub struct Latest(Arc<Mutex<Details>>);
+
+impl Latest {
+    pub fn new(details: Details) -> Latest {
+        Latest(Arc::new(Mutex::new(details)))
+    }
+
+    /// Changes the details with `change`.
+    pub fn update(&self, change: impl FnOnce(&mut Details)) {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The details as text, as `Details::text` writes them.
+    pub fn text(&self) -> String {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).text()
+    }
 }
 
 /// How Cerno was installed.
@@ -464,6 +486,22 @@ mod tests {
         assert_eq!(details.window_lines()[0], "Graphics: Apple M2, Metal");
         details.window.as_mut().unwrap().graphics = None;
         assert_eq!(details.window_lines()[0], "Graphics: unknown");
+    }
+
+    #[test]
+    fn a_clone_of_the_latest_details_sees_each_change() {
+        let latest = Latest::new(Details {
+            window: None,
+            ..known()
+        });
+        let shared = latest.clone();
+        assert!(
+            shared
+                .text()
+                .contains("Graphics: not known before the window opens")
+        );
+        latest.update(|details| details.window = known().window);
+        assert_eq!(shared.text(), known().text());
     }
 
     #[test]
