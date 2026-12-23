@@ -46,7 +46,7 @@ pub fn check(data: &[u8]) {
     };
     let marked = with_mark(Some(text), mark.as_ref()).expect("a sidecar Cerno reads takes a mark");
     assert_eq!(
-        read_back(text, marked.as_deref()),
+        read_back(text, marked.as_deref(), mark.is_none()),
         (mark.clone(), before_turn),
         "the new mark reads back, and the turn stays"
     );
@@ -54,7 +54,7 @@ pub fn check(data: &[u8]) {
     let Some(marked) = marked else { return };
     let turned = with_orientation(Some(&marked), turn).expect("a sidecar Cerno wrote takes a turn");
     assert_eq!(
-        read_back(&marked, turned.as_deref()),
+        read_back(&marked, turned.as_deref(), turn.is_none()),
         (mark, turn),
         "the new turn reads back, and the mark stays"
     );
@@ -76,19 +76,14 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>) {
 }
 
 /// What the edited sidecar reads as, after checking it against the text `before` the edit. None
-/// as the edit's result means Cerno deletes the sidecar.
-fn read_back(before: &str, after: Option<&str>) -> (Option<Mark>, Option<u16>) {
+/// as the edit's result means Cerno deletes the sidecar. `clears` says the edit took a mark or a
+/// turn away.
+fn read_back(before: &str, after: Option<&str>, clears: bool) -> (Option<Mark>, Option<u16>) {
     let old = Seen::read(before);
     let Some(after) = after else {
         if let Some(old) = old {
-            let unspaced = |s: &str| {
-                s.chars()
-                    .filter(|c| !c.is_ascii_whitespace())
-                    .collect::<String>()
-            };
-            assert_eq!(
-                unspaced(&old.without_cernos_fields(&old.added())),
-                unspaced(&EMPTY),
+            assert!(
+                old.flag("Created") && old.made_and_empty(&old.added()),
                 "Cerno deletes only a sidecar it made that has nothing else in it (D-42)"
             );
         }
@@ -97,6 +92,11 @@ fn read_back(before: &str, after: Option<&str>) -> (Option<Mark>, Option<u16>) {
     let read = mark_and_orientation(after).expect("Cerno reads the sidecar it wrote");
     if let Some(old) = old {
         let new = Seen::read(after).expect("a sidecar that was valid XML still is");
+        let left_empty = read == (None, None) && new.made_and_empty(&[CERNO_NS]);
+        assert!(
+            !(clears && old.flag("Created") && left_empty),
+            "Cerno deletes a sidecar it made once nothing else is in it (D-88)"
+        );
         let mut added = old.added();
         added.extend(new.added());
         assert_eq!(new.bom, old.bom, "a byte order mark stays as it was");
@@ -193,16 +193,29 @@ impl<'a> Seen<'a> {
         })
     }
 
+    /// Whether Cerno's flag `local` is on, such as `Created`.
+    fn flag(&self, local: &str) -> bool {
+        self.first(CERNO_NS, local)
+            .is_some_and(|v| v.trim() == "True")
+    }
+
     /// The namespaces whose declarations Cerno may remove: its own, and those it says it added.
     fn added(&self) -> Vec<&'static str> {
-        let flag = |local| {
-            self.first(CERNO_NS, local)
-                .is_some_and(|v| v.trim() == "True")
-        };
         let mut added = vec![CERNO_NS];
-        added.extend(flag("AddedXmp").then_some(XMP_NS));
-        added.extend(flag("AddedTiff").then_some(TIFF_NS));
+        added.extend(self.flag("AddedXmp").then_some(XMP_NS));
+        added.extend(self.flag("AddedTiff").then_some(TIFF_NS));
         added
+    }
+
+    /// Whether the text without Cerno's fields and the declarations of `added` is the sidecar
+    /// Cerno makes, apart from white space.
+    fn made_and_empty(&self, added: &[&str]) -> bool {
+        let unspaced = |s: &str| {
+            s.chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<String>()
+        };
+        unspaced(&self.without_cernos_fields(added)) == unspaced(&EMPTY)
     }
 
     /// The photo's rating from other apps: the rating, or the one kept under a delete mark. A
@@ -407,7 +420,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "every byte outside Cerno's fields stays as it was")]
     fn a_changed_byte_elsewhere_fails() {
-        read_back(BRIDGE, Some(&BRIDGE.replace("Bridge", "Bridgf")));
+        read_back(BRIDGE, Some(&BRIDGE.replace("Bridge", "Bridgf")), false);
     }
 
     #[test]
@@ -417,13 +430,30 @@ mod tests {
         read_back(
             BRIDGE,
             Some(&BRIDGE.replace("xmp:Rating=\"3\"", "xmp:Rating=\"-1\"")),
+            false,
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "Cerno deletes a sidecar it made once nothing else is in it")]
+    fn keeping_an_empty_sidecar_cerno_made_fails() {
+        let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let seen = Seen::read(&made).unwrap();
+        let cleared = seen.without_cernos_fields(&seen.added());
+        read_back(&made, Some(&cleared), true);
+    }
+
+    #[test]
+    #[should_panic(expected = "Cerno deletes only a sidecar it made that has nothing else in it")]
+    fn deleting_another_apps_bare_sidecar_fails() {
+        let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        read_back(&made.replace("cerno:Created=\"True\"", ""), None, true);
     }
 
     #[test]
     #[should_panic(expected = "Cerno deletes only a sidecar it made that has nothing else in it")]
     fn deleting_another_apps_sidecar_fails() {
-        read_back(BRIDGE, None);
+        read_back(BRIDGE, None, true);
     }
 
     /// The fuzz test starts from a sidecar that's there. Each mark goes in a new one here.
