@@ -27,6 +27,9 @@ quick-xml = "0.43.0"
 rawler = "0.8.0"
 # Shares the work on a developed raw between the cores. rawler uses it too.
 rayon = "1.12.0"
+# Checks that a sidecar is well-formed XML before Cerno reads or edits it, which quick-xml doesn't
+# (#216). The sidecar fuzz test checks with it too.
+roxmltree = "0.21.3"
 # SQLite built in, so the release files need no copy of it (D-95).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Renames a file without ever replacing another, which the standard library can't yet. Also gives the
