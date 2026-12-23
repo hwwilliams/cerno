@@ -26,6 +26,12 @@ impl Place {
     pub fn label(&self) -> String {
         format!("Burst {} of {}", self.frame, self.frames)
     }
+
+    /// The label of the burst's last frame, which has the most digits.
+    pub fn longest_label(&self) -> String {
+        let frame = self.frames;
+        Place { frame, ..*self }.label()
+    }
 }
 
 /// The line under a frame, which its burst shares.
@@ -41,7 +47,7 @@ pub struct Line {
 pub struct Bursts {
     /// By the photo's key.
     places: HashMap<PathBuf, Place>,
-    /// How many bursts there have been.
+    /// The last number given to a burst, or to photos that may be one. No two have the same.
     count: u64,
 }
 

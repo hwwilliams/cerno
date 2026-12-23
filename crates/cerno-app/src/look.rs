@@ -456,6 +456,7 @@ mod tests {
             // The brightest a photo marked for delete gets.
             (CROSS_EDGE, DIMMED),
             (MOVE, FILM),
+            (BURST, FILM),
         ] {
             let ratio = contrast(shape, behind);
             assert!(ratio >= 3.0, "{shape:?} on {behind:?} is {ratio:.1}");
