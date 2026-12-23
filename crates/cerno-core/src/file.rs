@@ -1233,7 +1233,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_edit_of_the_copy_that_keeps_the_size_and_the_time_keeps_both_files() {
-        for just_before_the_delete in [false, true] {
+        for (across, just_before_the_delete) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "mine").unwrap();
@@ -1249,7 +1251,11 @@ pub(crate) mod tests {
                     save_with_the_old_time(&copy, "ours");
                 }
             });
-            copy_then_remove(&from, &to).unwrap_err();
+            if across {
+                copy_across(&from, &to).unwrap_err();
+            } else {
+                copy_then_remove(&from, &to).unwrap_err();
+            }
             assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
             assert_eq!(fs::read_to_string(&to).unwrap(), "ours");
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
