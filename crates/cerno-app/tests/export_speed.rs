@@ -114,10 +114,11 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
     click(&mut harness, &all, || By::new().label(&all));
     let export = format!("Export {PHOTOS} photos");
     click(&mut harness, &export, || By::new().label(&export));
+    let began = Instant::now();
     let exporting = |h: &Harness<'_, App>| h.query_by_label_contains("Exporting ").is_some();
     wait(&mut harness, "the export", 10, exporting);
 
-    let mut times = Vec::new();
+    let (mut times, mut marks) = (Vec::new(), 0);
     let start = Instant::now();
     while start.elapsed() < MEASURED {
         if times.len() % FRAMES_PER_STEP == 0 {
@@ -125,6 +126,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         }
         if times.len() % FRAMES_PER_MARK == 0 {
             harness.key_press(egui::Key::X);
+            marks += 1;
         }
         let before = Instant::now();
         harness.step();
@@ -135,9 +137,13 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         exporting(&harness),
         "the export ended before the {MEASURED:?} were up"
     );
+    // Each mark was on a photo of its own, so the keys weren't lost on the way.
+    let marked = format!("{marks} to delete");
+    assert!(harness.query_by_label(&marked).is_some(), "no \"{marked}\"");
     click(&mut harness, "Stop", || By::new().label("Stop"));
     let stopped = |h: &Harness<'_, App>| h.query_by_label_contains("Stopped. Exported").is_some();
     wait(&mut harness, "the end of the export", 30, stopped);
+    let took = began.elapsed().as_secs_f64();
     let exported = fs::read_dir(&out).unwrap().count();
 
     times.sort_unstable();
@@ -146,10 +152,9 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         times[count.max(1) - 1].as_secs_f64() * 1e3
     };
     println!(
-        "{exported} photos exported in about {:.0} s ({:.1} a second). {} frames: median {:.1} ms, \
+        "{exported} photos exported in {took:.1} s ({:.1} a second). {} frames: median {:.1} ms, \
          p99 {:.1} ms, worst {:.1} ms",
-        MEASURED.as_secs_f64(),
-        exported as f64 / MEASURED.as_secs_f64(),
+        exported as f64 / took,
         times.len(),
         at(0.5),
         at(0.99),
