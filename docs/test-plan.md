@@ -16,6 +16,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
 - `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
+- `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are copies of the sample set, made in `target/`.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A portrait photo with the focus point off centre, to check where its square goes (D-98).
@@ -54,6 +55,7 @@ Unit tests sit next to their code. They cover:
 - **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet. They also skip photos that can't be marked (#46).
 - **Filter by mark:** the photos each filter shows and its count, photos that stay in view after a new mark or an undo, and a mark that can't be written (#11).
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).
+- **Changes by other apps:** photos, folders and sidecars that come, go or change while the folder is open, and a file that is still being written (#48).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). Moves are also tested with a file that can't follow the others, files changed since the plan, and two Cernos that move one photo at once. On Linux, they also cover a move to another disk and to one that fills up partway. The last one needs a system that lets the test mount a small disk, and is skipped elsewhere. These run on temp copies.
 - **Trash:** a photo in the trash with the note that says where it was, two files with one name, and a file that can't go back (#12). These use a trash in a temp folder, never the user's own. An ignored test has KDE's trash tool restore the files, and needs that tool installed.
@@ -80,6 +82,7 @@ Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The 
 | Open a 3,000-photo folder with an empty cache | The first screen of thumbnails within 1 s. Every thumbnail within 30 s. |
 | Open the same folder again | The first screen of thumbnails within 0.5 s. |
 | Scroll 3,000 thumbnails | Smooth, with no dropped frames at 60 Hz. |
+| Copy 3,000 photos into the open folder with another app | The window stays responsive, and the photos join as they arrive. |
 | Zoom to 100% on a RAF+JPG photo | The full camera JPEG within 0.2 s. |
 
 The measured decode times behind these targets are under [Findings](product.md#findings-from-the-sample-files-x100vi). A story that touches one of these paths records its numbers, with the date, in its pull request.
@@ -91,6 +94,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Trash:** photos sent to the trash by Apply show up in the system trash and can be restored, with RAF, JPEG and sidecar together.
 - **Keys:** every key in the [key map](ui.md#key-map-draft) works. Ctrl on Linux is Cmd on macOS.
 - **Right-click menu:** both entries work for a RAF and a JPEG whose names hold a space, a `#` and a `%`. "Show in folder" selects the file.
+- **Changes by other apps:** photos copied from a card into the open folder join the view. A folder on a network drive opens with the message about other computers' changes.
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).

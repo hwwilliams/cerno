@@ -175,6 +175,12 @@ pub fn mark(xml: &str) -> io::Result<Option<Mark>> {
     Ok(parse(split_bom(xml).1)?.mark())
 }
 
+/// The mark and the orientation in a sidecar's text, as `mark` and `orientation` give them.
+pub fn mark_and_orientation(xml: &str) -> io::Result<(Option<Mark>, Option<u16>)> {
+    let doc = parse(split_bom(xml).1)?;
+    Ok((doc.mark(), doc.orientation()))
+}
+
 /// The photo's EXIF orientation in a sidecar's text, from 1 to 8, if it has one (D-105).
 pub fn orientation(xml: &str) -> io::Result<Option<u16>> {
     Ok(parse(split_bom(xml).1)?.orientation())

@@ -29,7 +29,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. |
+| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A resized file leaves out the focus point, since it's measured on the full-size picture. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
@@ -48,7 +48,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
 | D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
 | D-30 | A Clear all button (D-112) removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
-| D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
+| D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. Photos in the export folder set in Settings (D-45) show only when that folder or one inside it is picked. Otherwise each exported copy would show next to its original, and the next export would copy it again. |
 | D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. D-76 covers photos with no capture time. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 | D-34 | A ratio crop can move. A drag moves the box within the photo, and its size stays the largest that fits. Arrows inside the box, in both kinds of crop, show which ways it can still move. |
@@ -62,11 +62,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
 | D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
 | D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. |
-| D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. |
+| D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
-| D-47 | Export runs in the background with a progress bar, so culling can go on. |
+| D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
 | D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
-| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits. |
+| D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
 | D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
 | D-51 | Export saves sRGB JPEGs. Adobe RGB and Display P3 come later, with a default in Settings and a choice in the export dialog. |
 | D-52 | Settings can add an artist name and a copyright line to exported files. |
@@ -120,7 +120,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-100 | H shows clipped highlights. A pixel whose red, green and blue are all at full brightness shows in solid red. It reads the picture on screen, and stays on while stepping until H is pressed again. |
 | D-101 | U goes to the next unmarked photo in view, and Shift+U to the previous one. Both pass over a duplicate, since it can't be marked (D-86). The filter stays as it is. When no unmarked photo is left in that direction, the photo stays and a message at the bottom of the window says so. |
 | D-102 | Right-clicking the picture or a thumbnail opens a menu. It has "Open with the default app" and "Show in folder" for each file of the photo, so a pair lists its RAF and its JPEG. "Show in folder" selects the file where the file manager supports it. |
-| D-103 | Cerno watches the folders in view. A photo that another app adds joins the strip or grid in its sorted place, and one that another app removes leaves it. A sidecar that another app changes is read again, and the photo's mark follows it. |
+| D-103 | Cerno watches the folders in view. A photo that another app adds joins the strip or grid in its sorted place, and one that another app removes leaves it. A sidecar that another app changes is read again, and the photo's mark and turn follow it. A photo file that another app changes gets a new picture and a new thumbnail. |
 | D-104 | Cerno keeps the last photo viewed in each folder in the cache (D-95). Selecting the folder again, or starting Cerno on it, returns to that photo. When that photo is gone or the cache was emptied, the view starts at the first photo. |
 | D-105 | [ and ] turn a photo 90° left and right. The turn is saved in the sidecar as `tiff:Orientation`, and the photo files never change. The picture, the thumbnail and the export all show the turn. A saved crop turns with the photo. |
 | D-106 | A developed raw (D-67) gets back the brightness that the camera's dynamic range setting held back. That is one stop for DR200 and two for DR400. Cerno reads the setting from `DevelopmentDynamicRange` in the Fujifilm maker notes. With the setting on Auto, the camera's choice is in `AutoDynamicRange` instead. With D-Range Priority on, Weak counts as DR200 and Strong as DR400. An S-curve on top of sRGB gamma then gives the contrast. It leaves a dark grey (an encoded 0.175) in place, darkens below it and lightens above it. The curve is the same for every photo, tuned so the samples' developed raws match their camera JPEGs in brightness and contrast. A raw always holds the whole sensor, so a photo shot in a shape such as 1:1 is cut to its preview's shape, from the middle. |
