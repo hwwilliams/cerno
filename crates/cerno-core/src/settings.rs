@@ -31,6 +31,18 @@
 //! name_pattern = "{name}_{preset}"
 //! number_repeated_names = true
 //!
+//! [[export.presets]]
+//! name = "Share"
+//! long_side = 2048
+//! quality = 85
+//! max_mb = 0
+//!
+//! [[export.presets]]
+//! name = "Under 10 MB"
+//! long_side = 0
+//! quality = 95
+//! max_mb = 10
+//!
 //! [metadata]
 //! artist = "Ana Lima"
 //! copyright = "© 2026 Ana Lima"
@@ -72,6 +84,9 @@ pub const MB: u64 = 1_000_000;
 /// How many times a save starts again when the file changes while Cerno saves it.
 const TRIES: usize = 3;
 
+/// The JPEG qualities a size preset can have (D-49).
+pub const QUALITIES: std::ops::RangeInclusive<u32> = 50..=100;
+
 /// What errors call the file.
 const FILE: &str = "the settings file";
 
@@ -103,6 +118,8 @@ pub struct Settings {
     pub copies_in_bursts: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
+    /// The size presets export offers, in the order they're listed (D-48).
+    pub presets: Vec<Preset>,
     /// The folder export starts with, as written. One that starts with `./` is inside each
     /// photo's own folder, and a full path may start with `~/` (D-45).
     pub export_folder: String,
@@ -132,6 +149,7 @@ impl Default for Settings {
             sharpen_raws: true,
             copies_in_bursts: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
+            presets: Preset::defaults(),
             export_folder: "./export".to_owned(),
             name_pattern: "{name}_{preset}".to_owned(),
             number_repeated_names: true,
@@ -226,6 +244,7 @@ impl Settings {
             sharpen_raws,
             copies_in_bursts,
             overlay,
+            presets,
             export_folder,
             name_pattern,
             number_repeated_names,
@@ -249,6 +268,8 @@ impl Settings {
             &mut now.copies_in_bursts,
         );
         copy_set_changes(overlay, &before.overlay, &mut now.overlay);
+        // The list counts as one value, since its presets can be added, removed and moved.
+        copy_change(presets, &before.presets, &mut now.presets);
         copy_change(export_folder, &before.export_folder, &mut now.export_folder);
         copy_change(name_pattern, &before.name_pattern, &mut now.name_pattern);
         copy_change(
@@ -333,6 +354,8 @@ impl Settings {
 
     /// Sets the values in `doc`.
     fn write(&self, doc: &mut DocumentMut) -> io::Result<()> {
+        // An inline table can't hold a list of tables.
+        let inline_export = doc.get("export").is_some_and(Item::is_inline_table);
         let marking = section(doc.as_table_mut(), "marking");
         set(marking, "go_to_next", self.go_to_next);
         set(marking, "delete_mark", self.delete_mark.key());
@@ -364,6 +387,7 @@ impl Settings {
         set(export, "folder", self.export_folder.as_str());
         set(export, "name_pattern", self.name_pattern.as_str());
         set(export, "number_repeated_names", self.number_repeated_names);
+        write_presets(export, &self.presets, inline_export);
 
         let metadata = section(doc.as_table_mut(), "metadata");
         set(metadata, "artist", self.artist.as_str());
@@ -504,6 +528,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         if let Some(on) = switch(export, "export.number_repeated_names")? {
             settings.number_repeated_names = on;
         }
+        if let Some(presets) = export.get("presets") {
+            settings.presets = presets_in(presets)?;
+        }
     }
     if let Some(metadata) = get(doc.as_table(), "metadata", "a table", Item::as_table_like)? {
         let text = |key: &str| get(metadata, &format!("metadata.{key}"), "text", Item::as_str);
@@ -557,6 +584,220 @@ fn get<'a, T>(
 /// The setting at `path` that's on or off, as `get` reads it.
 fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
     get(table, path, "true or false", Item::as_bool)
+}
+
+/// The presets in `item`, a list of tables. A value a preset leaves out is 0, or empty text.
+fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
+    let tables: Option<Vec<&dyn TableLike>> = match item.as_array_of_tables() {
+        Some(tables) => Some(tables.iter().map(|t| t as _).collect()),
+        None => item.as_array().and_then(|values| {
+            let tables = values.iter();
+            tables.map(|v| Some(v.as_inline_table()? as _)).collect()
+        }),
+    };
+    let tables = tables.ok_or("export.presets should be a list of tables")?;
+    let presets = tables.into_iter().enumerate();
+    presets.map(|(i, table)| preset_in(table, i)).collect()
+}
+
+/// The preset in `table`, the one at `i` in the list, counted from 0.
+fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
+    let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
+    let name = get(table, &path("name"), "text", Item::as_str)?;
+    Ok(Preset {
+        name: name.unwrap_or_default().to_owned(),
+        long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
+        quality: whole_number(table, &path("quality"), u32::MAX.into())?,
+        max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
+    })
+}
+
+/// The whole number at `path`, as `get` reads it, or 0 when it isn't there. `most` is the
+/// largest that `T` holds.
+fn whole_number<T: TryFrom<i64> + Default>(
+    table: &dyn TableLike,
+    path: &str,
+    most: u64,
+) -> Result<T, String> {
+    let whole = |item: &Item| T::try_from(item.as_integer()?).ok();
+    let want = format!("a whole number from 0 to {most}");
+    get(table, path, &want, whole).map(Option::unwrap_or_default)
+}
+
+/// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
+///
+/// Each preset takes an entry already there, as `match_presets` picks it, and keeps its
+/// comments, also when it has moved.
+fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
+    let slot = export.entry("presets").or_insert(Item::None);
+    let old = std::mem::take(slot);
+    // A list written on one line stays so, unless it's empty.
+    let one_line = inline || old.as_array().is_some_and(|values| !values.is_empty());
+    *slot = if one_line {
+        let values = match old {
+            Item::Value(Value::Array(values)) => values,
+            _ => toml_edit::Array::new(),
+        };
+        toml_edit::value(presets_on_one_line(values, presets))
+    } else if presets.is_empty() {
+        match old {
+            // Kept, with any comments in it.
+            Item::Value(Value::Array(values)) => toml_edit::value(values),
+            // A list of tables with none in it would leave nothing in the file.
+            _ => toml_edit::value(toml_edit::Array::new()),
+        }
+    } else {
+        let tables = old.into_array_of_tables().unwrap_or_default();
+        Item::ArrayOfTables(preset_tables(tables, presets))
+    };
+}
+
+/// `presets` as a list on one line, from `values`, the one already there. The list may run
+/// over several lines in the file, with comments.
+fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml_edit::Array {
+    // Cleared, so that the list keeps the space and comma at its end.
+    let mut old: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
+    values.clear();
+    let tables = old
+        .iter()
+        .map(|v| Some(v.as_ref()?.as_inline_table()? as _));
+    let taken = match_presets(tables, presets);
+
+    // The space before each value starts with the end of the line before it, which may hold a
+    // comment on the value before it, or on the list's `[`. The rest is the value's own.
+    let (mut ends, own): (Vec<_>, Vec<String>) = old
+        .iter()
+        .map(|v| split_line_end(v.as_ref().and_then(|v| v.decor().prefix()?.as_str())))
+        .unzip();
+    let (last_end, rest) = split_line_end(values.trailing().as_str());
+    ends.push(last_end);
+    let opening = std::mem::take(&mut ends[0]);
+    // So `ends[j]` is the end of value `j`'s line.
+    ends.remove(0);
+    let several_lines = own.iter().any(|space| space.contains('\n'));
+    let indent = own.iter().find_map(|space| space.rsplit_once('\n'));
+    let next_line = format!("\n{}", indent.map_or("  ", |(_, indent)| indent));
+    // What each place keeps when the value there moves.
+    let places: Vec<String> = own.iter().map(|space| bare_space(space)).collect();
+
+    let mut line_end = opening;
+    for (i, (preset, j)) in presets.iter().zip(taken).enumerate() {
+        let mut value = j.and_then(|j| old[j].take());
+        let value_own = j.map_or("", |j| own[j].as_str());
+        // Comments above a value move with it. Without them, the space stays in its place.
+        let mut space = if value_own.contains('#') {
+            value_own.to_owned()
+        } else if let Some(place) = places.get(i) {
+            place.clone()
+        } else if several_lines {
+            next_line.clone()
+        } else {
+            (if i == 0 { "" } else { " " }).to_owned()
+        };
+        // A comment runs to the end of its line.
+        if !line_end.is_empty() && !space.contains('\n') {
+            space.clone_from(&next_line);
+        }
+        let value = value.get_or_insert_with(|| Value::InlineTable(InlineTable::new()));
+        value.decor_mut().set_prefix(format!("{line_end}{space}"));
+        line_end = j.map(|j| std::mem::take(&mut ends[j])).unwrap_or_default();
+        preset.write(value.as_inline_table_mut().expect(CHECKED));
+        // Pushed as it is, so that it keeps its comments.
+        values.push_formatted(value.clone());
+    }
+    let rest = if !line_end.is_empty() && !rest.contains('\n') {
+        format!("\n{rest}")
+    } else {
+        rest
+    };
+    values.set_trailing(format!("{line_end}{rest}"));
+    values
+}
+
+/// `space` split at its first line's end, when that line has a comment: the comment, and the
+/// rest. Otherwise nothing, and all of it.
+fn split_line_end(space: Option<&str>) -> (String, String) {
+    let space = space.unwrap_or_default();
+    match space.split_once('\n') {
+        Some((first, _)) if first.contains('#') => {
+            (first.to_owned(), space[first.len()..].to_owned())
+        }
+        _ => (String::new(), space.to_owned()),
+    }
+}
+
+/// `presets` as a list of tables, from `tables`, the one already there.
+fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_edit::ArrayOfTables {
+    let old: Vec<Table> = tables.into_iter().collect();
+    let taken = match_presets(old.iter().map(|t| Some(t as _)), presets);
+    let kept = take_entries(old, &taken);
+    // The file lists tables by their place in it, so the tables kept swap places too. A new one
+    // shares the place of the one before it, or of the first, and follows it in the list.
+    let mut places: Vec<isize> = kept.iter().flatten().filter_map(Table::position).collect();
+    places.sort_unstable();
+    let mut place = places.first().copied();
+    let mut places = places.into_iter();
+    let mut tables = toml_edit::ArrayOfTables::new();
+    for (preset, kept) in presets.iter().zip(kept) {
+        let mut table = kept.unwrap_or_default();
+        if table.position().is_some() {
+            place = places.next();
+        }
+        table.set_position(place);
+        preset.write(&mut table);
+        tables.push(table);
+    }
+    tables
+}
+
+/// The entry of `old` that each preset takes, given where `match_presets` found it.
+fn take_entries<T>(old: Vec<T>, taken: &[Option<usize>]) -> Vec<Option<T>> {
+    let mut old: Vec<Option<T>> = old.into_iter().map(Some).collect();
+    taken
+        .iter()
+        .map(|j| j.and_then(|j| old[j].take()))
+        .collect()
+}
+
+/// The space before a value, without the lines of comments in it.
+fn bare_space(space: &str) -> String {
+    match space.rsplit_once('\n') {
+        Some((_, last)) if space.contains('#') => format!("\n{last}"),
+        _ => space.to_owned(),
+    }
+}
+
+/// Which of the entries already there each preset takes, by place. `old` has the entries, each
+/// read as a table. A preset takes the first entry left with its name. A renamed one then takes
+/// the first entry left with all its other values, and otherwise the first entry left.
+fn match_presets<'a>(
+    old: impl Iterator<Item = Option<&'a dyn TableLike>>,
+    presets: &[Preset],
+) -> Vec<Option<usize>> {
+    let old: Vec<Option<Preset>> = old
+        .enumerate()
+        .map(|(i, table)| preset_in(table?, i).ok())
+        .collect();
+    let mut left = vec![true; old.len()];
+    let mut taken = vec![None; presets.len()];
+    let tests: [fn(&Preset, &Preset) -> bool; 3] = [
+        |a, b| a.name == b.name,
+        |a, b| (a.long_side, a.quality, a.max_mb) == (b.long_side, b.quality, b.max_mb),
+        |_, _| true,
+    ];
+    for same in tests {
+        for (preset, taken) in presets.iter().zip(&mut taken) {
+            if taken.is_some() {
+                continue;
+            }
+            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, preset));
+            *taken = (0..old.len()).find(fits);
+            if let Some(j) = *taken {
+                left[j] = false;
+            }
+        }
+    }
+    taken
 }
 
 /// Reads a table of switches, one for each of `all`, into `set`. `key` names each one in the
@@ -689,7 +930,7 @@ pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
     if pattern.trim().is_empty() {
         return Err(PatternProblem::Empty);
     }
-    if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
+    if let Some(c) = not_in_file_names(pattern) {
         return Err(PatternProblem::Character(c));
     }
     let unknown = |text: String| Err(PatternProblem::Unknown(text));
@@ -716,6 +957,11 @@ pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
         }
     }
     Ok(parts)
+}
+
+/// The first character in `text` that a file name can't hold.
+fn not_in_file_names(text: &str) -> Option<char> {
+    text.chars().find(|c| matches!(c, '/' | '\0'))
 }
 
 /// A part of an export file-name pattern.
@@ -768,6 +1014,85 @@ pub enum TargetProblem {
     NotFull,
     /// This other target has the same folder. Counted from 0.
     SameAs(usize),
+}
+
+/// A size that export can save photos at (D-48).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preset {
+    pub name: String,
+    /// The long side in pixels, or 0 for full size.
+    pub long_side: u32,
+    /// The JPEG quality. One outside `QUALITIES` can't be used.
+    pub quality: u32,
+    /// The most megabytes a file can take, or 0 for no limit (D-49).
+    pub max_mb: u64,
+}
+
+impl Preset {
+    pub fn new(name: &str, long_side: u32, quality: u32, max_mb: u64) -> Preset {
+        Preset {
+            name: name.to_owned(),
+            long_side,
+            quality,
+            max_mb,
+        }
+    }
+
+    /// The presets Settings starts with (D-48).
+    pub fn defaults() -> Vec<Preset> {
+        vec![
+            Preset::new("24 MP", 6000, 90, 0),
+            Preset::new("Full size", 0, 85, 0),
+            Preset::new("Under 10 MB", 0, 95, 10),
+            Preset::new("4K", 3840, 90, 0),
+            Preset::new("Share", 2048, 85, 0),
+            Preset::new("Instagram", 1440, 90, 0),
+        ]
+    }
+
+    /// Why the preset can't be used. None when it can.
+    pub fn problem(&self) -> Option<PresetProblem> {
+        if self.name.trim().is_empty() {
+            Some(PresetProblem::NoName)
+        } else if let Some(c) = not_in_file_names(&self.name) {
+            // `{preset}` puts the name in file names (D-46).
+            Some(PresetProblem::Character(c))
+        } else if !QUALITIES.contains(&self.quality) {
+            Some(PresetProblem::Quality)
+        } else {
+            None
+        }
+    }
+
+    /// The long side in pixels. None for full size.
+    pub fn long_side(&self) -> Option<u32> {
+        (self.long_side > 0).then_some(self.long_side)
+    }
+
+    /// The most bytes a file can take. None when there's no limit.
+    pub fn max_bytes(&self) -> Option<u64> {
+        (self.max_mb > 0).then(|| self.max_mb.saturating_mul(MB))
+    }
+
+    /// Sets the preset's values in `table`.
+    fn write(&self, table: &mut dyn TableLike) {
+        let whole = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        set(table, "name", self.name.as_str());
+        set(table, "long_side", i64::from(self.long_side));
+        set(table, "quality", i64::from(self.quality));
+        set(table, "max_mb", whole(self.max_mb));
+    }
+}
+
+/// Why a size preset can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetProblem {
+    /// It has no name.
+    NoName,
+    /// Its name has this character, which a file name can't hold.
+    Character(char),
+    /// Its quality is outside `QUALITIES`.
+    Quality,
 }
 
 /// Why the export folder can't be used. The checks a move target's folder shares with it give
@@ -937,6 +1262,23 @@ mod tests {
         assert!(!settings.copies_in_bursts);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
+        let presets: Vec<_> = settings
+            .presets
+            .iter()
+            .map(|p| (p.name.as_str(), p.long_side(), p.quality, p.max_bytes()))
+            .collect();
+        assert_eq!(
+            presets,
+            [
+                ("24 MP", Some(6000), 90, None),
+                ("Full size", None, 85, None),
+                ("Under 10 MB", None, 95, Some(10_000_000)),
+                ("4K", Some(3840), 90, None),
+                ("Share", Some(2048), 85, None),
+                ("Instagram", Some(1440), 90, None),
+            ]
+        );
+        assert!(settings.presets.iter().all(|p| p.problem().is_none()));
         assert_eq!(settings.export_folder, "./export");
         assert_eq!(settings.name_pattern, "{name}_{preset}");
         assert!(settings.number_repeated_names);
@@ -970,6 +1312,10 @@ mod tests {
             sharpen_raws: false,
             copies_in_bursts: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
+            presets: vec![
+                preset("Web \"small\"", 1200, 80, 0),
+                preset("Print", 0, 100, 25),
+            ],
             export_folder: "~/Exports/été".into(),
             name_pattern: "{date}-{n} \"{name}\"".into(),
             number_repeated_names: false,
@@ -992,6 +1338,10 @@ mod tests {
         }
     }
 
+    fn preset(name: &str, long_side: u32, quality: u32, max_mb: u64) -> Preset {
+        Preset::new(name, long_side, quality, max_mb)
+    }
+
     /// A temp folder, and the path of a settings file in it that holds `text`.
     fn file(text: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1008,6 +1358,8 @@ mod tests {
         // One target cleared leaves the others their keys.
         let mut cleared = all_changed();
         cleared.targets[0] = MoveTarget::default();
+        // No presets at all is a list of none, which differs from a file without them.
+        cleared.presets.clear();
         for settings in [all_changed(), cleared, Settings::default()] {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path).unwrap(), settings);
@@ -1048,6 +1400,42 @@ capture_time = false
 folder = "./export"
 name_pattern = "{name}_{preset}"
 number_repeated_names = true
+
+[[export.presets]]
+name = "24 MP"
+long_side = 6000
+quality = 90
+max_mb = 0
+
+[[export.presets]]
+name = "Full size"
+long_side = 0
+quality = 85
+max_mb = 0
+
+[[export.presets]]
+name = "Under 10 MB"
+long_side = 0
+quality = 95
+max_mb = 10
+
+[[export.presets]]
+name = "4K"
+long_side = 3840
+quality = 90
+max_mb = 0
+
+[[export.presets]]
+name = "Share"
+long_side = 2048
+quality = 85
+max_mb = 0
+
+[[export.presets]]
+name = "Instagram"
+long_side = 1440
+quality = 90
+max_mb = 0
 
 [metadata]
 artist = ""
@@ -1142,6 +1530,42 @@ folder = "./export"
 name_pattern = "{name}_{preset}"
 number_repeated_names = true
 
+[[export.presets]]
+name = "24 MP"
+long_side = 6000
+quality = 90
+max_mb = 0
+
+[[export.presets]]
+name = "Full size"
+long_side = 0
+quality = 85
+max_mb = 0
+
+[[export.presets]]
+name = "Under 10 MB"
+long_side = 0
+quality = 95
+max_mb = 10
+
+[[export.presets]]
+name = "4K"
+long_side = 3840
+quality = 90
+max_mb = 0
+
+[[export.presets]]
+name = "Share"
+long_side = 2048
+quality = 85
+max_mb = 0
+
+[[export.presets]]
+name = "Instagram"
+long_side = 1440
+quality = 90
+max_mb = 0
+
 [metadata]
 artist = ""
 copyright = ""
@@ -1165,6 +1589,13 @@ maker_notes = false
             "marking = { targets = {} }\nviewing = { overlay = {} }\nmetadata = { remove = {} }\n",
             "marking.go_to_next = true\nviewing.overlay.lens = false\n",
             "[marking.targets.9]\nname = \"Prints\"\n[viewing]\n",
+            "export = {}\n",
+            "export = { presets = [] }\n",
+            "export = { presets = [{ name = \"Old\" }, { name = \"Older\" }, {}] }\n",
+            "[export]\npresets = [{ name = \"Old\" }]\n",
+            "[export]\npresets = []\n",
+            "export.presets = []\n",
+            "[[export.presets]]\n[[export.presets]]\n[[export.presets]]\n",
         ] {
             let (_tmp, path) = file(text);
             all_changed().save(&path).unwrap();
@@ -1194,6 +1625,14 @@ maker_notes = false
             b"[export]\nname_pattern = 1",
             b"[export]\nnumber_repeated_names = \"yes\"",
             b"export = 1",
+            b"[export]\npresets = 1",
+            b"[export]\npresets = [1]",
+            b"[export]\npresets = { name = \"Web\" }",
+            b"[[export.presets]]\nname = 1",
+            b"[[export.presets]]\nlong_side = -1",
+            b"[[export.presets]]\nlong_side = 5000000000",
+            b"[[export.presets]]\nquality = \"high\"",
+            b"[[export.presets]]\nmax_mb = -1",
             b"[metadata]\nartist = 1",
             b"[metadata]\ncopyright = true",
             b"[metadata]\nremove = [\"gps\"]",
@@ -1358,6 +1797,195 @@ maker_notes = false
     }
 
     #[test]
+    fn presets_keep_their_comments_when_added_removed_renamed_or_moved() {
+        let (_tmp, path) = file(
+            r#"[export]
+folder = "./export"
+
+# Mine, smallest first.
+[[export.presets]]
+name = "Share" # for chat
+long_side = 2048
+quality = 85
+max_mb = 0
+
+# For the lab
+[[export.presets]]
+name = "Print"
+long_side = 0
+quality = 100 # best
+max_mb = 0
+
+[[export.presets]]
+name = "Old"
+long_side = 1024
+quality = 70
+max_mb = 0
+
+# The site
+[[export.presets]]
+name = "Web"
+long_side = 1600
+quality = 80
+max_mb = 0
+
+[cache]
+limit_mb = 500
+"#,
+        );
+        let before = Settings::load(&path).unwrap();
+        let mut settings = before.clone();
+        // Print moves to the top, Old goes, Web is renamed in its place, and Mail is new.
+        settings.presets = vec![
+            preset("Print", 0, 100, 25),
+            preset("Share", 2048, 85, 0),
+            preset("Site", 1600, 80, 0),
+            preset("Mail", 1024, 75, 0),
+        ];
+        settings.save_changes(&path, &before).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let text = fs::read_to_string(&path).unwrap();
+        let end = text.find("folder = \"\"").unwrap();
+        assert_eq!(
+            &text[..end],
+            r#"[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
+
+# For the lab
+[[export.presets]]
+name = "Print"
+long_side = 0
+quality = 100 # best
+max_mb = 25
+
+# Mine, smallest first.
+[[export.presets]]
+name = "Share" # for chat
+long_side = 2048
+quality = 85
+max_mb = 0
+
+# The site
+[[export.presets]]
+name = "Site"
+long_side = 1600
+quality = 80
+max_mb = 0
+
+[[export.presets]]
+name = "Mail"
+long_side = 1024
+quality = 75
+max_mb = 0
+
+[cache]
+limit_mb = 500
+"#
+        );
+    }
+
+    #[test]
+    fn presets_on_one_line_keep_their_comments_when_moved() {
+        let (_tmp, path) = file(
+            r#"[export]
+presets = [ # mine
+  # small
+  { name = "A", quality = 80 }, # for chat
+  { name = "B", quality = 90 }, # for the lab
+  { name = "D", quality = 70 }, # going
+]
+"#,
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.swap(0, 1);
+        settings.presets.push(preset("C", 0, 95, 0));
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+        let text = fs::read_to_string(&path).unwrap();
+        let start = text.find("presets = [").unwrap();
+        let end = text[start..].find("]\n").unwrap();
+        assert_eq!(
+            &text[start..=start + end],
+            r#"presets = [ # mine
+  { name = "B", quality = 90 , long_side = 0, max_mb = 0 }, # for the lab
+  # small
+  { name = "A", quality = 80 , long_side = 0, max_mb = 0 }, # for chat
+  { name = "D", quality = 70 , long_side = 0, max_mb = 0 }, # going
+  { name = "C", long_side = 0, quality = 95, max_mb = 0 },
+]"#
+        );
+
+        // Taking the last one out takes its comment too, and leaves the others theirs.
+        let before = settings.clone();
+        settings.presets.truncate(2);
+        settings.save_changes(&path, &before).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("max_mb = 0 }, # for chat\n]"), "{text}");
+        assert!(!text.contains("going"), "{text}");
+    }
+
+    #[test]
+    fn an_empty_list_keeps_its_comments() {
+        let text = "[export]\npresets = [ # none for now\n  # { name = \"Web\" },\n]\n";
+        let (_tmp, path) = file(text);
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.presets, []);
+        settings.go_to_next = false;
+        settings.save(&path).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(text), "{text}");
+    }
+
+    #[test]
+    fn a_new_preset_at_the_top_stays_there() {
+        // The export table's own header comes after its presets.
+        let (_tmp, path) = file(
+            "[[export.presets]]\nname = \"Web\"\nquality = 80\n\n[export]\nfolder = \"./out\"\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.insert(0, preset("Mail", 1024, 75, 0));
+        settings.presets.push(preset("Print", 0, 100, 0));
+        settings.save(&path).unwrap();
+        let names: Vec<_> = Settings::load(&path)
+            .unwrap()
+            .presets
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["Mail", "Web", "Print"]);
+    }
+
+    #[test]
+    fn a_preset_that_cant_be_used_says_why() {
+        use PresetProblem::*;
+        for (preset, problem) in [
+            (preset("Web", 1200, 50, 0), None),
+            (preset("Web", 1200, 100, 0), None),
+            (preset("", 1200, 80, 0), Some(NoName)),
+            (preset("  ", 1200, 80, 0), Some(NoName)),
+            (preset("Web", 1200, 49, 0), Some(Quality)),
+            (preset("Web", 1200, 101, 0), Some(Quality)),
+            (preset("", 1200, 101, 0), Some(NoName)),
+            (preset("1/2 size", 0, 80, 0), Some(Character('/'))),
+            (preset("a\0b", 0, 80, 0), Some(Character('\0'))),
+        ] {
+            assert_eq!(preset.problem(), problem, "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn a_preset_written_by_hand_has_what_it_leaves_out_as_0() {
+        let (_tmp, path) = file("[[export.presets]]\nname = \"Web\"\nlong_side = 1200\n");
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.presets, [preset("Web", 1200, 0, 0)]);
+        assert_eq!(settings.presets[0].problem(), Some(PresetProblem::Quality));
+        // An empty list stays empty.
+        let (_tmp, path) = file("[export]\npresets = []\n");
+        assert_eq!(Settings::load(&path).unwrap().presets, []);
+    }
+
+    #[test]
     fn an_export_folder_that_cant_be_used_says_why() {
         use FolderProblem::*;
         for (folder, problem) in [
@@ -1513,6 +2141,18 @@ maker_notes = false
             (
                 "[export]\nnumber_repeated_names = 1",
                 "export.number_repeated_names should be true or false",
+            ),
+            (
+                "[[export.presets]]\nname = \"A\"\n[[export.presets]]\nquality = \"high\"",
+                "export.presets[2].quality should be a whole number from 0 to 4294967295",
+            ),
+            (
+                "[[export.presets]]\nmax_mb = -1",
+                "export.presets[1].max_mb should be a whole number from 0 to 9223372036854775807",
+            ),
+            (
+                "[export]\npresets = [1]",
+                "export.presets should be a list of tables",
             ),
             (
                 "[metadata.remove]\ngps = \"yes\"",
