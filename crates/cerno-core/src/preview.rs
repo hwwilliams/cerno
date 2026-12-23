@@ -528,7 +528,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
+    pub(crate) fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
         out.extend([0xFF, marker]);
         out.extend(((body.len() + 2) as u16).to_be_bytes());
         out.extend(body);
