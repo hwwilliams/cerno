@@ -4,6 +4,7 @@ pub mod apply;
 pub mod burst;
 pub mod cache;
 pub mod capture;
+mod colour;
 pub mod details;
 mod develop;
 pub mod export;

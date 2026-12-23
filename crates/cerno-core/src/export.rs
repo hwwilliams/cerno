@@ -3,6 +3,7 @@
 
 use std::io;
 
+use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::pairing::Photo;
 use crate::picture::{Size, invalid, is_bigger, picture, raw_size, size, upright};
@@ -42,7 +43,7 @@ pub enum Source {
     Raw,
 }
 
-/// The upright picture to save for `photo`, and where it came from. A pair starts from its camera
+/// The upright sRGB picture to save for `photo`, and where it came from. A pair starts from its camera
 /// JPEG, or from its RAF when `export.from_raf` says so (D-23). A RAF gives its preview when that
 /// is big enough for the size asked for, and its developed raw when it isn't (D-67). The picture is
 /// turned by the orientation in the sidecar, or else by the camera's (D-105).
@@ -72,17 +73,22 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
     }
 }
 
-/// The JPEG's picture at the size `export` asks for, upright.
+/// The JPEG's picture at the size `export` asks for, upright and in sRGB.
 fn jpeg_picture(jpeg: &Preview, export: &Export) -> io::Result<Rgb> {
     let full = upright(size(jpeg).map_err(invalid)?, jpeg.orientation);
-    picture(jpeg, export.size().long(full)).map_err(invalid)
+    let mut rgb = picture(jpeg, export.size().long(full)).map_err(invalid)?;
+    to_srgb(&mut rgb, &jpeg.jpeg);
+    Ok(rgb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+    use crate::preview::tests::{
+        camera_jpeg, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
+    };
     use crate::thumb::Turn;
+    use exif::{Tag, Value};
 
     /// A photo's files, by name.
     type Files<'a> = &'a [(&'a str, Vec<u8>)];
@@ -224,6 +230,29 @@ mod tests {
         for from_raf in [false, true] {
             let (rgb, _) = export_picture(&p, &sized(None, from_raf)).unwrap();
             assert_eq!((rgb.width, rgb.height), (400, 600));
+        }
+    }
+
+    #[test]
+    fn a_jpeg_or_preview_in_adobe_rgb_comes_out_in_srgb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adobe = jpeg_with(
+            &solid_jpeg(60, 40, [100, 150, 50]),
+            &[
+                (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
+                (
+                    Tag::InteroperabilityIndex,
+                    Value::Ascii(vec![b"R03".to_vec()]),
+                ),
+            ],
+        );
+        let jpg = photo(tmp.path(), &[("a.jpg", adobe.clone())]);
+        let raf = photo(tmp.path(), &[("b.raf", raf_with(&adobe))]);
+        for p in [jpg, raf] {
+            let (rgb, _) = export_picture(&p, &sized(None, false)).unwrap();
+            // In sRGB's terms, red and blue are weaker and green stays.
+            let [r, g, b] = [0, 1, 2].map(|i| rgb.pixels[i]);
+            assert!(r < 80 && g.abs_diff(150) < 8 && b < 45, "{r} {g} {b}");
         }
     }
 
