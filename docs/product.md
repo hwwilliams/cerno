@@ -166,6 +166,11 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | First build | Release builds for Linux and macOS, with a licence notices file (D-78, D-79, D-80, D-124) |
 | First build | Update Cerno from inside the app, so every published copy can (D-134, D-135) |
+| First build | Crash reports and a log file on disk, and a button that copies the system details for a bug report |
+| First build | The changes in each version, shown in the update dialog |
+| First build | Open a folder in the Cerno that's already open |
+| First build | Linux packages for Debian, Fedora and Arch, beside the AppImage |
+| First build | A guide to reporting a bug or sending a change, with issue forms |
 | First build | README with screenshots (D-81) |
 | Next | Export: shrink JPEGs to a size preset; convert RAF to JPEG; remove GPS and other metadata |
 | Next | Crop, free or by ratio, saved in XMP, applied at export |
