@@ -157,6 +157,12 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-137 | When Cerno can't read a block of the photo's metadata, the export leaves the block out and never copies it as it is. Maker notes that aren't Fujifilm's or won't read whole are left out, and the rest of the EXIF is copied. An EXIF block that won't parse is left out whole, and so is one that won't write back or grows too big for a JPEG. The file then has only the EXIF that Cerno writes itself. Either way the photo is still saved, and the message at the end says so. A single tag of a type Cerno doesn't know is left out on its own. |
 | D-138 | An export doesn't copy the photo's own XMP. Cerno can't read another app's XMP well enough to remove the details chosen in Settings (D-12), so it leaves the block out (D-137). The camera's XMP holds only a rating. The artist and copyright (D-52) go in the EXIF, and in a new XMP block as `dc:creator` and `dc:rights`. XMP holds them as UTF-8, which the EXIF's text fields don't promise. |
 | D-139 | The artist and copyright are cleaned before an export writes them. Each run of control characters becomes one space, line breaks and NUL among them. Spaces at either end are removed. Text that ends up empty adds nothing. Text longer than 1,000 characters stops the export with an error that names it. |
+| D-140 | Cerno writes what it does to a log file, so a problem can be looked into after the warning on screen has gone. There is one file a day, such as `cerno-2027-01-05.log`. The folder is `$XDG_STATE_HOME/cerno/logs` on Linux, or `~/.local/state/cerno/logs` when that variable isn't set. On macOS it's `~/Library/Logs/Cerno`. Settings has a Show logs button under About, which opens that folder in the file manager. |
+| D-141 | Log files older than 14 days are deleted when Cerno starts. All the log files together stay under 50 MB. When they reach that, the oldest are deleted first. When the day's file alone reaches 50 MB, Cerno stops writing to it until the next day or the next start. |
+| D-142 | Each line of the log has the time, the level and the message. `error` means that something the user asked for failed. `warn` means that Cerno went on, but not as it should. `info` covers the steps a user would recognize, and `debug` gives the details needed to see why something happened. The files keep `info` and above. The `log_level` key in `settings.toml` can change that, and Settings has no control for it. Other libraries' messages are kept from `warn` up, or from the level set when that is higher. |
+| D-143 | At `info`, the log has the version, the system and the folder that opened, written at start. Then it has the settings file's path, and whether Cerno could read it (D-125). It names each photo that Apply moved or trashed, and each one it couldn't, with the reason. It has each export and its result, every warning shown on screen, and the update check and its result (D-134). At `debug`, it adds how long each picture took to load and to develop, and what the cache added and dropped. |
+| D-144 | The path of the home folder shows as `~` in every line of the log. That holds for Cerno's own lines and other libraries' lines, error messages included. The log still names photos and folders, so the user can read it before sending it to anyone. |
+| D-145 | Lines go to the log file on a background thread, so culling never waits on the disk (D-09). A `debug` line costs next to nothing when the level is `info`. When the disk falls so far behind that the queue fills, new lines are dropped, and the file then says how many were lost. |
 
 ## Scope
 
@@ -170,7 +176,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | First build | Shot details on screen (shutter speed, aperture, ISO, focal length, lens) |
 | First build | Release builds for Linux and macOS, with a licence notices file (D-78, D-79, D-80, D-124) |
 | First build | Update Cerno from inside the app, so every published copy can (D-134, D-135) |
-| First build | Crash reports and a log file on disk, and a button that copies the system details for a bug report |
+| First build | A log file on disk (D-140 to D-145) |
+| First build | Crash reports, and a button that copies the system details for a bug report |
 | First build | The changes in each version, shown in the update dialog |
 | First build | Open a folder in the Cerno that's already open |
 | First build | Linux packages for Debian, Fedora and Arch, beside the AppImage |
