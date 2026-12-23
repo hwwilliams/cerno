@@ -634,36 +634,90 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         };
         toml_edit::value(presets_on_one_line(values, presets))
     } else if presets.is_empty() {
-        // A list of tables with none in it would leave nothing in the file.
-        toml_edit::value(toml_edit::Array::new())
+        match old {
+            // Kept, with any comments in it.
+            Item::Value(Value::Array(values)) => toml_edit::value(values),
+            // A list of tables with none in it would leave nothing in the file.
+            _ => toml_edit::value(toml_edit::Array::new()),
+        }
     } else {
         let tables = old.into_array_of_tables().unwrap_or_default();
         Item::ArrayOfTables(preset_tables(tables, presets))
     };
 }
 
-/// `presets` as a list on one line, from `values`, the one already there.
+/// `presets` as a list on one line, from `values`, the one already there. The list may run
+/// over several lines in the file, with comments.
 fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml_edit::Array {
     // Cleared, so that the list keeps the space and comma at its end.
-    let old: Vec<Value> = values.iter().cloned().collect();
+    let mut old: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
     values.clear();
-    let tables = old.iter().map(|v| Some(v.as_inline_table()? as _));
+    let tables = old
+        .iter()
+        .map(|v| Some(v.as_ref()?.as_inline_table()? as _));
     let taken = match_presets(tables, presets);
-    let spaces: Vec<_> = old.iter().map(|v| bare_space(v.decor())).collect();
-    let kept = take_entries(old, &taken);
-    for (i, (preset, kept)) in presets.iter().zip(kept).enumerate() {
-        let mut value = kept.unwrap_or_else(|| Value::InlineTable(InlineTable::new()));
-        // A comment moves with its value. Without one, the space stays in its place.
-        if !has_comment(value.decor())
-            && let Some(Some(space)) = spaces.get(i)
-        {
-            value.decor_mut().set_prefix(space.as_str());
+
+    // The space before each value starts with the end of the line before it, which may hold a
+    // comment on the value before it, or on the list's `[`. The rest is the value's own.
+    let (mut ends, own): (Vec<_>, Vec<String>) = old
+        .iter()
+        .map(|v| split_line_end(v.as_ref().and_then(|v| v.decor().prefix()?.as_str())))
+        .unzip();
+    let (last_end, rest) = split_line_end(values.trailing().as_str());
+    ends.push(last_end);
+    let opening = std::mem::take(&mut ends[0]);
+    // So `ends[j]` is the end of value `j`'s line.
+    ends.remove(0);
+    let several_lines = own.iter().any(|space| space.contains('\n'));
+    let indent = own.iter().find_map(|space| space.rsplit_once('\n'));
+    let next_line = format!("\n{}", indent.map_or("  ", |(_, indent)| indent));
+    // What each place keeps when the value there moves.
+    let places: Vec<String> = own.iter().map(|space| bare_space(space)).collect();
+
+    let mut line_end = opening;
+    for (i, (preset, j)) in presets.iter().zip(taken).enumerate() {
+        let mut value = j.and_then(|j| old[j].take());
+        let value_own = j.map_or("", |j| own[j].as_str());
+        // Comments above a value move with it. Without them, the space stays in its place.
+        let mut space = if value_own.contains('#') {
+            value_own.to_owned()
+        } else if let Some(place) = places.get(i) {
+            place.clone()
+        } else if several_lines {
+            next_line.clone()
+        } else {
+            (if i == 0 { "" } else { " " }).to_owned()
+        };
+        // A comment runs to the end of its line.
+        if !line_end.is_empty() && !space.contains('\n') {
+            space.clone_from(&next_line);
         }
+        let value = value.get_or_insert_with(|| Value::InlineTable(InlineTable::new()));
+        value.decor_mut().set_prefix(format!("{line_end}{space}"));
+        line_end = j.map(|j| std::mem::take(&mut ends[j])).unwrap_or_default();
         preset.write(value.as_inline_table_mut().expect(CHECKED));
-        // Pushed as it is, so that it keeps its comment.
-        values.push_formatted(value);
+        // Pushed as it is, so that it keeps its comments.
+        values.push_formatted(value.clone());
     }
+    let rest = if !line_end.is_empty() && !rest.contains('\n') {
+        format!("\n{rest}")
+    } else {
+        rest
+    };
+    values.set_trailing(format!("{line_end}{rest}"));
     values
+}
+
+/// `space` split at its first line's end, when that line has a comment: the comment, and the
+/// rest. Otherwise nothing, and all of it.
+fn split_line_end(space: Option<&str>) -> (String, String) {
+    let space = space.unwrap_or_default();
+    match space.split_once('\n') {
+        Some((first, _)) if first.contains('#') => {
+            (first.to_owned(), space[first.len()..].to_owned())
+        }
+        _ => (String::new(), space.to_owned()),
+    }
 }
 
 /// `presets` as a list of tables, from `tables`, the one already there.
@@ -672,19 +726,18 @@ fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_e
     let taken = match_presets(old.iter().map(|t| Some(t as _)), presets);
     let kept = take_entries(old, &taken);
     // The file lists tables by their place in it, so the tables kept swap places too. A new one
-    // follows the one before it.
+    // shares the place of the one before it, or of the first, and follows it in the list.
     let mut places: Vec<isize> = kept.iter().flatten().filter_map(Table::position).collect();
     places.sort_unstable();
+    let mut place = places.first().copied();
     let mut places = places.into_iter();
     let mut tables = toml_edit::ArrayOfTables::new();
     for (preset, kept) in presets.iter().zip(kept) {
-        let mut table = match kept {
-            Some(mut table) => {
-                table.set_position(places.next());
-                table
-            }
-            None => Table::new(),
-        };
+        let mut table = kept.unwrap_or_default();
+        if table.position().is_some() {
+            place = places.next();
+        }
+        table.set_position(place);
         preset.write(&mut table);
         tables.push(table);
     }
@@ -700,20 +753,12 @@ fn take_entries<T>(old: Vec<T>, taken: &[Option<usize>]) -> Vec<Option<T>> {
         .collect()
 }
 
-/// Whether the space before a value has a comment in it.
-fn has_comment(decor: &toml_edit::Decor) -> bool {
-    let before = decor.prefix().and_then(|p| p.as_str());
-    before.is_some_and(|before| before.contains('#'))
-}
-
-/// The space before a value, without the lines of comments in it. None when it has the default.
-fn bare_space(decor: &toml_edit::Decor) -> Option<String> {
-    let before = decor.prefix()?.as_str()?;
-    if !before.contains('#') {
-        return Some(before.to_owned());
+/// The space before a value, without the lines of comments in it.
+fn bare_space(space: &str) -> String {
+    match space.rsplit_once('\n') {
+        Some((_, last)) if space.contains('#') => format!("\n{last}"),
+        _ => space.to_owned(),
     }
-    let (_, last) = before.rsplit_once('\n')?;
-    Some(format!("\n{last}"))
 }
 
 /// Which of the entries already there each preset takes, by place. `old` has the entries, each
@@ -879,7 +924,7 @@ pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
     if pattern.trim().is_empty() {
         return Err(PatternProblem::Empty);
     }
-    if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
+    if let Some(c) = not_in_file_names(pattern) {
         return Err(PatternProblem::Character(c));
     }
     let unknown = |text: String| Err(PatternProblem::Unknown(text));
@@ -906,6 +951,11 @@ pub fn name_parts(pattern: &str) -> Result<Vec<NamePart<'_>>, PatternProblem> {
         }
     }
     Ok(parts)
+}
+
+/// The first character in `text` that a file name can't hold.
+fn not_in_file_names(text: &str) -> Option<char> {
+    text.chars().find(|c| matches!(c, '/' | '\0'))
 }
 
 /// A part of an export file-name pattern.
@@ -998,6 +1048,9 @@ impl Preset {
     pub fn problem(&self) -> Option<PresetProblem> {
         if self.name.trim().is_empty() {
             Some(PresetProblem::NoName)
+        } else if let Some(c) = not_in_file_names(&self.name) {
+            // `{preset}` puts the name in file names (D-46).
+            Some(PresetProblem::Character(c))
         } else if !QUALITIES.contains(&self.quality) {
             Some(PresetProblem::Quality)
         } else {
@@ -1030,6 +1083,8 @@ impl Preset {
 pub enum PresetProblem {
     /// It has no name.
     NoName,
+    /// Its name has this character, which a file name can't hold.
+    Character(char),
     /// Its quality is outside `QUALITIES`.
     Quality,
 }
@@ -1828,10 +1883,17 @@ limit_mb = 500
     #[test]
     fn presets_on_one_line_keep_their_comments_when_moved() {
         let (_tmp, path) = file(
-            "[export]\npresets = [\n  # small\n  { name = \"A\", quality = 80 },\n  { name = \"B\", quality = 90 },\n]\n",
+            r#"[export]
+presets = [ # mine
+  # small
+  { name = "A", quality = 80 }, # for chat
+  { name = "B", quality = 90 }, # for the lab
+  { name = "D", quality = 70 }, # going
+]
+"#,
         );
         let mut settings = Settings::load(&path).unwrap();
-        settings.presets.reverse();
+        settings.presets.swap(0, 1);
         settings.presets.push(preset("C", 0, 95, 0));
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
@@ -1839,9 +1901,53 @@ limit_mb = 500
         let start = text.find("presets = [").unwrap();
         let end = text[start..].find("]\n").unwrap();
         assert_eq!(
-            &text[start..start + end + 1],
-            "presets = [\n  { name = \"B\", quality = 90 , long_side = 0, max_mb = 0 },\n  # small\n  { name = \"A\", quality = 80 , long_side = 0, max_mb = 0 }, { name = \"C\", long_side = 0, quality = 95, max_mb = 0 },\n]"
+            &text[start..=start + end],
+            r#"presets = [ # mine
+  { name = "B", quality = 90 , long_side = 0, max_mb = 0 }, # for the lab
+  # small
+  { name = "A", quality = 80 , long_side = 0, max_mb = 0 }, # for chat
+  { name = "D", quality = 70 , long_side = 0, max_mb = 0 }, # going
+  { name = "C", long_side = 0, quality = 95, max_mb = 0 },
+]"#
         );
+
+        // Taking the last one out takes its comment too, and leaves the others theirs.
+        let before = settings.clone();
+        settings.presets.truncate(2);
+        settings.save_changes(&path, &before).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("max_mb = 0 }, # for chat\n]"), "{text}");
+        assert!(!text.contains("going"), "{text}");
+    }
+
+    #[test]
+    fn an_empty_list_keeps_its_comments() {
+        let text = "[export]\npresets = [ # none for now\n  # { name = \"Web\" },\n]\n";
+        let (_tmp, path) = file(text);
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.presets, []);
+        settings.go_to_next = false;
+        settings.save(&path).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(text), "{text}");
+    }
+
+    #[test]
+    fn a_new_preset_at_the_top_stays_there() {
+        // The export table's own header comes after its presets.
+        let (_tmp, path) = file(
+            "[[export.presets]]\nname = \"Web\"\nquality = 80\n\n[export]\nfolder = \"./out\"\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.insert(0, preset("Mail", 1024, 75, 0));
+        settings.presets.push(preset("Print", 0, 100, 0));
+        settings.save(&path).unwrap();
+        let names: Vec<_> = Settings::load(&path)
+            .unwrap()
+            .presets
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["Mail", "Web", "Print"]);
     }
 
     #[test]
@@ -1855,6 +1961,8 @@ limit_mb = 500
             (preset("Web", 1200, 49, 0), Some(Quality)),
             (preset("Web", 1200, 101, 0), Some(Quality)),
             (preset("", 1200, 101, 0), Some(NoName)),
+            (preset("1/2 size", 0, 80, 0), Some(Character('/'))),
+            (preset("a\0b", 0, 80, 0), Some(Character('\0'))),
         ] {
             assert_eq!(preset.problem(), problem, "{preset:?}");
         }
