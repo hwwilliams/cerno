@@ -6,6 +6,8 @@
 //! becomes empty text, so the comments around it stay too. The whole file looks like this:
 //!
 //! ```toml
+//! log_level = "debug"
+//!
 //! [marking]
 //! go_to_next = true
 //! delete_mark = "dot"
@@ -68,6 +70,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use log::LevelFilter;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::cache::{self, DEFAULT_LIMIT};
@@ -138,6 +141,9 @@ pub struct Settings {
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
+    /// The level the log keeps Cerno's lines from (D-142). Settings has no control for it, so it's
+    /// written to the file only when the file has it or it isn't the default.
+    pub log_level: LevelFilter,
 }
 
 impl Default for Settings {
@@ -158,6 +164,7 @@ impl Default for Settings {
             copyright: String::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
+            log_level: LevelFilter::Info,
         }
     }
 }
@@ -253,6 +260,7 @@ impl Settings {
             copyright,
             cache_folder,
             cache_limit_mb,
+            log_level,
         } = self;
         for ((target, before), now) in targets.iter().zip(&before.targets).zip(&mut now.targets) {
             let MoveTarget { name, folder } = target;
@@ -290,6 +298,7 @@ impl Settings {
             &before.cache_limit_mb,
             &mut now.cache_limit_mb,
         );
+        copy_change(log_level, &before.log_level, &mut now.log_level);
     }
 
     /// Makes `change` to the settings in the file at `path`, and saves them as `save` does. Every
@@ -356,6 +365,9 @@ impl Settings {
     fn write(&self, doc: &mut DocumentMut) -> io::Result<()> {
         // An inline table can't hold a list of tables.
         let inline_export = doc.get("export").is_some_and(Item::is_inline_table);
+        if self.log_level != LevelFilter::Info || doc.contains_key("log_level") {
+            set(doc.as_table_mut(), "log_level", level_key(self.log_level));
+        }
         let marking = section(doc.as_table_mut(), "marking");
         set(marking, "go_to_next", self.go_to_next);
         set(marking, "delete_mark", self.delete_mark.key());
@@ -407,6 +419,25 @@ impl Settings {
         })?;
         set(cache, "folder", folder);
         Ok(())
+    }
+}
+
+/// The levels `log_level` can name (D-142).
+const LEVELS: [LevelFilter; 4] = [
+    LevelFilter::Error,
+    LevelFilter::Warn,
+    LevelFilter::Info,
+    LevelFilter::Debug,
+];
+
+/// The name of `level` in the settings file.
+fn level_key(level: LevelFilter) -> &'static str {
+    match level {
+        LevelFilter::Error => "error",
+        LevelFilter::Warn => "warn",
+        LevelFilter::Info => "info",
+        // Only these four are ever read.
+        _ => "debug",
     }
 }
 
@@ -478,6 +509,13 @@ fn one_line(text: &str, e: &toml_edit::TomlError) -> String {
 /// value is wrong.
 fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
     let mut settings = Settings::default();
+    let levels = "\"error\", \"warn\", \"info\" or \"debug\"";
+    if let Some(level) = get(doc.as_table(), "log_level", levels, |item| {
+        let key = item.as_str()?;
+        LEVELS.into_iter().find(|level| level_key(*level) == key)
+    })? {
+        settings.log_level = level;
+    }
     if let Some(marking) = get(doc.as_table(), "marking", "a table", Item::as_table_like)? {
         if let Some(on) = switch(marking, "marking.go_to_next")? {
             settings.go_to_next = on;
@@ -1304,6 +1342,46 @@ mod tests {
         assert_eq!(settings.copyright, "");
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
+        assert_eq!(settings.log_level, LevelFilter::Info);
+    }
+
+    #[test]
+    fn the_log_level_is_in_the_file_only_when_it_has_to_be() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        Settings::default().save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("log_level"));
+
+        // Written by hand, it goes before the first section, and a save keeps it.
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!("# More lines\nlog_level = \"debug\"\n\n{text}"),
+        )
+        .unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.log_level, LevelFilter::Debug);
+        settings.go_to_next = false;
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("# More lines\nlog_level = \"debug\"\n\n[marking]\n"));
+
+        // Set back to the default, it stays in the file as written.
+        settings.log_level = LevelFilter::Info;
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.starts_with("# More lines\nlog_level = \"info\"\n"),
+            "{saved}"
+        );
+
+        // A new file gets it only when it isn't the default, and before the first section too.
+        fs::remove_file(&path).unwrap();
+        settings.log_level = LevelFilter::Warn;
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("log_level = \"warn\"\n"), "{saved}");
+        assert_eq!(Settings::load(&path).unwrap().log_level, LevelFilter::Warn);
     }
 
     #[test]
@@ -2188,6 +2266,10 @@ presets = [ # mine
                 "metadata.remove.gps should be true or false",
             ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
+            (
+                "log_level = \"trace\"",
+                "log_level should be \"error\", \"warn\", \"info\" or \"debug\"",
+            ),
         ] {
             let (_tmp, path) = file(text);
             assert_eq!(Settings::load(&path).unwrap_err().to_string(), wrong);
