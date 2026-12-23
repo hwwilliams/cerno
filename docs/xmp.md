@@ -58,7 +58,7 @@ A photo marked for target 1 with a crop:
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete.
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
-- **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Cerno never deletes a sidecar that another app wrote (D-42).
+- **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark or turn `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked or turned (D-92).
