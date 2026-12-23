@@ -1,7 +1,7 @@
 //! What applying the marks will do, as the user sees it before anything changes (D-21, D-28). Kept
 //! apart from drawing and from the files, so it can be tested.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Mark, MoveTarget};
@@ -15,9 +15,10 @@ pub struct Plan {
     groups: Vec<Group>,
     /// The photos left out this time, by their rows' keys. They keep their marks.
     left_out: HashSet<PathBuf>,
-    /// The groups left out as a whole. A photo that joins one later, once its mark is read, is left
-    /// out too.
-    groups_out: HashSet<(PathBuf, Place)>,
+    /// The groups left out as a whole, each with the photos it has had since, by their rows' keys. A
+    /// photo that joins one later, once its mark is read, is left out too. One that was taken in again by
+    /// itself stays in, also when the group goes and comes back.
+    groups_out: HashMap<(PathBuf, Place), HashSet<PathBuf>>,
     others: usize,
     /// Some photos in the plan are in another folder than the one in view.
     has_others: bool,
@@ -158,18 +159,16 @@ impl Plan {
                 mark: mark.clone(),
             });
         }
-        let old = std::mem::replace(&mut self.groups, groups.into_values().collect());
-        for group in self
-            .groups
-            .iter()
-            .filter(|g| self.groups_out.contains(&g.id()))
-        {
-            let before = old.iter().find(|old| old.id() == group.id());
-            let before: HashSet<&Path> = (before.iter().flat_map(|old| &old.photos))
-                .map(|photo| &*photo.row.key)
-                .collect();
-            let new = (group.photos.iter()).filter(|photo| !before.contains(&*photo.row.key));
-            self.left_out.extend(new.map(|photo| photo.row.key.clone()));
+        self.groups = groups.into_values().collect();
+        for group in &self.groups {
+            let Some(had) = self.groups_out.get_mut(&group.id()) else {
+                continue;
+            };
+            for photo in &group.photos {
+                if had.insert(photo.row.key.clone()) {
+                    self.left_out.insert(photo.row.key.clone());
+                }
+            }
         }
         if source.with_others {
             self.unread += self.others_unread;
@@ -247,10 +246,12 @@ impl Plan {
             return;
         };
         let out = self.included_of(group) == Included::All;
-        match out {
-            true => self.groups_out.insert(group.id()),
-            false => self.groups_out.remove(&group.id()),
-        };
+        if out {
+            let has = group.photos.iter().map(|photo| photo.row.key.clone());
+            self.groups_out.insert(group.id(), has.collect());
+        } else {
+            self.groups_out.remove(&group.id());
+        }
         for photo in &group.photos {
             if out {
                 self.left_out.insert(photo.row.key.clone());
@@ -459,6 +460,23 @@ mod tests {
         shoot.update("abc", "abc");
         shoot.update("abce", "abce");
         assert_eq!(shoot.groups()[0], "day1: trash: ace");
+    }
+
+    #[test]
+    fn a_photo_taken_in_again_stays_in_when_its_group_goes_and_comes_back() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[None, delete.clone(), None, delete], &[]);
+        shoot.with_others = true;
+        shoot.update("ac", "ac");
+        shoot.plan.toggle_group(0);
+        shoot.plan.toggle(&shoot.key("d"));
+        assert_eq!(shoot.groups(), ["day2: trash: (b)d"]);
+        shoot.with_others = false;
+        shoot.update("ac", "ac");
+        assert!(shoot.groups().is_empty());
+        shoot.with_others = true;
+        shoot.update("ac", "ac");
+        assert_eq!(shoot.groups(), ["day2: trash: (b)d"]);
     }
 
     #[test]
