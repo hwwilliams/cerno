@@ -150,6 +150,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-130 | A deleted photo goes to the trash of the disk it's on, where the system's own trash shows it and can restore it. When that disk has no trash and Cerno can't make one there, the photo stays where it is and Cerno says why. A trash that other users can look into is closed to them first, so a photo from a private folder stays private. When that can't be done and the trash is on another disk than the photo, the photo stays where it is too. So does one whose trash is on a disk that isn't connected. Its files go to the trash together or not at all, like those of a move (D-128). |
 | D-131 | A burst or bracket (D-99) carries on past an edited copy of a frame. A copy is a photo named after the frame before it, with more after the name, such as "DSCF0002-edit". It has the frame's number, or none. Settings has a "Show edited copies as part of a burst" switch under Viewing, off by default. With it off, the copy has no line and isn't counted. With it on, the copy has the line and counts as one of the photos (user, 2026-12-22). |
 | D-132 | Undo after Clear all (D-30) puts back every mark the clearing took off, in every folder, as one step. The view stays on the folder and the photo it shows. Each sidecar comes back as it was before, byte for byte. When another app has changed a sidecar since, only its mark comes back. |
+| D-133 | Cerno's text follows the system's language (D-126). It's in English when Cerno doesn't have that language. Settings has a choice under Viewing for anyone who wants another one (user, 2026-12-23). |
 
 ## Scope
 
@@ -183,7 +184,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Return to the last photo viewed in each folder (D-104) |
 | Later | Turn a photo 90° (D-105) |
 | Later | Sharpen developed raws (D-108) |
-| Later | Show Cerno in other languages (D-126) |
+| Later | Show Cerno in other languages (D-126, D-133) |
 | Out of scope | Library-wide catalog and search; raw editing beyond conversion |
 
 ## Open decisions
@@ -193,7 +194,6 @@ A new question gets the next O-xx number, with a recommendation.
 | ID | Question | Recommendation |
 |---|---|---|
 | O-17 | The first language besides English (D-126) | German. The typeface (D-110) has all its letters, and its long words show early where the window lacks room for a translation. |
-| O-18 | How the language is chosen (D-126) | Follow the system's language, and use English when Cerno doesn't have it. Settings has a choice under Viewing for anyone who wants another one. |
 
 ## Findings from the sample files (X100VI)
 
