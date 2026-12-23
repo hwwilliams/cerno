@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use cerno_core::{
     Cache, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn, orient_point,
 };
-use eframe::egui::{self, collapsing_header::CollapsingState};
+use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
 use crate::browse::{self, Current, Layout, Move};
+use crate::bursts::{Bursts, Line, Place};
 use crate::details::Details;
 use crate::filter_list;
 use crate::flash::Flash;
@@ -59,6 +60,9 @@ const LINE_ABOVE: f32 = 6.0;
 
 /// The space under that line, which keeps it nearer its own photo than the next row's.
 const LINE_BELOW: f32 = 8.0;
+
+/// How far under that line the one that a burst's frames share is, and how thick it is.
+const BURST_LINE: (f32, f32) = (3.0, 2.0);
 
 /// The space between the parts of the line under a thumbnail.
 const LINE_GAP: f32 = 6.0;
@@ -226,6 +230,9 @@ pub struct App {
     drawn: Option<PathBuf>,
     marks: Marks,
     details: Details,
+    bursts: Bursts,
+    /// The version of the details that the bursts were found with. None when the photos changed since.
+    bursts_found: Option<u64>,
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
@@ -280,6 +287,8 @@ impl App {
             drawn: None,
             marks: Marks::new(ctx),
             details: Details::new(ctx, cache.clone()),
+            bursts: Bursts::default(),
+            bursts_found: None,
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
@@ -327,6 +336,7 @@ impl App {
         self.picture.clear();
         self.marks.clear();
         self.details.clear();
+        self.bursts = Bursts::default();
     }
 
     /// Takes in what the scan has sent, and rebuilds the list when something changed. Rebuilds wait
@@ -388,6 +398,7 @@ impl App {
         }
         self.marks.want(self.show.photos());
         self.want_all_details();
+        self.bursts_found = None;
         self.stale = false;
         self.picked_folder = false;
         self.update_rows();
@@ -399,6 +410,19 @@ impl App {
     fn want_all_details(&mut self) {
         let photos = self.show.photos().iter();
         (self.details).want_all(photos.map(|row| (row.key.as_path(), &row.photo)));
+    }
+
+    /// Finds the folder's bursts again when its photos or their numbers changed (D-99).
+    fn update_bursts(&mut self) {
+        let version = Some(self.details.version());
+        if self.bursts_found == version {
+            return;
+        }
+        if let Some(folder) = self.selected_folder() {
+            let number = |key: &Path| self.details.sequence(key);
+            self.bursts = Bursts::find(folder, &number, &self.bursts);
+            self.bursts_found = version;
+        }
     }
 
     /// Brings the photos shown up to date with the folder's photos, their marks and the filter.
@@ -609,9 +633,10 @@ impl App {
                 match row {
                     Some(row) => {
                         let details = self.details.get(&row.key);
+                        let burst = self.bursts.place(&row.key);
                         // The lit key says it for the others.
                         let unlit = mark.filter(|_| lit.is_none());
-                        let text = photo_status(ui, row, unlit, details, &slots, &bold);
+                        let text = photo_status(ui, row, unlit, details, burst, &slots, &bold);
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -1120,6 +1145,7 @@ impl App {
             scan: self.scan.as_ref(),
             changed: &self.changed,
         };
+        let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
@@ -1155,15 +1181,14 @@ impl App {
             ui.skip_ahead_auto_ids(first);
             for (row, i) in shown.iter().zip(first..) {
                 let rect = egui::Rect::from_min_size(at(i), cell);
-                let response = photo_cell(
-                    ui,
-                    rect,
+                let photo = Cell {
                     row,
-                    marks.get(&row.key),
-                    settings,
-                    current == Some(i),
-                    thumb_of(thumbs, changing, row),
-                );
+                    mark: marks.get(&row.key),
+                    burst: bursts.shown(rows, i),
+                    on: current == Some(i),
+                };
+                let thumb = thumb_of(thumbs, changing, row);
+                let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
                     picked = Some(i);
                 }
@@ -1198,6 +1223,7 @@ impl App {
             scan: self.scan.as_ref(),
             changed: &self.changed,
         };
+        let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
         let in_view = &mut self.in_view;
@@ -1234,15 +1260,14 @@ impl App {
             ui.skip_ahead_auto_ids(first);
             for (row, i) in shown.iter().zip(first..) {
                 let rect = egui::Rect::from_min_size(at(i), cell);
-                let response = photo_cell(
-                    ui,
-                    rect,
+                let photo = Cell {
                     row,
-                    marks.get(&row.key),
-                    settings,
-                    current == Some(i),
-                    thumb_of(thumbs, changing, row),
-                );
+                    mark: marks.get(&row.key),
+                    burst: bursts.shown(rows, i),
+                    on: current == Some(i),
+                };
+                let thumb = thumb_of(thumbs, changing, row);
+                let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
                     picked = Some(i);
                 }
@@ -1670,6 +1695,7 @@ impl eframe::App for App {
             self.notice.warn(failure);
         }
         self.details.poll();
+        self.update_bursts();
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
@@ -1773,13 +1799,14 @@ impl StatusSlots {
 }
 
 /// The status bar's text for `row`: its name, its kind, its exposure, and then what only some photos
-/// have. `mark` is one that no mark key is lit for. Details that haven't loaded, or that the photo
-/// doesn't have, leave their slots empty.
+/// have. `burst` is its place in its burst. `mark` is one that no mark key is lit for. Details that
+/// haven't loaded, or that the photo doesn't have, leave their slots empty.
 fn photo_status(
     ui: &egui::Ui,
     row: &Row,
     mark: Option<&Mark>,
     details: Option<&ShotDetails>,
+    burst: Option<Place>,
     slots: &StatusSlots,
     bold: &egui::FontId,
 ) -> egui::text::LayoutJob {
@@ -1800,6 +1827,12 @@ fn photo_status(
             }
             None => line.gap(slots.dot + slot),
         }
+    }
+    if let Some(burst) = burst {
+        // What follows stays put from frame to frame.
+        let slot = slots::fit(ui, &burst.longest_label(), &font);
+        line.text(DOT, &font, weak);
+        line.slot(&burst.label(), slot, &font, weak);
     }
     if let Some(mark) = mark {
         line.text(DOT, &font, weak);
@@ -1882,22 +1915,38 @@ fn centred(start: f32, cell: f32, room: f32, whole: f32) -> f32 {
     (start - (room - cell) / 2.0).min(whole - room).max(0.0)
 }
 
+/// What a cell in the strip or the grid shows.
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    row: &'a Row,
+    mark: Option<&'a Mark>,
+    /// Its place in its burst, and the line it shares with the frames beside it.
+    burst: Option<(Place, Line)>,
+    /// It's the current photo.
+    on: bool,
+}
+
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
-/// it (D-111). Its label names the photo, its kind and its subfolder, for screen readers.
+/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, for
+/// screen readers.
 fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    row: &Row,
-    mark: Option<&Mark>,
+    cell: Cell<'_>,
     settings: &Settings,
-    on: bool,
     thumb: Thumb,
 ) -> egui::Response {
+    let Cell {
+        row,
+        mark,
+        burst,
+        on,
+    } = cell;
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
     let response = ui.allocate_rect(rect, egui::Sense::CLICK);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(row, mark))
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label(cell))
     });
     if !ui.is_rect_visible(rect) {
         return response;
@@ -1908,6 +1957,9 @@ fn photo_cell(
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
     photo_line(ui, line, row, tag, on);
+    if let Some((_, shared)) = burst {
+        burst_line(ui, rect, shared);
+    }
     // The photo itself, which the outline and the delete mark go on. A portrait photo is narrower
     // than the box.
     let mut photo = frame;
@@ -2006,6 +2058,20 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
     }
 }
 
+/// The line that the frames of a burst share (D-99), at the bottom of the cell in `rect`. It reaches the
+/// edge of the cell on a side where the burst goes on, so the lines of two cells are one.
+fn burst_line(ui: &egui::Ui, rect: egui::Rect, line: Line) {
+    let end = |goes_on: bool| if goes_on { 0.0 } else { CELL_MARGIN };
+    let (gap, thickness) = BURST_LINE;
+    let top = rect.bottom() - LINE_BELOW + gap;
+    let line = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + end(line.before), top),
+        egui::pos2(rect.right() - end(line.after), top + thickness),
+    );
+    let line = line.round_to_pixels(ui.pixels_per_point());
+    ui.painter().rect_filled(line, 0.0, look::BURST);
+}
+
 /// The mark on a photo marked for delete: a red dot with a cross and a thin white ring, in the top
 /// right corner of `photo` (D-111). Drawn as lines, since the fonts have no such sign.
 fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
@@ -2054,11 +2120,17 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder and mark, as a screen reader says them.
-fn label(row: &Row, mark: Option<&Mark>) -> String {
+/// A photo's name, kind, subfolder, place in its burst and mark, as a screen reader says them.
+fn label(cell: Cell<'_>) -> String {
+    let Cell {
+        row, mark, burst, ..
+    } = cell;
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
     if let Some(sub) = &row.subfolder {
         text.push_str(&format!("  ·  {}", sub.display()));
+    }
+    if let Some((place, _)) = burst {
+        text.push_str(&format!("  ·  {}", place.label()));
     }
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
