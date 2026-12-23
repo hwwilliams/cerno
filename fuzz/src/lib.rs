@@ -10,6 +10,7 @@ use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
+pub mod read;
 
 /// The folder this process writes its files to, under the crate's own `target`. Cerno's readers
 /// take paths, so each input goes to a file first. The folder is on disk, since `/tmp` may be
