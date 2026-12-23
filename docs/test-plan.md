@@ -14,6 +14,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
 - `cargo run --release -p cerno-core --example thumb_speed -- test-photos <output folder>` times the thumbnails of the sample set, from each JPEG's preview and from each RAF's preview. It saves them in the output folder, to check by eye.
 - `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
+- `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
@@ -44,7 +45,7 @@ Unit tests sit next to their code. They cover:
 - **The last photo viewed:** each folder returns to it after another folder and after a restart, and to its first photo once the cache is emptied (#49).
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Developed raws:** sharpened only when Settings says so. A save that changes it develops the current photo's raw again, and pictures made from JPEGs stay (#54).
-- **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
+- **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. Every photo in the folder has its details read, the current photo's and those near it first (#44). An ignored test compares every sample file with exiftool, which has to be installed.
 - **Focus point:** the point read from a RAF and from a JPEG, turned with the photo, and left out when it isn't on the photo (#51). The square sits on it in every view, and Shift+Z centres on it, after a turn too (#50). The ignored test above compares the sample files' points too.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
