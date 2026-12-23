@@ -371,20 +371,26 @@ impl Held {
 }
 
 /// Deletes the file at `path`, as long as it's still the one that is `held`, unchanged.
+#[cfg(test)]
 pub(crate) fn remove_unchanged(path: &Path, held: Held) -> io::Result<()> {
-    remove_when(path, held, || Ok(()))
+    remove_when(path, held, |_| Ok(()))
 }
 
-/// Does what `remove_unchanged` does, unless `may_go` gives an error once the file is out of reach of
-/// other apps. Then it gets its name back.
-fn remove_when(path: &Path, held: Held, may_go: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+/// Deletes the file at `path`, as long as it's still the one that is `held`, unchanged. `may_go` is asked
+/// once the file is out of reach of other apps, and gets its path there. After an error from it, the file
+/// gets its name back.
+pub(crate) fn remove_when(
+    path: &Path,
+    held: Held,
+    may_go: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     if !held.is_at(path)? {
         return Err(io::Error::other("it changed in the meantime"));
     }
     // It's closed before the delete. An NFS disk would keep a file that is open.
     or_changed(remove_if(path, move |hidden| {
         let same = held.is_at(hidden)?;
-        may_go().map(|()| same)
+        may_go(hidden).map(|()| same)
     }))
 }
 
@@ -396,6 +402,21 @@ const CANT_REFUSE: [Errno; 4] = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errn
 /// the error is `CrossesDevices`. Either way, `from` stays where it is.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     rename(from, to).map(|_| ())
+}
+
+/// Does what `rename_new` does, as long as `from` is still `file`. What another app has put there stays.
+pub(crate) fn rename_only(from: &Path, to: &Path, file: Id) -> io::Result<()> {
+    let theirs = || io::Error::other("another app put a file of its own there");
+    if !file.is_at(from)? {
+        return Err(theirs());
+    }
+    let copy = rename(from, to)?;
+    if copy.is_none() && !file.is_at(to)? {
+        // It came just before the rename.
+        rename_new(to, from)?;
+        return Err(theirs());
+    }
+    Ok(())
 }
 
 /// Does what `rename_new` does. Gives the file at `to` when that is a new one, on a disk where `from` had
@@ -428,7 +449,13 @@ fn link_then_remove(from: &Path, to: &Path) -> io::Result<Option<Held>> {
             _ => copy_then_remove(from, to),
         };
     }
-    finish(|| remove_only(from, file), to, |path| file.is_at(path))?;
+    // Another app may take the new name while the old one is removed. Then the old one stays.
+    let is_it = |hidden: &Path| match file.is_at(to) {
+        Ok(true) => file.is_at(hidden),
+        _ => Err(new_name_taken()),
+    };
+    let remove_old = || or_changed(remove_if(from, is_it));
+    finish(remove_old, to, |path| file.is_at(path))?;
     Ok(None)
 }
 
@@ -448,7 +475,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<Option<Held>> {
     #[cfg(test)]
     hooks::after_copy(to);
     // Asked last, when another app can't reach the original any more.
-    let is_whole = || match copy.is_at(to) {
+    let is_whole = |_: &Path| match copy.is_at(to) {
         Ok(true) => Ok(()),
         _ => Err(new_name_taken()),
     };
@@ -517,6 +544,8 @@ pub(crate) fn remove_if(
         }
         Ok(()) => {}
     }
+    #[cfg(test)]
+    hooks::after_hide(path);
     let removed = match is_it(&hidden) {
         Ok(true) => match fs::remove_file(&hidden) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -618,12 +647,25 @@ pub(crate) mod hooks {
     thread_local! {
         /// Every rename is a copy, as on a disk with no way to rename without replacing.
         pub(crate) static ONLY_COPIES: Cell<bool> = const { Cell::new(false) };
+        static AFTER_HIDE: RefCell<Option<AfterCopy>> = const { RefCell::new(None) };
         static AFTER_COPY: RefCell<Option<AfterCopy>> = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole, before anything else happens.
     pub(crate) fn on_copy(act: impl FnMut(&Path) + 'static) {
         AFTER_COPY.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with the path of each file that is about to be deleted, once it's hidden.
+    pub(crate) fn on_hide(act: impl FnMut(&Path) + 'static) {
+        AFTER_HIDE.set(Some(Box::new(act)));
+    }
+
+    pub(super) fn after_hide(path: &Path) {
+        if let Some(mut act) = AFTER_HIDE.take() {
+            act(path);
+            AFTER_HIDE.set(Some(act));
+        }
     }
 
     pub(super) fn after_copy(path: &Path) {
@@ -869,6 +911,24 @@ mod tests {
         copy_then_remove(&from, &to).unwrap_err();
         assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&to).unwrap(), "half of it");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_new_name_that_another_app_takes_never_costs_the_last_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        fs::write(at("a"), "mine").unwrap();
+        fs::write(at("theirs"), "theirs").unwrap();
+        let (theirs, to) = (at("theirs"), at("b"));
+        hooks::on_hide(move |path| {
+            if path.ends_with("a") {
+                fs::rename(&theirs, &to).unwrap();
+            }
+        });
+        link_then_remove(&at("a"), &at("b")).unwrap_err();
+        assert_eq!(fs::read_to_string(at("a")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(at("b")).unwrap(), "theirs");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
