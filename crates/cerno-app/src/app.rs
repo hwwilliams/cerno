@@ -1,5 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
@@ -276,6 +277,22 @@ pub struct App {
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
+    /// The last warning page logged, so one that shows for many frames is logged once.
+    page_logged: RefCell<Option<String>>,
+    /// Says in the log that Cerno closed. Last, so the lines that the fields above log as they go
+    /// come before it.
+    _closing: Closing,
+}
+
+/// Writes the log's last line, and waits for it to reach the disk, when the window goes. On macOS
+/// Cmd+Q ends Cerno without returning to `main`, so this can't wait for that.
+struct Closing;
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        log::info!("Closed");
+        log::logger().flush();
+    }
 }
 
 impl App {
@@ -338,6 +355,8 @@ impl App {
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
+            page_logged: RefCell::default(),
+            _closing: Closing,
         };
         if let Some(folder) = folder {
             app.open(folder);
@@ -948,14 +967,14 @@ impl App {
         let scanned = scan.scanned();
         if let Some(e) = scanned.error() {
             let path = self.root.as_deref().unwrap_or(Path::new(""));
-            look::warning_page(ui, &format!("Can't open {}: {e}", path.display()));
+            self.warning_page(ui, format!("Can't open {}: {e}", path.display()));
             return;
         }
         if let Some(e) = self.selected_folder().and_then(Folder::error)
             && !self.is_folder_gone()
         {
             let path = self.selected.as_deref().unwrap_or(Path::new(""));
-            look::warning_page(ui, &format!("Can't read {}: {e}", path.display()));
+            self.warning_page(ui, format!("Can't read {}: {e}", path.display()));
             return;
         }
         if self.rows.is_empty() {
@@ -1955,6 +1974,16 @@ impl App {
                 // It isn't known which photos went, so everything is read afresh.
                 self.open(root.clone());
             }
+        }
+    }
+
+    /// Shows `text` in place of the photos, and logs it the first time it shows (D-143).
+    fn warning_page(&self, ui: &mut egui::Ui, text: String) {
+        look::warning_page(ui, &text);
+        let mut logged = self.page_logged.borrow_mut();
+        if logged.as_deref() != Some(text.as_str()) {
+            log::warn!("{text}");
+            *logged = Some(text);
         }
     }
 

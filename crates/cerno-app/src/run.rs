@@ -245,11 +245,15 @@ fn log_went(job: &Job, went: &io::Result<Option<String>>) {
                 .map_or(folder.clone(), |to| to.display().to_string()),
         ),
     };
+    // A photo that stays is something the user asked for that failed (D-142).
     match (to, went) {
         (Some(to), Ok(_)) => log::info!("Moved {photo} to {to}"),
         (None, Ok(_)) => log::info!("Put {photo} in the trash"),
-        (Some(to), Err(e)) => log::warn!("Can't move {photo} to {to}: {e}"),
-        (None, Err(e)) => log::warn!("Can't put {photo} in the trash: {e}"),
+        (Some(to), Err(e)) => log::error!("Can't move {photo} to {to}: {e}"),
+        (None, Err(e)) => log::error!("Can't put {photo} in the trash: {e}"),
+    }
+    if let Ok(Some(left)) = went {
+        log::warn!("{photo} left files in its old folder: {left}");
     }
 }
 
