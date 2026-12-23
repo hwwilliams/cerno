@@ -1,6 +1,8 @@
 //! Times opening a folder of 3,000 photos: until the first screen of thumbnails shows, and until the
 //! shot details of every photo have been read. It opens the folder with its files on the disk and an
 //! empty cache, then with its files in memory and an empty cache, then with the cache filled.
+//! Last, it opens the folder from memory with a check for a newer version that hangs, as one does
+//! with no network, to show that the check doesn't slow the start (D-09).
 //! The photos are the first 128 KB of the RAF and JPEG pairs in `CERNO_SAMPLES` or `test-photos` at the
 //! repo root, written under `target/`. Python takes the files out of memory.
 //! Run with `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture`.
@@ -16,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_app::update::Checker;
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
@@ -78,15 +81,29 @@ fn is_screen_full(harness: &Harness<'_, App>) -> bool {
     shown.all(|cell| thumbnails.iter().any(|(b, _)| cell.contains_rect(*b)))
 }
 
-/// Opens the folder in the grid. Gives the time to the first screen of thumbnails, and to the last
-/// photo's details.
-fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
+/// A check for a newer version that waits as long as one with no network may, and then fails.
+fn hanging() -> Checker {
+    Arc::new(|| {
+        thread::sleep(Duration::from_secs(60));
+        Err(cerno_update::Error::Unreachable("no network".into()))
+    })
+}
+
+/// Opens the folder in the grid, checking for a newer version with `checker` as Cerno does at start.
+/// Gives the time to the first screen of thumbnails, and to the last photo's details.
+fn open(folder: &Path, cache: &Path, checker: Option<Checker>) -> [Duration; 2] {
     let cache = Arc::new(Cache::new(cache, DEFAULT_LIMIT));
     let folder = folder.to_path_buf();
     let start = Instant::now();
     let mut harness = Harness::builder()
         .with_size([1400.0, 900.0])
-        .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), Some(cache)));
+        .build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, Some(folder), Some(cache));
+            match checker {
+                Some(checker) => app.with_checker(checker),
+                None => app,
+            }
+        });
     harness.key_press(egui::Key::G);
     let (mut screen, mut details) = (None, None);
     while screen.is_none() || details.is_none() {
@@ -127,10 +144,16 @@ fn opening_3000_photos_is_quick() {
                 .arg(folder.path())
                 .status();
             assert!(dropped.is_ok_and(|status| status.success()));
-            time("From the disk", open(folder.path(), cache.path()));
+            time("From the disk", open(folder.path(), cache.path(), None));
         }
         let empty = tempfile::tempdir_in(&target).unwrap();
-        time("From memory", open(folder.path(), empty.path()));
-        time("With the cache filled", open(folder.path(), empty.path()));
+        time("From memory", open(folder.path(), empty.path(), None));
+        time(
+            "With the cache filled",
+            open(folder.path(), empty.path(), None),
+        );
+        let empty = tempfile::tempdir_in(&target).unwrap();
+        let checking = open(folder.path(), empty.path(), Some(hanging()));
+        time("From memory, with the check hanging", checking);
     }
 }
