@@ -14,7 +14,7 @@ workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 fast_image_resize = "6.2.0"
 kamadak-exif = "0.6.2"
-# The macros every log line goes through, and the log that writes them (D-140). eframe uses the same
+# The macros every log line goes through, and the log that writes them (D-147). eframe uses the same
 # version.
 log = "0.4.35"
 # Converts an exported photo from its own colour profile, such as Adobe RGB, to sRGB (D-51). In Rust,
@@ -31,8 +31,8 @@ rayon = "1.12.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Renames a file without ever replacing another, which the standard library can't yet. Also gives the
 # user's number, which names their trash on a disk, and says on macOS whether a folder is on a network
-# drive.
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
+# drive. On Linux it also gives the user of the program on the other end of Cerno's socket (D-141).
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "net", "process", "std"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).
 toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
