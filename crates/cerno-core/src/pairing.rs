@@ -37,6 +37,11 @@ impl Photo {
         self.jpg.as_deref()
     }
 
+    /// The RAF, then the JPEG. `files` has the sidecar as well.
+    pub fn images(&self) -> impl Iterator<Item = &Path> {
+        self.raf().into_iter().chain(self.jpg())
+    }
+
     /// The sidecar, when one exists already.
     pub fn sidecar(&self) -> Option<&Path> {
         self.sidecar.as_deref()

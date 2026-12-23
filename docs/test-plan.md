@@ -57,7 +57,7 @@ Unit tests sit next to their code. They cover:
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).
 - **Changes by other apps:** photos, folders and sidecars that come, go or change while the folder is open, and a file that is still being written (#48).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
-- **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). These run on temp copies.
+- **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). Moves are also tested with a file that can't follow the others, files changed since the plan, and two Cernos that move one photo at once. These run on temp copies.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
 
