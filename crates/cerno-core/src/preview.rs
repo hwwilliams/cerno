@@ -550,6 +550,11 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Whether `part` is anywhere in `bytes`.
+    pub(crate) fn holds(bytes: &[u8], part: &[u8]) -> bool {
+        bytes.windows(part.len()).any(|w| w == part)
+    }
+
     pub(crate) fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
         out.extend([0xFF, marker]);
         out.extend(((body.len() + 2) as u16).to_be_bytes());
