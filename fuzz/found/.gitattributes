@@ -1,2 +1,2 @@
 # The files the fuzz tests found, kept byte for byte.
-* binary
+*.xmp binary
