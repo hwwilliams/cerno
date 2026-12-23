@@ -90,7 +90,7 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
         gone.push(trashed);
         arrived.push(now);
         if let (Some(before), Some(went)) = (before, went)
-            && went != *before
+            && !before.went_to(&went)
         {
             return Err(put_back(&gone, trashed_changed(path)));
         }
@@ -109,6 +109,10 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
     });
     if let Some((trashed, _)) = changed {
         return Err(put_back(&gone, trashed_changed(trashed.from())));
+    }
+    // An app may have saved one again under its old name, and that one needs the others.
+    if let Some(path) = files().find(|path| exists(path).unwrap_or(false)) {
+        return Err(put_back(&gone, trashed_changed(path)));
     }
     Ok(())
 }
@@ -2015,6 +2019,65 @@ mod tests {
             assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
             assert!(all(bin.path()).is_empty());
         }
+    }
+
+    /// Puts another file at `path`, as an app does that saves a new one over it. It holds `text`, and has
+    /// the old one's time.
+    fn put_another_at(path: &Path, text: &str) {
+        let new = path.with_extension("new");
+        fs::write(&new, text).unwrap();
+        let saved = fs::metadata(path).unwrap().modified().unwrap();
+        (fs::File::options().write(true).open(&new))
+            .and_then(|file| file.set_modified(saved))
+            .unwrap();
+        fs::rename(&new, path).unwrap();
+    }
+
+    #[test]
+    fn another_file_with_the_same_size_and_time_doesnt_go() {
+        // While the RAF goes, or right before the JPEG goes. Once the JPEG went, only Linux can tell.
+        for (when, copies) in [("raf", false), ("raf", true), ("jpg", true), ("jpg", false)] {
+            if when == "jpg" && !copies && !cfg!(target_os = "linux") {
+                continue;
+            }
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            hooks::ONLY_COPIES.set(copies);
+            let error = trash_with(&a, |path| {
+                if path.extension().unwrap() == when {
+                    put_another_at(a.jpg().unwrap(), "other");
+                }
+                // One that came before its turn never goes, not even for a moment.
+                assert!(when == "jpg" || path != a.jpg().unwrap());
+                trash.put(path)
+            });
+            let error = error.unwrap_err().to_string();
+            assert!(error.starts_with("a.jpg: it changed"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            let jpg = fs::read_to_string(a.jpg().unwrap()).unwrap();
+            assert_eq!(jpg, "other", "{when} {copies}");
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_raf_saved_again_while_the_photo_goes_gets_its_other_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let raf = a.raf().unwrap();
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                fs::write(raf, "edited").unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.raf: it changed"), "{error}");
+        assert!(error.contains("a.raf is in the trash"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(fs::read_to_string(raf).unwrap(), "edited");
+        let old = fs::read_to_string(bin.path().join("files/a.raf")).unwrap();
+        assert_eq!(old, "a.raf");
     }
 
     /// As a FAT disk does, which keeps the time to two seconds.
