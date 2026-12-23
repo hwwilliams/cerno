@@ -19,6 +19,7 @@ Clicking a folder shows every photo in it and in all of its subfolders, sorted t
 The tree starts at a top folder picked with the Open folder button or given on the command line. Cerno reopens the last one at start (D-77). Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
+- The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
 - The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.
 - Marking, applying and clearing all work on the photos in view.
@@ -265,7 +266,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
 - **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first.
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. Export stays off until a running export finishes.
 
 ### Clear marks (dialog)
 
