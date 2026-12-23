@@ -3079,6 +3079,42 @@ mod tests {
     }
 
     #[test]
+    fn clear_opened_with_space_takes_the_keyboard_and_holding_space_doesnt_clear() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.run();
+        harness.get_by_label("Clear all").focus();
+        harness.run();
+        // Space goes down and stays down. egui takes each press after the first for a repeat.
+        harness.input_mut().events.push(key_down(egui::Key::Space));
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(&clears("2 marks")).is_some()
+        });
+        for _ in 0..5 {
+            harness.input_mut().events.push(key_down(egui::Key::Space));
+            harness.step();
+        }
+        assert!(harness.state().clear.is_open());
+        assert!(tmp.path().join("a.xmp").exists());
+        // Enter presses Clear marks, not the button behind the dialog.
+        harness
+            .input_mut()
+            .events
+            .push(key_event(egui::Key::Space, false));
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |harness| !harness.state().clear.is_open());
+        let app = harness.state_mut();
+        app.marks
+            .when_written()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert!(!tmp.path().join("a.xmp").exists() && !tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
     fn clear_takes_in_other_folders_once_the_box_is_ticked() {
         let tmp = shoot(&["day1/a.jpg", "day1/b.jpg", "day2/c.jpg"]);
         mark_deletes(&tmp.path().join("day1"), &["a"]);

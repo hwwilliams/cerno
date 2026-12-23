@@ -36,3 +36,18 @@ pub fn show<T>(
     }
     modal
 }
+
+/// Drops each Enter or Space that repeats while the key is held, or that has another key with it. egui
+/// takes them all for a click on the button with the focus. So holding the keys that open a dialog would
+/// press its button before anybody has seen it.
+pub fn only_new_presses(ctx: &egui::Context) {
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat, modifiers, .. }
+                    if *repeat || modifiers.any()
+            )
+        });
+    });
+}
