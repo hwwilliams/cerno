@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 
 use cerno_core::crash::Ending;
-use eframe::egui::{self, accesskit};
+use eframe::egui;
 
 use crate::look;
-use crate::notice::{ABOVE_BOTTOM, AROUND, BETWEEN, MARGIN};
+use crate::notice::{self, ABOVE_BOTTOM, AROUND, BETWEEN};
 
 pub const SHOW_IN_FOLDER: &str = "Show in folder";
 pub const CLOSE: &str = "Close";
@@ -43,31 +43,21 @@ impl CrashWarning {
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -ABOVE_BOTTOM])
             .constrain_to(window);
-        let mut show = false;
-        let mut close = false;
         let area = area.show(ctx, |ui| {
             ui.set_max_width((window.width() - 2.0 * AROUND).max(0.0));
-            let frame = egui::Frame::NONE
-                .corner_radius(8.0)
-                .inner_margin(MARGIN)
-                .fill(ui.visuals().window_fill)
-                .stroke(ui.visuals().window_stroke);
-            frame.show(ui, |ui| {
-                let text = text(ending);
-                let label = look::Warning::new(ui, text, ui.available_width()).show(ui);
-                // A screen reader says it, though nothing has the focus.
-                ctx.accesskit_node_builder(label.id, |node| {
-                    node.set_live(accesskit::Live::Polite);
-                });
+            let contents = |ui: &mut egui::Ui| {
+                let label = look::Warning::new(ui, text(ending), ui.available_width()).show(ui);
+                notice::announce(ctx, &label);
                 ui.horizontal(|ui| {
-                    if ending.report().is_some() {
-                        show = ui.button(SHOW_IN_FOLDER).clicked();
-                    }
-                    close = ui.button(CLOSE).clicked();
-                });
-            });
+                    let show = ending.report().is_some() && ui.button(SHOW_IN_FOLDER).clicked();
+                    (show, ui.button(CLOSE).clicked())
+                })
+                .inner
+            };
+            notice::warning_frame(ui).show(ui, contents).inner
         });
-        let report = show.then(|| ending.report().map(PathBuf::from)).flatten();
+        let (show, close) = area.inner;
+        let report = ending.report().filter(|_| show).map(PathBuf::from);
         let room = area.response.rect.height() + BETWEEN;
         if close {
             self.ending = None;
