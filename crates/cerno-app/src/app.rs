@@ -442,8 +442,8 @@ impl App {
             return;
         }
         if let Some(folder) = self.selected_folder() {
-            let number = |key: &Path| self.details.sequence(key);
-            self.bursts = Bursts::find(folder, &number, &self.bursts);
+            let frame = |key: &Path| self.details.frame(key);
+            self.bursts = Bursts::find(folder, &frame, &self.bursts);
             self.bursts_found = version;
         }
     }

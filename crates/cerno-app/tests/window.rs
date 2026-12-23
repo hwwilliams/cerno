@@ -4769,6 +4769,20 @@ fn the_frames_of_a_burst_share_a_line_and_the_status_bar_gives_their_place() {
 }
 
 #[test]
+fn the_frames_left_of_a_burst_stay_one_when_its_first_goes() {
+    let tmp = numbered_frames(&[1, 2, 3, 0]);
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "p2  ·  JPG only  ·  Burst 3 of 3");
+    fs::remove_file(tmp.path().join("p0.jpg")).unwrap();
+    wait_for_label(&mut harness, "p1 · JPG only · Burst 1 of 2");
+    assert_eq!(burst_line(&mut harness, "p1  ·"), Some([4, 0]));
+    assert_eq!(burst_line(&mut harness, "p2  ·"), Some([0, 4]));
+    fs::remove_file(tmp.path().join("p1.jpg")).unwrap();
+    wait_for_label(&mut harness, "p2 · JPG only");
+    assert_eq!(burst_line(&mut harness, "p2  ·"), None);
+}
+
+#[test]
 fn the_text_after_a_burst_place_stays_put_from_frame_to_frame() {
     let tmp = tempfile::tempdir().unwrap();
     let frames = numbered_frames(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
