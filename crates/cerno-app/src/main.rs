@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 
@@ -83,6 +84,8 @@ fn main() -> eframe::Result {
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone());
     let finish = marker.clone();
+    let opened = Arc::new(AtomicBool::new(false));
+    let opens = opened.clone();
     let given = args.folder;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -97,6 +100,7 @@ fn main() -> eframe::Result {
         "Cerno",
         options,
         Box::new(move |cc| {
+            opens.store(true, Ordering::Relaxed);
             #[cfg(target_os = "macos")]
             cerno_app::menu::show();
             let last = cc
@@ -122,12 +126,20 @@ fn main() -> eframe::Result {
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),
     );
-    if let Err(e) = &ended {
-        log::error!("Can't open the window: {e}");
+    let opened = opened.load(Ordering::Relaxed);
+    match &ended {
+        Err(e) if opened => log::error!("The window closed on an error: {e}"),
+        Err(e) => log::error!("Can't open the window: {e}"),
+        Ok(()) => {}
     }
-    // The window has closed, or never opened, or lost its Wayland session (D-157). The window marks
-    // it closed as it goes, and this covers the others.
-    if let Some(marker) = &finish {
+    // The window has closed, or never opened, or lost its Wayland session, which ends its event loop
+    // (D-157). The window marks it closed as it goes, and this covers the others. A window that its
+    // graphics ended didn't close normally, so its marker stays open (D-156).
+    let normal = match &ended {
+        Ok(()) | Err(eframe::Error::WinitEventLoop(_)) => true,
+        Err(_) => !opened,
+    };
+    if normal && let Some(marker) = &finish {
         marker.finish();
     }
     // Later starts reach this Cerno until its window closes.
@@ -253,8 +265,16 @@ fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<A
     let Some(folder) = crash::default_folder() else {
         return (None, None);
     };
-    let last = crash::last_ending(&folder);
+    // Before the ending is read, so the report it names is one that's kept.
     crash::keep_newest(&folder);
+    let last = crash::last_ending(&folder);
+    if let Some(last) = &last {
+        let text = cerno_app::crash_warning::text(last);
+        match last.report() {
+            Some(report) => log::warn!("{text} ({})", report.display()),
+            None => log::warn!("{text}"),
+        }
+    }
     let marker = Marker::begin(&folder)
         .inspect_err(|e| log::warn!("Can't keep a marker in {}: {e}", folder.display()))
         .ok()

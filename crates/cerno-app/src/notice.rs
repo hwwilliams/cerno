@@ -83,8 +83,9 @@ impl Notice {
     }
 
     /// Draws the messages, the newest at the bottom, `below` higher than they'd be alone. When the
-    /// window has no room for them all, the older ones wait until there is. Call it last in the
-    /// frame, so they're over everything else.
+    /// window has no room for them all, the older ones wait until there is. With something below
+    /// them, the newest waits too, so it never covers that. Call it last in the frame, so they're
+    /// over everything else.
     pub fn show(&mut self, ctx: &egui::Context, below: f32) {
         let now = ctx.input(|i| i.time);
         self.shown
@@ -99,7 +100,7 @@ impl Notice {
             // not to fit is never seen.
             let size = egui::AreaState::load(ctx, id).and_then(|state| state.size);
             let top = above + size.map_or(0.0, |size| size.y);
-            full |= above > bottom && top > window.height();
+            full |= (above > bottom || below > 0.0) && top > window.height();
             if full {
                 shown.until = None;
                 continue;

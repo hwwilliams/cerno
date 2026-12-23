@@ -8,8 +8,8 @@ use eframe::egui;
 
 use crate::look;
 use crate::notice::{self, ABOVE_BOTTOM, AROUND, BETWEEN};
+use crate::other_apps::SHOW_IN_FOLDER;
 
-pub const SHOW_IN_FOLDER: &str = "Show in folder";
 pub const CLOSE: &str = "Close";
 
 /// The warning, until it's closed.
@@ -19,12 +19,8 @@ pub struct CrashWarning {
 }
 
 impl CrashWarning {
-    /// The warning for `ending`, and none when the last Cerno closed normally. The log keeps it
-    /// (D-151).
+    /// The warning for `ending`, and none when the last Cerno closed normally.
     pub fn new(ending: Option<Ending>) -> CrashWarning {
-        if let Some(ending) = &ending {
-            log::warn!("{}", text(ending));
-        }
         CrashWarning { ending }
     }
 
