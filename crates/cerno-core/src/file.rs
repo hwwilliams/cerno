@@ -398,7 +398,11 @@ pub(crate) fn remove_unchanged(path: &Path, held: Held) -> io::Result<()> {
 
 /// Does what `remove_unchanged` does, unless `may_go` gives an error once the file is out of reach of
 /// other apps. Then it gets its name back.
-fn remove_when(path: &Path, held: Held, may_go: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn remove_when(
+    path: &Path,
+    held: Held,
+    may_go: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     if !held.is_at(path)? {
         return Err(io::Error::other("it changed in the meantime"));
     }
@@ -538,6 +542,8 @@ pub(crate) fn remove_if(
         }
         Ok(()) => {}
     }
+    #[cfg(test)]
+    hooks::after_hide(path);
     let removed = match is_it(&hidden) {
         Ok(true) => match fs::remove_file(&hidden) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -651,6 +657,8 @@ pub(crate) mod hooks {
         pub(crate) static ONLY_COPIES: Cell<bool> = const { Cell::new(false) };
         static BEFORE_CHECK: Act = const { RefCell::new(None) };
         static AFTER_COPY: Act = const { RefCell::new(None) };
+        static AFTER_CHECK: Act = const { RefCell::new(None) };
+        static AFTER_HIDE: Act = const { RefCell::new(None) };
     }
 
     /// Has `act` called with the path of each file that is copied whole, before anything else happens.
@@ -662,6 +670,25 @@ pub(crate) mod hooks {
     /// still the same.
     pub(crate) fn on_read(act: impl FnMut(&Path) + 'static) {
         BEFORE_CHECK.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with the path of each file that is about to be deleted, once it's hidden.
+    pub(crate) fn on_hide(act: impl FnMut(&Path) + 'static) {
+        AFTER_HIDE.set(Some(Box::new(act)));
+    }
+
+    /// Has `act` called with a photo's sidecar once every original was checked, before the first one is
+    /// deleted.
+    pub(crate) fn on_check(act: impl FnMut(&Path) + 'static) {
+        AFTER_CHECK.set(Some(Box::new(act)));
+    }
+
+    pub(crate) fn after_check(path: &Path) {
+        run(&AFTER_CHECK, path);
+    }
+
+    pub(super) fn after_hide(path: &Path) {
+        run(&AFTER_HIDE, path);
     }
 
     pub(super) fn after_copy(path: &Path) {
