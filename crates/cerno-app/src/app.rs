@@ -3094,6 +3094,8 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    use cerno_core::system_info::{Details, Latest};
+
     use crate::other_apps::Action;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
@@ -5998,7 +6000,7 @@ mod tests {
             folder: crashes,
             log_folder: None,
             homes: cerno_core::log_file::Homes::new(&[folder.to_path_buf()]),
-            system: cerno_core::crash::system_details(),
+            system: Latest::new(Details::gather(None, None)),
             marker: Some(marker.clone()),
         }
         .install();
