@@ -1775,7 +1775,7 @@ fn photo_cell(
         Thumb::Ready(texture) => {
             // A photo marked for delete shows dimmed.
             let tint = match mark {
-                Some(Mark::Delete) => egui::Color32::from_gray(100),
+                Some(Mark::Delete) => look::DIMMED,
                 _ => egui::Color32::WHITE,
             };
             photo = paint_fitted(ui, texture, frame, tint);
@@ -1886,7 +1886,7 @@ fn delete_dot(ui: &egui::Ui, photo: egui::Rect) {
 }
 
 /// The other mark on a photo marked for delete: a red cross over all of `photo` (D-111), of two
-/// slightly bent strokes.
+/// slightly bent strokes with a dark edge.
 fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     // Where each stroke starts, the point it bends towards and where it ends, as parts of the photo.
     const STROKES: [[(f32, f32); 3]; 2] = [
@@ -1896,16 +1896,19 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     // Thinner on a photo too thin for it, such as a panorama, but never too faint to see.
     let width = (photo.size().min_elem() * 0.08).clamp(1.0, 4.0);
     let painter = ui.painter();
-    for stroke in STROKES {
-        let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
-        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-            points,
-            false,
-            egui::Color32::TRANSPARENT,
-            egui::Stroke::new(width, look::DELETE_CROSS),
-        ));
-        for end in [points[0], points[2]] {
-            painter.circle_filled(end, width / 2.0, look::DELETE_CROSS);
+    // The edge of both first, so neither cuts through the other's red.
+    for (width, colour) in [(width * 1.5, look::CROSS_EDGE), (width, look::DELETE_CROSS)] {
+        for stroke in STROKES {
+            let points = stroke.map(|(x, y)| photo.min + egui::vec2(x, y) * photo.size());
+            painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                points,
+                false,
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(width, colour),
+            ));
+            for end in [points[0], points[2]] {
+                painter.circle_filled(end, width / 2.0, colour);
+            }
         }
     }
 }
