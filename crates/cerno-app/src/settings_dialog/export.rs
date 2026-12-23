@@ -1,25 +1,20 @@
 //! The Export section of the Settings dialog: the folder export starts with (D-45), how it names
 //! files, and whether repeated names get a number (D-46).
 
-use std::path::PathBuf;
-
 use cerno_core::{FolderProblem, PatternProblem, Settings};
 use eframe::egui;
 
-use super::{Open, SettingsDialog};
+use super::{BROWSE_WIDTH, Open, SettingsDialog};
 use crate::look;
 
 /// The field for the output folder.
 pub(super) const FOLDER: &str = "Output folder";
 
 /// The field for the file-name pattern.
-pub(super) const PATTERN: &str = "File-name pattern";
+pub(super) const PATTERN: &str = "File names";
 
 /// The switch for numbering repeated names.
-const NUMBER: &str = "Add a number to the end when names repeat";
-
-/// The width of the Browse… button, with room to spare.
-const BROWSE_WIDTH: f32 = 72.0;
+const NUMBER: &str = "Add a number to the end when file names repeat";
 
 /// The section's buttons that need more than what the open dialog holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,18 +26,13 @@ pub(super) enum Click {
 impl SettingsDialog {
     pub(super) fn export_clicked(&mut self, click: Click) {
         let Click::Browse = click;
-        let Some(open) = &mut self.open else { return };
-        let folder = &mut open.draft.export_folder;
-        let from = match folder.strip_prefix("~/") {
-            Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
-            None => Some(PathBuf::from(folder.as_str())),
+        let Some(mut open) = self.open.take() else {
+            return;
         };
-        let from = from.filter(|from| from.is_absolute());
-        if let Some(picked) = (self.pick_folder)(from.as_deref()) {
-            // A name that isn't UTF-8 text gets a sign that `export_folder_problem` finds.
-            *folder = picked.to_string_lossy().into_owned();
+        if self.pick_into(&mut open.draft.export_folder) {
             open.typed.remove(&field_id(FOLDER));
         }
+        self.open = Some(open);
     }
 }
 
@@ -69,10 +59,12 @@ fn folder_advice(problem: FolderProblem) -> &'static str {
 fn pattern_advice(problem: &PatternProblem) -> String {
     match problem {
         PatternProblem::Empty => "Type a pattern, such as {name}_{preset}.".to_owned(),
-        PatternProblem::Character('/') => "A file name can't hold /.".to_owned(),
+        PatternProblem::Character('/') => "A file name can't hold /. Take it out.".to_owned(),
         PatternProblem::Character(_) => {
-            "The pattern has a character a file name can't hold.".to_owned()
+            "The pattern has a character a file name can't hold. Take it out.".to_owned()
         }
+        PatternProblem::Unknown(tag) if tag == "}" => "Put a { before the }.".to_owned(),
+        PatternProblem::Unknown(tag) if !tag.ends_with('}') => format!("Close {tag} with a }}."),
         PatternProblem::Unknown(tag) => {
             format!("Cerno doesn't know {tag}. Use {{name}}, {{preset}}, {{date}} or {{n}}.")
         }
@@ -91,11 +83,8 @@ impl Open {
         }
         let edited = self.edited();
         let mut clicked = None;
-        ui.label(look::bold_text("Where files go"));
-        ui.weak(
-            "The export dialog starts with these. A folder that starts with ./ is inside each \
-             photo's own folder. A fixed folder starts with ~/ or /.",
-        );
+        ui.label(look::bold_text("Where and how files are saved"));
+        ui.weak("The export dialog starts with these.");
         ui.add_space(8.0);
         let title = ui.label(FOLDER);
         ui.horizontal_wrapped(|ui| {
@@ -115,13 +104,11 @@ impl Open {
                 clicked = Some(Click::Browse);
             }
         });
+        ui.weak("./ means inside each photo's own folder. A fixed folder starts with ~/ or /.");
         if let Some(problem) = edited.export_folder_problem() {
             look::Warning::new(ui, folder_advice(problem), ui.available_width()).show(ui);
         }
 
-        ui.add_space(16.0);
-        ui.label(look::bold_text("File names"));
-        ui.weak("A pattern of text and tags: {name}, {preset}, {date} and {n}.");
         ui.add_space(8.0);
         let title = ui.label(PATTERN);
         let id = field_id(PATTERN);
@@ -133,10 +120,11 @@ impl Open {
         if look::text_box(ui, field).labelled_by(title.id).changed() {
             self.typed.insert(id);
         }
+        ui.weak("Text and tags: {name}, {preset}, {date} and {n}.");
         if let Some(problem) = edited.pattern_problem() {
             look::Warning::new(ui, &pattern_advice(&problem), ui.available_width()).show(ui);
         }
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         look::checkbox(ui, &mut self.draft.number_repeated_names, NUMBER);
         ui.weak("When this is off, two photos that would get the same name stop the export.");
         clicked
@@ -182,6 +170,8 @@ mod tests {
             (PATTERN, "", "Type a pattern"),
             (PATTERN, "a/{name}", "can't hold /"),
             (PATTERN, "{size}", "Cerno doesn't know {size}."),
+            (PATTERN, "{name", "Close {name with a }."),
+            (PATTERN, "name}", "Put a { before the }."),
         ] {
             type_in(&mut harness, label, text);
             harness.get_by_label_contains(problem);
@@ -201,6 +191,39 @@ mod tests {
         assert!(is_off(&harness, "Save"));
         click(&mut harness, "Export, to be corrected");
         harness.get_by_label_contains("Type a pattern");
+    }
+
+    #[test]
+    fn spaces_written_by_hand_stay() {
+        let text = "[export]\nfolder = \"./out \"\nname_pattern = \"{n} \"\n";
+        let (_tmp, file, mut harness) = open_at(Section::Export, text);
+        click(&mut harness, NUMBER);
+        click_save(&mut harness);
+        let settings = saved(&file);
+        assert_eq!(settings.export_folder, "./out ");
+        assert_eq!(settings.name_pattern, "{n} ");
+    }
+
+    #[test]
+    fn a_folder_picked_keeps_a_space_at_its_end() {
+        let (_tmp, file, mut harness) = open_at(Section::Export, "");
+        harness.state_mut().pick_folder = Box::new(|_| Some("/photos/out ".into()));
+        type_in(&mut harness, FOLDER, "./best");
+        click(&mut harness, "Browse… for the output folder");
+        click_save(&mut harness);
+        assert_eq!(saved(&file).export_folder, "/photos/out ");
+    }
+
+    #[test]
+    fn a_pattern_broken_by_hand_is_shown_after_the_save() {
+        let (_tmp, file, mut harness) = open_at(Section::Export, "");
+        fs::write(&file, "[export]\nname_pattern = \"{size}\"\n").unwrap();
+        type_in(&mut harness, FOLDER, "./out");
+        click_save(&mut harness);
+        assert_eq!(saved(&file).export_folder, "./out");
+        harness.get_by_label_contains("changed by hand");
+        harness.get_by_label_contains("Cerno doesn't know {size}.");
+        assert!(!harness.state().open.as_ref().unwrap().is_changed());
     }
 
     #[test]
@@ -229,6 +252,17 @@ mod tests {
         click(&mut harness, "Browse… for the output folder");
         click_save(&mut harness);
         assert_eq!(saved(&file).export_folder, "/photos/été/out");
+
+        // A second / after ~ changes nothing, as in a save.
+        harness.state_mut().open();
+        harness.run();
+        type_in(&mut harness, FOLDER, "~//Exports");
+        let home = std::env::home_dir().map(|home| home.join("Exports"));
+        harness.state_mut().pick_folder = Box::new(move |from| {
+            assert_eq!(from.map(Path::to_path_buf), home);
+            None
+        });
+        click(&mut harness, "Browse… for the output folder");
     }
 
     #[test]
