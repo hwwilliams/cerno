@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
-use crate::file::{Version, Went, exists, folder_of, move_new, sync_names, write_new};
+use crate::file::{Exact, Went, exists, folder_of, move_new, sync_names, write_new};
 
 /// Where deleted photos go.
 #[derive(Debug, Clone)]
@@ -32,8 +32,8 @@ pub(crate) struct Trashed {
     at: Option<PathBuf>,
     /// The note that says where it was, which the system keeps by itself on macOS.
     note: Option<PathBuf>,
-    /// The version that was copied, when the trash is on another disk.
-    copied: Option<Version>,
+    /// The file that was copied, when the trash is on another disk.
+    copied: Option<Exact>,
 }
 
 impl Trash {
@@ -82,8 +82,8 @@ impl Trashed {
         self.at.as_deref()
     }
 
-    /// The version that was copied, when the trash is on another disk.
-    pub(crate) fn copied(&self) -> Option<Version> {
+    /// The file that was copied, when the trash is on another disk.
+    pub(crate) fn copied(&self) -> Option<Exact> {
         self.copied
     }
 
@@ -315,6 +315,10 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => other?,
         }
+        // Without its note, no trash would show the file.
+        sync_names(&note).inspect_err(|_| {
+            let _ = fs::remove_file(&note);
+        })?;
         let at = files.join(&name);
         let copied = match settle(move_new(&from, &at), &at, &note) {
             // A file without a note has the name. The next one may be free.
@@ -332,13 +336,13 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
 }
 
 /// Ends a try to put a file in the trash as `at`, by how its move `went`. The note goes again after an
-/// error, unless `at` may hold a copy of the file, which no trash would show without it. Gives the version
+/// error, unless `at` may hold a copy of the file, which no trash would show without it. Gives the file
 /// that was copied, when it was.
 fn settle(
-    went: io::Result<(Went, Option<Version>)>,
+    went: io::Result<(Went, Option<Exact>)>,
     at: &Path,
     note: &Path,
-) -> io::Result<Option<Version>> {
+) -> io::Result<Option<Exact>> {
     let error = match went {
         Ok((Went::Moved, copied)) => return Ok(copied),
         // It isn't Cerno's to put back, since the other app may have the photo's other files too.
@@ -562,6 +566,14 @@ mod tests {
         crate::file::hooks::NO_SYNC.set(false);
         trash.put(&tmp.path().join("a.raf")).unwrap();
         assert_eq!(names(&bin.path().join("share/Trash/files")), ["a.raf"]);
+        // The folders are there now, but not the next note.
+        let b = tmp.path().join("b.raf");
+        fs::write(&b, "raf").unwrap();
+        crate::file::hooks::NO_SYNC.set(true);
+        trash.put(&b).unwrap_err();
+        assert_eq!(names(tmp.path()), ["b.raf"]);
+        let notes = names(&bin.path().join("share/Trash/info"));
+        assert_eq!(notes, ["a.raf.trashinfo"]);
     }
 
     #[test]
@@ -629,7 +641,7 @@ mod tests {
         assert!(!file.exists());
         let at = trashed.at.clone().expect("where it is");
         // A photo that looks changed there is brought back.
-        assert_eq!(Seen::at(&at).unwrap(), before);
+        assert!(before.went_to(&Seen::at(&at).unwrap()));
         assert_eq!(fs::read_to_string(&at).unwrap(), "raf");
         assert!(at.components().any(|part| part.as_os_str() == ".Trash"));
         trashed.put_back().unwrap();
