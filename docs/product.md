@@ -48,7 +48,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-28 | Photos left out of an apply keep their marks for a later apply. 0 clears a mark. |
 | D-29 | In side by side, one side is active. The arrow keys and A/D step only the active side, and marks go to its photo. The other side stays put. |
 | D-30 | A Clear all button (D-112) removes every mark from the photos in view, after a confirmation. A checkbox adds other folders, and undo brings the marks back. |
-| D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. |
+| D-31 | The folder view is recursive. A folder shows its own photos and those in all its subfolders, and a subfolder narrows the view to its own level. Photos in the export folder set in Settings (D-45) show only when that folder or one inside it is picked. Otherwise each exported copy would show next to its original, and the next export would copy it again. |
 | D-32 | When a view spans several folders, photos sort by capture time from EXIF. The file name breaks ties. D-76 covers photos with no capture time. |
 | D-33 | A recursive view has no size limit. The list fills in while the scan runs, and thumbnails load only for the rows on screen. |
 | D-34 | A ratio crop can move. A drag moves the box within the photo, and its size stays the largest that fits. Arrows inside the box, in both kinds of crop, show which ways it can still move. |
@@ -64,7 +64,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. |
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
-| D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. |
+| D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
 | D-48 | The starting size presets are 24 MP (6000 px long side, quality 90), Full size (quality 85), Under 10 MB, 4K (3840 px, quality 90), Share (2048 px, quality 85) and Instagram (1440 px, quality 90). The measured sizes are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-49 | A preset can set a maximum file size. Export then lowers the JPEG quality until the file fits, to 50 at the lowest. A photo that is still too big isn't saved, and Cerno says so. |
 | D-50 | The crop ratios include 3:4, the shape Instagram uses for portrait posts. |
