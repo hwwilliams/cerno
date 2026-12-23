@@ -85,6 +85,7 @@ const GROUPS: &[Group] = &[
     Group {
         name: "Other",
         keys: &[
+            keys(&["E"], "Export"),
             keys(&[","], "Settings"),
             keys(&["?"], "This list"),
             #[cfg(target_os = "macos")]
