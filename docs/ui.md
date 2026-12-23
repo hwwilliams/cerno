@@ -89,7 +89,7 @@ A line under each thumbnail holds the last four characters of the file name (D-1
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111).
 
-The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, only the lit key keeps its name.
+The status bar has a key for each mark: X Delete, one for each move target, and 0 No mark (D-112). The key for the current photo's mark is lit. When there are more than five targets, or the window is narrow, the keys have no names. The lit mark's name then shows after the last key, and every key stays in its place whichever is lit.
 
 - A click on a key does what the key does.
 - The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).

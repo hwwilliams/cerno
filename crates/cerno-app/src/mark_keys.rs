@@ -12,7 +12,7 @@ use eframe::egui;
 use crate::marks::MarkKey;
 use crate::{list, look};
 
-/// With more move targets than this, only the lit key keeps its name (D-112).
+/// With more move targets than this, only the lit key's name shows (D-112).
 const MOST_NAMED: usize = 5;
 
 /// The widest a name gets. A longer one is cut at its end.
@@ -47,7 +47,7 @@ pub fn lit(mark: Option<&Mark>, targets: &[MoveTarget]) -> Option<MarkKey> {
 pub struct Room {
     /// When every key has its name.
     pub named: f32,
-    /// When only the lit one has.
+    /// When only the lit one's name shows, after the last key.
     pub short: f32,
     /// When only the lit one shows. The photo's name gives way to it.
     pub lit_only: f32,
@@ -58,7 +58,8 @@ pub struct Room {
 enum Form {
     /// Every key with its name.
     Named,
-    /// Every key, and the lit one's name.
+    /// Every key without its name, and the lit one's name after the last key. So each key stays in
+    /// its place whichever is lit.
     Short,
     /// The lit key alone, with its name.
     LitOnly,
@@ -229,6 +230,7 @@ pub fn show(
     ui.add_enabled_ui(has_photo, |ui| {
         let size = egui::vec2(width, HEIGHT);
         let (space, _) = ui.allocate_exact_size(size, egui::Sense::empty());
+        let mut lit_name = None;
         let alone = matches!(form, Form::LitOnly | Form::LitCap);
         let mut left = space.left();
         for key in &keys {
@@ -236,7 +238,10 @@ pub fn show(
             if alone && !is_lit {
                 continue;
             }
-            let named = form == Form::Named || is_lit && form != Form::LitCap;
+            if is_lit {
+                lit_name = Some(&key.name);
+            }
+            let named = matches!(form, Form::Named | Form::LitOnly);
             let size = egui::vec2(key.width(named), HEIGHT);
             if alone {
                 left = space.right() - size.x;
@@ -246,6 +251,14 @@ pub fn show(
                 clicked = Some(key.key);
             }
             left = rect.right() + KEY_GAP;
+        }
+        if form == Form::Short
+            && let Some(name) = lit_name
+        {
+            let top = space.center().y - name.size().y / 2.0;
+            let at = egui::pos2(left - KEY_GAP + NAME_GAP, top);
+            let colour = ui.visuals().text_color();
+            ui.painter().galley(at, name.clone(), colour);
         }
     });
     clicked

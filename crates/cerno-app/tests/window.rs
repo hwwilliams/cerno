@@ -824,8 +824,8 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
     mark(&files[1], cerno_core::Mark::Move("./picks".into()));
     mark(&files[2], cerno_core::Mark::Move("./gone".into()));
     let mut settings = with_targets(&["./picks", "./family", "./prints"]);
-    settings.targets[0].name = "A name wider than the others".into();
-    // Every key has its name, then only the lit one, then that one is alone.
+    settings.targets[0].name = "A name too long to show in full, however wide the window is".into();
+    // Every key has its name, then only the lit one's shows, then that one is alone.
     for (width, keys) in [
         (1200.0, [5; 4]),
         (560.0, [5; 4]),
@@ -849,11 +849,49 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
         });
         for (counts, keys) in &seen {
             assert_eq!(counts, &seen[0].0, "at {width}");
-            if width == 1200.0 {
+            if keys.len() == 5 {
                 let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
                 assert_eq!(rects(keys), rects(&seen[0].1), "every key stays too");
             }
         }
+    }
+}
+
+#[test]
+fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
+    let tmp = numbered(4);
+    let files = ["p0000.jpg", "p0001.jpg", "p0002.jpg"].map(|name| tmp.path().join(name));
+    mark(&files[0], cerno_core::Mark::Delete);
+    mark(&files[1], cerno_core::Mark::Move("./a".into()));
+    mark(&files[2], cerno_core::Mark::Move("./gone".into()));
+    // Too many for their names, in a wide window, and too narrow for them.
+    for (targets, width) in [(6, 1200.0), (3, 560.0)] {
+        let folders = ["./a", "./b", "./c", "./d", "./e", "./f"];
+        let mut settings = with_targets(&folders[..targets]);
+        settings.targets[0].name = "A name too long to show in full ".repeat(3);
+        let mut harness = open_to_mark(tmp.path(), settings);
+        wait_for_label(&mut harness, "1 to delete · 2 to move");
+        harness.set_size(egui::vec2(width, 500.0));
+        harness.run();
+        // How far each photo's name for its mark reaches: none for a folder with no target.
+        let ends = [0; 4].map(|_| {
+            let keys = mark_keys(&harness);
+            assert_eq!(keys.len(), targets + 2);
+            let after = keys.last().unwrap().rect;
+            let after = after.with_min_x(after.right().ceil()).with_max_x(width);
+            let across = after.width() as usize;
+            let pixels = pixels(&mut harness, after);
+            let bright = (pixels.iter().enumerate()).filter(|(_, px)| px[0] > 0x90);
+            let end = bright.map(|(i, _)| i % across).max();
+            press(&mut harness, egui::Key::D);
+            end.map(|end| across - end)
+        });
+        let [delete, long, gone, none] = ends;
+        assert_eq!(gone, None);
+        // The space right of each name, in a slot that fits the longest one.
+        let (delete, long, none) = (delete.unwrap(), long.unwrap(), none.unwrap());
+        assert!((4..20).contains(&long), "{long} at {width}");
+        assert!(delete > long + 40 && none > long + 40, "{ends:?}");
     }
 }
 
