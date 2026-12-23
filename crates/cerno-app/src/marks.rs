@@ -196,8 +196,8 @@ impl Held {
 pub enum ToUndo<'a> {
     /// The mark of one photo, whose row this was then.
     Mark(&'a Row),
-    /// This many marks that a clearing took off.
-    Clearing(usize),
+    /// The marks that a clearing took off.
+    Clearing,
 }
 
 /// A mark made, for undo. The worker knows whether it was written, and what the sidecar held before.
@@ -270,6 +270,14 @@ impl Write {
 /// gets or loses its JPEG, and this stays, as its sidecar does.
 pub fn base(key: &Path) -> PathBuf {
     key.with_extension("")
+}
+
+/// Whether the row with this key has the photo with this `base`, without making a path. Undoing a
+/// clearing compares thousands of them.
+fn has_base(key: &Path, base: &Path) -> bool {
+    let cut = key.extension().map_or(0, |extension| extension.len() + 1);
+    let key = key.as_os_str().as_encoded_bytes();
+    key[..key.len() - cut] == *base.as_os_str().as_encoded_bytes()
 }
 
 enum What {
@@ -586,7 +594,7 @@ impl Marks {
         let last = self.changes.iter().rfind(|change| !change.undone)?;
         Some(match last.clearing {
             None => ToUndo::Mark(&last.row),
-            Some(_) => ToUndo::Clearing(self.last_changes().len()),
+            Some(_) => ToUndo::Clearing,
         })
     }
 
@@ -768,7 +776,8 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         What::Mark(_) => write.number,
         What::Undo(number) => number,
     };
-    let at = changes.iter().position(|change| change.write == number);
+    // They're in the order they were written.
+    let at = (changes.binary_search_by_key(&number, |change| change.write)).ok();
     match (&write.what, result) {
         (_, Ok(Written::Changed(before))) => {
             if let Some(at) = at {
@@ -776,10 +785,13 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
             }
         }
         // The sidecar went back to before this change, and so to before the photo's later ones.
-        (_, Ok(Written::Undone)) => changes.retain(|change| {
-            let undone = (number..write.number).contains(&change.write);
-            !undone || base(&change.row.key) != write.base()
-        }),
+        (_, Ok(Written::Undone)) => {
+            let base = write.base();
+            changes.retain(|change| {
+                let undone = (number..write.number).contains(&change.write);
+                !undone || !has_base(&change.row.key, &base)
+            });
+        }
         // It left the sidecar as it was, so there's nothing to take back.
         (What::Mark(_), result) => {
             at.map(|at| changes.remove(at));
@@ -950,15 +962,19 @@ impl Writer {
         let base = write.base();
         // When that one was never written, a later one still can be, if its own undo failed.
         let mut since = self.before.range(number..).map(|(_, before)| before);
-        let Some((_, before)) = since.find(|(of, _)| *of == base) else {
+        let Some((_, before)) = since.find(|(of, _)| of.as_os_str() == base.as_os_str()) else {
             return Ok((Written::Undone, read(&write.photo).mark));
         };
         let before = before.clone();
         // Every byte comes back, unless another app has changed the sidecar since.
         guarded("edit", || put_back(&write.photo, &before))?;
         // The photo's later changes went with it.
-        self.before
-            .retain(|&later, (of, _)| later < number || *of != base);
+        let later = self.before.range(number..);
+        let later = later.filter(|(_, (of, _))| of.as_os_str() == base.as_os_str());
+        let later: Vec<u64> = later.map(|(&write, _)| write).collect();
+        for write in later {
+            self.before.remove(&write);
+        }
         Ok((Written::Undone, Ok(before.mark().cloned())))
     }
 }
@@ -1414,7 +1430,10 @@ pub(crate) mod tests {
         std::fs::write(&sidecar, RATED_BETWEEN).unwrap();
         let mut marks = Marks::new(&egui::Context::default());
         marks.set(&row, None);
-        marks.when_written().recv().unwrap();
+        marks
+            .when_written()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
         assert!(holds(&row, None));
         // Writing the mark back by itself would put the rating in another place.
         let plain = write_mark_keeping(&row.photo, Some(&Mark::Delete)).unwrap();
@@ -1447,6 +1466,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_has_the_base_that_base_gives() {
+        for key in [
+            "day1/a.jpg",
+            "day1/a.RAF",
+            "day1/a.b.jpg",
+            "a",
+            "day1/.hidden.jpg",
+        ] {
+            let key = Path::new(key);
+            assert!(has_base(key, &base(key)), "{key:?}");
+        }
+        assert!(!has_base(Path::new("day1/ab.jpg"), Path::new("day1/a")));
+        assert!(!has_base(Path::new("day2/a.jpg"), Path::new("day1/a")));
+    }
+
+    #[test]
     fn a_clearing_takes_every_mark_off_and_one_undo_puts_every_sidecar_back() {
         let tmp = tempfile::tempdir().unwrap();
         let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
@@ -1471,8 +1506,11 @@ pub(crate) mod tests {
         let marked: Vec<(&Row, Mark)> = marked.collect();
         marks.clear_all(marked.iter().map(|(row, mark)| (*row, mark)));
         assert!(all.iter().all(|row| marks.get(&row.key).is_none()));
-        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing(4)));
-        marks.when_written().recv().unwrap();
+        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing));
+        marks
+            .when_written()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
         assert!(marks.poll().is_empty());
         assert!(all.iter().all(|row| holds(row, None)));
         let left = sidecars(&[&day1, &day2]).into_keys();
@@ -1522,7 +1560,10 @@ pub(crate) mod tests {
         set_read_only(&rows[2], true);
         let mut marks = Marks::new(&egui::Context::default());
         let written = |marks: &mut Marks| {
-            marks.when_written().recv().unwrap();
+            marks
+                .when_written()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
             let failures = marks.poll();
             failures.iter().map(ToString::to_string).collect::<Vec<_>>()
         };
@@ -1531,12 +1572,12 @@ pub(crate) mod tests {
         assert_eq!(written(&mut marks), [text]);
         assert_eq!(marks.get(&rows[2].key), Some(&Mark::Delete));
         // Only the mark that came off goes back on.
-        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing(1)));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing));
         set_read_only(&rows[0], true);
         marks.undo(Row::clone);
         let text = "Can't change the mark of a: the sidecar is read-only";
         assert_eq!(written(&mut marks), [text]);
-        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing(1)));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Clearing));
         set_read_only(&rows[0], false);
         marks.undo(Row::clone);
         assert!(written(&mut marks).is_empty());

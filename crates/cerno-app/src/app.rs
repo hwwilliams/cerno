@@ -31,7 +31,7 @@ use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{self, Picture, Shown, Wanted};
-use crate::run::{self, Places};
+use crate::run::Places;
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
@@ -1689,12 +1689,11 @@ impl App {
         let row = match self.marks.to_undo() {
             None => return self.notice.say("Nothing to undo."),
             Some(ToUndo::Mark(row)) => row.clone(),
-            Some(ToUndo::Clearing(count)) => {
+            Some(ToUndo::Clearing) => {
                 self.marks.undo(Row::clone);
                 self.flash.clear();
-                return self
-                    .notice
-                    .say(format!("{} restored.", run::count(count, "mark")));
+                // Not counted, as some may still come back from the clearing unchanged.
+                return self.notice.say("Cleared marks restored.");
             }
         };
         // It may have got, lost or changed its JPEG since, and then its row has another key.
