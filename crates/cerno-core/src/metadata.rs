@@ -113,7 +113,7 @@ pub(crate) struct Shape {
 /// colour space itself. It writes the artist and copyright too, when they're set. The camera's
 /// thumbnail is left out. An artist or copyright that won't do is an error, as
 /// `MetadataChoices::credits` says.
-pub(crate) fn exif_for(
+fn exif_for(
     camera: Option<&[u8]>,
     shape: Shape,
     choices: &MetadataChoices,
@@ -135,6 +135,25 @@ pub(crate) fn exif_for(
     // A camera field that won't write, or more than the block can hold.
     let block = write(own.iter()).expect("Cerno's own fields fit, with the credits' limit");
     Ok((block, vec![LeftOut::Exif]))
+}
+
+/// The blocks to put after an exported JPEG's start marker, and what they left out: the EXIF that
+/// `exif_for` gives, in its APP1 segment.
+pub(crate) fn header(
+    camera: Option<&[u8]>,
+    shape: Shape,
+    choices: &MetadataChoices,
+) -> io::Result<(Vec<u8>, Vec<LeftOut>)> {
+    let (exif, left_out) = exif_for(camera, shape, choices)?;
+    let mut header = vec![0xFF, 0xE1];
+    header.extend(
+        u16::try_from(2 + 6 + exif.len())
+            .expect("the EXIF fits")
+            .to_be_bytes(),
+    );
+    header.extend(b"Exif\0\0");
+    header.extend(exif);
+    Ok((header, left_out))
 }
 
 /// What becomes of a camera tag in an exported file.

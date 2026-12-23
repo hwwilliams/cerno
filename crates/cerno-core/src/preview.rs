@@ -141,6 +141,17 @@ pub(crate) fn exif_block(mut jpeg: &[u8]) -> Option<Vec<u8>> {
     Headers::read(&mut jpeg, false).ok()?.exif
 }
 
+/// The EXIF block of the JPEG at `path`, or of the RAF's built-in JPEG when `raf` is set, as
+/// `exif_block` gives it. Only the headers are read.
+pub(crate) fn file_exif(path: &Path, raf: bool) -> io::Result<Option<Vec<u8>>> {
+    let headers = if raf {
+        Headers::read(&mut BufReader::new(open_raf_preview(path)?), false)?
+    } else {
+        Headers::read(&mut BufReader::new(File::open(path)?), false)?
+    };
+    Ok(headers.exif)
+}
+
 /// A JPEG's EXIF block, as `exif_block` gives it, and the parts of its colour profile. Only the
 /// headers are read.
 pub(crate) fn colour_headers(mut jpeg: &[u8]) -> io::Result<(Option<Vec<u8>>, Vec<IccPart>)> {

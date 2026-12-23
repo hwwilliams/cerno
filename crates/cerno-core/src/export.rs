@@ -8,9 +8,10 @@ use std::path::Path;
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
+use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
 use crate::pairing::{Photo, file_type};
 use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
-use crate::preview::{Preview, camera_orientation, whole_jpeg};
+use crate::preview::{Preview, camera_orientation, file_exif, whole_jpeg};
 use crate::settings::MB;
 use crate::sidecar::{shown_orientation, sidecar_path};
 use crate::thumb::Rgb;
@@ -55,7 +56,7 @@ pub enum Source {
 /// is big enough for the size asked for, and its developed raw when it isn't (D-67). The picture is
 /// turned by the orientation in the sidecar, or else by the camera's (D-105).
 pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source)> {
-    let turned = shown_orientation(photo).or_else(|| camera_orientation(photo).ok());
+    let turned = orientation(photo);
     let raf = photo
         .raf()
         .filter(|_| export.from_raf || photo.jpg().is_none());
@@ -80,6 +81,12 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
         }
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
     }
+}
+
+/// The orientation the export turns the photo by: the sidecar's, or else the camera's (D-105).
+/// None when neither reads, and the picture's own is used.
+fn orientation(photo: &Photo) -> Option<u16> {
+    shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
 /// The JPEG's picture at the size `export` asks for, upright and in sRGB.
@@ -171,7 +178,7 @@ pub enum IfTaken {
 }
 
 /// What an export saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exported {
     pub width: u32,
     pub height: u32,
@@ -180,14 +187,22 @@ pub struct Exported {
     /// The JPEG quality it was saved at, lower than asked when it had to fit a size limit.
     pub quality: u8,
     pub source: Source,
+    /// The blocks of the photo's metadata the file doesn't have, since Cerno couldn't read them
+    /// well enough to remove what was chosen.
+    pub left_out: Vec<LeftOut>,
 }
 
 /// Saves `photo` as a JPEG at `to`, as `export` says, in a folder that's there already. The file
 /// gets its name only once it's whole, so a failure leaves nothing behind (`file::place_new` has
 /// the one exception). The photo's own files never change.
+///
+/// The file carries the EXIF of the file the picture came from, as `metadata` chooses. Both RAF
+/// sources take the RAF's. An artist or copyright that won't do is an error of the kind
+/// `InvalidInput`, given before any picture is made.
 pub fn export_photo(
     photo: &Photo,
     export: &Export,
+    metadata: &MetadataChoices,
     to: &Path,
     if_taken: IfTaken,
 ) -> io::Result<Exported> {
@@ -199,9 +214,22 @@ pub fn export_photo(
         let why = "a file with that name is already there";
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
     }
+    metadata.credits()?;
     let (rgb, source) = export_picture(photo, export)?;
     let (width, height) = (rgb.width, rgb.height);
-    let (file, quality) = encode(&rgb, export, &[])?;
+    let camera = match source {
+        Source::Jpeg => file_exif(photo.jpg().expect("a JPEG source has a JPEG"), false)?,
+        Source::RafPreview | Source::Raw => {
+            file_exif(photo.raf().expect("a RAF source has a RAF"), true)?
+        }
+    };
+    let shape = Shape {
+        width,
+        height,
+        turned: orientation(photo) != Some(1),
+    };
+    let (header, left_out) = header(camera.as_deref(), shape, metadata)?;
+    let (file, quality) = encode(&rgb, export, &header)?;
     drop(rgb);
     save(photo, &file, to, if_taken)?;
     Ok(Exported {
@@ -210,6 +238,7 @@ pub fn export_photo(
         bytes: file.len() as u64,
         quality,
         source,
+        left_out,
     })
 }
 
@@ -565,7 +594,8 @@ mod tests {
             quality: 85,
             ..sized(Some(300), false)
         };
-        let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+        let saved =
+            export_photo(&p, &export, &MetadataChoices::default(), &to, IfTaken::Keep).unwrap();
         let file = fs::read(&to).unwrap();
         assert_eq!(
             saved,
@@ -575,6 +605,7 @@ mod tests {
                 bytes: file.len() as u64,
                 quality: 85,
                 source: Source::Jpeg,
+                left_out: Vec::new(),
             }
         );
         assert_eq!(decoded_size(&file), (300, 200));
@@ -588,12 +619,26 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let to = out.path().join("taken.jpg");
         fs::write(&to, "someone's file").unwrap();
-        let e = export_photo(&p, &sized(None, false), &to, IfTaken::Keep).unwrap_err();
+        let e = export_photo(
+            &p,
+            &sized(None, false),
+            &MetadataChoices::default(),
+            &to,
+            IfTaken::Keep,
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
         assert!(e.to_string().contains("already there"), "{e}");
         assert_eq!(fs::read(&to).unwrap(), b"someone's file");
         assert_eq!(names(out.path()), ["taken.jpg"], "no hidden file is left");
-        export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        export_photo(
+            &p,
+            &sized(None, false),
+            &MetadataChoices::default(),
+            &to,
+            IfTaken::Replace,
+        )
+        .unwrap();
         assert_eq!(decoded_size(&fs::read(&to).unwrap()), (60, 40));
         assert_eq!(names(out.path()), ["taken.jpg"]);
     }
@@ -627,7 +672,14 @@ mod tests {
             .flat_map(|n| [(n, IfTaken::Keep), (n, IfTaken::Replace)])
         {
             let to = tmp.path().join(name);
-            let e = export_photo(&p, &sized(None, false), &to, if_taken).unwrap_err();
+            let e = export_photo(
+                &p,
+                &sized(None, false),
+                &MetadataChoices::default(),
+                &to,
+                if_taken,
+            )
+            .unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
             assert!(e.to_string().contains("own files"), "{name}: {e}");
             assert_eq!(contents(tmp.path()), before, "{name}");
@@ -640,6 +692,7 @@ mod tests {
         export_photo(
             &p,
             &sized(None, false),
+            &MetadataChoices::default(),
             &tmp.path().join("a_export.jpg"),
             IfTaken::Keep,
         )
@@ -657,7 +710,14 @@ mod tests {
         for name in ["a.jpg", "a.JPG", "a.jpeg", "a.xmp", "a.XMP", "a.RAF"] {
             for if_taken in [IfTaken::Keep, IfTaken::Replace] {
                 let to = tmp.path().join(name);
-                let e = export_photo(&p, &sized(None, false), &to, if_taken).unwrap_err();
+                let e = export_photo(
+                    &p,
+                    &sized(None, false),
+                    &MetadataChoices::default(),
+                    &to,
+                    if_taken,
+                )
+                .unwrap_err();
                 assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
                 assert!(e.to_string().contains("own files"), "{name}: {e}");
                 assert_eq!(names(tmp.path()), ["a.raf"], "{name}");
@@ -667,7 +727,14 @@ mod tests {
         fs::create_dir(tmp.path().join("out")).unwrap();
         for name in ["b.jpg", "a_2.jpg", "A.jpg", "out/a.jpg"] {
             let to = tmp.path().join(name);
-            export_photo(&p, &sized(None, false), &to, IfTaken::Keep).unwrap();
+            export_photo(
+                &p,
+                &sized(None, false),
+                &MetadataChoices::default(),
+                &to,
+                IfTaken::Keep,
+            )
+            .unwrap();
         }
     }
 
@@ -680,7 +747,14 @@ mod tests {
         let to = out.path().join("shared.jpg");
         fs::write(&to, "old").unwrap();
         fs::set_permissions(&to, fs::Permissions::from_mode(0o664)).unwrap();
-        export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        export_photo(
+            &p,
+            &sized(None, false),
+            &MetadataChoices::default(),
+            &to,
+            IfTaken::Replace,
+        )
+        .unwrap();
         assert_eq!(
             fs::metadata(&to).unwrap().permissions().mode() & 0o777,
             0o664
@@ -693,19 +767,158 @@ mod tests {
         let p = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
         let out = tempfile::tempdir().unwrap();
         let to = out.path().join("a.jpg");
-        assert!(export_photo(&p, &sized(None, false), &to, IfTaken::Keep).is_err());
+        assert!(
+            export_photo(
+                &p,
+                &sized(None, false),
+                &MetadataChoices::default(),
+                &to,
+                IfTaken::Keep
+            )
+            .is_err()
+        );
         // Too big at quality 50.
         let p = photo(tmp.path(), &[("b.jpg", solid_jpeg(60, 40, BLUE))]);
         let tiny = Export {
             most_bytes: Some(10),
             ..sized(None, false)
         };
-        let e = export_photo(&p, &tiny, &to, IfTaken::Keep).unwrap_err();
+        let e =
+            export_photo(&p, &tiny, &MetadataChoices::default(), &to, IfTaken::Keep).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
         // A folder that isn't there.
         let gone = out.path().join("gone/a.jpg");
-        let e = export_photo(&p, &sized(None, false), &gone, IfTaken::Keep).unwrap_err();
+        let e = export_photo(
+            &p,
+            &sized(None, false),
+            &MetadataChoices::default(),
+            &gone,
+            IfTaken::Keep,
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(names(out.path()).is_empty());
+    }
+
+    /// The EXIF of the exported file at `path`.
+    fn exif_of(path: &Path) -> exif::Exif {
+        let block = crate::preview::exif_block(&fs::read(path).unwrap()).unwrap();
+        exif::Reader::new().read_raw(block).unwrap()
+    }
+
+    fn text_of(exif: &exif::Exif, tag: Tag) -> Option<String> {
+        match &exif.get_field(tag, exif::In::PRIMARY)?.value {
+            Value::Ascii(parts) => Some(String::from_utf8(parts[0].clone()).unwrap()),
+            _ => None,
+        }
+    }
+
+    fn ascii(text: &str) -> Value {
+        Value::Ascii(vec![text.as_bytes().to_vec()])
+    }
+
+    fn holds(bytes: &[u8], part: &[u8]) -> bool {
+        bytes.windows(part.len()).any(|w| w == part)
+    }
+
+    #[test]
+    fn an_export_carries_the_photos_exif_as_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = jpeg_with(
+            &solid_jpeg(600, 400, BLUE),
+            &[
+                (Tag::Model, ascii("X100VI")),
+                (Tag::Orientation, Value::Short(vec![6])),
+                (Tag::BodySerialNumber, ascii("BODY-SERIAL-0001")),
+                (Tag::GPSLatitudeRef, ascii("N")),
+                (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
+            ],
+        );
+        let p = photo(tmp.path(), &[("a.jpg", file)]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a.jpg");
+        let export = sized(Some(300), false);
+        let saved = export_photo(&p, &export, &MetadataChoices::default(), &to, IfTaken::Keep);
+        assert_eq!(saved.unwrap().left_out, []);
+        let exif = exif_of(&to);
+        let number = |tag| exif.get_field(tag, exif::In::PRIMARY)?.value.get_uint(0);
+        assert_eq!(text_of(&exif, Tag::Model).unwrap(), "X100VI");
+        assert_eq!(number(Tag::Orientation), Some(1));
+        assert_eq!(number(Tag::ColorSpace), Some(1));
+        // Turned upright, the picture is 200 × 300.
+        assert_eq!(
+            (number(Tag::PixelXDimension), number(Tag::PixelYDimension)),
+            (Some(200), Some(300))
+        );
+        assert!(text_of(&exif, Tag::BodySerialNumber).is_none());
+        assert!(exif.fields().all(|f| f.tag.context() != exif::Context::Gps));
+        assert!(!holds(&fs::read(&to).unwrap(), b"BODY-SERIAL"));
+        let no_camera = MetadataChoices {
+            remove: [crate::Metadata::Camera].into(),
+            ..MetadataChoices::default()
+        };
+        export_photo(&p, &export, &no_camera, &to, IfTaken::Replace).unwrap();
+        let exif = exif_of(&to);
+        assert!(text_of(&exif, Tag::Model).is_none());
+        assert!(text_of(&exif, Tag::BodySerialNumber).is_some());
+    }
+
+    #[test]
+    fn both_raf_sources_take_the_rafs_exif() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = |name| jpeg_with(&solid_jpeg(600, 400, BLUE), &[(Tag::Model, ascii(name))]);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&model("FROM-RAF"))),
+                ("a.jpg", model("FROM-JPEG")),
+            ],
+        );
+        let out = tempfile::tempdir().unwrap();
+        for (from_raf, expected) in [(false, "FROM-JPEG"), (true, "FROM-RAF")] {
+            let to = out.path().join(format!("{from_raf}.jpg"));
+            let export = sized(Some(300), from_raf);
+            export_photo(&p, &export, &MetadataChoices::default(), &to, IfTaken::Keep).unwrap();
+            assert_eq!(text_of(&exif_of(&to), Tag::Model).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn an_exif_block_that_wont_read_is_left_out_and_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let picture = solid_jpeg(60, 40, BLUE);
+        let mut file = picture[..2].to_vec();
+        let damaged = b"Exif\0\0II*\0\xFF\xFF\xFF\x7FSERIAL-IN-HERE";
+        crate::preview::tests::segment(&mut file, 0xE1, damaged);
+        file.extend(&picture[2..]);
+        let p = photo(tmp.path(), &[("a.jpg", file)]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a.jpg");
+        let saved = export_photo(
+            &p,
+            &sized(None, false),
+            &MetadataChoices::default(),
+            &to,
+            IfTaken::Keep,
+        );
+        assert_eq!(saved.unwrap().left_out, [LeftOut::Exif]);
+        assert!(!holds(&fs::read(&to).unwrap(), b"SERIAL-IN-HERE"));
+        assert!(text_of(&exif_of(&to), Tag::Model).is_none());
+    }
+
+    #[test]
+    fn credits_that_wont_do_fail_before_any_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A picture that won't read would be an error of another kind.
+        let p = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
+        let out = tempfile::tempdir().unwrap();
+        let long = MetadataChoices {
+            artist: "x".repeat(crate::metadata::MOST_CREDIT_CHARS + 1),
+            ..MetadataChoices::default()
+        };
+        let to = out.path().join("a.jpg");
+        let e = export_photo(&p, &sized(None, false), &long, &to, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
         assert!(names(out.path()).is_empty());
     }
 
@@ -800,7 +1013,9 @@ mod tests {
             for (long, size, source) in [(Some(2048), 2048, sources[0]), (None, 7728, sources[1])] {
                 let to = out.path().join(format!("{n}-{size}.jpg"));
                 let export = sized(long, from_raf);
-                let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+                let saved =
+                    export_photo(&p, &export, &MetadataChoices::default(), &to, IfTaken::Keep)
+                        .unwrap();
                 let size_saved = decoded_size(&fs::read(&to).unwrap());
                 let what = format!("{extensions:?} from_raf {from_raf} at {long:?}");
                 let (w, h) = crate::thumb::fit(7728, 5152, size);
@@ -826,9 +1041,15 @@ mod tests {
                 ..sized(Some(long), false)
             };
             assert_eq!(
-                export_photo(&pair, &export, &to, IfTaken::Keep)
-                    .unwrap()
-                    .source,
+                export_photo(
+                    &pair,
+                    &export,
+                    &MetadataChoices::default(),
+                    &to,
+                    IfTaken::Keep
+                )
+                .unwrap()
+                .source,
                 Source::Jpeg
             );
             let camera = crate::load_picture(&jpg, Size::long_side(long))
@@ -850,7 +1071,14 @@ mod tests {
         let raf = sample("2026-12-20_0001", &["raf"]);
         for (from_raf, shown) in [(false, jpg), (true, raf)] {
             let to = out.path().join(format!("portrait-{from_raf}.jpg"));
-            export_photo(&pair, &sized(Some(2048), from_raf), &to, IfTaken::Keep).unwrap();
+            export_photo(
+                &pair,
+                &sized(Some(2048), from_raf),
+                &MetadataChoices::default(),
+                &to,
+                IfTaken::Keep,
+            )
+            .unwrap();
             let exported = decoded(&to);
             assert_eq!((exported.width, exported.height), (1365, 2048));
             let shown = crate::load_picture(&shown, Size::long_side(2048))
@@ -873,10 +1101,24 @@ mod tests {
         .unwrap();
         let p = crate::pairing::pair([copy.path().join("a.jpg")]).remove(0);
         let before = out.path().join("before.jpg");
-        export_photo(&p, &sized(Some(2048), false), &before, IfTaken::Keep).unwrap();
+        export_photo(
+            &p,
+            &sized(Some(2048), false),
+            &MetadataChoices::default(),
+            &before,
+            IfTaken::Keep,
+        )
+        .unwrap();
         crate::turn_photo(&p, Turn::Right).unwrap();
         let after = out.path().join("after.jpg");
-        export_photo(&p, &sized(Some(2048), false), &after, IfTaken::Keep).unwrap();
+        export_photo(
+            &p,
+            &sized(Some(2048), false),
+            &MetadataChoices::default(),
+            &after,
+            IfTaken::Keep,
+        )
+        .unwrap();
         // Turned right, and for comparison turned left, which has the same size.
         let before = decoded(&before);
         let [right, left] = [6, 8].map(|orientation| turned(&before, orientation));
@@ -898,7 +1140,8 @@ mod tests {
                 most_bytes: Some(most),
                 ..sized(long, false)
             };
-            let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+            let saved =
+                export_photo(&p, &export, &MetadataChoices::default(), &to, IfTaken::Keep).unwrap();
             let bytes = fs::metadata(&to).unwrap().len();
             assert!(bytes <= most, "{bytes} > {most}");
             assert!(saved.quality >= LOWEST_QUALITY);
@@ -927,11 +1170,25 @@ mod tests {
         .enumerate()
         {
             let to = dir.path().join(format!("export-{n}.jpg"));
-            export_photo(&p, &sized(long, from_raf), &to, IfTaken::Replace).unwrap();
+            export_photo(
+                &p,
+                &sized(long, from_raf),
+                &MetadataChoices::default(),
+                &to,
+                IfTaken::Replace,
+            )
+            .unwrap();
         }
         for name in ["a.raf", "a.jpg", "a.xmp"] {
             let to = dir.path().join(name);
-            let e = export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap_err();
+            let e = export_photo(
+                &p,
+                &sized(None, false),
+                &MetadataChoices::default(),
+                &to,
+                IfTaken::Replace,
+            )
+            .unwrap_err();
             assert!(e.to_string().contains("own files"), "{name}: {e}");
         }
         let mut after = contents(dir.path());
