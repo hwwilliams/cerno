@@ -56,6 +56,20 @@ impl Latest {
         self.lock().window = Some(window);
     }
 
+    /// Sets the scale of each screen, which can change while Cerno runs.
+    pub fn set_screens(&self, screens: Vec<f64>) {
+        let mut details = self.lock();
+        match &mut details.window {
+            Some(window) => window.screens = screens,
+            None => {
+                details.window = Some(Window {
+                    graphics: None,
+                    screens,
+                })
+            }
+        }
+    }
+
     /// Sets the cache's size and limit.
     pub fn set_cache(&self, cache: CacheUse) {
         self.lock().cache = Some(cache);
@@ -534,6 +548,13 @@ mod tests {
         latest.set_cache(known().cache.unwrap());
         assert_eq!(shared.text(), known().text());
         assert_eq!(shared.details(), known());
+        latest.set_screens(vec![2.0]);
+        assert!(shared.text().contains("\nScreens: 1, at 200%\n"));
+        assert!(
+            shared
+                .text()
+                .contains("\nGraphics: NVIDIA GeForce RTX 4070, ")
+        );
     }
 
     #[test]
