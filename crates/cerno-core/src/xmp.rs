@@ -17,6 +17,8 @@ const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// The namespace the `xml` prefix always has, as in `xml:lang`.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// The namespace of the `xmlns` prefix, which only declarations use.
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 const BOM: char = '\u{feff}';
 
 /// A photo's mark (D-16). A photo has at most one.
@@ -318,9 +320,25 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
         if key != "xmlns" && !is_name_part(prefix) {
             return Err(invalid(format_args!("{key} declares no usable prefix")));
         }
-        out.push((prefix.to_owned(), value(&attr)?));
+        let uri = value(&attr)?;
+        if !is_allowed_binding(prefix, &uri) {
+            return Err(invalid(format_args!("{key} breaks XML's reserved names")));
+        }
+        out.push((prefix.to_owned(), uri));
     }
     Ok(out)
+}
+
+/// Whether XML lets a declaration bind `prefix` to `uri`. The prefix `xmlns` is never declared,
+/// `xml` keeps its own namespace, and no other prefix takes either one's namespace. Cerno writes
+/// its fields with the prefix a sidecar binds to its namespace, so a name like `xmlns:MoveTarget`
+/// would read as a declaration, not a field (#215).
+fn is_allowed_binding(prefix: &str, uri: &str) -> bool {
+    match prefix {
+        "xmlns" => false,
+        "xml" => uri == XML_NS,
+        _ => uri != XML_NS && uri != XMLNS_NS,
+    }
 }
 
 /// Whether `part` can be a prefix or a local name: not empty, and with no colon in it. Cerno
@@ -943,6 +961,23 @@ mod tests {
             let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
         }
+    }
+
+    #[test]
+    fn a_reserved_prefix_or_namespace_is_an_error() {
+        // Cerno wrote a move mark as `xmlns:MoveTarget`, which reads as a declaration (#215).
+        let xmlns = r#"<a xmlns:xmlns="https://github.com/hwwilliams/cerno/xmp/1.0/"/>"#;
+        // A new rating didn't read back as one (#215).
+        let xml_bound = r#"<a xmlns:xml="http://ns.adobe.com/xap/1.0/"/>"#;
+        let other = r#"<a xmlns:p="http://www.w3.org/XML/1998/namespace"/>"#;
+        let default = r#"<a xmlns="http://www.w3.org/2000/xmlns/"/>"#;
+        for xml in [xmlns, xml_bound, other, default] {
+            let err = with_mark(Some(xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+            assert!(err.to_string().contains("reserved"), "{err}");
+        }
+        let own = wrap(r#"xmlns:xml="http://www.w3.org/XML/1998/namespace""#, "");
+        assert!(mark(&own).is_ok(), "xml may be bound to its own namespace");
     }
 
     #[test]
