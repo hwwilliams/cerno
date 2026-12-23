@@ -6,18 +6,16 @@
 //! about XML, so those two checks cover only text that it reads.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use cerno_core::Mark;
 use cerno_core::xmp::{CERNO_NS, mark_and_orientation, with_mark, with_orientation};
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, ExpandedName, Node, ParsingOptions};
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const BOM: char = '\u{feff}';
-
-/// The namespaces of Cerno's fields, which `is_cernos` lists.
-const CERNOS_NAMESPACES: [&str; 3] = [CERNO_NS, XMP_NS, TIFF_NS];
 
 /// Move targets to write, with characters an attribute has to escape and white space it would
 /// otherwise lose.
@@ -47,19 +45,16 @@ pub fn check(data: &[u8]) {
         return;
     };
     let marked = with_mark(Some(text), mark.as_ref()).expect("a sidecar Cerno reads takes a mark");
-    let kept = without_cernos_fields(text);
-    let (after, kept) = read_back(kept.as_deref(), marked.as_deref());
     assert_eq!(
-        after,
+        read_back(text, marked.as_deref()),
         (mark.clone(), before_turn),
         "the new mark reads back, and the turn stays"
     );
 
     let Some(marked) = marked else { return };
     let turned = with_orientation(Some(&marked), turn).expect("a sidecar Cerno wrote takes a turn");
-    let (after, _) = read_back(kept.as_deref(), turned.as_deref());
     assert_eq!(
-        after,
+        read_back(&marked, turned.as_deref()),
         (mark, turn),
         "the new turn reads back, and the mark stays"
     );
@@ -80,29 +75,51 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>) {
     (mark, turn)
 }
 
-/// What the edited sidecar reads as, and its text without Cerno's fields. `kept` is the text
-/// before the edit without Cerno's fields, when it was valid XML. None as the edit's result means
-/// Cerno deletes the sidecar.
-fn read_back(
-    kept: Option<&str>,
-    after: Option<&str>,
-) -> ((Option<Mark>, Option<u16>), Option<String>) {
+/// What the edited sidecar reads as, after checking it against the text `before` the edit. None
+/// as the edit's result means Cerno deletes the sidecar.
+fn read_back(before: &str, after: Option<&str>) -> (Option<Mark>, Option<u16>) {
+    let old = Seen::read(before);
     let Some(after) = after else {
-        return ((None, None), None);
+        if let Some(old) = old {
+            let unspaced = |s: &str| {
+                s.chars()
+                    .filter(|c| !c.is_ascii_whitespace())
+                    .collect::<String>()
+            };
+            assert_eq!(
+                unspaced(&old.without_cernos_fields(&old.added())),
+                unspaced(&EMPTY),
+                "Cerno deletes only a sidecar it made that has nothing else in it (D-42)"
+            );
+        }
+        return (None, None);
     };
     let read = mark_and_orientation(after).expect("Cerno reads the sidecar it wrote");
-    let left = without_cernos_fields(after);
-    if let Some(kept) = kept {
-        let left = left
-            .as_deref()
-            .expect("a sidecar that was valid XML still is");
+    if let Some(old) = old {
+        let new = Seen::read(after).expect("a sidecar that was valid XML still is");
+        let mut added = old.added();
+        added.extend(new.added());
+        assert_eq!(new.bom, old.bom, "a byte order mark stays as it was");
         assert_eq!(
-            left, kept,
+            new.without_cernos_fields(&added),
+            old.without_cernos_fields(&added),
             "every byte outside Cerno's fields stays as it was"
         );
+        assert_eq!(
+            new.rating(),
+            old.rating(),
+            "another app's rating stays, also under a delete mark (D-84)"
+        );
     }
-    (read, left)
+    read
 }
+
+/// A sidecar Cerno made, without Cerno's fields.
+static EMPTY: LazyLock<String> = LazyLock::new(|| {
+    let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+    let seen = Seen::read(&made).expect("Cerno's own sidecar is valid XML");
+    seen.without_cernos_fields(&seen.added())
+});
 
 /// Whether `ns` and `local` name one of the fields Cerno writes.
 fn is_cernos(ns: &str, local: &str) -> bool {
@@ -127,56 +144,115 @@ fn is_description(node: &Node) -> bool {
         && node.tag_name().name() == "Description"
 }
 
-/// The sidecar's text without Cerno's fields and the namespaces they use, each with the white space
-/// before it. Cerno's fields are the attributes and child elements of each `rdf:Description` that
-/// isn't inside another. None when roxmltree finds the text isn't valid XML.
-pub fn without_cernos_fields(xml: &str) -> Option<String> {
-    let (bom, body) = match xml.strip_prefix(BOM) {
-        Some(body) => (true, body),
-        None => (false, xml),
-    };
-    let options = ParsingOptions {
-        allow_dtd: true,
-        ..ParsingOptions::default()
-    };
-    let doc = Document::parse_with_options(body, options).ok()?;
-    let mut cuts: Vec<Range<usize>> = Vec::new();
-    let top =
-        |node: &Node| is_description(node) && !node.ancestors().skip(1).any(|a| is_description(&a));
-    for description in doc.descendants().filter(top) {
-        for attribute in description.attributes() {
-            if is_cernos(attribute.namespace().unwrap_or_default(), attribute.name()) {
-                cuts.push(attribute.range());
+/// A sidecar's text as roxmltree reads it.
+struct Seen<'a> {
+    bom: bool,
+    /// The text after any byte order mark.
+    body: &'a str,
+    doc: Document<'a>,
+}
+
+impl<'a> Seen<'a> {
+    /// None when roxmltree finds the text isn't valid XML.
+    fn read(xml: &'a str) -> Option<Seen<'a>> {
+        let (bom, body) = match xml.strip_prefix(BOM) {
+            Some(body) => (true, body),
+            None => (false, xml),
+        };
+        let options = ParsingOptions {
+            allow_dtd: true,
+            ..ParsingOptions::default()
+        };
+        let doc = Document::parse_with_options(body, options).ok()?;
+        Some(Seen { bom, body, doc })
+    }
+
+    /// Each `rdf:Description` that isn't inside another, in order. These hold Cerno's fields.
+    fn descriptions(&self) -> impl Iterator<Item = Node<'_, 'a>> {
+        let top = |node: &Node| {
+            is_description(node) && !node.ancestors().skip(1).any(|a| is_description(&a))
+        };
+        self.doc.descendants().filter(top)
+    }
+
+    /// The value of the first copy of the field `local` in `ns`, the only one Cerno reads. A
+    /// description's attributes come before its child elements.
+    fn first(&self, ns: &str, local: &str) -> Option<String> {
+        self.descriptions().find_map(|description| {
+            let is = |name: ExpandedName| name.namespace() == Some(ns) && name.name() == local;
+            let attribute = description
+                .attributes()
+                .find(|a| a.namespace() == Some(ns) && a.name() == local);
+            if let Some(attribute) = attribute {
+                return Some(attribute.value().to_owned());
             }
-        }
-        for (range, prefix) in declarations(body, description.range().start) {
-            let uri = description.lookup_namespace_uri(prefix);
-            if uri.is_some_and(|uri| CERNOS_NAMESPACES.contains(&uri)) {
-                cuts.push(range);
-            }
-        }
-        for child in description.children().filter(Node::is_element) {
-            let name = child.tag_name();
-            if is_cernos(name.namespace().unwrap_or_default(), name.name()) {
-                cuts.push(child.range());
-            }
+            let element = description
+                .children()
+                .find(|c| c.is_element() && is(c.tag_name()))?;
+            Some(element.children().filter_map(|c| c.text()).collect())
+        })
+    }
+
+    /// The namespaces whose declarations Cerno may remove: its own, and those it says it added.
+    fn added(&self) -> Vec<&'static str> {
+        let flag = |local| {
+            self.first(CERNO_NS, local)
+                .is_some_and(|v| v.trim() == "True")
+        };
+        let mut added = vec![CERNO_NS];
+        added.extend(flag("AddedXmp").then_some(XMP_NS));
+        added.extend(flag("AddedTiff").then_some(TIFF_NS));
+        added
+    }
+
+    /// The photo's rating from other apps: the rating, or the one kept under a delete mark. A
+    /// blank one is none, and so is a kept -1.
+    fn rating(&self) -> Option<String> {
+        let get = |ns, local| self.first(ns, local).filter(|v| !v.trim().is_empty());
+        let rating = get(XMP_NS, "Rating");
+        match rating.as_deref().map(str::trim) {
+            Some("-1") => get(CERNO_NS, "RatingBefore").filter(|v| v.trim() != "-1"),
+            _ => rating,
         }
     }
-    cuts.sort_by_key(|cut| cut.start);
-    let mut out = String::with_capacity(body.len() + BOM.len_utf8());
-    if bom {
-        out.push(BOM);
+
+    /// The text after any byte order mark, without Cerno's fields and without the declarations of
+    /// the namespaces in `added`, each with the white space before it. Cerno declares xmp and tiff
+    /// only on the first description, and its own namespace on any.
+    fn without_cernos_fields(&self, added: &[&str]) -> String {
+        let mut cuts: Vec<Range<usize>> = Vec::new();
+        for (n, description) in self.descriptions().enumerate() {
+            for attribute in description.attributes() {
+                if is_cernos(attribute.namespace().unwrap_or_default(), attribute.name()) {
+                    cuts.push(attribute.range());
+                }
+            }
+            for (range, prefix) in declarations(self.body, description.range().start) {
+                let uri = description.lookup_namespace_uri(prefix).unwrap_or_default();
+                if added.contains(&uri) && (n == 0 || uri == CERNO_NS) {
+                    cuts.push(range);
+                }
+            }
+            for child in description.children().filter(Node::is_element) {
+                let name = child.tag_name();
+                if is_cernos(name.namespace().unwrap_or_default(), name.name()) {
+                    cuts.push(child.range());
+                }
+            }
+        }
+        cuts.sort_by_key(|cut| cut.start);
+        let mut out = String::with_capacity(self.body.len());
+        let mut from = 0;
+        for cut in cuts {
+            let start = self.body[..cut.start]
+                .trim_end_matches([' ', '\t', '\r', '\n'])
+                .len();
+            out.push_str(&self.body[from..start.max(from)]);
+            from = cut.end;
+        }
+        out.push_str(&self.body[from..]);
+        out
     }
-    let mut from = 0;
-    for cut in cuts {
-        let start = body[..cut.start]
-            .trim_end_matches([' ', '\t', '\r', '\n'])
-            .len();
-        out.push_str(&body[from..start.max(from)]);
-        from = cut.end;
-    }
-    out.push_str(&body[from..]);
-    Some(out)
 }
 
 /// The namespace declarations in the start tag at `start` of `xml`, each as its bytes and its
@@ -282,19 +358,38 @@ pub(crate) const SEEDS: [(&str, u8, &str); 3] = [
 mod tests {
     use super::*;
 
+    fn without_cernos_fields(xml: &str) -> Option<String> {
+        let seen = Seen::read(xml)?;
+        Some(seen.without_cernos_fields(&seen.added()))
+    }
+
     #[test]
-    fn cernos_fields_and_their_namespaces_are_cut_out() {
+    fn cernos_fields_are_cut_out_and_another_apps_namespace_stays() {
         let left = without_cernos_fields(BRIDGE).unwrap();
-        assert!(left.starts_with(BOM));
-        assert!(!left.contains("Rating") && !left.contains("Orientation"));
-        // The xmp namespace goes, though another app's field uses it, since Cerno may have added it.
-        assert!(left.contains("xmp:CreatorTool=\"Bridge\">\n  </rdf:Description>"));
-        assert!(left.contains("<rdf:Description rdf:about=\"\"\n   xmp:CreatorTool"));
+        assert!(
+            !left.contains("Rating") && !left.contains("Orientation"),
+            "{left}"
+        );
+        // No cerno:AddedXmp says Cerno declared it.
+        let attributes = "rdf:about=\"\"\n    xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n   xmp:CreatorTool=\"Bridge\">\n  </rdf:Description>";
+        assert!(left.contains(attributes), "{left}");
+    }
+
+    #[test]
+    fn a_namespace_cerno_added_is_cut_out() {
+        let made = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        assert!(!without_cernos_fields(&made).unwrap().contains("xmlns:xmp"));
+    }
+
+    #[test]
+    fn another_apps_rating_is_read_under_a_delete_mark() {
+        assert_eq!(Seen::read(BRIDGE).unwrap().rating().as_deref(), Some("3"));
+        assert_eq!(Seen::read(DIGIKAM).unwrap().rating().as_deref(), Some("4"));
     }
 
     #[test]
     fn a_text_that_isnt_xml_has_nothing_to_compare() {
-        assert_eq!(without_cernos_fields("<a><b></a>"), None);
+        assert!(Seen::read("<a><b></a>").is_none());
     }
 
     #[test]
@@ -312,8 +407,23 @@ mod tests {
     #[test]
     #[should_panic(expected = "every byte outside Cerno's fields stays as it was")]
     fn a_changed_byte_elsewhere_fails() {
-        let kept = without_cernos_fields(BRIDGE);
-        read_back(kept.as_deref(), Some(&BRIDGE.replace("Bridge", "Bridgf")));
+        read_back(BRIDGE, Some(&BRIDGE.replace("Bridge", "Bridgf")));
+    }
+
+    #[test]
+    #[should_panic(expected = "another app's rating stays")]
+    fn a_lost_rating_fails() {
+        // A delete mark that doesn't keep the rating it replaced.
+        read_back(
+            BRIDGE,
+            Some(&BRIDGE.replace("xmp:Rating=\"3\"", "xmp:Rating=\"-1\"")),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Cerno deletes only a sidecar it made that has nothing else in it")]
+    fn deleting_another_apps_sidecar_fails() {
+        read_back(BRIDGE, None);
     }
 
     /// The fuzz test starts from a sidecar that's there. Each mark goes in a new one here.
