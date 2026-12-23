@@ -47,23 +47,20 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    state_folder(macos, var, "")
+    let base = state_folder(macos, var)?;
+    Some(if macos { base } else { base.join("logs") })
 }
 
-/// The folder `name` in the log folder on macOS, or beside it on Linux, as `default_folder` finds
-/// that. An empty `name` gives the log folder itself.
-pub(crate) fn state_folder(
-    macos: bool,
-    var: impl Fn(&str) -> Option<OsString>,
-    name: &str,
-) -> Option<PathBuf> {
+/// The folder that Cerno's logs and crash reports go in: `~/Library/Logs/Cerno` on macOS, and on
+/// Linux `$XDG_STATE_HOME/cerno`, or `~/.local/state/cerno` when that isn't set. None when there
+/// is no home folder.
+pub(crate) fn state_folder(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let home = || absolute(&var, "HOME");
     if macos {
-        return Some(home()?.join("Library/Logs/Cerno").join(name));
+        return Some(home()?.join("Library/Logs/Cerno"));
     }
     let state = absolute(&var, "XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")))?;
-    let name = if name.is_empty() { "logs" } else { name };
-    Some(state.join("cerno").join(name))
+    Some(state.join("cerno"))
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
@@ -108,6 +105,9 @@ pub fn newest(folder: &Path) -> Option<PathBuf> {
 /// The last `lines` lines of the file at `path`. Only the end of the file is read, since a log
 /// can be 50 MB long (D-148). A line that isn't UTF-8 has its bad bytes replaced.
 pub fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
+    if lines == 0 {
+        return Ok(String::new());
+    }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut size: u64 = 64 * 1024;
@@ -118,22 +118,15 @@ pub fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
         file.read_to_end(&mut bytes)?;
         // A last line without its line break counts as a line.
         let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-        let breaks: Vec<usize> = body
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| **b == b'\n')
-            .map(|(at, _)| at)
-            .collect();
-        if breaks.len() >= lines || start == 0 {
+        // The line break before the first of the lines wanted.
+        let breaks = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n');
+        let before = breaks.map(|(at, _)| at).nth(lines - 1);
+        match before {
+            Some(at) => return Ok(String::from_utf8_lossy(&bytes[at + 1..]).into_owned()),
             // The first line read may be cut, unless the read began at the file's start.
-            let from = match breaks.len().checked_sub(lines) {
-                Some(skip) if lines > 0 => breaks[skip] + 1,
-                Some(_) => bytes.len(),
-                None => 0,
-            };
-            return Ok(String::from_utf8_lossy(&bytes[from..]).into_owned());
+            None if start == 0 => return Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            None => size *= 4,
         }
-        size *= 4;
     }
 }
 

@@ -37,21 +37,20 @@ pub struct Reports {
 /// A panic as the failing thread sees it. The backtrace is taken there, and its names are looked up
 /// on the thread that writes, which may have to wait for them.
 struct Caught {
-    message: String,
-    place: Option<String>,
-    thread: String,
+    panic: Panic,
     backtrace: Backtrace,
 }
 
 impl Caught {
     fn of(info: &PanicHookInfo) -> Caught {
-        Caught {
-            message: info
-                .payload_as_str()
-                .unwrap_or("a panic with no message")
-                .to_owned(),
+        let message = info.payload_as_str().unwrap_or("a panic with no message");
+        let panic = Panic {
+            message: message.to_owned(),
             place: info.location().map(ToString::to_string),
             thread: thread::current().name().unwrap_or("unnamed").to_owned(),
+        };
+        Caught {
+            panic,
             backtrace: Backtrace::force_capture(),
         }
     }
@@ -71,48 +70,50 @@ impl Reports {
         }));
     }
 
-    /// Writes a report for the panic that `info` tells of, and gives its path. The report is
-    /// written on a thread of its own, so a lock that the failing thread holds can't stop it. The
-    /// failing thread waits for it for `WAIT` at most, and then gives None.
-    fn report(self: &Arc<Self>, info: &PanicHookInfo) -> Option<PathBuf> {
+    /// Writes a report for the panic that `info` tells of. The report is written on a thread of
+    /// its own, so a lock that the failing thread holds can't stop it. The failing thread waits for
+    /// it for `WAIT` at most.
+    fn report(self: &Arc<Self>, info: &PanicHookInfo) {
         let caught = Caught::of(info);
-        // Nothing would write the queued lines while their own thread waits here.
-        let wait_for_log = caught.thread != log_file::THREAD;
         let (send, done) = mpsc::channel();
         let reports = self.clone();
         let spawned = thread::Builder::new().name(THREAD.into()).spawn(move || {
-            let _ = send.send(reports.write(caught, wait_for_log));
+            reports.write(caught);
+            let _ = send.send(());
         });
-        if let Err(e) = spawned {
-            eprintln!("cerno: can't start writing a crash report: {e}");
-            return None;
+        match spawned {
+            Ok(_) => {
+                let _ = done.recv_timeout(WAIT);
+            }
+            Err(e) => eprintln!("cerno: can't start writing a crash report: {e}"),
         }
-        done.recv_timeout(WAIT).ok().flatten()
     }
 
-    /// Writes the report for `caught`, and gives its path. The part up to the log is written
-    /// first, so a report that runs out of time still has it. Then the error goes in the log,
-    /// which this waits to be written when `wait_for_log` is true (D-154). The last lines of the
-    /// log go at the end.
-    fn write(&self, caught: Caught, wait_for_log: bool) -> Option<PathBuf> {
+    /// Writes the report for `caught`. The part up to the log is written first, so a report that
+    /// runs out of time still has it. Then the error goes in the log, and this waits for the log's
+    /// thread to write it (D-154). The last lines of the log go at the end.
+    fn write(&self, caught: Caught) {
+        let Caught { panic, backtrace } = caught;
         let now = Local::now();
-        let panic = Panic {
-            message: caught.message,
-            place: caught.place,
-            thread: caught.thread,
-            backtrace: caught.backtrace.to_string(),
+        let text = report_text(
+            &self.system,
+            &panic,
+            &backtrace.to_string(),
+            now,
+            &self.homes,
+        );
+        let path = match write_report(&self.folder, now.naive_local(), &text) {
+            Ok(path) => path,
+            Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
         };
-        let text = report_text(&self.system, &panic, now, &self.homes);
-        let path = write_report(&self.folder, now.naive_local(), &text)
-            .inspect_err(|e| eprintln!("cerno: can't write a crash report: {e}"))
-            .ok()?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         log::error!(
             "Cerno hit an error on the thread {}, and saved the crash report {name}: {}",
             panic.thread,
             panic.message.trim_end(),
         );
-        if wait_for_log {
+        // Nothing would write the queued lines while their own thread waits for this.
+        if panic.thread != log_file::THREAD {
             log::logger().flush();
         }
         let log = self.log_folder.as_deref().and_then(log_file::newest);
@@ -121,7 +122,6 @@ impl Reports {
             eprintln!("cerno: can't add the log to the crash report {name}: {e}");
         }
         keep_newest(&self.folder);
-        Some(path)
     }
 }
 
@@ -169,6 +169,13 @@ pub(crate) mod tests {
         output
     }
 
+    fn read_all(paths: &[PathBuf]) -> Vec<String> {
+        paths
+            .iter()
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect()
+    }
+
     /// Reports written to `folder`/crashes, with the home folder `folder`.
     fn reports_in(folder: &Path) -> Reports {
         Reports {
@@ -205,10 +212,7 @@ pub(crate) mod tests {
 
         let found = reports(&tmp.path().join("crashes")).unwrap();
         assert_eq!(found.len(), 2, "{stderr}");
-        let texts: Vec<String> = found
-            .iter()
-            .map(|p| fs::read_to_string(p).unwrap())
-            .collect();
+        let texts = read_all(&found);
         let home = tmp.path().to_str().unwrap();
         for (text, (thread, message)) in texts.iter().zip([
             ("loader", "can't load ~/Photos/a.jpg"),
@@ -283,10 +287,7 @@ pub(crate) mod tests {
         let found = reports(&tmp.path().join("crashes")).unwrap();
         assert_eq!(found.len(), 2);
         // Each has its part up to the log, and the one that didn't wait has the end too.
-        let texts: Vec<String> = found
-            .iter()
-            .map(|p| fs::read_to_string(p).unwrap())
-            .collect();
+        let texts = read_all(&found);
         let first = texts.iter().find(|t| t.contains("Thread: loader")).unwrap();
         assert!(first.contains("\nBacktrace:\n"), "{first}");
         let log_thread = format!("Thread: {}\n", log_file::THREAD);
