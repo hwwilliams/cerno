@@ -134,7 +134,7 @@ pub struct Marks {
     asked: HashMap<OsString, u64>,
     asks: u64,
     /// The marks read or made so far. A photo that isn't here hasn't been read yet.
-    marks: HashMap<PathBuf, Held>,
+    marks: HashMap<OsString, Held>,
     /// How many writes there have been. Each one's number tells it apart.
     writes: u64,
     /// The marks made since the window last started over, oldest first, for undo.
@@ -344,7 +344,7 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
-                    if let Some(held) = self.marks.get_mut(&write.shown)
+                    if let Some(held) = self.marks.get_mut(write.shown.as_os_str())
                         && held.writing == Some(write.number)
                     {
                         held.writing = None;
@@ -369,7 +369,7 @@ impl Marks {
                     }
                     match result {
                         Ok(orientation) => {
-                            if let Some(held) = self.marks.get_mut(&key) {
+                            if let Some(held) = self.marks.get_mut(key.as_os_str()) {
                                 held.orientation = orientation;
                             }
                             self.turned.push(key);
@@ -388,12 +388,12 @@ impl Marks {
 
     /// Takes in what was `read` for a photo. A mark made since stays, as it's about to be written.
     fn take_in(&mut self, key: PathBuf, read: Held) {
-        let Some(held) = self.marks.get_mut(&key) else {
+        let Some(held) = self.marks.get_mut(key.as_os_str()) else {
             // Its picture may have loaded before that, and nothing else would tell that it turned.
             if (read.written).is_some_and(|written| written + CLOCK_SLACK >= self.began) {
                 self.turned.push(key.clone());
             }
-            self.marks.insert(key, read);
+            self.marks.insert(key.into(), read);
             self.version += 1;
             return;
         };
@@ -413,7 +413,7 @@ impl Marks {
         let Some(&ask) = self.asked.get(key.as_os_str()) else {
             return;
         };
-        if !self.marks.contains_key(&key) {
+        if !self.marks.contains_key(key.as_os_str()) {
             // Its picture may show a turn that nothing else knows of, and that may be gone.
             self.turned.push(key.clone());
         }
@@ -424,19 +424,18 @@ impl Marks {
         self.shared.wake.notify_one();
     }
 
-    /// Lets go of what's known of the photos with these rows' keys, which are gone. Another one by the
-    /// same name is read afresh. Marks still waiting are written all the same.
-    pub fn forget(&mut self, keys: &HashSet<PathBuf>) {
-        if keys.is_empty() {
-            return;
-        }
+    /// Lets go of what's known of the photos with these rows' keys, which are gone or may be others now.
+    /// Another one by the same name is read afresh. Marks still waiting are written all the same.
+    pub fn forget<'a>(&mut self, keys: impl IntoIterator<Item = &'a PathBuf>) {
         let mut queue = lock(&self.shared);
         for key in keys {
-            self.asked.remove(key.as_os_str());
-            self.marks.remove(key);
-            queue.photos.remove(key.as_os_str());
+            let was_asked = self.asked.remove(key.as_os_str()).is_some();
+            let was_known = self.marks.remove(key.as_os_str()).is_some();
+            if was_asked || was_known {
+                queue.photos.remove(key.as_os_str());
+                self.version += 1;
+            }
         }
-        self.version += 1;
     }
 
     /// Asks for the marks of `rows`. Photos asked for before aren't read again.
@@ -540,27 +539,36 @@ impl Marks {
 
     /// What's known of the photo, by its row's key, read now if it hasn't been yet.
     fn held(&mut self, key: &Path, photo: &Photo) -> &mut Held {
-        if !self.marks.contains_key(key) {
+        if !self.marks.contains_key(key.as_os_str()) {
             self.take_in(key.to_path_buf(), read(photo));
         }
-        self.marks.get_mut(key).expect("it was just taken in")
+        self.marks
+            .get_mut(key.as_os_str())
+            .expect("it was just taken in")
     }
 
     /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
     /// when it can't be. `is_known` tells those apart.
     pub fn get(&self, key: &Path) -> Option<&Mark> {
-        self.marks.get(key)?.mark.as_ref().ok()?.as_ref()
+        self.marks
+            .get(key.as_os_str())?
+            .mark
+            .as_ref()
+            .ok()?
+            .as_ref()
     }
 
     /// Whether the photo's sidecar has been read, so that `get` can say that it has no mark.
     pub fn is_known(&self, key: &Path) -> bool {
-        self.marks.get(key).is_some_and(|held| held.mark.is_ok())
+        self.marks
+            .get(key.as_os_str())
+            .is_some_and(|held| held.mark.is_ok())
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
     /// None when it hasn't been read yet, or not since the window last started over.
     pub fn known(&self, key: &Path) -> Option<Result<Option<&Mark>, Unreadable>> {
-        let held = self.marks.get(key)?;
+        let held = self.marks.get(key.as_os_str())?;
         let read_since = held.writing.is_none_or(|write| write > self.old_writes);
         let mark = held.mark.as_ref().map(Option::as_ref);
         read_since.then_some(mark.map_err(|error| *error))

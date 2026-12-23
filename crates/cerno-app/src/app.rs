@@ -1,13 +1,15 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn, orient_point,
+    Cache, Change, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn,
+    orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -349,27 +351,44 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
-        let mut sidecars = HashMap::new();
-        for change in scan.take_changes() {
-            let Some(key) = change.photo.key().map(Path::to_path_buf) else {
+        // By the photo's key, the newest of each. Whole strings hash faster than paths.
+        let mut changes: HashMap<OsString, Change> = HashMap::new();
+        for mut change in scan.take_changes() {
+            let Some(key) = change.photo.key().map(OsString::from) else {
                 continue;
             };
-            if change.files {
-                self.changed.insert(key.clone());
-            } else {
-                sidecars.insert(key.clone(), change.photo.clone());
-            }
-            // Also when its files changed. It may be another photo with the same name, which has a
-            // mark of its own.
-            self.marks.renew(key, change.photo);
+            change.files |= changes.get(&key).is_some_and(|before| before.files);
+            changes.insert(key, change);
         }
-        // The rows aren't built again for these, and one may have another sidecar now.
-        if !sidecars.is_empty() {
+        if !changes.is_empty() {
+            let files = changes.iter().filter(|(_, change)| change.files);
+            self.changed
+                .extend(files.map(|(key, _)| PathBuf::from(key)));
+            // The rows aren't built again for a sidecar, and one may have another now.
             for row in self.show.photos_mut().iter_mut().chain(&mut self.rows) {
-                if let Some(photo) = sidecars.get(&row.key) {
-                    row.photo = photo.clone();
+                if let Some(change) = changes.get(row.key.as_os_str())
+                    && !change.files
+                {
+                    row.photo = change.photo.clone();
                 }
             }
+            // One whose files changed may be another photo with the same name, which has a mark of its
+            // own. In view, it keeps the old one until that's read. Out of view, the old one would only
+            // mislead the filter.
+            for row in self.show.photos() {
+                if let Some(change) = changes.remove(row.key.as_os_str()) {
+                    self.marks.renew(row.key.clone(), change.photo);
+                }
+            }
+            let mut others = Vec::new();
+            for (key, change) in changes {
+                if change.files {
+                    others.push(PathBuf::from(key));
+                } else {
+                    self.marks.renew(key.into(), change.photo);
+                }
+            }
+            self.marks.forget(&others);
         }
         if let Some(why) = scan.take_unwatched() {
             self.notice.warn(list::unwatched(&why));
