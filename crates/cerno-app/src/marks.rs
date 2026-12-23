@@ -531,6 +531,8 @@ impl Marks {
         self.asked.clear();
         for held in self.marks.values_mut() {
             held.write = 0;
+            // For `read_now`, which then doesn't wait for `want`.
+            held.done = true;
         }
     }
 
@@ -917,6 +919,23 @@ pub(crate) mod tests {
         let written = marks.when_written();
         written.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(cerno_core::read_mark(&rows[1].photo).unwrap(), None);
+    }
+
+    #[test]
+    fn a_key_reads_a_mark_again_after_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        assert_eq!(marks.read_now(&rows[0]), None);
+        marks.set(&rows[1], delete());
+        write_next(&marks, &mut Writer::default(), false);
+        marks.poll();
+        // Another app marks one and takes the other's mark away.
+        write_mark(&rows[0].photo, delete().as_ref()).unwrap();
+        write_mark(&rows[1].photo, None).unwrap();
+        marks.read_again();
+        assert_eq!(marks.read_now(&rows[0]), delete());
+        assert_eq!(marks.read_now(&rows[1]), None);
     }
 
     #[test]
