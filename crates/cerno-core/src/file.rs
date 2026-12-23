@@ -111,21 +111,29 @@ impl Id {
     }
 }
 
-/// Whether the file at `path` was written, renamed or put there at `time` or later. An app can set the
-/// time a file was saved, but not this one. True where the system doesn't keep it.
-pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+/// The second in which the file at `path` was last written, renamed or put there. An app can set the
+/// time a file was saved, but not this one. For a link, it's the later of its own time and its file's. Now
+/// where the system doesn't keep it.
+pub fn touched(path: &Path) -> io::Result<SystemTime> {
+    let meta = fs::metadata(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let since = time.duration_since(SystemTime::UNIX_EPOCH);
-        let since = since.unwrap_or_default().as_secs() as i64;
-        fs::metadata(path).is_ok_and(|meta| meta.ctime() >= since)
+        let at = meta.ctime().max(fs::symlink_metadata(path)?.ctime());
+        Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(at.max(0) as u64))
     }
     #[cfg(not(unix))]
     {
-        let _ = time;
-        exists(path).unwrap_or(false)
+        let _ = meta;
+        Ok(SystemTime::now())
     }
+}
+
+/// Whether the file at `path` was `touched` at `time` or later.
+pub(crate) fn touched_since(path: &Path, time: SystemTime) -> bool {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    let since = Duration::from_secs(since.unwrap_or_default().as_secs());
+    touched(path).is_ok_and(|at| at >= SystemTime::UNIX_EPOCH + since)
 }
 
 /// Whether anything is at `path`, a link to nothing included.
@@ -300,6 +308,19 @@ pub(crate) fn sync_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_there_now_counts_as_touched_now_whatever_it_links_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        // It was there before this was built.
+        let old = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let link = tmp.path().join("a.xmp");
+        std::os::unix::fs::symlink(old, &link).unwrap();
+        assert!(touched(&link).unwrap() > touched(old).unwrap());
+        std::os::unix::fs::symlink("gone", tmp.path().join("b.xmp")).unwrap();
+        assert!(touched(&tmp.path().join("b.xmp")).is_err());
+    }
 
     #[test]
     fn a_bare_file_name_is_in_the_current_folder() {

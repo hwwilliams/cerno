@@ -55,6 +55,9 @@ pub struct Wanted<'a> {
     pub size: Size,
 }
 
+/// A photo's width and height at 100%, and the orientation it shows in.
+pub type Shape = ((u32, u32), u16);
+
 /// What the view shows for a photo's picture.
 pub enum Shown<'a> {
     Loading,
@@ -476,6 +479,12 @@ impl Picture {
     pub fn full(&self, key: &Path) -> Option<(u32, u32)> {
         let loaded = self.loaded.get(key)?;
         loaded.texture.is_some().then_some(loaded.full)
+    }
+
+    /// The photo's width and height at 100% and the orientation it shows in, by its key, once a picture
+    /// of it has loaded. A place on the photo stays the same while these do.
+    pub fn shape(&self, key: &Path) -> Option<Shape> {
+        Some((self.full(key)?, self.orientation(key)?))
     }
 
     /// The EXIF orientation the photo's picture was turned by, by its key, once one has loaded.

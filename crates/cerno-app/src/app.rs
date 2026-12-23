@@ -1,13 +1,15 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn, orient_point,
+    Cache, Change, DeleteMark, Folder, Mark, Photo, Scan, Settings, ShotDetails, Size, Turn,
+    orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -27,7 +29,7 @@ use crate::notice::Notice;
 use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
-use crate::picture::{Picture, Shown, Wanted};
+use crate::picture::{self, Picture, Shown, Wanted};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Filter, Show};
 use crate::slots::{self, Slots};
@@ -188,8 +190,8 @@ pub struct App {
     /// How full view's picture is zoomed. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
-    /// The current photo's key, and its size at 100% when its picture last loaded.
-    seen_size: Option<(PathBuf, (u32, u32))>,
+    /// The current photo's key, and its shape when its picture last loaded.
+    seen_shape: Option<(PathBuf, picture::Shape)>,
     /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
@@ -266,7 +268,7 @@ impl App {
             in_view: true,
             full_view: false,
             zoom: Zoom::default(),
-            seen_size: None,
+            seen_shape: None,
             zoom_key: false,
             show_clipped: false,
             show_details: true,
@@ -353,10 +355,45 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
-        let changes = scan.take_changes();
-        let files = changes.iter().filter(|change| change.files);
-        self.changed
-            .extend(files.filter_map(|change| Some(change.photo.key()?.to_path_buf())));
+        // By the photo's key, the newest of each. Whole strings hash faster than paths.
+        let mut changes: HashMap<OsString, Change> = HashMap::new();
+        for mut change in scan.take_changes() {
+            let Some(key) = change.photo.key().map(OsString::from) else {
+                continue;
+            };
+            change.files |= changes.get(&key).is_some_and(|before| before.files);
+            changes.insert(key, change);
+        }
+        if !changes.is_empty() {
+            let files = changes.iter().filter(|(_, change)| change.files);
+            self.changed
+                .extend(files.map(|(key, _)| PathBuf::from(key)));
+            // The rows aren't built again for a sidecar, and one may have another now.
+            for row in self.show.photos_mut().iter_mut().chain(&mut self.rows) {
+                if let Some(change) = changes.get(row.key.as_os_str())
+                    && !change.files
+                {
+                    row.photo = change.photo.clone();
+                }
+            }
+            // One whose files changed may be another photo with the same name, which has a mark of its
+            // own. In view, it keeps the old one until that's read. Out of view, the old one would only
+            // mislead the filter.
+            for row in self.show.photos() {
+                if let Some(change) = changes.remove(row.key.as_os_str()) {
+                    self.marks.renew(row.key.clone(), change.photo);
+                }
+            }
+            let mut others = Vec::new();
+            for (key, change) in changes {
+                if change.files {
+                    others.push(PathBuf::from(key));
+                } else {
+                    self.marks.renew(key.into(), change.photo);
+                }
+            }
+            self.marks.forget(&others);
+        }
         if let Some(why) = scan.take_unwatched() {
             self.notice.warn(list::unwatched(&why));
         }
@@ -373,7 +410,8 @@ impl App {
         }
         let began = Instant::now();
         if let Some(selected) = &self.selected {
-            self.show.set_photos(list::rows(scan.scanned(), selected));
+            let gone = self.show.set_photos(list::rows(scan.scanned(), selected));
+            self.marks.forget(&gone);
             self.name_slot = None;
         }
         for key in self.changed.drain() {
@@ -424,7 +462,7 @@ impl App {
                 && same
                 && old != key
             {
-                if let Some((seen, _)) = &mut self.seen_size
+                if let Some((seen, _)) = &mut self.seen_shape
                     && *seen == old
                 {
                     *seen = key.to_path_buf();
@@ -1567,26 +1605,38 @@ impl App {
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
-        let Some(row) = self.marks.undo() else {
+        let Some(row) = self.marks.to_undo().cloned() else {
             return self.notice.say("Nothing to undo.");
         };
-        if self.show.photos().iter().any(|r| r.key == row.key) {
-            self.show.keep(&row.key);
-            self.update_rows();
-            if let Some(i) = self.rows.iter().position(|r| r.key == row.key) {
-                self.current.pick(&self.rows, i);
-            }
-        } else if let Some(folder) = row.key.parent() {
+        // It may have got, lost or changed its JPEG since, and then its row has another key.
+        let row_now = |show: &Show| {
+            let photos = show.photos();
+            let found = browse::find_again(photos, &row);
+            Some(photos[found.or_else(|| browse::row_of(photos, &row.key))?].clone())
+        };
+        let mut now = row_now(&self.show);
+        if now.is_none()
+            && let Some(folder) = row.key.parent()
+        {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
             self.keep_viewed();
             self.select_folder(folder.to_path_buf());
             self.show.keep(&row.key);
-            self.current.start_at(Some(row.key));
+            self.current.start_at(Some(row.key.clone()));
             self.reveal_folder = true;
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
             self.picked_folder = true;
             self.refresh();
+            now = row_now(&self.show);
         }
+        if let Some(now) = &now {
+            self.show.keep(&now.key);
+            self.update_rows();
+            if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
+                self.current.pick(&self.rows, i);
+            }
+        }
+        self.marks.undo(now.as_ref().unwrap_or(&row));
         self.flash.clear();
         self.notice.say("Mark undone.");
     }
@@ -1597,17 +1647,13 @@ impl App {
             self.notice.warn(failed.to_string());
         }
         for key in self.marks.take_turned() {
-            // Zoomed, it would come back somewhere else in the photo.
-            if self.current.key() == Some(key.as_path()) {
-                self.zoom.fit();
-            }
             self.picture.renew(&key);
             self.thumbs.renew(&key);
         }
     }
 
-    /// Takes in the pictures loaded. When the current photo comes back in another size, zoomed, it would
-    /// show another part of it, so it fits again.
+    /// Takes in the pictures loaded. When the current photo comes back turned or in another size, zoomed,
+    /// it would show another part of it, so it fits again.
     fn poll_picture(&mut self) {
         self.picture.poll();
         let Some(key) = self.current.key() else {
@@ -1617,11 +1663,11 @@ impl App {
         if self.picture.is_outdated(key) {
             return;
         }
-        let Some(size) = self.picture.full(key) else {
+        let Some(shape) = self.picture.shape(key) else {
             return;
         };
-        let seen = self.seen_size.replace((key.to_path_buf(), size));
-        if seen.is_some_and(|(seen, before)| seen == key && before != size) {
+        let seen = self.seen_shape.replace((key.to_path_buf(), shape));
+        if seen.is_some_and(|(seen, before)| seen == key && before != shape) {
             self.zoom.fit();
         }
     }
@@ -2658,16 +2704,33 @@ mod tests {
         app.mark(MarkKey::Delete);
         app.pick_filter(Filter::Unmarked);
         assert_eq!(shown(&app), "Ce");
-        let wait_for = |app: &mut App, expected: &str| {
+        let poll_until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while shown(app) != expected {
-                assert!(Instant::now() < deadline, "{expected} never showed");
+            while !there(app) {
+                assert!(Instant::now() < deadline, "it never came: {}", shown(app));
                 std::thread::sleep(Duration::from_millis(1));
                 app.poll_marks();
                 app.refresh();
                 app.update_rows();
             }
         };
+        let wait_for = |app: &mut App, expected: &str| {
+            poll_until(app, &|app| shown(app) == expected);
+        };
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        wait_for(&mut app, "aCe");
+        // One marked elsewhere stays in view until another filter is picked.
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        cerno_core::write_mark(&a, Some(&Mark::Delete)).unwrap();
+        poll_until(&mut app, &|app| {
+            app.marks.get(&tmp.path().join("a.jpg")) == Some(&Mark::Delete)
+        });
+        assert_eq!(shown(&app), "aCe");
+        // Another photo comes by its name, without a mark.
+        for file in ["a.jpg", "a.xmp"] {
+            fs::remove_file(tmp.path().join(file)).unwrap();
+        }
+        wait_for(&mut app, "Ce");
         File::create(tmp.path().join("a.jpg")).unwrap();
         wait_for(&mut app, "aCe");
         // The next one that shows takes the place of one that goes.
@@ -2732,6 +2795,27 @@ mod tests {
         assert_eq!(shown(&app), "aDf");
         app.pick_filter(Filter::Delete);
         assert_eq!(shown(&app), "Bce");
+    }
+
+    #[test]
+    fn undo_shows_a_photo_the_filter_hides_that_got_its_jpeg_since() {
+        let tmp = shoot(&["a.raf", "b.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.mark(MarkKey::Delete);
+        app.pick_filter(Filter::Unmarked);
+        File::create(tmp.path().join("a.jpg")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.show.photos()[0].kind != cerno_core::Kind::RafJpg || app.show.is_reading() {
+            assert!(Instant::now() < deadline, "the JPEG never came");
+            std::thread::sleep(Duration::from_millis(1));
+            app.poll_marks();
+            app.refresh();
+            app.update_rows();
+        }
+        assert_eq!(shown(&app), "B");
+        app.undo();
+        assert_eq!(shown(&app), "Ab");
     }
 
     #[test]

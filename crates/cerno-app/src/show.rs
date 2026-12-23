@@ -4,7 +4,7 @@
 //! Whether a photo shows is settled once, when its mark is first known. It then holds until another
 //! filter or folder is picked, so a photo whose mark changes stays where it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -119,6 +119,10 @@ impl Show {
         &self.photos
     }
 
+    pub fn photos_mut(&mut self) -> &mut [Row] {
+        &mut self.photos
+    }
+
     pub fn filter(&self) -> &Filter {
         &self.filter
     }
@@ -169,13 +173,20 @@ impl Show {
         self.filter == Filter::All || !self.is_reading()
     }
 
-    /// Takes in the folder's photos, as the scan has them now.
-    pub fn set_photos(&mut self, photos: Vec<Row>) {
+    /// Takes in the folder's photos, as the scan has them now. Gives the keys of those that are gone.
+    pub fn set_photos(&mut self, photos: Vec<Row>) -> HashSet<PathBuf> {
+        // Whole strings hash faster than paths, which go part by part.
+        let there: HashMap<&OsStr, &Row> = (photos.iter())
+            .map(|row| (row.key.as_os_str(), row))
+            .collect();
         if self.filter != Filter::All {
-            carry_over(&mut self.settled, &self.photos, &photos);
+            carry_over(&mut self.settled, &self.photos, &there);
         }
+        let gone = (self.photos.iter()).filter(|row| !there.contains_key(row.key.as_os_str()));
+        let gone = gone.map(|row| row.key.clone()).collect();
         self.photos = photos;
         self.stale = true;
+        gone
     }
 
     pub fn pick(&mut self, filter: Filter) {
@@ -228,15 +239,11 @@ impl Show {
     }
 }
 
-/// Brings `settled` up to date with `photos`, which come after `before`. A photo is the same one as long
-/// as it has its RAF, whatever its key is now, and goes on as it was. Without that RAF, it's the one with
-/// its JPEG. Where two become one, it shows when either did. One kept before the scan found it isn't in
-/// either, and stays.
-fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Row]) {
-    // Whole strings hash faster than paths, which go part by part.
-    let there: HashMap<&OsStr, &Row> = (photos.iter())
-        .map(|row| (row.key.as_os_str(), row))
-        .collect();
+/// Brings `settled` up to date with the photos that are `there` now, by their keys, after those from
+/// `before`. A photo is the same one as long as it has its RAF, whatever its key is now, and goes on as
+/// it was. Without that RAF, it's the one with its JPEG. Where two become one, it shows when either did.
+/// One kept before the scan found it isn't in either, and stays.
+fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], there: &HashMap<&OsStr, &Row>) {
     // Gone, or now without the RAF it had. Another photo may have its key then.
     let has_moved = |row: &&Row| {
         let now = there.get(row.key.as_os_str());
@@ -248,9 +255,7 @@ fn carry_over(settled: &mut HashMap<PathBuf, bool>, before: &[Row], photos: &[Ro
     if moved.is_empty() {
         return;
     }
-    let by_raf = photos
-        .iter()
-        .filter_map(|row| Some((row.photo.raf()?, row)));
+    let by_raf = (there.values()).filter_map(|row| Some((row.photo.raf()?, *row)));
     let by_raf: HashMap<&Path, &Row> = by_raf.collect();
     for (row, shows) in moved {
         let with_raf = row.photo.raf().and_then(|raf| by_raf.get(raf));
