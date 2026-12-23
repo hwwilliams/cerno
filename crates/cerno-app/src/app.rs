@@ -40,10 +40,12 @@ use crate::selection::Selection;
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
+use crate::task::Task;
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
+use cerno_core::system_info::{self, CacheUse, Latest};
 
 /// The storage key for the top folder, so Cerno reopens it at the next start (D-77).
 pub const LAST_FOLDER: &str = "last_folder";
@@ -297,6 +299,11 @@ pub struct App {
     asked_front: Option<Instant>,
     /// The last warning page logged, so one that shows for many frames is logged once.
     page_logged: RefCell<Option<String>>,
+    /// Cerno's version and the system's details, which Settings › About copies (D-162). They're
+    /// gathered at the first copy when `main` hasn't given them.
+    system: Option<Latest>,
+    /// Gathers them for a copy, with what the cache holds.
+    copying: Option<Task<String>>,
     /// Says in the log that Cerno closed. Last, so the lines that the fields above log as they go
     /// come before it.
     _closing: Closing,
@@ -391,6 +398,8 @@ impl App {
             waiting: None,
             asked_front: None,
             page_logged: RefCell::default(),
+            system: None,
+            copying: None,
             _closing: Closing,
         };
         if let Some(folder) = folder {
@@ -440,6 +449,13 @@ impl App {
     pub fn with_crashes(mut self, last: Option<Ending>, marker: Option<Arc<Marker>>) -> App {
         self.crash_warning = CrashWarning::new(last);
         self.marker = marker;
+        self
+    }
+
+    /// Copies `details` when Copy system info in Settings › About is clicked (D-162). The crash
+    /// reports and the log share them.
+    pub fn with_details(mut self, details: Latest) -> App {
+        self.system = Some(details);
         self
     }
 
@@ -1967,11 +1983,59 @@ impl App {
         }
     }
 
+    /// Copies Cerno's version and the system's details once Settings › About asks (D-162). The
+    /// screens are read again, since one may have been plugged in. The cache is counted on a thread
+    /// of its own, and the text is copied when that ends.
+    fn copy_system_info(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if let Some(gathered) = self.copying.as_mut().and_then(Task::poll) {
+            self.copying = None;
+            match gathered {
+                Ok(text) => {
+                    ctx.copy_text(text);
+                    self.notice.say("Copied the system info.");
+                }
+                Err(_) => self.notice.warn("Can't gather the system info."),
+            }
+        }
+        if !std::mem::take(&mut self.settings.copy_asked) || self.copying.is_some() {
+            return;
+        }
+        let system = self.system.get_or_insert_with(|| {
+            let commit = crate::system_info::commit();
+            Latest::new(system_info::Details::gather(commit, None))
+        });
+        if let Some(window) = frame.winit_window() {
+            let monitors = window.available_monitors();
+            system.set_screens(monitors.map(|monitor| monitor.scale_factor()).collect());
+        }
+        let system = system.clone();
+        let cache = self.settings.cache();
+        let limit = self.settings.in_use.cache_limit();
+        self.copying = Some(Task::start(ctx, "system info", move || {
+            if let Some(cache) = cache {
+                system.set_cache(CacheUse::count(&cache, limit));
+            }
+            system.text()
+        }));
+    }
+
     /// Draws Settings, the key list or a photo's menu over the window when it's open, and any
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         let emptied = self.settings.show(ctx);
+        // Later crash reports and log files have the cache's new limit, and its size once emptied.
+        let saved = std::mem::take(&mut self.settings.saved);
+        if let Some(system) = self.system.as_ref().filter(|_| saved || emptied) {
+            let limit = self.settings.in_use.cache_limit();
+            system.set_cache_limit(limit);
+            if emptied {
+                system.set_cache(CacheUse {
+                    size: Some(0),
+                    limit,
+                });
+            }
+        }
         if std::mem::take(&mut self.settings.logs_asked)
             && let Some(folder) = self.settings.log_folder.clone()
         {
@@ -2258,6 +2322,7 @@ impl eframe::App for App {
         self.update_rows();
         self.thumbs.poll();
         self.poll_picture();
+        self.copy_system_info(ui.ctx(), frame);
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -5106,6 +5171,55 @@ mod tests {
             harness.step();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn copy_system_info_copies_the_details_with_the_cache_counted_and_says_so() {
+        let tmp = shoot(&["a.jpg"]);
+        let limit = 300 * cerno_core::settings::MB;
+        let cache = Arc::new(Cache::new(&tmp.path().join("cache"), limit));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().into()),
+            Some(cache),
+        );
+        settle(&mut app);
+        app.settings.in_use.cache_limit_mb = 300;
+        app.settings.section = Section::About;
+        let details = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), Some(limit)));
+        let app = app.with_details(details.clone());
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        assert!(
+            details
+                .text()
+                .ends_with("\nCache: size not known, limit 300 MB")
+        );
+        harness.key_press(egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Copy system info").click();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut copied = None;
+        while harness.query_by_label("Copied the system info.").is_none() {
+            assert!(Instant::now() < deadline, "no message came");
+            harness.step();
+            let commands = &harness.output().platform_output.commands;
+            copied = copied.or(commands.iter().find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            }));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let copied = copied.expect("nothing was copied");
+        assert_eq!(copied, details.text());
+        assert!(copied.starts_with("Cerno ") && copied.contains(", commit 1a2b3c4d5e6f\n"));
+        // Counted at the copy, and shared with the crash reports and the log.
+        assert!(copied.ends_with(" MB of 300 MB"), "{copied}");
+        let folder = tmp.path().to_string_lossy();
+        assert!(!copied.contains(folder.as_ref()), "{copied}");
     }
 
     #[test]
