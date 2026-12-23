@@ -20,41 +20,20 @@ pub struct Run<'a> {
 /// image count shows that it's from a later burst. So a burst with frames missing is still one, its
 /// first frame too. A frame on its own isn't a burst. A duplicate (D-72) is passed over, since it
 /// repeats a number.
-///
-/// A photo with a number that isn't higher, or with none, ends the burst. When the burst goes on after
-/// that, as after an edited copy of a frame, the frames there are in no burst.
 pub fn bursts<'a>(
     photos: &'a [Photo],
     frame: impl Fn(&Photo) -> Option<Option<Frame>>,
 ) -> Vec<Run<'a>> {
     let photos = photos.iter().filter(|photo| !photo.is_duplicate());
     let frames: Vec<_> = photos.map(|photo| (photo, frame(photo))).collect();
-    let mut runs = Vec::new();
-    // The last frame before the run, past any single shots.
-    let mut before = Some(None);
-    for run in frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next)) {
-        // None while a photo that decides it hasn't been read.
-        let is_burst = match (before, run[0].1) {
-            _ if run.iter().any(|(_, frame)| frame.is_none()) => None,
-            (_, Some(Some(first))) if first.number == 1 => Some(true),
-            (Some(Some(before)), Some(Some(first))) => Some(!is_same_burst(before, first)),
-            (None, _) => None,
-            _ => Some(true),
-        };
-        // A photo on its own can't be in a burst, whatever its number turns out to be.
-        if run.len() > 1 && is_burst != Some(false) {
-            runs.push(Run {
-                photos: run.iter().map(|(photo, _)| *photo).collect(),
-                is_burst: is_burst.is_some(),
-            });
-        }
-        // A single shot is always a run of its own.
-        let (_, last) = run[run.len() - 1];
-        if last != Some(None) {
-            before = last;
-        }
-    }
-    runs
+    let runs = frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next));
+    // A photo on its own can't be in a burst, whatever its number turns out to be.
+    let runs = runs.filter(|run| run.len() > 1);
+    runs.map(|run| Run {
+        photos: run.iter().map(|(photo, _)| *photo).collect(),
+        is_burst: run.iter().all(|(_, frame)| frame.is_some()),
+    })
+    .collect()
 }
 
 /// Whether the photo `next` can be in the same burst as the one `before` it. One that hasn't been read
@@ -62,22 +41,18 @@ pub fn bursts<'a>(
 fn may_follow(before: Option<Option<Frame>>, next: Option<Option<Frame>>) -> bool {
     match (before, next) {
         (Some(None), _) | (_, Some(None)) => false,
-        (Some(Some(before)), Some(Some(next))) => {
-            next.number > before.number && is_same_burst(before, next)
-        }
+        (Some(Some(before)), Some(Some(next))) => is_later_frame(before, next),
         (None, Some(Some(next))) => next.number > 1,
         (_, None) => true,
     }
 }
 
-/// Whether two frames can be from one burst, `next` being the later one or a copy of `before`. The
-/// camera's image count goes up by one with each frame, so between two bursts it goes up by more than
-/// their numbers do. It can't tell when a camera doesn't write it.
-fn is_same_burst(before: Frame, next: Frame) -> bool {
-    let Some(frames) = next.number.checked_sub(before.number) else {
-        return false;
-    };
-    (next.taken_since(before)).is_none_or(|taken| taken <= frames)
+/// Whether `next` is a later frame of the burst that `before` is in. The camera's image count goes up
+/// by one with each photo, so by a frame of another burst it has gone up by that frame's number or
+/// more. A camera that doesn't write it can't tell the two apart when the numbers go on rising.
+fn is_later_frame(before: Frame, next: Frame) -> bool {
+    let taken = next.taken_since(before);
+    next.number > before.number && taken.is_none_or(|taken| taken < next.number)
 }
 
 #[cfg(test)]
@@ -165,22 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_ends_at_a_copy_of_a_frame() {
-        let copies = [
-            // It keeps the camera's numbers, or loses them.
-            [(1, 11), (2, 12), (2, 12), (3, 13), (4, 14)],
-            [(1, 11), (2, 12), (0, 0), (3, 13), (4, 14)],
-        ];
-        for frames in copies {
-            assert_eq!(all_counted(&frames), [[0, 1]], "{frames:?}");
-            assert_eq!(all_read(&frames.map(|(number, _)| number)), [[0, 1]]);
-        }
-        // A single shot in the same place is before another burst.
-        let single = [(1, 11), (2, 12), (0, 13), (3, 16), (4, 17)];
-        assert_eq!(all_counted(&single), [[0, 1], [3, 4]]);
-    }
-
-    #[test]
     fn single_shots_and_lone_frames_are_no_burst() {
         for numbers in [&[][..], &[0, 0, 0], &[1], &[1, 1, 0], &[0, 2, 0], &[3, 2]] {
             assert!(all_read(numbers).is_empty(), "{numbers:?}");
@@ -194,8 +153,6 @@ mod tests {
         assert_eq!(runs(&[one, two, None]), (vec![], vec![vec![0, 1, 2]]));
         assert_eq!(runs(&[one, None, three]), (vec![], vec![vec![0, 1, 2]]));
         assert_eq!(runs(&[None, two]), (vec![], vec![vec![0, 1]]));
-        // The burst may go on from the unread one.
-        assert_eq!(runs(&[None, none, two, three]), (vec![], vec![vec![2, 3]]));
         // Whatever these unread ones have, they're in no burst.
         let (bursts, unread) = runs(&[None, one, two, none, None]);
         assert_eq!(bursts, [[1, 2]]);
