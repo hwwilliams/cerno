@@ -456,15 +456,14 @@ impl Marks {
     /// Counts a write of `batch` as back, `failed` or not. Gives one failure for the whole batch once
     /// every write has come back.
     fn batch_done(&mut self, batch: u64, failed: Option<Failed>) -> Option<Failed> {
-        let left = self.in_flight.get_mut(&batch)?;
-        left.left -= 1;
-        if let Some(failed) = failed {
-            match &mut left.failed {
-                Some(first) => first.count += 1,
-                none => *none = Some(failed),
-            }
+        let waiting = self.in_flight.get_mut(&batch)?;
+        waiting.left -= 1;
+        match (&mut waiting.failed, failed) {
+            (Some(first), Some(_)) => first.count += 1,
+            (first, failed @ Some(_)) => *first = failed,
+            (_, None) => {}
         }
-        if left.left > 0 {
+        if waiting.left > 0 {
             return None;
         }
         self.in_flight.remove(&batch)?.failed
@@ -555,6 +554,9 @@ impl Marks {
     /// them back at once. No sidecar is read here, since there may be thousands.
     pub fn clear_all<'a>(&mut self, photos: impl IntoIterator<Item = (&'a Row, &'a Mark)>) {
         let photos: Vec<_> = photos.into_iter().collect();
+        if photos.is_empty() {
+            return;
+        }
         let batch = self.new_batch(photos.len());
         for (row, mark) in photos {
             self.write(row, None, What::Mark(None), Some(batch));
@@ -584,27 +586,28 @@ impl Marks {
         let last = self.changes.iter().rfind(|change| !change.undone)?;
         Some(match last.clearing {
             None => ToUndo::Mark(&last.row),
-            Some(_) => ToUndo::Clearing(self.last_changes().count()),
+            Some(_) => ToUndo::Clearing(self.last_changes().len()),
         })
     }
 
     /// The changes that `undo` takes back: the last one, or what's left to undo of the last clearing.
-    fn last_changes(&self) -> impl Iterator<Item = usize> {
-        let last = self.changes.iter().rposition(|change| !change.undone);
-        let clearing = last.and_then(|last| self.changes[last].clearing);
+    fn last_changes(&self) -> Vec<usize> {
+        let Some(last) = self.changes.iter().rposition(|change| !change.undone) else {
+            return Vec::new();
+        };
+        let Some(clearing) = self.changes[last].clearing else {
+            return vec![last];
+        };
         let changes = self.changes.iter().enumerate();
-        changes
-            .filter(move |&(i, change)| match clearing {
-                None => Some(i) == last,
-                Some(_) => !change.undone && change.clearing == clearing,
-            })
-            .map(|(i, _)| i)
+        let left =
+            changes.filter(|(_, change)| !change.undone && change.clearing == Some(clearing));
+        left.map(|(i, _)| i).collect()
     }
 
     /// Takes back the last mark made or cleared, or every mark that the last clearing took off. `now`
     /// gives each photo's row as it is now, from its row then.
     pub fn undo(&mut self, mut now: impl FnMut(&Row) -> Row) {
-        let undo: Vec<usize> = self.last_changes().collect();
+        let undo = self.last_changes();
         let Some(&last) = undo.last() else {
             return;
         };
