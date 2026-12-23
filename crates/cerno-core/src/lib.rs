@@ -49,6 +49,6 @@ pub use sidecar::{
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
 pub use trash::Trash;
-pub use view::{Entry, View};
+pub use view::{Entry, ExportFolder, View};
 pub use watch::{Change, Unwatched};
 pub use xmp::Mark;
