@@ -781,8 +781,7 @@ impl App {
         let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
         let exporting = self.export.progress();
         // At its widest for the export's count, so the keys don't change as it goes on.
-        let export_bar = exporting.map(|(_, total, _)| export_bar_width(ui, total));
-        let export_room = export_bar.map_or(0.0, |bar| export_width(ui, bar));
+        let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         let mut clicked = None;
         let mut stop_export = false;
@@ -816,8 +815,8 @@ impl App {
                 ui.spinner();
                 ui.weak(text);
             }
-            if let (Some(progress), Some(bar)) = (exporting, export_bar) {
-                stop_export |= export_part(ui, progress, bar);
+            if let Some(progress) = exporting {
+                stop_export = export_part(ui, progress);
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1162,6 +1161,22 @@ impl App {
     }
 
     /// Full view: the current photo alone, filling the window, fit or zoomed.
+    /// While an export runs in full view, a bar under the picture with its count and Stop, which the
+    /// status bar holds outside full view. It covers none of the picture (D-153).
+    fn export_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(progress) = self.export.progress() else {
+            return;
+        };
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        let stop = egui::Panel::bottom("export").show(ui, |ui| {
+            ui.with_layout(from_right, |ui| export_part(ui, progress))
+                .inner
+        });
+        if stop.inner {
+            self.export.stop();
+        }
+    }
+
     fn full_view(&mut self, ui: &mut egui::Ui) {
         if self.keys(&ui.ctx().clone()) {
             ui.ctx().request_discard("a key acted");
@@ -2246,18 +2261,7 @@ impl eframe::App for App {
             });
         }
         if self.full_view {
-            // Under the picture, so it covers none of it (D-153).
-            if let Some(progress) = self.export.progress() {
-                let stop = egui::Panel::bottom("export").show(ui, |ui| {
-                    let from_right = egui::Layout::right_to_left(egui::Align::Center);
-                    let bar = export_bar_width(ui, progress.1);
-                    ui.with_layout(from_right, |ui| export_part(ui, progress, bar))
-                        .inner
-                });
-                if stop.inner {
-                    self.export.stop();
-                }
-            }
+            self.export_bar(ui);
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
                 .show(ui, |ui| self.full_view(ui));
@@ -2396,9 +2400,9 @@ fn photo_status(
     line.finish()
 }
 
-/// The export's Stop button and its progress bar `bar` wide, from the right, for the export's
+/// The export's Stop button and its progress bar, from the right, for the export's
 /// `(done, total, stopping)`. Gives whether Stop was clicked.
-fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool), bar: f32) -> bool {
+fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool)) -> bool {
     // With an id of its own, so it never takes the keyboard focus from the window.
     let stop = ui.push_id("stop export", |ui| {
         let text = if stopping { STOPPING } else { "Stop" };
@@ -2406,7 +2410,8 @@ fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool),
     });
     let share = done as f32 / total.max(1) as f32;
     let text = format!("Exporting {done} of {total}");
-    ui.add(egui::ProgressBar::new(share).text(text).desired_width(bar));
+    let bar = egui::ProgressBar::new(share).text(text);
+    ui.add(bar.desired_width(export_bar_width(ui, total)));
     stop.inner.clicked()
 }
 
@@ -2418,10 +2423,11 @@ fn export_bar_width(ui: &egui::Ui, total: usize) -> f32 {
     (look::text_width(ui, text, egui::TextStyle::Button) + margins).max(EXPORT_BAR)
 }
 
-/// The width that the export's Stop button and a progress bar `bar` wide take in the status bar,
-/// with the gaps after them.
-fn export_width(ui: &egui::Ui, bar: f32) -> f32 {
-    look::button_width(ui, STOPPING) + bar + 2.0 * ui.spacing().item_spacing.x
+/// The width that the export's Stop button and progress bar take in the status bar, for an export
+/// of `total` photos, with the gaps after them.
+fn export_width(ui: &egui::Ui, total: usize) -> f32 {
+    let gaps = 2.0 * ui.spacing().item_spacing.x;
+    look::button_width(ui, STOPPING) + export_bar_width(ui, total) + gaps
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
