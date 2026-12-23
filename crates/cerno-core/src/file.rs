@@ -1104,6 +1104,46 @@ pub(crate) mod hooks {
 pub(crate) mod tests {
     use super::*;
 
+    /// Runs the ignored test `test`, given by its full name, on a disk of 1 MB, which it finds with
+    /// `small_disk`. The test runs in a namespace of its own, where the disk is mounted. Gives false
+    /// when this system can't make one, as some don't allow it, and fails when the test does.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn on_small_disk(test: &str) -> bool {
+        use std::process::Command;
+        let disk = tempfile::tempdir().unwrap();
+        let mount = r#"mount -t tmpfs -o size=1m tmpfs "$CERNO_SMALL_DISK""#;
+        let run = |script: &str| {
+            Command::new("unshare")
+                .args(["-Urm", "sh", "-c", script])
+                .env("CERNO_SMALL_DISK", disk.path())
+                .env("CERNO_TESTS", std::env::current_exe().unwrap())
+                .env("CERNO_TEST", test)
+                .output()
+        };
+        if !run(mount).is_ok_and(|output| output.status.success()) {
+            println!("skipped: this system can't give the test a small disk");
+            return false;
+        }
+        let test = r#""$CERNO_TESTS" --exact "$CERNO_TEST" --ignored --nocapture"#;
+        let output = run(&format!("{mount} && {test}")).unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed") && !said.contains("skipped"),
+            "{said}"
+        );
+        true
+    }
+
+    /// The disk of 1 MB for a test that `on_small_disk` runs, or None when it's run another way.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn small_disk() -> Option<PathBuf> {
+        let disk = std::env::var_os("CERNO_SMALL_DISK").map(PathBuf::from);
+        if disk.is_none() {
+            println!("skipped: only the test that makes a small disk runs this one");
+        }
+        disk
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_put_there_now_counts_as_touched_now_whatever_it_links_to() {
