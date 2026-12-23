@@ -631,6 +631,7 @@ fn whole_number<T: TryFrom<i64> + Default>(
 fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
     let slot = export.entry("presets").or_insert(Item::None);
     let old = std::mem::take(slot);
+    let was_tables = old.is_array_of_tables();
     // A list written on one line stays so, unless it's empty.
     let one_line = inline || old.as_array().is_some_and(|values| !values.is_empty());
     *slot = if one_line {
@@ -650,6 +651,13 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         let tables = old.into_array_of_tables().unwrap_or_default();
         Item::ArrayOfTables(preset_tables(tables, presets))
     };
+    // The key of a list of tables has no space around it, which `presets = []` needs.
+    if was_tables
+        && slot.is_value()
+        && let Some(mut key) = export.key_mut("presets")
+    {
+        key.leaf_decor_mut().clear();
+    }
 }
 
 /// `presets` as a list on one line, from `values`, the one already there. The list may run
@@ -1935,6 +1943,21 @@ presets = [ # mine
         settings.go_to_next = false;
         settings.save(&path).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains(text), "{text}");
+    }
+
+    #[test]
+    fn a_list_of_tables_with_every_preset_removed_is_written_as_an_empty_list() {
+        let (_tmp, path) =
+            file("[export]\nfolder = \"./out\"\n\n[[export.presets]]\nname = \"Web\"\n");
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.clear();
+        settings.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("[export]\nfolder = \"./out\"\npresets = []\n"),
+            "{text}"
+        );
+        assert_eq!(Settings::load(&path).unwrap().presets, []);
     }
 
     #[test]
