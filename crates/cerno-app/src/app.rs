@@ -1269,6 +1269,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
@@ -1307,6 +1308,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -1346,6 +1348,7 @@ impl App {
         let bursts = &self.bursts;
         let settings = &self.settings.in_use;
         let current = self.current.index();
+        let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
         let salt = ("grid", self.picks);
@@ -1385,6 +1388,7 @@ impl App {
                     mark: marks.get(&row.key),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
+                    selected: selection.contains(&row.key),
                 };
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
@@ -2161,11 +2165,13 @@ struct Cell<'a> {
     burst: Option<(Place, Line)>,
     /// It's the current photo.
     on: bool,
+    /// It's one of the photos selected.
+    selected: bool,
 }
 
 /// One photo's cell in the strip or the grid: its thumbnail fitted in the middle, and a line under
-/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, for
-/// screen readers.
+/// it (D-111). Its label names the photo, its kind, its subfolder and its place in its burst, and
+/// says whether it's selected, for screen readers.
 fn photo_cell(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -2178,6 +2184,7 @@ fn photo_cell(
         mark,
         burst,
         on,
+        selected,
     } = cell;
     // Not `Sense::click()`, which takes keyboard focus too. The arrow keys move the current photo,
     // and a focused one would look like a second current one.
@@ -2229,23 +2236,22 @@ fn photo_cell(
         }
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
-    // (D-119). It fits in the cell's margin.
-    let outline = if on {
-        Some((3.0, look::HERE))
-    } else if response.hovered() {
-        Some((1.0, look::EDGE))
-    } else {
-        None
+    // (D-119). Each ring's width and colour, from the photo out. They fit in the cell's margin.
+    let rings: &[(f32, egui::Color32)] = match (on, selected) {
+        (true, true) => &[(2.0, look::HERE), (1.0, look::SELECTED)],
+        (true, false) => &[(3.0, look::HERE)],
+        (false, true) => &[(2.0, look::SELECTED)],
+        (false, false) if response.hovered() => &[(1.0, look::EDGE)],
+        (false, false) => &[],
     };
-    if let Some(stroke) = outline
-        && photo.is_positive()
-    {
-        ui.painter().rect_stroke(
-            photo.expand(OUTLINE_GAP),
-            0.0,
-            stroke,
-            egui::StrokeKind::Outside,
-        );
+    if photo.is_positive() {
+        let mut edge = photo.expand(OUTLINE_GAP);
+        for &(width, colour) in rings {
+            let stroke = egui::Stroke::new(width, colour);
+            ui.painter()
+                .rect_stroke(edge, 0.0, stroke, egui::StrokeKind::Outside);
+            edge = edge.expand(width);
+        }
     }
     if mark == Some(&Mark::Delete) && photo.is_positive() {
         match settings.delete_mark {
@@ -2357,10 +2363,15 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder, place in its burst and mark, as a screen reader says them.
+/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's selected, as a
+/// screen reader says them.
 fn label(cell: Cell<'_>) -> String {
     let Cell {
-        row, mark, burst, ..
+        row,
+        mark,
+        burst,
+        selected,
+        ..
     } = cell;
     let mut text = format!("{}  ·  {}", row.name, list::kind_label(row.kind));
     if let Some(sub) = &row.subfolder {
@@ -2371,6 +2382,9 @@ fn label(cell: Cell<'_>) -> String {
     }
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
+    }
+    if selected {
+        text.push_str("  ·  Selected");
     }
     text
 }

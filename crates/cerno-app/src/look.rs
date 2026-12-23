@@ -9,6 +9,8 @@ use eframe::egui::{
 
 /// Where you are: the current photo, the current folder and the control with keyboard focus.
 pub const HERE: Color32 = Color32::from_rgb(0x3b, 0x8e, 0xf5);
+/// The outline of a selected photo (D-119).
+pub const SELECTED: Color32 = Color32::WHITE;
 
 /// A photo marked for delete. What's drawn on it is `ON_DELETE`.
 pub const DELETE: Color32 = Color32::from_rgb(0xd2, 0x33, 0x28);

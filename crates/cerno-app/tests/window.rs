@@ -2414,6 +2414,49 @@ fn the_current_photo_has_a_blue_outline_with_a_gap_around_the_photo() {
     }
 }
 
+#[test]
+fn a_selected_photo_has_a_white_outline_and_the_current_one_shows_both() {
+    let tmp = in_order(&[
+        ("a.jpg", jpeg(300, 200, RED)),
+        ("b.jpg", jpeg(300, 200, RED)),
+        ("c.jpg", jpeg(300, 200, RED)),
+    ]);
+    let mut harness = open(tmp.path());
+    for label in ["a  ·", "b  ·"] {
+        harness
+            .get_by_label_contains(label)
+            .click_modifiers(egui::Modifiers::COMMAND);
+        harness.run();
+    }
+    let (blue, white, film) = (rgb(look::HERE), [255, 255, 255], rgb(look::FILM));
+    let middle = |label: &str| thumbnail(&harness, label).center();
+    let (both, selected, neither) = (middle("a  ·"), middle("b  ·"), middle("c  ·"));
+    // The landscape photo fills its box, 138 points across. The gap is 1 point across. The current
+    // photo's blue is 2 points across with 1 point of white outside it, and a selected photo's
+    // white is 2 points across.
+    let checks = [
+        ((both.x + 69.5, both.y), film),
+        ((both.x + 71.5, both.y), blue),
+        ((both.x - 71.5, both.y), blue),
+        ((both.x + 72.5, both.y), white),
+        ((both.x - 72.5, both.y), white),
+        ((selected.x + 71.5, selected.y), white),
+        ((selected.x - 71.5, selected.y), white),
+        ((selected.x + 72.5, selected.y), film),
+        ((neither.x + 71.5, neither.y), film),
+    ];
+    wait_for_pixels(&mut harness, &checks, |_| true);
+    // Screen readers say which photos are selected.
+    let label = |name: &str| {
+        let label = format!("{name}  ·");
+        let node = harness.get_by_label_contains(&label);
+        node.accesskit_node().label().unwrap_or_default()
+    };
+    assert!(label("a").ends_with("  ·  Selected"));
+    assert!(label("b").ends_with("  ·  Selected"));
+    assert!(!label("c").contains("Selected"));
+}
+
 /// The box in the strip that holds the thumbnail of the photo with `label`.
 fn thumbnail(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
     let cell = harness.get_by_label_contains(label).rect();
