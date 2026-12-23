@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use cerno_core::{Detail, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched};
+use cerno_core::{
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One photo in the list.
@@ -39,9 +41,10 @@ pub fn unwatched(why: &Unwatched) -> String {
     }
 }
 
-/// The rows for the folder at `folder`, in view order (D-32). Empty until the scan has read it.
-pub fn rows(scanned: &Scanned, folder: &Path) -> Vec<Row> {
-    let Some(view) = scanned.view(folder) else {
+/// The rows for the folder at `folder`, in view order (D-32), without the photos in the `export`
+/// folders under it (D-31). Empty until the scan has read it.
+pub fn rows(scanned: &Scanned, folder: &Path, export: &ExportFolder) -> Vec<Row> {
+    let Some(view) = scanned.view_leaving_out(folder, export) else {
         return Vec::new();
     };
     view.entries()
@@ -346,7 +349,7 @@ mod tests {
     #[test]
     fn the_overlay_lists_the_picked_details_in_order_and_leaves_out_what_isnt_known() {
         let (tmp, scan) = scanned(&["a.jpg", "a.raf"]);
-        let row = &rows(scan.scanned(), tmp.path())[0];
+        let row = &rows(scan.scanned(), tmp.path(), &ExportFolder::None)[0];
         let mut details = ShotDetails {
             shutter: Some(0.004),
             aperture: Some(2.8),
@@ -383,7 +386,7 @@ mod tests {
             "x/c.jpg",
             "z/a.jpg",
         ]);
-        let rows = rows(scan.scanned(), tmp.path());
+        let rows = rows(scan.scanned(), tmp.path(), &ExportFolder::None);
         let s = |v: &str| Some(v.to_string());
         assert_eq!(
             summary(&rows),
@@ -400,7 +403,7 @@ mod tests {
     #[test]
     fn rows_of_a_subfolder_name_folders_from_there() {
         let (tmp, scan) = scanned(&["a.jpg", "x/b.jpg", "x/y/c.jpg"]);
-        let rows = rows(scan.scanned(), &tmp.path().join("x"));
+        let rows = rows(scan.scanned(), &tmp.path().join("x"), &ExportFolder::None);
         let s = |v: &str| Some(v.to_string());
         assert_eq!(
             summary(&rows),
@@ -414,7 +417,14 @@ mod tests {
     #[test]
     fn a_folder_not_in_the_tree_has_no_rows() {
         let (tmp, scan) = scanned(&["a.jpg"]);
-        assert!(rows(scan.scanned(), &tmp.path().join("missing")).is_empty());
+        assert!(
+            rows(
+                scan.scanned(),
+                &tmp.path().join("missing"),
+                &ExportFolder::None
+            )
+            .is_empty()
+        );
     }
 
     #[test]
