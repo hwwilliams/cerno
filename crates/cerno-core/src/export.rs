@@ -1127,7 +1127,7 @@ mod tests {
     /// The serial numbers exiftool reads in `files`.
     fn serial_numbers(files: &[std::path::PathBuf]) -> Vec<String> {
         let output = std::process::Command::new("exiftool")
-            .args(["-q", "-s3", "-SerialNumber", "-InternalSerialNumber"])
+            .args(["-q", "-s3", "-n", "-SerialNumber", "-InternalSerialNumber"])
             .arg("-LensSerialNumber")
             .args(files)
             .output()
@@ -1147,6 +1147,11 @@ mod tests {
         let [raf, jpg] = with_location(dir.path(), "2026-12-20_0003");
         let serials = serial_numbers(&[raf.clone(), jpg.clone()]);
         assert!(serials.len() >= 2 && serials.iter().all(|s| s.len() > 4));
+        // The search below finds each one in the photo's own files.
+        let sources = [fs::read(&raf).unwrap(), fs::read(&jpg).unwrap()];
+        for serial in &serials {
+            assert!(sources.iter().any(|f| holds(f, serial.as_bytes())));
+        }
         let photo = |files: &[&std::path::PathBuf]| {
             crate::pairing::pair(files.iter().copied().cloned()).remove(0)
         };
@@ -1255,15 +1260,15 @@ mod tests {
         let to = out.path().join("a.jpg");
         let choices = MetadataChoices {
             artist: "Ana Lima".into(),
-            copyright: "© 2026 Ana Lima".into(),
+            copyright: "© 2026 Studio Lima".into(),
             ..MetadataChoices::default()
         };
         export_photo(&p, &sized(Some(1024), false), &choices, &to, IfTaken::Keep).unwrap();
         for (tag, expected) in [
             ("EXIF:Artist", "Ana Lima"),
-            ("EXIF:Copyright", "© 2026 Ana Lima"),
+            ("EXIF:Copyright", "© 2026 Studio Lima"),
             ("XMP-dc:Creator", "Ana Lima"),
-            ("XMP-dc:Rights", "© 2026 Ana Lima"),
+            ("XMP-dc:Rights", "© 2026 Studio Lima"),
         ] {
             assert_eq!(exiftool_value(&to, tag), expected, "{tag}");
         }
@@ -1274,17 +1279,44 @@ mod tests {
                 "-K",
                 "Exif.Image.Artist",
                 "-K",
+                "Exif.Image.Copyright",
+                "-K",
+                "Xmp.dc.creator",
+                "-K",
                 "Xmp.dc.rights",
-                "-Pv",
+                "-Pkv",
             ])
             .arg(&to)
             .output()
             .expect("exiv2 is installed");
         let text = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            text.contains("Ana Lima") && text.contains("© 2026 Ana Lima"),
+        // Each line is the key, then its value.
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let value = |key: &str| {
+            let line = lines.iter().find(|words| words.first() == Some(&key));
+            line.map(|words| words[1..].join(" "))
+        };
+        assert_eq!(
+            value("Exif.Image.Artist").as_deref(),
+            Some("Ana Lima"),
             "{text}"
         );
+        assert_eq!(
+            value("Exif.Image.Copyright").as_deref(),
+            Some("© 2026 Studio Lima"),
+            "{text}"
+        );
+        assert_eq!(
+            value("Xmp.dc.creator").as_deref(),
+            Some("Ana Lima"),
+            "{text}"
+        );
+        // exiv2 starts a language alternative with its language.
+        let rights = value("Xmp.dc.rights").unwrap_or_default();
+        assert!(rights.ends_with("© 2026 Studio Lima"), "{text}");
     }
 
     #[test]
