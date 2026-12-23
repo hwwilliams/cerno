@@ -288,7 +288,7 @@ fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<A
         folder,
         log_folder,
         homes: Homes::of_user(),
-        system: crash::system_details(),
+        system: cerno_core::system_info::Details::gather(None, None).text(),
         marker: marker.clone(),
     }
     .install();
