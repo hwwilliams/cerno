@@ -353,7 +353,7 @@ struct Writer {
 impl Writer {
     /// Writes each line that comes, until the last `LogFile` is gone.
     fn run(mut self, receive: Receiver<Message>, today: NaiveDate) {
-        self.total = self.clean(today, MOST_BYTES - 1);
+        self.clean(today, MOST_BYTES - 1);
         while let Ok(message) = receive.recv() {
             let mut answers = Vec::new();
             // Writes all that's waiting, then saves it to the disk once.
@@ -380,15 +380,13 @@ impl Writer {
     }
 
     /// Deletes the old files until the rest hold at most `most` bytes, as `clean_to` does, and
-    /// gives how many bytes they hold. When the folder can't be read, nothing is deleted.
-    fn clean(&self, today: NaiveDate, most: u64) -> u64 {
+    /// counts how many bytes they hold. When the folder can't be read, nothing is deleted and the
+    /// count stays as it was.
+    fn clean(&mut self, today: NaiveDate, most: u64) {
         match clean_to(&self.folder, today, most) {
-            Ok(total) => total,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            Err(e) => {
-                eprintln!("cerno: can't clean up the logs: {e}");
-                0
-            }
+            Ok(total) => self.total = total,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.total = 0,
+            Err(e) => eprintln!("cerno: can't clean up the logs: {e}"),
         }
     }
 
@@ -407,7 +405,7 @@ impl Writer {
         if self.total + text.len() as u64 > room {
             // The older files go first, so only today's can be left.
             self.save();
-            self.total = self.clean(day, room.saturating_sub(text.len() as u64));
+            self.clean(day, room.saturating_sub(text.len() as u64));
             if self.total + text.len() as u64 > room {
                 self.full = true;
                 text = self.format(&Line {
@@ -440,7 +438,7 @@ impl Writer {
     fn open(&mut self, day: NaiveDate) {
         self.save();
         self.day = Some(day);
-        self.total = self.clean(day, MOST_BYTES - 1);
+        self.clean(day, MOST_BYTES - 1);
         self.full = false;
         let path = self.folder.join(file_name(day));
         let opened = fs::create_dir_all(&self.folder)
