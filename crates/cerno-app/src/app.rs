@@ -13,6 +13,7 @@ use cerno_core::{
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
+use crate::apply_dialog::{ApplyDialog, Window};
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::details::Details;
@@ -30,8 +31,9 @@ use crate::other_apps::OtherApps;
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
 use crate::picture::{self, Picture, Shown, Wanted};
+use crate::run::Places;
 use crate::settings_dialog::{Section, SettingsDialog};
-use crate::show::{Filter, Show};
+use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::zoom::Zoom;
@@ -156,6 +158,8 @@ enum Dialog {
     Settings,
     /// ?
     KeyList,
+    /// Ctrl+Enter, or Cmd+Enter on a Mac.
+    Apply,
 }
 
 pub struct App {
@@ -239,6 +243,7 @@ pub struct App {
     last_photos: LastPhotos,
     settings: SettingsDialog,
     key_list: KeyList,
+    apply: ApplyDialog,
     notice: Notice,
     flash: Flash,
     held_keys: HeldKeys,
@@ -295,6 +300,7 @@ impl App {
             last_photos: LastPhotos::new(ctx, cache.clone()),
             settings: SettingsDialog::new(cache),
             key_list: KeyList::default(),
+            apply: ApplyDialog::default(),
             notice: Notice::default(),
             flash: Flash::default(),
             held_keys: HeldKeys::default(),
@@ -321,6 +327,13 @@ impl App {
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
         }
+        self
+    }
+
+    /// Says where deleted photos go, and which folder a move target's `~/` stands for. Without it, no
+    /// photo can be deleted, so a test never fills the user's own trash.
+    pub fn with_places(mut self, places: Places) -> App {
+        self.apply.places = places;
         self
     }
 
@@ -1318,7 +1331,10 @@ impl App {
 
     /// Whether something over the window has the keys: a dialog, or a photo's menu.
     fn dialog_open(&self) -> bool {
-        self.settings.is_open() || self.key_list.is_open() || self.menu.is_open()
+        self.settings.is_open()
+            || self.key_list.is_open()
+            || self.apply.is_open()
+            || self.menu.is_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -1334,8 +1350,8 @@ impl App {
     /// picture has been on screen, so a held key goes as fast as the pictures load (D-107). Only
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
     /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
-    /// a Mac, Shift+Z, and Ctrl+Z or Cmd+Z. None acts while a dialog is open. Gives whether any key
-    /// acted.
+    /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
+    /// open. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or one let go of then would stay down.
         ctx.input_mut(|input| self.held_keys.update(input));
@@ -1363,9 +1379,11 @@ impl App {
             let plain = modifiers.is_none()
                 || shift && shifts
                 || marks::typed_with_option(*key, *modifiers);
-            let undo = *key == egui::Key::Z && modifiers.matches_exact(egui::Modifiers::COMMAND);
+            let command = modifiers.matches_exact(egui::Modifiers::COMMAND);
+            let undo = *key == egui::Key::Z && command;
+            let apply = *key == egui::Key::Enter && command;
             // A key pressed after the one that opens a dialog is for the dialog.
-            if self.dialog_open() || !plain && !undo {
+            if self.dialog_open() || !plain && !undo && !apply {
                 return true;
             }
             if *key == egui::Key::U && !*repeat {
@@ -1379,6 +1397,7 @@ impl App {
             let mark = MarkKey::for_key(*key, *physical_key);
             let act = match key {
                 _ if undo => once(Act::Undo),
+                _ if apply => once(Act::Open(Dialog::Apply)),
                 _ if let Some(mark) = mark => once(Act::Mark(mark)),
                 egui::Key::U => Some(Act::Unmarked {
                     back: self.held_u.back,
@@ -1487,6 +1506,9 @@ impl App {
             Act::Details => self.show_details = !self.show_details,
             Act::Open(Dialog::Settings) => self.settings.open(),
             Act::Open(Dialog::KeyList) => self.key_list.open(),
+            // With no folder there's nothing to apply, and nothing to draw the dialog from.
+            Act::Open(Dialog::Apply) if self.scan.is_none() => {}
+            Act::Open(Dialog::Apply) => self.apply.open(),
             Act::Move(step) => {
                 let columns = if self.layout == Layout::Grid && !self.full_view {
                     self.columns
@@ -1690,10 +1712,54 @@ impl App {
         // After Settings, so a save shows at once.
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
+        self.show_apply(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
         self.notice.show(ctx);
+    }
+
+    /// Draws the Apply marks dialog when it's open. Once the marks have been applied, the photos that
+    /// went are let go of, the folders are read again, and a message says how it went.
+    fn show_apply(&mut self, ctx: &egui::Context) {
+        let (Some(scan), Some(root)) = (&self.scan, &self.root) else {
+            return;
+        };
+        let scanned = scan.scanned();
+        let window = Window {
+            shown: &self.rows,
+            in_view: self.show.photos(),
+            all: &|| list::rows(scanned, root),
+            built_at: self.built_at,
+            // Also while capture times come in, since they still sort the photos again.
+            is_looking: self.stale || !scanned.is_done(),
+            filter: self.show.picked().map(Choice::label),
+            root,
+            marks: &mut self.marks,
+            targets: &self.settings.in_use.targets,
+            thumbs: &mut self.thumbs,
+        };
+        let Some(outcome) = self.apply.show(ctx, window) else {
+            return;
+        };
+        match outcome {
+            Ok((outcome, still_marked)) => {
+                if let Some(done) = outcome.done(still_marked) {
+                    self.notice.say(done);
+                }
+                for problem in outcome.problems() {
+                    self.notice.warn(problem);
+                }
+                self.marks.let_go(&outcome.gone);
+                // Now, and also where the system can't tell what changes.
+                scan.read_again(outcome.folders.into_iter().collect());
+            }
+            Err(_) => {
+                self.notice.warn("Applying the marks stopped partway.");
+                // It isn't known which photos went, so everything is read afresh.
+                self.open(root.clone());
+            }
+        }
     }
 
     /// The OS window title: the selected folder's name.
@@ -1711,6 +1777,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // First, since what's dropped before the dialog waits for its own threads, and photos would go
+        // on being moved meanwhile.
+        self.apply.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
         if self.settings.finish() {
@@ -1749,13 +1818,14 @@ impl eframe::App for App {
             storage.flush();
         }
         self.update_window_title(&ui.ctx().clone());
-        // Enter switches full view. egui also takes it as a click on the widget with keyboard
-        // focus, such as Open folder, so that widget gives up its focus first.
+        // Enter switches full view, and with Ctrl or Cmd it opens Apply marks. egui also takes it as a
+        // click on the widget with keyboard focus, such as Open folder, so that widget gives up its
+        // focus first.
         let ctx = ui.ctx().clone();
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
-                    if modifiers.is_none())
+                    if modifiers.is_none() || modifiers.matches_exact(egui::Modifiers::COMMAND))
             })
         });
         if enter && self.has_keys(&ctx) {
@@ -2181,7 +2251,7 @@ fn label(cell: Cell<'_>) -> String {
 
 /// Paints `texture` as big as fits in `frame`, in the middle of it, so a portrait photo stands
 /// upright with space either side. Gives the rect it painted.
-fn paint_fitted(
+pub(crate) fn paint_fitted(
     ui: &egui::Ui,
     texture: &egui::TextureHandle,
     frame: egui::Rect,
@@ -2671,6 +2741,110 @@ mod tests {
         assert_eq!(shown(&app), "aBcdef");
         app.pick_filter(Filter::Unmarked);
         assert_eq!(shown(&app), "Adef");
+    }
+
+    /// The window with the plan open, once its button says `apply`.
+    fn plan_open(app: App, apply: &str) -> Harness<'static, App> {
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(apply).is_some()
+        });
+        harness
+    }
+
+    fn step_until(harness: &mut Harness<'_, App>, done: impl Fn(&Harness<'_, App>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(harness) {
+            assert!(Instant::now() < deadline, "it never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The window waits for its other threads as it closes, and no photo may go meanwhile.
+    #[test]
+    fn closing_the_window_keeps_the_photos_that_are_left() {
+        let (tmp, app) = deletes_shown();
+        let app = app.with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        let files = || {
+            let files = fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path());
+            let mut files: Vec<_> = files.map(|f| (fs::read(&f).unwrap(), f)).collect();
+            files.sort();
+            files
+        };
+        let before = files();
+        let mut harness = plan_open(app, "Apply 3 marks");
+        let (tell, written) = mpsc::channel();
+        let (say, stopped_first) = mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let stopping = app.apply.start_once(&ctx, written);
+        // It lasts until the run is told to stop, and only then may the first photo go.
+        app.details.keep_busy(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !stopping() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            say.send(stopping()).unwrap();
+            tell.send(()).unwrap();
+        });
+        drop(harness);
+        assert!(stopped_first.recv().unwrap());
+        // The sidecars hold the marks.
+        assert_eq!(files(), before);
+    }
+
+    #[test]
+    fn stop_keeps_the_photos_that_are_left_and_nothing_else_closes_the_dialog() {
+        let (tmp, app) = deletes_shown();
+        let app = app.with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join("Trash"))),
+            home: None,
+        });
+        let mut harness = plan_open(app, "Apply 3 marks");
+        let (tell, written) = std::sync::mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
+        harness.step();
+        harness.get_by_label("0 of 3");
+        // A second Enter doesn't press Stop.
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            harness.key_press(key);
+            harness.step();
+            harness.step();
+            assert!(harness.state().apply.is_open());
+        }
+        let is_on = |harness: &Harness<'_, App>| {
+            !(harness.get_by_label("Stop").accesskit_node()).is_disabled()
+        };
+        assert!(is_on(&harness));
+        harness.get_by_label("Stop").click();
+        harness.step();
+        harness.step();
+        assert!(!is_on(&harness));
+        tell.send(()).unwrap();
+        step_until(&mut harness, |harness| !harness.state().apply.is_open());
+        assert!(!tmp.path().join("Trash").exists());
+        step_until(&mut harness, |harness| {
+            let said = harness.query_by_label("Stopped. No marks were applied.");
+            said.is_some()
+        });
+        step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
+    }
+
+    #[test]
+    fn with_a_filter_on_the_plan_covers_only_the_photos_shown() {
+        let (_tmp, mut app) = deletes_shown();
+        app.pick_filter(Filter::Unmarked);
+        app.mark(MarkKey::Target(0));
+        app.update_rows();
+        let harness = plan_open(app, "Apply 1 mark");
+        harness
+            .get_by_label("The filter is on, so the plan covers only the photos shown (Unmarked).");
     }
 
     #[test]
