@@ -10,7 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::file::{
-    self, Held, Id, TempFile, Went, exists, folder_of, remove_when, rename_new, rename_only,
+    self, Held, Id, Renamed, TempFile, Went, exists, folder_of, remove_when, rename_new,
+    rename_only,
 };
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
@@ -236,8 +237,24 @@ impl Going<'_> {
             })
             .and_then(|()| self.refuse_newcomers())
             .and_then(|()| self.sync());
-        gone.map_err(|e| steps.undo(e))?;
+        gone.map_err(|e| match self.went_elsewhere(&steps) {
+            true => std::mem::take(&mut steps).stay(e, Vec::new()),
+            false => steps.undo(e),
+        })?;
         Ok(self.remove_sidecar())
+    }
+
+    /// Whether the files that haven't moved yet are all gone from the old folder, and the sidecar too.
+    /// Another Cerno may have moved the whole photo. A file that goes back would then be a photo with no
+    /// mark.
+    fn went_elsewhere(&self, steps: &Steps) -> bool {
+        let moved = |file: &Path| {
+            let is_it = |step: &Step| matches!(step, Step::Renamed { from, .. } if from == file);
+            steps.0.iter().any(is_it)
+        };
+        let mut left = self.photo.images().filter(|file| !moved(file)).peekable();
+        let is_gone = |file: &Path| exists(file).is_ok_and(|there| !there);
+        left.peek().is_some() && left.all(is_gone) && is_gone(self.sidecar.0)
     }
 
     /// An error when a file with the photo's base name has come to the new folder. Asked once the photo is
@@ -303,7 +320,7 @@ enum Step {
     Renamed {
         from: PathBuf,
         to: PathBuf,
-        file: Id,
+        file: Renamed,
         went: Went,
     },
     /// The new sidecar, which holds `text`. The old one is still there.
@@ -360,7 +377,7 @@ impl Steps {
         let mut photo_stuck = false;
         for step in self.0.drain(..).rev() {
             match step {
-                Step::Renamed { from, to, file, .. } => match rename_only(&to, &from, file) {
+                Step::Renamed { from, to, file, .. } => match rename_only(&to, &from, file.id) {
                     Ok(()) => {
                         file::sync_folder(&from);
                         file::sync_folder(&to);
@@ -1023,6 +1040,50 @@ mod tests {
         assert!(error.to_string().contains("a.raf is left there"), "{error}");
         assert!(names(tmp.path()).is_empty());
         assert_eq!(names(to.path()), ["a.raf"]);
+    }
+
+    /// As the test above, but the other Cerno only sees that the RAF is gone after this one took it.
+    #[test]
+    fn a_raf_stays_in_the_new_folder_when_the_rest_went_elsewhere() {
+        for keeps_sidecar in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let from = tmp.path().to_owned();
+            hooks::on_rename(move |_| {
+                fs::remove_file(from.join("a.jpg")).unwrap();
+                if !keeps_sidecar {
+                    fs::remove_file(from.join("a.xmp")).unwrap();
+                }
+            });
+            let error = going(&a, to.path(), |going| going.rename().unwrap_err()).to_string();
+            assert_eq!(
+                error.contains("a.raf is left there"),
+                !keeps_sidecar,
+                "{error}"
+            );
+            let there = names(tmp.path());
+            assert_eq!(
+                there,
+                [vec![], vec!["a.raf", "a.xmp"]][usize::from(keeps_sidecar)]
+            );
+        }
+    }
+
+    /// Many disks give a new file the number of one that was just deleted.
+    #[test]
+    fn an_undo_never_moves_a_new_file_with_the_old_number() {
+        let (_tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        going(&a, to.path(), |going| {
+            let mut steps = Steps::default();
+            let raf = a.raf().unwrap();
+            steps.rename(raf, &going.at(raf)).unwrap();
+            fs::remove_file(going.at(raf)).unwrap();
+            fs::write(going.at(raf), "theirs").unwrap();
+            let error = steps.undo(io::Error::other("no room")).to_string();
+            assert!(error.contains("a.raf is left there"), "{error}");
+            assert_eq!(fs::read_to_string(going.at(raf)).unwrap(), "theirs");
+        });
     }
 
     #[test]

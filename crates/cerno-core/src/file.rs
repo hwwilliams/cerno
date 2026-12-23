@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
 /// The folder that holds `path`. A bare file name is in the current folder.
@@ -457,18 +457,47 @@ pub(crate) enum Went {
     Doubled,
 }
 
+/// Which file a rename moved. It's kept open when Cerno may read it, since no new file can get its number
+/// until it's closed, not even once it's deleted.
+#[derive(Debug)]
+pub(crate) struct Renamed {
+    pub(crate) id: Id,
+    _open: Option<File>,
+}
+
+/// Opens the file at `path`, if it can. It never waits, as a pipe would make it do, and follows no link.
+fn hold_open(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    (File::options().read(true))
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+        .ok()
+}
+
 /// Renames `from` to `to`, which may be in another folder of the same disk. It never takes the place
 /// of anything: when the name is taken, even by a link, the error is `AlreadyExists`. On another disk
 /// the error is `CrossesDevices`. Either way, `from` stays where it is.
 ///
 /// Gives how it went, and which file it was. That's known from before the rename, since another app may
 /// put its own file at `to` right after.
-pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<(Went, Id)> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<(Went, Renamed)> {
+    let open = hold_open(from);
     let old = Id::of_meta(&fs::symlink_metadata(from)?);
     let (went, copy) = rename(from, to, None)?;
     #[cfg(test)]
     hooks::after_rename(to);
-    Ok((went, copy.and_then(|copy| copy.id().ok()).unwrap_or(old)))
+    let moved = match copy {
+        Some(copy) => Renamed {
+            id: copy.id().unwrap_or(old),
+            _open: Some(copy.file),
+        },
+        None => Renamed {
+            id: old,
+            _open: open,
+        },
+    };
+    Ok((went, moved))
 }
 
 /// Does what `rename_new` does, as long as `from` is still `file`. What another app has put there stays.
@@ -551,9 +580,7 @@ fn copy_then_remove(from: &Path, to: &Path, only: Option<Id>) -> io::Result<(Wen
         let sum = original.sum;
         Ok((original, Held { version, file, sum }))
     });
-    let (original, copy) = copied.inspect_err(|_| {
-        let _ = remove_only(to, own);
-    })?;
+    let (original, copy) = copied.map_err(|e| with_left(e, to, remove_only(to, own)))?;
     #[cfg(test)]
     hooks::after_copy(to);
     // Asked last, when another app can't reach the original any more.
@@ -581,10 +608,18 @@ fn finish(
     match remove_old() {
         Ok(()) => Ok(Went::Moved),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Went::Doubled),
-        Err(e) => {
-            let _ = remove_if(to, is_new);
-            Err(e)
+        Err(e) => Err(with_left(e, to, or_changed(remove_if(to, is_new)))),
+    }
+}
+
+/// `error`, with where the new file `to` still is when it couldn't be `removed` after it.
+fn with_left(error: io::Error, to: &Path, removed: io::Result<()>) -> io::Error {
+    match removed {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => {
+            let text = format!("{error}. {} is left there: {why}", to.display());
+            io::Error::new(error.kind(), text)
         }
+        _ => error,
     }
 }
 
@@ -1129,6 +1164,23 @@ pub(crate) mod tests {
         copy_then_remove(&from, &to).unwrap_err();
         assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_new_file_that_cant_be_deleted_is_named_in_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let to = tmp.path().join("b");
+        fs::write(&to, "mine").unwrap();
+        let mode = |mode| fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode));
+        let refuse = || {
+            mode(0o500).unwrap();
+            Err(io::Error::other("it's locked"))
+        };
+        let error = finish(refuse, &to, |_| Ok(true)).unwrap_err().to_string();
+        mode(0o700).unwrap();
+        let left = format!("it's locked. {} is left there: ", to.display());
+        assert!(error.starts_with(&left), "{error}");
     }
 
     #[test]
