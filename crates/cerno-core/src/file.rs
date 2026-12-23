@@ -239,8 +239,10 @@ pub(crate) fn write_new(
 
 /// Writes `contents` to a new file at `path`, whole or not at all. They go to a hidden file in the
 /// same folder first, which then gets its name, so a crash or a full disk leaves no part of the
-/// file under it. It never takes the place of anything: when the name is taken, even by a link,
-/// the error is `AlreadyExists`.
+/// file under it. A disk that can neither rename without replacing nor give a file a second name
+/// is the exception: the file is copied to its name there, and a crash can leave part of it. It
+/// never takes the place of anything: when the name is taken, even by a link, the error is
+/// `AlreadyExists`.
 pub(crate) fn place_new(path: &Path, contents: &[u8]) -> io::Result<()> {
     TempFile::holding(folder_of(path), None, contents)?.place(path)?;
     sync_folder(path);
