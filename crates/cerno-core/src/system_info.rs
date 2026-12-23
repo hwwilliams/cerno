@@ -66,6 +66,11 @@ impl Latest {
         self.lock().text()
     }
 
+    /// A copy of the details as they are now.
+    pub fn details(&self) -> Details {
+        self.lock().clone()
+    }
+
     /// The details. Nothing that holds the lock can panic, so a crash report never waits for it.
     fn lock(&self) -> std::sync::MutexGuard<'_, Details> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -528,6 +533,7 @@ mod tests {
         latest.set_window(known().window.unwrap());
         latest.set_cache(known().cache.unwrap());
         assert_eq!(shared.text(), known().text());
+        assert_eq!(shared.details(), known());
     }
 
     #[test]
