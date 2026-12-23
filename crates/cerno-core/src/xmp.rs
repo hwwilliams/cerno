@@ -17,8 +17,6 @@ const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// The namespace the `xml` prefix always has, as in `xml:lang`.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
-/// The namespace of the `xmlns` prefix, which only declarations use.
-const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 const BOM: char = '\u{feff}';
 
 /// A photo's mark (D-16). A photo has at most one.
@@ -333,25 +331,15 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
         if key != "xmlns" && !is_name_part(prefix) {
             return Err(invalid(format_args!("{key} declares no usable prefix")));
         }
-        let uri = value(&attr)?;
-        if !is_allowed_binding(prefix, &uri) {
-            return Err(invalid(format_args!("{key} breaks XML's reserved names")));
+        // XML never lets a sidecar declare the prefix `xmlns`, but roxmltree doesn't check it.
+        // Cerno would write its fields with that prefix, and `xmlns:MoveTarget` reads as a
+        // declaration, not a field (#215). roxmltree refuses XML's other reserved bindings.
+        if prefix == "xmlns" {
+            return Err(invalid("it declares the prefix xmlns, which XML reserves"));
         }
-        out.push((prefix.to_owned(), uri));
+        out.push((prefix.to_owned(), value(&attr)?));
     }
     Ok(out)
-}
-
-/// Whether XML lets a declaration bind `prefix` to `uri`. The prefix `xmlns` is never declared,
-/// `xml` keeps its own namespace, and no other prefix takes either one's namespace. Cerno writes
-/// its fields with the prefix a sidecar binds to its namespace, so a name like `xmlns:MoveTarget`
-/// would read as a declaration, not a field (#215).
-fn is_allowed_binding(prefix: &str, uri: &str) -> bool {
-    match prefix {
-        "xmlns" => false,
-        "xml" => uri == XML_NS,
-        _ => uri != XML_NS && uri != XMLNS_NS,
-    }
 }
 
 /// Whether `part` can be a prefix or a local name: not empty, and with no colon in it. Cerno

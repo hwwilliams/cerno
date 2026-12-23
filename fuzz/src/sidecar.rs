@@ -436,6 +436,15 @@ mod tests {
 
     #[test]
     fn each_file_found_before_passes() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/found/sidecar");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let mut listed: Vec<&str> = FOUND.iter().map(|(name, _)| *name).collect();
+        listed.sort();
+        assert_eq!(files, listed, "FOUND lists every file in {dir}");
         for (name, data) in FOUND {
             let text = std::str::from_utf8(&data[1..]).expect(name);
             // Cerno refuses each one, so the check's write is refused too.
