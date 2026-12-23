@@ -85,13 +85,15 @@ fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) 
         };
         // None when Cerno can't look at it there.
         let now = trashed.at().and_then(|at| Seen::at(at).ok());
-        // Or while this one was on its way.
-        let went = trashed.copied().map(Seen::File).or_else(|| now.clone());
+        // Or while this one was on its way. One that was copied is known exactly.
+        let same = match (before, trashed.copied(), &now) {
+            (Some(before), Some(copied), _) => *before == Seen::File(copied),
+            (Some(before), None, Some(now)) => before.went_to(now),
+            _ => true,
+        };
         gone.push(trashed);
         arrived.push(now);
-        if let (Some(before), Some(went)) = (before, went)
-            && !before.went_to(&went)
-        {
+        if !same {
             return Err(put_back(&gone, trashed_changed(path)));
         }
     }
