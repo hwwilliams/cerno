@@ -1,5 +1,5 @@
 //! Opens a photo's file in the app the system uses for it, and shows it in the file manager
-//! (D-102). It also opens the log folder (D-140). A name goes to the system as it is, never through
+//! (D-102). It also opens the log folder (D-147). A name goes to the system as it is, never through
 //! a shell.
 //!
 //! Paths are absolute. The system's answer may come only when the other app closes, so each call
@@ -91,7 +91,7 @@ impl OtherApps {
                 if let Err(e) = run(action, &file) {
                     let failure = action.failure(&file);
                     // The window gives only the file's name, which another folder may have too.
-                    // It's an error, since what the user asked for failed (D-142).
+                    // It's an error, since what the user asked for failed (D-149).
                     log::error!("{failure}: {e}. Its full path is {}", file.display());
                     let _ = send.send(format!("{failure}: {e}"));
                     ctx.request_repaint();

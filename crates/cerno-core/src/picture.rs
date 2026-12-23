@@ -146,8 +146,8 @@ pub fn develop_picture(photo: &Photo, wanted: Size, sharpened: bool) -> io::Resu
     timed(photo, "develop", || develop(photo, wanted, sharpened))
 }
 
-/// Gives what `work` gives, and logs how long it took at `debug` (D-143). `doing` is what it does
-/// to `photo`, as a verb. The clock is read only when the log keeps `debug` lines (D-145).
+/// Gives what `work` gives, and logs how long it took at `debug` (D-150). `doing` is what it does
+/// to `photo`, as a verb. The clock is read only when the log keeps `debug` lines (D-152).
 fn timed(
     photo: &Photo,
     doing: &str,
