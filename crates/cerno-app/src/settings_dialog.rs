@@ -685,6 +685,25 @@ mod tests {
         settle(harness);
     }
 
+    /// The switch called `label` in a section starts as `default`, and a save keeps each change to it.
+    pub(super) fn switch_is_kept(
+        section: Section,
+        label: &str,
+        default: bool,
+        saved: impl Fn(&Settings) -> bool,
+    ) {
+        let (_tmp, file, mut harness) = open_at(section, "");
+        assert_eq!(is_ticked(&harness, label), default);
+        for expected in [!default, default] {
+            click(&mut harness, label);
+            click_save(&mut harness);
+            assert_eq!(saved(&Settings::load(&file).unwrap()), expected);
+            harness.state_mut().open();
+            harness.run();
+            assert_eq!(is_ticked(&harness, label), expected);
+        }
+    }
+
     /// Draws frames until a save, and a count of what the cache holds, have ended.
     pub(super) fn settle(harness: &mut Harness<'_, SettingsDialog>) {
         let deadline = Instant::now() + Duration::from_secs(10);
