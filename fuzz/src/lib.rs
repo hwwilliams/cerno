@@ -227,14 +227,16 @@ fn maker_notes() -> Vec<u8> {
     note
 }
 
-/// An APP1 block's contents: the EXIF holding `fields`, big-endian as Fujifilm writes it.
+/// An APP1 block's contents: the EXIF holding `fields`, little-endian as Fujifilm writes it.
+/// rawler reads the maker notes in the EXIF's byte order, so a big-endian EXIF would make it read
+/// the notes' counts backwards.
 fn exif_block(fields: &[Field]) -> Vec<u8> {
     let mut w = Writer::new();
     for field in fields {
         w.push_field(field);
     }
     let mut tiff = Cursor::new(Vec::new());
-    w.write(&mut tiff, false).expect("the EXIF writes");
+    w.write(&mut tiff, true).expect("the EXIF writes");
     [b"Exif\0\0".as_slice(), &tiff.into_inner()].concat()
 }
 
