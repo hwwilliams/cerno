@@ -606,16 +606,22 @@ fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
     let name = get(table, &path("name"), "text", Item::as_str)?;
     Ok(Preset {
         name: name.unwrap_or_default().to_owned(),
-        long_side: whole_number(table, &path("long_side"))?,
-        quality: whole_number(table, &path("quality"))?,
-        max_mb: whole_number(table, &path("max_mb"))?,
+        long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
+        quality: whole_number(table, &path("quality"), u32::MAX.into())?,
+        max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
     })
 }
 
-/// The whole number at `path`, as `get` reads it, or 0 when it isn't there.
-fn whole_number<T: TryFrom<i64> + Default>(table: &dyn TableLike, path: &str) -> Result<T, String> {
+/// The whole number at `path`, as `get` reads it, or 0 when it isn't there. `most` is the
+/// largest that `T` holds.
+fn whole_number<T: TryFrom<i64> + Default>(
+    table: &dyn TableLike,
+    path: &str,
+    most: u64,
+) -> Result<T, String> {
     let whole = |item: &Item| T::try_from(item.as_integer()?).ok();
-    get(table, path, "a whole number", whole).map(Option::unwrap_or_default)
+    let want = format!("a whole number from 0 to {most}");
+    get(table, path, &want, whole).map(Option::unwrap_or_default)
 }
 
 /// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
@@ -2138,7 +2144,11 @@ presets = [ # mine
             ),
             (
                 "[[export.presets]]\nname = \"A\"\n[[export.presets]]\nquality = \"high\"",
-                "export.presets[2].quality should be a whole number",
+                "export.presets[2].quality should be a whole number from 0 to 4294967295",
+            ),
+            (
+                "[[export.presets]]\nmax_mb = -1",
+                "export.presets[1].max_mb should be a whole number from 0 to 9223372036854775807",
             ),
             (
                 "[export]\npresets = [1]",
