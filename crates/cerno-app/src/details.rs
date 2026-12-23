@@ -86,12 +86,7 @@ impl Details {
         if self.loading.is_some() {
             return;
         }
-        let done = |key: &Path| {
-            let loaded = self.loaded.get(key);
-            loaded.is_some_and(|loaded| loaded.0 == self.generations.of(key))
-                || self.failed.contains(key)
-        };
-        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !done(key)) else {
+        let Some((key, photo)) = photos.into_iter().find(|(key, _)| !self.is_done(key)) else {
             return;
         };
         let (cache, photo) = (self.cache.clone(), photo.clone());
@@ -121,6 +116,20 @@ impl Details {
     pub fn renew(&mut self, key: &Path) {
         self.generations.change(key);
         self.failed.remove(key);
+    }
+
+    /// Whether the photo's details, by its key, have loaded since it last changed or can't be read, so
+    /// `get` has all there is.
+    pub fn is_done(&self, key: &Path) -> bool {
+        let loaded = self.loaded.get(key);
+        loaded.is_some_and(|loaded| loaded.0 == self.generations.of(key))
+            || self.failed.contains(key)
+    }
+
+    /// Puts a loaded photo's focus point here.
+    #[cfg(test)]
+    pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
+        self.loaded.get_mut(key).expect("loaded details").1.focus = Some(focus);
     }
 
     /// Starts over, for a folder opened again: details are loaded afresh, so those of a file changed

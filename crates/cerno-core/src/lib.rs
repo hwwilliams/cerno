@@ -27,7 +27,7 @@ pub use details::{ShotDetails, shot_details};
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
-pub use settings::{Detail, MoveTarget, Settings, TargetProblem};
+pub use settings::{DeleteMark, Detail, MoveTarget, Settings, TargetProblem};
 pub use sidecar::{read_mark, read_orientation, sidecar_path, turn_photo, write_mark};
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};

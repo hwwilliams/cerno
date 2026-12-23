@@ -61,6 +61,13 @@ impl Zoom {
         }
     }
 
+    /// Shift+Z: from fit or any zoom to 100%, with the photo's point `centre` in the middle of the
+    /// space, or as near it as the photo's edges allow. The point is given from (0, 0) at the
+    /// photo's top left to (1, 1) at its bottom right.
+    pub fn centre_on(&mut self, centre: Pos2) {
+        self.zoomed = Some(Zoomed { scale: 1.0, centre });
+    }
+
     /// Scrolling or a pinch: zooms by `factor`, keeping the point of the photo under `at` there.
     /// Zooming out past fit stops at fit, and zooming in stops at 8 screen pixels to a photo
     /// pixel. A photo zoomed smaller than fit, as 100% of a small photo is, zooms out no further.
@@ -183,6 +190,31 @@ mod tests {
         assert!(near(rect.lerp_inside(vec2(0.25, 0.5)), at));
         zoom.toggle(PHOTO, space(), 1.0, at);
         assert!(zoom.is_fit());
+    }
+
+    #[test]
+    fn shift_z_puts_a_point_in_the_middle_at_100_percent_from_any_zoom() {
+        let at = |rect: Rect| rect.lerp_inside(vec2(0.3, 0.6));
+        for start in [1.0, 2.0, 100.0] {
+            let mut zoom = Zoom::default();
+            zoom.scroll(start, PHOTO, space(), 2.0, space().left_top());
+            zoom.centre_on(pos2(0.3, 0.6));
+            let rect = zoom.rect(PHOTO, space(), 2.0);
+            assert_eq!(rect.size(), PHOTO / 2.0);
+            assert!(near(at(rect), space().center()), "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn shift_z_on_a_point_at_the_edge_keeps_the_view_inside_the_photo() {
+        let mut zoom = Zoom::default();
+        zoom.centre_on(pos2(0.0, 1.0));
+        let rect = zoom.rect(PHOTO, space(), 1.0);
+        assert!(near(rect.left_bottom(), space().left_bottom()));
+        // A drag moves it at once, from where it shows.
+        zoom.pan(vec2(-10.0, 0.0), PHOTO, space(), 1.0);
+        let left = zoom.rect(PHOTO, space(), 1.0).left();
+        assert!((left - space().left() + 10.0).abs() < 0.01, "{left}");
     }
 
     #[test]
