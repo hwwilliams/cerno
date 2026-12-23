@@ -45,7 +45,7 @@ pub const FILM: Color32 = Color32::from_gray(0x0c);
 /// The line that the frames of a burst share, under their thumbnails.
 pub const BURST: Color32 = Color32::from_gray(0x8a);
 /// A button.
-const RAISED: Color32 = Color32::from_gray(0x33);
+pub const RAISED: Color32 = Color32::from_gray(0x33);
 /// The row of the current folder and filter, and a control under the mouse.
 pub const ROW: Color32 = Color32::from_gray(0x3d);
 /// The width of the blue bar at the left of the current folder and filter (D-119).
@@ -271,10 +271,8 @@ pub fn radio<T: PartialEq>(
     outlined(ui, |ui| ui.radio_value(value, this, text))
 }
 
-fn outlined(
-    ui: &mut egui::Ui,
-    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
-) -> egui::Response {
+/// Has the checkbox or the choice that `add` adds drawn with that outline.
+pub fn outlined<T>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> T) -> T {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [&mut widgets.inactive, &mut widgets.hovered] {

@@ -1,0 +1,560 @@
+//! The Apply marks dialog: what will be moved and trashed, before anything is (D-21, D-28). Apply
+//! carries it out, and the dialog stays open until that's done.
+
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
+
+use cerno_core::MoveTarget;
+use eframe::egui;
+
+use crate::app::{display_name, paint_fitted};
+use crate::dialog;
+use crate::list::Row;
+use crate::look;
+use crate::marks::Marks;
+use crate::plan::{Action, Group, Included, Plan, Source};
+use crate::run::{Outcome, Places, Run, count};
+use crate::thumbs::{Thumb, Thumbs};
+
+/// The width of what's in the dialog, in a window with room for it.
+const WIDTH: f32 = 780.0;
+
+/// The box a thumbnail fits in, and the space around it for its outline.
+const THUMB: egui::Vec2 = egui::vec2(120.0, 80.0);
+const THUMB_MARGIN: f32 = 4.0;
+
+/// How long the dashes around a photo that's left out are, and the gaps between them.
+const DASH: f32 = 5.0;
+
+/// The dialog, open or closed.
+#[derive(Default)]
+pub struct ApplyDialog {
+    /// Where the photos go. Without a trash, no photo can be deleted.
+    pub places: Places,
+    open: Option<Open>,
+}
+
+/// What the dialog holds while it's open.
+#[derive(Default)]
+struct Open {
+    plan: Plan,
+    with_others: bool,
+    /// Every photo in the open folder and the folders in it, and when the list was built from them.
+    all: Vec<Row>,
+    built_at: Option<Instant>,
+    /// What the plan was made from: the marks' version, and `with_others`.
+    made_from: Option<(u64, bool)>,
+    /// A click outside found changes, so the dialog asks to apply or go back (D-39).
+    ask: bool,
+    /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
+    waiting: bool,
+    run: Option<Run>,
+}
+
+/// What the dialog needs from the window.
+pub struct Window<'a> {
+    /// The photos the list shows, and all those in view.
+    pub shown: &'a [Row],
+    pub in_view: &'a [Row],
+    /// Gives every photo in the open folder and the folders in it.
+    pub all: &'a dyn Fn() -> Vec<Row>,
+    /// When the photos were last taken in from the scan.
+    pub built_at: Option<Instant>,
+    /// The scan may still find photos.
+    pub is_looking: bool,
+    /// The name of the filter, when one is on.
+    pub filter: Option<String>,
+    /// The open folder.
+    pub root: &'a Path,
+    pub marks: &'a mut Marks,
+    pub targets: &'a [MoveTarget],
+    pub thumbs: &'a mut Thumbs,
+}
+
+enum Click {
+    Back,
+    Apply,
+    Stop,
+}
+
+enum Toggle {
+    Photo(PathBuf),
+    Group(usize),
+}
+
+impl ApplyDialog {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn open(&mut self) {
+        self.open.get_or_insert_default();
+    }
+
+    /// Stops applying after the photo it's at.
+    pub fn stop(&self) {
+        let run = self.open.as_ref().and_then(|open| open.run.as_ref());
+        run.iter().for_each(|run| run.stop());
+    }
+
+    /// Does what a click on Apply does, for a test that says itself when the marks are written. Gives
+    /// what tells whether it's stopping.
+    #[cfg(test)]
+    pub(crate) fn start_once(
+        &mut self,
+        ctx: &egui::Context,
+        written: mpsc::Receiver<()>,
+    ) -> impl Fn() -> bool + Send + 'static {
+        let open = self.open.as_mut().unwrap();
+        let run = Run::start(ctx, &open.plan, self.places.clone(), written);
+        open.run.insert(run).stopping()
+    }
+
+    /// Draws the dialog when it's open. Call it after the window, so it's over that. Gives what became
+    /// of the photos once the marks have been applied, and how many are still marked. An error means that
+    /// Cerno panicked partway.
+    #[must_use]
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        window: Window<'_>,
+    ) -> Option<thread::Result<(Outcome, usize)>> {
+        let open = self.open.as_mut()?;
+        if let Some(outcome) = open.run.as_mut().and_then(Run::poll) {
+            let outcome = outcome.map(|outcome| {
+                let still_marked = open.still_marked(&outcome, window.marks);
+                (outcome, still_marked)
+            });
+            self.open = None;
+            return Some(outcome);
+        }
+        only_new_enters(ctx);
+        let (marks, thumbs) = (window.marks, window.thumbs);
+        // While it runs, the plan stays as it was applied.
+        if open.run.is_none() {
+            if open.built_at != window.built_at || open.made_from.is_none() {
+                open.all = (window.all)();
+                open.built_at = window.built_at;
+                open.made_from = None;
+                marks.want(&open.all);
+            }
+            let from = (marks.version(), open.with_others);
+            if open.made_from.replace(from) != Some(from) {
+                open.plan.update(&Source {
+                    shown: window.shown,
+                    in_view: window.in_view,
+                    all: &open.all,
+                    marks,
+                    targets: window.targets,
+                    home: self.places.home.as_deref(),
+                    with_others: open.with_others,
+                });
+            }
+        }
+        let look = Look {
+            root: window.root,
+            is_looking: window.is_looking,
+            filter: window.filter,
+        };
+        let room = dialog::room(ctx);
+        let modal = dialog::show(ctx, "apply marks", |ui| {
+            open.contents(ui, room, &look, thumbs)
+        });
+        if !open.plan.is_changed() {
+            open.ask = false;
+        }
+        match modal.inner {
+            Some(Click::Stop) => open.run.iter().for_each(Run::stop),
+            Some(Click::Apply) => {
+                open.ask = false;
+                let places = self.places.clone();
+                open.run = Some(Run::start(ctx, &open.plan, places, marks.when_written()));
+            }
+            Some(Click::Back) => self.open = None,
+            None if open.run.is_some() => {}
+            None => {
+                let outside = modal.backdrop_response.clicked();
+                if outside && open.plan.is_changed() {
+                    open.ask = true;
+                } else if modal.should_close() {
+                    self.open = None;
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Drops each Enter that repeats while the key is held, or that has another key with it. egui takes
+/// them all for a click on the button with the focus, so holding the keys that open the dialog would
+/// apply the plan before anybody has seen it.
+fn only_new_enters(ctx: &egui::Context) {
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. }
+                    if *repeat || modifiers.any()
+            )
+        });
+    });
+}
+
+/// What the dialog says that isn't in the plan.
+struct Look<'a> {
+    root: &'a Path,
+    is_looking: bool,
+    filter: Option<String>,
+}
+
+impl Open {
+    /// How many of the photos that stayed have a mark. It goes by those the plan was made from, since one
+    /// that was moved may be found in its new folder by now, with its mark not read yet. None are counted
+    /// while a mark in another folder is still being read.
+    fn still_marked(&self, outcome: &Outcome, marks: &Marks) -> usize {
+        let stayed = self
+            .all
+            .iter()
+            .filter(|row| !outcome.gone.contains(&row.key));
+        let known = stayed.map(|row| Some(matches!(marks.known(&row.key)?, Ok(Some(_)))));
+        let marked: Option<Vec<bool>> = known.collect();
+        (marked.unwrap_or_default().into_iter())
+            .filter(|on| *on)
+            .count()
+    }
+
+    /// Whether the plan can still change by itself, as photos are found and marks are read.
+    fn is_waiting(&self, look: &Look) -> bool {
+        look.is_looking || self.plan.is_reading()
+    }
+
+    /// Draws what's in the dialog, no bigger than `room`. Gives the button clicked.
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        room: egui::Vec2,
+        look: &Look,
+        thumbs: &mut Thumbs,
+    ) -> Option<Click> {
+        let top = ui.cursor().top();
+        ui.set_width(room.x.min(WIDTH));
+        ui.heading("Apply marks");
+        ui.label(
+            "Click a photo, or untick a group, to leave it out this time. Photos left out keep their \
+             marks. Sidecar (.xmp) files go with their photos.",
+        );
+        if let Some(filter) = &look.filter {
+            let others = match self.with_others {
+                true => ", and every mark in other folders",
+                false => "",
+            };
+            let text = format!(
+                "The filter is on, so the plan covers only the photos shown ({filter}){others}."
+            );
+            egui::Frame::NONE
+                .fill(look::RAISED)
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| ui.label(text));
+        }
+        let idle = self.run.is_none();
+        let others = match self.plan.is_reading_others() {
+            true => "Include marks in other folders (reading…)".to_owned(),
+            false => format!("Include marks in other folders ({})", self.plan.others()),
+        };
+        let some = self.with_others || self.plan.others() > 0 || self.plan.is_reading_others();
+        ui.add_enabled_ui(idle && some, |ui| {
+            look::checkbox(ui, &mut self.with_others, &others);
+        });
+        ui.separator();
+        // In a window too short for all of it, the groups scroll and the buttons stay in view.
+        let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
+        let above = ui.cursor().top() - top;
+        let mut toggles = Vec::new();
+        egui::ScrollArea::vertical()
+            .max_height((room.y - above - foot).max(0.0))
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add_enabled_ui(idle, |ui| {
+                    self.groups(ui, look, thumbs, &mut toggles);
+                });
+            });
+        for toggle in toggles {
+            match toggle {
+                Toggle::Photo(key) => self.plan.toggle(&key),
+                Toggle::Group(group) => self.plan.toggle_group(group),
+            }
+        }
+        ui.separator();
+        self.foot(ui, look)
+    }
+
+    fn groups(
+        &self,
+        ui: &mut egui::Ui,
+        look: &Look,
+        thumbs: &mut Thumbs,
+        toggles: &mut Vec<Toggle>,
+    ) {
+        if self.plan.groups().is_empty() {
+            // While it waits, the line at the foot says so.
+            if !self.is_waiting(look) {
+                ui.weak(match look.filter.is_some() {
+                    true => "None of the photos shown is marked.",
+                    false => "Nothing is marked in this folder.",
+                });
+            }
+            return;
+        }
+        // The photos on screen, whose thumbnails load unless they're here already.
+        let mut wanted = Vec::new();
+        for (i, group) in self.plan.groups().iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            if self.header(ui, group, look.root) {
+                toggles.push(Toggle::Group(i));
+            }
+            self.photos(ui, group, thumbs, &mut wanted, toggles);
+        }
+        if !wanted.is_empty() {
+            // In place of those that the window behind the dialog asked for.
+            thumbs.want(wanted.iter().map(|row| (&*row.key, &row.photo)));
+        }
+    }
+
+    /// The line over a group: its checkbox, what happens to it, and how many photos and files it has.
+    /// Gives whether the checkbox was clicked.
+    fn header(&self, ui: &mut egui::Ui, group: &Group, root: &Path) -> bool {
+        let (photos, files) = self.plan.count(group);
+        let all = group.photos.len();
+        let photos = match photos == all {
+            true => count(all, "photo"),
+            false => format!("{photos} of {}", count(all, "photo")),
+        };
+        let counts = format!("{photos}, {}", count(files, "file"));
+        let (cap, what, folder) = match &group.action {
+            Action::Trash => (Some("X".to_owned()), "Move to the trash".to_owned(), None),
+            Action::Move { folder, target } => match target {
+                Some((key, name)) => (
+                    Some(key.to_string()),
+                    format!("Move to {name}"),
+                    Some(folder),
+                ),
+                None => (None, format!("Move to {folder}"), None),
+            },
+        };
+        let mut about = Vec::new();
+        if self.plan.names_folders() {
+            about.push(folder_name(&group.folder, root));
+        }
+        about.extend(folder.cloned());
+        let about = about.join("  ·  ");
+
+        let included = self.plan.included_of(group);
+        let mut on = included == Included::All;
+        let mut clicked = false;
+        ui.horizontal(|ui| {
+            let tick =
+                egui::Checkbox::without_text(&mut on).indeterminate(included == Included::Some);
+            let tick = look::outlined(ui, |ui| ui.add(tick));
+            let name = [&what, &about, &counts].map(String::as_str);
+            let name: Vec<&str> = name.into_iter().filter(|part| !part.is_empty()).collect();
+            look::name_for_readers(&tick, name.join(", "));
+            clicked = tick.clicked();
+            if let Some(cap) = cap {
+                let (fill, ink) = match group.action {
+                    Action::Trash => (look::DELETE, look::ON_DELETE),
+                    Action::Move { .. } => (look::MOVE, look::ON_MOVE),
+                };
+                egui::Frame::NONE
+                    .fill(fill)
+                    .corner_radius(3.0)
+                    .inner_margin(egui::Margin::symmetric(6, 1))
+                    .show(ui, |ui| ui.label(look::bold_text(&cap).color(ink)));
+            }
+            // The counts keep their room, and what's too long beside them is cut off.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(counts);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.shrink_clip_rect(ui.max_rect());
+                    ui.add(egui::Label::new(look::bold_text(&what)).truncate());
+                    if !about.is_empty() {
+                        let about = egui::RichText::new(about).weak();
+                        ui.add(egui::Label::new(about).truncate());
+                    }
+                });
+            });
+        });
+        clicked
+    }
+
+    /// The group's thumbnails, in rows. Only the rows on screen are drawn, and those next to them, so
+    /// Tab can go on to them.
+    fn photos<'a>(
+        &self,
+        ui: &mut egui::Ui,
+        group: &'a Group,
+        thumbs: &mut Thumbs,
+        wanted: &mut Vec<&'a Row>,
+        toggles: &mut Vec<Toggle>,
+    ) {
+        let cell = THUMB + egui::Vec2::splat(2.0 * THUMB_MARGIN);
+        let columns = ((ui.available_width() / cell.x) as usize).max(1);
+        let rows = group.photos.len().div_ceil(columns);
+        let size = egui::vec2(ui.available_width(), rows as f32 * cell.y);
+        let (space, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let row_at = |y: f32| ((y - space.top()) / cell.y).floor().max(0.0) as usize;
+        let clip = ui.clip_rect();
+        let first = row_at(clip.top()).saturating_sub(1);
+        let last = (row_at(clip.bottom()) + 2).min(rows);
+        let photos = group.photos.iter().enumerate().take(last * columns);
+        for (i, photo) in photos.skip(first * columns) {
+            let (row, column) = (i / columns, i % columns);
+            let at = space.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
+            let rect = egui::Rect::from_min_size(at, cell);
+            let has = self.plan.has(photo);
+            let response = ui.interact(
+                rect,
+                ui.scope_id().with(&photo.row.key),
+                egui::Sense::click(),
+            );
+            response.widget_info(|| {
+                let role = egui::Role::CheckBox;
+                egui::WidgetInfo::selected(role, ui.is_enabled(), has, &photo.row.name)
+            });
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            if response.clicked() {
+                toggles.push(Toggle::Photo(photo.row.key.clone()));
+            }
+            if ui.is_rect_visible(rect) {
+                thumbnail(ui, &response, thumbs.get(&photo.row.key), has);
+                wanted.push(&photo.row);
+            }
+            let does = if has { "leave it out" } else { "include it" };
+            response.on_hover_text(format!("{}: click to {does}", photo.row.name));
+        }
+    }
+
+    /// The line at the foot of the dialog: Apply, Back, and what's going on.
+    fn foot(&mut self, ui: &mut egui::Ui, look: &Look) -> Option<Click> {
+        let mut clicked = None;
+        // One line high. By itself, it would take all the height that's left.
+        let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(line, from_right, |ui| {
+            if let Some(run) = &self.run {
+                // With an id of its own, or it would take over the keyboard focus from Apply, and a second
+                // Enter would stop the run.
+                let stop = ui.push_id("stop", |ui| {
+                    ui.add_enabled(!run.is_stopping(), egui::Button::new("Stop"))
+                });
+                if stop.inner.clicked() {
+                    clicked = Some(Click::Stop);
+                }
+                let (done, total) = run.progress();
+                let part = done as f32 / total.max(1) as f32;
+                let text = format!("{done} of {total}");
+                let bar = egui::ProgressBar::new(part).text(text);
+                ui.add(bar.desired_width(ui.available_width()));
+                return;
+            }
+            let photos = self.plan.included().count();
+            let waiting = self.is_waiting(look);
+            let text = match photos {
+                0 => "Apply".to_owned(),
+                n => format!("Apply {}", count(n, "mark")),
+            };
+            let ready = photos > 0 && !waiting;
+            let apply = ui.add_enabled(ready, look::finish_button(&text));
+            if apply.clicked() {
+                clicked = Some(Click::Apply);
+            }
+            let back = ui.button("Back");
+            if back.clicked() {
+                clicked = Some(Click::Back);
+            }
+            // The keyboard is always in the dialog, not on what's behind it. It's on Apply once that is on,
+            // unless it was moved to something else.
+            let focus = ui.ctx().memory(egui::Memory::focused);
+            let was_waiting = std::mem::replace(&mut self.waiting, !ready);
+            if ready && (focus.is_none() || was_waiting && focus == Some(back.id)) {
+                apply.request_focus();
+            } else if !ready && focus.is_none_or(|id| id == apply.id) {
+                back.request_focus();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.shrink_clip_rect(ui.max_rect());
+                if waiting {
+                    ui.spinner();
+                    ui.weak(match look.is_looking {
+                        true => "Looking for photos…",
+                        false => "Reading marks…",
+                    });
+                } else if self.ask {
+                    let text = "You changed the plan. Apply it, or press Back.";
+                    let mut warning = look::Warning::new(ui, text, f32::INFINITY);
+                    if warning.size().x > ui.available_width() {
+                        // The buttons beside it say the rest.
+                        warning = look::Warning::new(ui, "You changed the plan", f32::INFINITY);
+                    }
+                    warning.show(ui);
+                }
+            });
+        });
+        clicked
+    }
+}
+
+/// Draws a photo in its cell. One that's left out is dimmed, with a dashed line around it, so it
+/// doesn't rely on its brightness alone.
+fn thumbnail(ui: &egui::Ui, response: &egui::Response, thumb: Thumb<'_>, has: bool) {
+    let frame = response.rect.shrink(THUMB_MARGIN);
+    let painter = ui.painter();
+    painter.rect_filled(frame, 0.0, look::FILM);
+    match thumb {
+        Thumb::Ready(texture) => {
+            let tint = if has { 255 } else { 56 };
+            paint_fitted(ui, texture, frame, egui::Color32::from_gray(tint));
+        }
+        Thumb::Loading => {}
+        Thumb::Failed => {
+            let side = egui::Vec2::splat(frame.height() / 3.0);
+            look::warning_sign(painter, egui::Rect::from_center_size(frame.center(), side));
+        }
+    }
+    let around = frame.expand(THUMB_MARGIN / 2.0);
+    if !has {
+        let corners = [
+            around.left_top(),
+            around.right_top(),
+            around.right_bottom(),
+            around.left_bottom(),
+            around.left_top(),
+        ];
+        let line = egui::Stroke::new(1.0, look::EDGE);
+        painter.extend(egui::Shape::dashed_line(&corners, line, DASH, DASH));
+    }
+    let outline = if response.has_focus() {
+        Some((2.0, look::HERE))
+    } else {
+        response.hovered().then_some((1.0, look::EDGE))
+    };
+    if let Some(stroke) = outline {
+        painter.rect_stroke(around, 0.0, stroke, egui::StrokeKind::Middle);
+    }
+}
+
+/// A folder's name for the plan: its path in the open folder `root`, or the name of that one.
+fn folder_name(folder: &Path, root: &Path) -> String {
+    match folder.strip_prefix(root) {
+        Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
+        _ => display_name(folder),
+    }
+}

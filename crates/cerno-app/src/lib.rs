@@ -1,6 +1,7 @@
 //! Cerno's window. The `cerno` binary starts it.
 
 pub mod app;
+pub mod apply_dialog;
 pub mod browse;
 pub mod bursts;
 pub mod clipped;

@@ -248,7 +248,7 @@ A new border starts from the last one saved. A photo with a border has a small s
 
 ### Dialogs
 
-A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog.
+A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog, except while it saves or applies marks.
 
 ### Apply marks (dialog)
 
@@ -256,7 +256,11 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 - The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, or holds photos that aren't in view, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
-- The Apply button counts the marks it will act on.
+- When the filter is on, the plan covers only the photos shown (D-38). A line at the top says so and names the filter. The checkbox still adds every mark in other folders.
+- The Apply button counts the marks it will act on. It stays off until the scan has finished and every mark is read.
+- Enter presses Apply once the plan is ready. Holding Ctrl/Cmd+Enter doesn't.
+- While the marks are applied, the dialog stays open with a progress bar and a Stop button. Stop finishes the photo it's on, and the rest keep their marks.
+- A message then says how many photos went where. When some couldn't be moved or trashed, one message counts them and gives the reason for the first.
 
 ### Export (dialog)
 
