@@ -17,6 +17,7 @@ mod cache;
 mod export;
 mod marking;
 mod metadata;
+mod presets;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
@@ -145,6 +146,10 @@ struct Open {
     typed: egui::IdSet,
     /// How many move targets the Marking section lists, from the first.
     targets_listed: usize,
+    /// The size presets, with their numbers as typed.
+    rows: Vec<presets::Row>,
+    /// The key the next row gets.
+    next_row: u64,
     /// What went wrong: with reading the file, and then with the last save.
     problem: Option<String>,
     /// A click outside found changes, so the dialog asks to save or cancel (D-39).
@@ -208,11 +213,14 @@ impl SettingsDialog {
                 Err(e) => (self.in_use.clone(), Some(cant_read(&e))),
             },
         };
-        self.open = Some(Open {
+        let presets = saved.presets.clone();
+        let open = self.open.insert(Open {
             draft: saved.clone(),
             limit: saved.cache_limit_mb.to_string(),
             typed: egui::IdSet::default(),
             targets_listed: 0,
+            rows: Vec::new(),
+            next_row: 0,
             saved,
             problem,
             ask: false,
@@ -220,6 +228,7 @@ impl SettingsDialog {
             counted: false,
             new: true,
         });
+        open.show_presets(&presets);
     }
 
     fn close(&mut self) {
@@ -352,6 +361,7 @@ impl Open {
             Ok(Saved::But(settings, why)) => {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
+                self.show_presets(&settings.presets);
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
@@ -369,6 +379,7 @@ impl Open {
     fn edited(&self) -> Settings {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
+        edited.presets = self.presets();
         self.trim_if_typed(export::field_id(export::FOLDER), &mut edited.export_folder);
         self.trim_if_typed(export::field_id(export::PATTERN), &mut edited.name_pattern);
         self.trim_if_typed(metadata::field_id(metadata::ARTIST), &mut edited.artist);
@@ -401,14 +412,14 @@ impl Open {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
             Section::Viewing | Section::Metadata => false,
-            Section::Export => export::has_problem(&self.edited()),
+            Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
 
     /// Whether something in the dialog differs from the file.
     fn is_changed(&self) -> bool {
-        self.limit_mb().is_none() || self.edited() != self.saved
+        self.limit_mb().is_none() || self.has_number_problem() || self.edited() != self.saved
     }
 
     /// Draws what's in the dialog, `size` big. Gives the button clicked.
@@ -749,6 +760,9 @@ mod tests {
     }
 
     pub(super) fn click(harness: &mut Harness<'_, SettingsDialog>, label: &str) {
+        // A control below the window's edge takes no click until it's scrolled into view.
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
         harness.get_by_label(label).click();
         // A save draws its spinner until it ends, so the frames may never settle.
         harness.run_ok();
