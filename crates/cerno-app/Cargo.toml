@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 cerno-core = { path = "../cerno-core" }
-# The macros every log line goes through (D-140). The same version as in cerno-core.
+# The macros every log line goes through (D-147). The same version as in cerno-core.
 log = "0.4.35"
 rfd = "0.18.0"
 # Splits text into the characters a reader sees. egui uses the same version.
