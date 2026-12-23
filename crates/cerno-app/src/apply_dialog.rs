@@ -138,7 +138,6 @@ impl ApplyDialog {
                     all: &open.all,
                     marks,
                     targets: window.targets,
-                    home: self.places.home.as_deref(),
                     with_others: open.with_others,
                 });
             }

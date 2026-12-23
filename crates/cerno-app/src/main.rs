@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
+use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_core::{Cache, Settings, Trash, settings};
 
@@ -48,16 +49,10 @@ fn main() -> eframe::Result {
             let app = app.with_settings(file, settings, cc.storage);
             Ok(Box::new(app.with_places(Places {
                 trash: Some(Trash::system()),
-                home: home(),
+                home: list::home().map(Path::to_path_buf),
             })))
         }),
     )
-}
-
-/// The user's home folder. Only a full path counts.
-fn home() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    home.filter(|home| home.is_absolute())
 }
 
 /// The settings from the last time (D-114), or the defaults when the file can't be used. The file
