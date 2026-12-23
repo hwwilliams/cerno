@@ -37,4 +37,5 @@ pub mod show;
 pub mod slots;
 pub mod task;
 pub mod thumbs;
+pub mod update;
 pub mod zoom;

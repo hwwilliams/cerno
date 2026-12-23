@@ -9,6 +9,7 @@ use eframe::egui;
 use cerno_app::app::{App, LAST_FOLDER};
 use cerno_app::list;
 use cerno_app::run::Places;
+use cerno_app::update;
 use cerno_core::{Cache, Settings, Trash, settings};
 
 fn main() -> eframe::Result {
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
             let cache = open_cache(&settings).map(Arc::new);
             let app = App::new(&cc.egui_ctx, given.or(last), cache);
             let app = app.with_settings(file, settings, cc.storage);
+            let app = app.with_checker(update::github());
             Ok(Box::new(app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
