@@ -609,27 +609,31 @@ fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
             .ok_or("export.presets should be a list of tables")?,
         _ => return Err("export.presets should be a list of tables".to_owned()),
     };
-    let mut presets = Vec::new();
-    for (i, table) in tables.into_iter().enumerate() {
-        let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
-        let number = |key| {
-            let whole = |item: &Item| u32::try_from(item.as_integer()?).ok();
-            get(table, &path(key), "a whole number", whole).map(Option::unwrap_or_default)
-        };
-        let name = get(table, &path("name"), "text", Item::as_str)?;
-        let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
-        presets.push(Preset {
-            name: name.unwrap_or_default().to_owned(),
-            long_side: number("long_side")?,
-            quality: number("quality")?,
-            max_mb: get(table, &path("max_mb"), "a whole number", megabytes)?.unwrap_or_default(),
-        });
-    }
-    Ok(presets)
+    let presets = tables.into_iter().enumerate();
+    presets.map(|(i, table)| preset_in(table, i)).collect()
 }
 
-/// Writes `presets` as `export.presets`. The tables already there keep their comments, and
-/// take the presets in order. `inline` says that `export` is an inline table.
+/// The preset in `table`, the one at `i` in the list, counted from 0.
+fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
+    let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
+    let number = |key| {
+        let whole = |item: &Item| u32::try_from(item.as_integer()?).ok();
+        get(table, &path(key), "a whole number", whole).map(Option::unwrap_or_default)
+    };
+    let name = get(table, &path("name"), "text", Item::as_str)?;
+    let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
+    Ok(Preset {
+        name: name.unwrap_or_default().to_owned(),
+        long_side: number("long_side")?,
+        quality: number("quality")?,
+        max_mb: get(table, &path("max_mb"), "a whole number", megabytes)?.unwrap_or_default(),
+    })
+}
+
+/// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
+///
+/// Each preset takes an entry already there, as `match_presets` picks it, and keeps its
+/// comments, also when it has moved.
 fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
     let slot = export.entry("presets").or_insert(Item::None);
     let old = std::mem::take(slot);
@@ -640,12 +644,27 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
             Item::Value(Value::Array(values)) => values,
             _ => toml_edit::Array::new(),
         };
-        let mut old: Vec<Value> = std::mem::take(&mut values).into_iter().collect();
-        old.truncate(presets.len());
-        old.resize_with(presets.len(), || Value::InlineTable(InlineTable::new()));
-        // Pushed as they are, so that each keeps the comment before it.
-        for (mut value, preset) in old.into_iter().zip(presets) {
+        // Cleared, so that the list keeps the space and comma at its end.
+        let old: Vec<Value> = values.iter().cloned().collect();
+        values.clear();
+        let tables = old
+            .iter()
+            .map(|v| Some(v.as_inline_table()? as &dyn TableLike));
+        let taken = match_presets(tables, presets);
+        let spaces: Vec<_> = old.iter().map(|v| bare_space(v.decor())).collect();
+        let mut old: Vec<_> = old.into_iter().map(Some).collect();
+        for (i, (preset, taken)) in presets.iter().zip(taken).enumerate() {
+            let mut value = taken
+                .and_then(|j| old[j].take())
+                .unwrap_or_else(|| Value::InlineTable(InlineTable::new()));
+            // A comment moves with its value. Without one, the space stays in its place.
+            if !has_comment(value.decor())
+                && let Some(Some(space)) = spaces.get(i)
+            {
+                value.decor_mut().set_prefix(space.as_str());
+            }
             preset.write(value.as_inline_table_mut().expect(CHECKED));
+            // Pushed as it is, so that it keeps its comment.
             values.push_formatted(value);
         }
         toml_edit::value(values)
@@ -653,21 +672,84 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         // A list of tables with none in it would leave nothing in the file.
         toml_edit::value(toml_edit::Array::new())
     } else {
-        let mut tables = match old {
-            Item::ArrayOfTables(tables) => tables,
-            _ => toml_edit::ArrayOfTables::new(),
+        let old: Vec<Table> = match old {
+            Item::ArrayOfTables(tables) => tables.into_iter().collect(),
+            _ => Vec::new(),
         };
-        while tables.len() > presets.len() {
-            tables.remove(tables.len() - 1);
-        }
-        for (i, preset) in presets.iter().enumerate() {
-            if i == tables.len() {
-                tables.push(Table::new());
-            }
-            preset.write(tables.get_mut(i).expect(CHECKED));
+        let taken = match_presets(old.iter().map(|t| Some(t as &dyn TableLike)), presets);
+        // The file lists tables by their place in it, so the tables kept swap places too. A new
+        // one follows the one before it.
+        let mut places: Vec<isize> = taken
+            .iter()
+            .flatten()
+            .filter_map(|j| old[*j].position())
+            .collect();
+        places.sort_unstable();
+        let mut places = places.into_iter();
+        let mut old: Vec<_> = old.into_iter().map(Some).collect();
+        let mut tables = toml_edit::ArrayOfTables::new();
+        for (preset, taken) in presets.iter().zip(taken) {
+            let mut table = match taken.and_then(|j| old[j].take()) {
+                Some(mut table) => {
+                    table.set_position(places.next());
+                    table
+                }
+                None => Table::new(),
+            };
+            preset.write(&mut table);
+            tables.push(table);
         }
         Item::ArrayOfTables(tables)
     };
+}
+
+/// Whether the space before a value has a comment in it.
+fn has_comment(decor: &toml_edit::Decor) -> bool {
+    let before = decor.prefix().and_then(|p| p.as_str());
+    before.is_some_and(|before| before.contains('#'))
+}
+
+/// The space before a value, without the lines of comments in it. None when it has the default.
+fn bare_space(decor: &toml_edit::Decor) -> Option<String> {
+    let before = decor.prefix()?.as_str()?;
+    if !before.contains('#') {
+        return Some(before.to_owned());
+    }
+    let (_, last) = before.rsplit_once('\n')?;
+    Some(format!("\n{last}"))
+}
+
+/// Which of the entries already there each preset takes, by place. `old` has the entries, each
+/// read as a table. A preset takes the first entry left with its name. A renamed one then takes
+/// the first entry left with all its other values, and otherwise the first entry left.
+fn match_presets<'a>(
+    old: impl Iterator<Item = Option<&'a dyn TableLike>>,
+    presets: &[Preset],
+) -> Vec<Option<usize>> {
+    let old: Vec<Option<Preset>> = old
+        .enumerate()
+        .map(|(i, table)| preset_in(table?, i).ok())
+        .collect();
+    let mut left = vec![true; old.len()];
+    let mut taken = vec![None; presets.len()];
+    let tests: [fn(&Preset, &Preset) -> bool; 3] = [
+        |a, b| a.name == b.name,
+        |a, b| (a.long_side, a.quality, a.max_mb) == (b.long_side, b.quality, b.max_mb),
+        |_, _| true,
+    ];
+    for same in tests {
+        for (preset, taken) in presets.iter().zip(&mut taken) {
+            if taken.is_some() {
+                continue;
+            }
+            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, preset));
+            *taken = (0..old.len()).find(fits);
+            if let Some(j) = *taken {
+                left[j] = false;
+            }
+        }
+    }
+    taken
 }
 
 /// Reads a table of switches, one for each of `all`, into `set`. `key` names each one in the
@@ -1645,6 +1727,115 @@ maker_notes = false
             );
             assert_eq!(settings.target_problem(0, None), None);
         }
+    }
+
+    #[test]
+    fn presets_keep_their_comments_when_added_removed_renamed_or_moved() {
+        let (_tmp, path) = file(
+            r#"[export]
+folder = "./export"
+
+# Mine, smallest first.
+[[export.presets]]
+name = "Share" # for chat
+long_side = 2048
+quality = 85
+max_mb = 0
+
+# For the lab
+[[export.presets]]
+name = "Print"
+long_side = 0
+quality = 100 # best
+max_mb = 0
+
+[[export.presets]]
+name = "Old"
+long_side = 1024
+quality = 70
+max_mb = 0
+
+# The site
+[[export.presets]]
+name = "Web"
+long_side = 1600
+quality = 80
+max_mb = 0
+
+[cache]
+limit_mb = 500
+"#,
+        );
+        let before = Settings::load(&path).unwrap();
+        let mut settings = before.clone();
+        // Print moves to the top, Old goes, Web is renamed in its place, and Mail is new.
+        settings.presets = vec![
+            preset("Print", 0, 100, 25),
+            preset("Share", 2048, 85, 0),
+            preset("Site", 1600, 80, 0),
+            preset("Mail", 1024, 75, 0),
+        ];
+        settings.save_changes(&path, &before).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let text = fs::read_to_string(&path).unwrap();
+        let end = text.find("folder = \"\"").unwrap();
+        assert_eq!(
+            &text[..end],
+            r#"[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
+
+# For the lab
+[[export.presets]]
+name = "Print"
+long_side = 0
+quality = 100 # best
+max_mb = 25
+
+# Mine, smallest first.
+[[export.presets]]
+name = "Share" # for chat
+long_side = 2048
+quality = 85
+max_mb = 0
+
+# The site
+[[export.presets]]
+name = "Site"
+long_side = 1600
+quality = 80
+max_mb = 0
+
+[[export.presets]]
+name = "Mail"
+long_side = 1024
+quality = 75
+max_mb = 0
+
+[cache]
+limit_mb = 500
+"#
+        );
+    }
+
+    #[test]
+    fn presets_on_one_line_keep_their_comments_when_moved() {
+        let (_tmp, path) = file(
+            "[export]\npresets = [\n  # small\n  { name = \"A\", quality = 80 },\n  { name = \"B\", quality = 90 },\n]\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.reverse();
+        settings.presets.push(preset("C", 0, 95, 0));
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+        let text = fs::read_to_string(&path).unwrap();
+        let start = text.find("presets = [").unwrap();
+        let end = text[start..].find("]\n").unwrap();
+        assert_eq!(
+            &text[start..start + end + 1],
+            "presets = [\n  { name = \"B\", quality = 90 , long_side = 0, max_mb = 0 },\n  # small\n  { name = \"A\", quality = 80 , long_side = 0, max_mb = 0 }, { name = \"C\", long_side = 0, quality = 95, max_mb = 0 },\n]"
+        );
     }
 
     #[test]
