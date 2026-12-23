@@ -290,8 +290,12 @@ pub struct App {
     export_folder: (String, ExportFolder),
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
-    /// A folder from a later start, which opens once nothing keeps it waiting (D-142).
+    /// A folder from a later start or dropped on the window, which opens once nothing keeps it
+    /// waiting (D-142, D-161).
     waiting: Option<Waiting>,
+    /// The path dragged over the window and the hint for it, so the hint looks at the disk once a
+    /// drag (D-161).
+    hint: Option<(PathBuf, String)>,
     /// When the window was asked to come to the front. It asks for attention if it doesn't have the
     /// focus soon after. egui's own time stands still while the window is hidden.
     asked_front: Option<Instant>,
@@ -318,10 +322,10 @@ impl Drop for Closing {
 pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// A folder from a later start, while something keeps it waiting.
+/// A folder from a later start or dropped on the window, while something keeps it waiting.
 struct Waiting {
     folder: PathBuf,
-    /// The photo shown once the folder opens, for a photo dropped on the window (D-161).
+    /// The key of the photo shown once the folder opens, for a photo dropped on the window (D-161).
     photo: Option<PathBuf>,
     /// The message that said what it waits for, as last shown.
     said: Option<String>,
@@ -391,6 +395,7 @@ impl App {
             export_folder: (String::new(), ExportFolder::None),
             requests: Mailbox::default(),
             waiting: None,
+            hint: None,
             asked_front: None,
             page_logged: RefCell::default(),
             _closing: Closing,
@@ -2124,7 +2129,7 @@ impl App {
 }
 
 impl App {
-    /// Opens a folder picked with Open folder. It takes the place of one from a later start (D-142).
+    /// Opens a folder picked with Open folder. It takes the place of one waiting to open (D-142).
     fn open_picked(&mut self, folder: PathBuf) {
         self.requests.take();
         if let Some(said) = self.waiting.take().and_then(|waiting| waiting.said) {
@@ -2178,8 +2183,10 @@ impl App {
         self.full_view = false;
         self.fit();
         self.open(folder);
-        if photo.is_some() {
-            self.current.start_at(photo);
+        if let Some(photo) = photo {
+            // Shown whatever its mark, until another filter is picked.
+            self.show.keep(&photo);
+            self.current.start_at(Some(photo));
         }
     }
 
@@ -2213,21 +2220,25 @@ impl App {
     }
 
     /// While something is dragged over the window, says which folder a drop opens (D-161).
-    fn drop_hint(&self, ctx: &egui::Context) {
-        let Some(path) = ctx.input(|i| i.raw.hovered_files.first().map(|f| f.path.clone())) else {
+    fn drop_hint(&mut self, ctx: &egui::Context) {
+        let hovered = ctx.input(|i| i.raw.hovered_files.first().and_then(|f| f.path.clone()));
+        let Some(path) = hovered else {
+            self.hint = None;
             return;
         };
-        let text = match &path {
-            Some(path) => format!(
-                "Drop to open {}",
-                display_name(folder_of(path).unwrap_or(path))
-            ),
-            None => "Drop to open the folder".to_owned(),
+        if self.hint.as_ref().is_none_or(|(was, _)| *was != path) {
+            let folder = folder_of_file(&path).unwrap_or(&path);
+            let text = format!("Drop to open {}", display_name(folder));
+            self.hint = Some((path, text));
+        }
+        let Some((_, text)) = &self.hint else {
+            return;
         };
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
         ctx.layer_painter(layer)
             .rect_filled(ctx.content_rect(), 0.0, look::BEHIND_DIALOG);
-        egui::Area::new(egui::Id::unique("drop hint text"))
+        // An area keeps the size it had, so each text gets its own.
+        egui::Area::new(egui::Id::unique("drop hint text").with(text))
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .interactable(false)
@@ -2255,7 +2266,7 @@ impl App {
         }
     }
 
-    /// What a folder from a later start waits for, if anything (D-142).
+    /// What a folder waiting to open waits for, if anything (D-142).
     fn busy(&self) -> Option<&'static str> {
         if self.apply.is_running() {
             Some("the marks are applied")
@@ -2272,7 +2283,7 @@ impl App {
         }
     }
 
-    /// Closes every dialog and the photo's menu, for a folder from a later start. None has unsaved
+    /// Closes every dialog and the photo's menu, for a folder that waited to open. None has unsaved
     /// changes by then.
     fn close_dialogs(&mut self) {
         self.settings.close();
@@ -3039,18 +3050,26 @@ fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
     egui::WidgetText::from(text).into_galley(ui, truncate, max, egui::TextStyle::Body)
 }
 
-/// The folder that a path dropped on the window or sent by the system opens (D-161). A file stands for
-/// the folder it's in.
-fn folder_of(path: &Path) -> Option<&Path> {
+/// The folder a file dropped on the window or sent by the system stands for (D-161). None for a
+/// folder, or a path that isn't there, which open as they are.
+fn folder_of_file(path: &Path) -> Option<&Path> {
     path.parent().filter(|_| path.is_file())
 }
 
-/// `folder_of(path)`, and the photo shown once it opens, which only a photo gives (D-161).
+/// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
+/// (D-161). The key is the photo's JPEG when it has one, so the photo's other files are looked for.
 fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
-    let Some(folder) = folder_of(&path).map(Path::to_path_buf) else {
+    let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
         return (path, None);
     };
-    let photo = (!cerno_core::pair([path.clone()]).is_empty()).then_some(path);
+    let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    let same_name = entries
+        .map(|entry| entry.path())
+        .filter(|file| file.file_stem() == path.file_stem());
+    let photo = cerno_core::pair(same_name)
+        .into_iter()
+        .find(|photo| photo.files().any(|file| file == path))
+        .and_then(|photo| photo.key().map(Path::to_path_buf));
     (folder, photo)
 }
 
@@ -3891,7 +3910,8 @@ mod tests {
         let photo = |name: &str| folder_and_photo(here.join(name));
         assert_eq!(photo("day1"), (here.join("day1"), None));
         assert_eq!(photo("a.jpg"), (here.into(), Some(here.join("a.jpg"))));
-        assert_eq!(photo("a.RAF"), (here.into(), Some(here.join("a.RAF"))));
+        // A photo goes by its JPEG.
+        assert_eq!(photo("a.RAF"), (here.into(), Some(here.join("a.jpg"))));
         assert_eq!(photo("notes.txt"), (here.into(), None));
         // One that isn't there is left for the folder's own message.
         assert_eq!(photo("gone.jpg"), (here.join("gone.jpg"), None));
@@ -3920,6 +3940,13 @@ mod tests {
         drop_on(&mut harness, &[&y]);
         step_until(&mut harness, |h| shows(h, &y));
         assert!(is_open_on(&harness, second.path()));
+
+        // Whatever its mark, while a filter would leave it out.
+        harness.state_mut().pick_filter(Filter::Delete);
+        let x = second.path().join("x.jpg");
+        drop_on(&mut harness, &[&x]);
+        step_until(&mut harness, |h| shows(h, &x));
+        harness.state_mut().pick_filter(Filter::All);
 
         // As the Mac sends a photo given to `open -a Cerno` (D-160).
         let a = first.path().join("a.jpg");
@@ -3956,7 +3983,16 @@ mod tests {
         }];
         // A new area shows from its second frame.
         harness.run_steps(2);
-        harness.get_by_label(&hint);
+        let one_line = harness.get_by_label(&hint).rect().height();
+        // A longer name than before gets the room it needs.
+        let long = tempfile::Builder::new()
+            .prefix("Wedding 2026-06 Hollis and Park, ")
+            .tempdir()
+            .unwrap();
+        harness.input_mut().hovered_files[0].path = Some(long.path().into());
+        harness.run_steps(2);
+        let hint = format!("Drop to open {}", display_name(long.path()));
+        assert_eq!(harness.get_by_label(&hint).rect().height(), one_line);
         // It goes when the drag leaves the window.
         harness.input_mut().hovered_files.clear();
         harness.run_steps(2);
