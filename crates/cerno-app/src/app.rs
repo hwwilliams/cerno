@@ -321,6 +321,8 @@ pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
 /// A folder from a later start, while something keeps it waiting.
 struct Waiting {
     folder: PathBuf,
+    /// The photo shown once the folder opens, for a photo dropped on the window (D-161).
+    photo: Option<PathBuf>,
     /// The message that said what it waits for, as last shown.
     said: Option<String>,
 }
@@ -2142,8 +2144,8 @@ impl App {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.asked_front = Some(now);
-            if let Request::Open(folder) = request {
-                self.waiting = Some(Waiting { folder, said: None });
+            if let Request::Open(path) = request {
+                self.wait_to_open(path);
             }
         }
         self.ask_for_attention(ctx, now);
@@ -2157,12 +2159,18 @@ impl App {
                 self.notice.say(text.clone());
                 self.waiting = Some(Waiting {
                     folder: waiting.folder.clone(),
+                    photo: waiting.photo.clone(),
                     said: Some(text),
                 });
             }
             return;
         }
-        let Some(Waiting { folder, said }) = self.waiting.take() else {
+        let Some(Waiting {
+            folder,
+            photo,
+            said,
+        }) = self.waiting.take()
+        else {
             return;
         };
         if let Some(said) = said {
@@ -2172,6 +2180,52 @@ impl App {
         self.full_view = false;
         self.fit();
         self.open(folder);
+        if photo.is_some() {
+            self.current.start_at(photo);
+        }
+    }
+
+    /// Makes `path` the folder to open once nothing keeps it waiting (D-142). A file stands for its
+    /// folder, and a photo is shown once the folder opens (D-161).
+    fn wait_to_open(&mut self, path: PathBuf) {
+        let (folder, photo) = folder_and_photo(path);
+        self.waiting = Some(Waiting {
+            folder,
+            photo,
+            said: None,
+        });
+    }
+
+    /// Opens the first thing dropped on the window, as a folder from a later start does but without
+    /// coming to the front (D-161). Only `ui` calls this, since `logic` sees the last frame's drops
+    /// again while the window is hidden.
+    fn take_drops(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            self.wait_to_open(path);
+            ctx.request_repaint();
+        }
+    }
+
+    /// While something is dragged over the window, says which folder a drop opens (D-161).
+    fn drop_hint(&self, ctx: &egui::Context) {
+        let Some(hovered) = ctx.input(|i| i.raw.hovered_files.first().cloned()) else {
+            return;
+        };
+        let text = match hovered.path {
+            Some(path) => format!("Drop to open {}", display_name(&folder_and_photo(path).0)),
+            None => "Drop to open the folder".to_owned(),
+        };
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
+        ctx.layer_painter(layer)
+            .rect_filled(ctx.content_rect(), 0.0, look::BEHIND_DIALOG);
+        egui::Area::new(egui::Id::unique("drop hint text"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| ui.heading(text));
+            });
     }
 
     /// Where the desktop doesn't let a window come to the front by itself, as on Wayland, the window asks
@@ -2247,6 +2301,7 @@ impl eframe::App for App {
         if PANIC_IN_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
             panic!("set off on purpose in the window by a test");
         }
+        self.take_drops(&ui.ctx().clone());
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
         self.poll_marks();
@@ -2299,6 +2354,7 @@ impl eframe::App for App {
                 .show(ui, |ui| self.full_view(ui));
             self.keep_viewed();
             self.show_dialogs(&ctx);
+            self.drop_hint(&ctx);
             return;
         }
         egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
@@ -2315,6 +2371,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.browser(ui));
         self.keep_viewed();
         self.show_dialogs(&ctx);
+        self.drop_hint(&ctx);
     }
 
     /// eframe calls this when the window closes, and on macOS when the system quits Cerno, as at a
@@ -2978,6 +3035,17 @@ fn one_line(ui: &egui::Ui, text: String, max: f32) -> Arc<egui::Galley> {
 }
 
 /// A file's or a folder's own name, or the whole path for a folder that has none, such as `/`.
+/// The folder that a path dropped on the window or sent by the system opens, and the photo shown in
+/// it (D-161). A file stands for the folder it's in, and only a photo is shown.
+fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
+    let folder = match path.parent() {
+        Some(folder) if path.is_file() => folder.to_path_buf(),
+        _ => return (path, None),
+    };
+    let photo = (!cerno_core::pair([path.clone()]).is_empty()).then_some(path);
+    (folder, photo)
+}
+
 pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -3776,6 +3844,115 @@ mod tests {
         step_until(&mut harness, |h| is_open_on(h, third.path()));
         // The message went with the wait.
         assert!(harness.query_by_label_contains("opens once").is_none());
+    }
+
+    /// A file dropped on the window in a test.
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("a test's drop isn't read".to_owned())
+        }
+    }
+
+    /// Drops `paths` on the window together.
+    fn drop_on(harness: &mut Harness<'_, App>, paths: &[&Path]) {
+        let dropped = paths.iter().map(|path| Dropped(path.to_path_buf()));
+        harness.input_mut().dropped_files = dropped
+            .map(|file| Arc::new(file) as egui::DroppedFileHandle)
+            .collect();
+        harness.step();
+    }
+
+    fn shows(harness: &Harness<'_, App>, photo: &Path) -> bool {
+        harness
+            .state()
+            .current_row()
+            .is_some_and(|row| row.photo.jpg() == Some(photo))
+    }
+
+    #[test]
+    fn a_dropped_file_stands_for_its_folder_and_only_a_photo_is_shown() {
+        let tmp = shoot(&["a.jpg", "a.RAF", "notes.txt", "day1/b.jpg"]);
+        let here = tmp.path();
+        let photo = |name: &str| folder_and_photo(here.join(name));
+        assert_eq!(photo("day1"), (here.join("day1"), None));
+        assert_eq!(photo("a.jpg"), (here.into(), Some(here.join("a.jpg"))));
+        assert_eq!(photo("a.RAF"), (here.into(), Some(here.join("a.RAF"))));
+        assert_eq!(photo("notes.txt"), (here.into(), None));
+        // One that isn't there is left for the folder's own message.
+        assert_eq!(photo("gone.jpg"), (here.join("gone.jpg"), None));
+    }
+
+    #[test]
+    fn the_first_folder_dropped_on_the_window_opens_and_the_window_stays_where_it_is() {
+        let (first, second, third) = (shoot(&["a.jpg"]), shoot(&["b.jpg"]), shoot(&["c.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let (_mailbox, mut harness) = taking_requests(app);
+        drop_on(&mut harness, &[second.path(), third.path()]);
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+        assert!(harness.state().asked_front.is_none());
+        // A drop the next frames see no more doesn't open it again.
+        let opens = harness.state().opens;
+        harness.run_steps(4);
+        assert_eq!(harness.state().opens, opens);
+    }
+
+    #[test]
+    fn a_dropped_photo_or_one_the_system_sends_opens_its_folder_at_that_photo() {
+        let (first, second) = (shoot(&["a.jpg"]), shoot(&["x.jpg", "y.jpg", "z.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let (mailbox, mut harness) = taking_requests(app);
+        let y = second.path().join("y.jpg");
+        drop_on(&mut harness, &[&y]);
+        step_until(&mut harness, |h| shows(h, &y));
+        assert!(is_open_on(&harness, second.path()));
+
+        // As the Mac sends a photo given to `open -a Cerno` (D-160).
+        let a = first.path().join("a.jpg");
+        mailbox.put(Request::Open(a.clone()));
+        step_until(&mut harness, |h| shows(h, &a));
+    }
+
+    #[test]
+    fn a_folder_dropped_on_the_window_waits_for_a_dialog_with_changes_to_close() {
+        let (_tmp, _mailbox, mut harness) = plan_taking_requests();
+        let second = shoot(&["z.jpg"]);
+        harness.get_by_label("c").click();
+        harness.run();
+        let before = harness.state().root.clone();
+        drop_on(&mut harness, &[second.path()]);
+        harness.run_steps(2);
+        assert_eq!(harness.state().root, before);
+        let name = display_name(second.path());
+        harness.get_by_label(&format!("{name} opens once this dialog closes."));
+        harness.get_by_label("Back").click();
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+    }
+
+    #[test]
+    fn a_hint_names_the_folder_a_drop_would_open() {
+        let (first, second) = (shoot(&["a.jpg"]), shoot(&["z.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let (_mailbox, mut harness) = taking_requests(app);
+        let hint = format!("Drop to open {}", display_name(second.path()));
+        let photo = second.path().join("z.jpg");
+        harness.input_mut().hovered_files = vec![egui::HoveredFile {
+            path: Some(photo),
+            ..Default::default()
+        }];
+        // A new area shows from its second frame.
+        harness.run_steps(2);
+        harness.get_by_label(&hint);
+        // It goes when the drag leaves the window.
+        harness.input_mut().hovered_files.clear();
+        harness.run_steps(2);
+        assert!(harness.query_by_label(&hint).is_none());
     }
 
     /// The process may take a while to end after the window, and a later start waits for it (D-141).
