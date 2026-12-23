@@ -112,6 +112,34 @@ fn advice(problem: Problem) -> &'static str {
     }
 }
 
+/// The preset called `name`, with its long side, quality and maximum MB as typed. Gives what to do
+/// about the first problem when it can't be used.
+pub(crate) fn typed_preset(
+    name: &str,
+    [long_side, quality, max_mb]: [&str; 3],
+) -> Result<Preset, &'static str> {
+    let row = Row {
+        key: 0,
+        name: name.to_owned(),
+        long_side: long_side.to_owned(),
+        quality: quality.to_owned(),
+        max_mb: max_mb.to_owned(),
+    };
+    let preset = row.preset(name.to_owned());
+    match row
+        .number_problem()
+        .or(preset.problem().map(Problem::Preset))
+    {
+        Some(problem) => Err(advice(problem)),
+        None => Ok(preset),
+    }
+}
+
+/// What to do about `problem` with a preset that Settings has.
+pub(crate) fn preset_advice(problem: PresetProblem) -> &'static str {
+    advice(Problem::Preset(problem))
+}
+
 /// The field in the row with `key` that holds `what`: its name or one of its numbers.
 fn field_id(key: u64, what: &str) -> egui::Id {
     egui::Id::unique("preset").with((key, what))

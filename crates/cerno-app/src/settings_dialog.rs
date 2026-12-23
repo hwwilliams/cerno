@@ -14,10 +14,10 @@ use crate::look;
 use crate::task::Task;
 
 mod cache;
-mod export;
+pub(crate) mod export;
 mod marking;
-mod metadata;
-mod presets;
+pub(crate) mod metadata;
+pub(crate) mod presets;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
