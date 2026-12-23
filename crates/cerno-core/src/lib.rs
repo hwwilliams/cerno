@@ -11,6 +11,7 @@ pub mod export;
 mod file;
 mod folders;
 pub mod instance;
+pub mod log_file;
 mod maker_notes;
 pub mod metadata;
 mod mounts;
