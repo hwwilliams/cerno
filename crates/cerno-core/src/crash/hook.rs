@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use chrono::Local;
 
-use super::{Panic, backtrace_section, keep_newest, log_section, report_text, write_report};
+use super::{
+    Marker, Panic, backtrace_section, keep_newest, log_section, report_text, write_report,
+};
 use crate::log_file::{self, Homes};
 
 /// How long the failing thread waits for its report (D-155).
@@ -33,6 +35,8 @@ pub struct Reports {
     pub homes: Homes,
     /// What starts each report, as `system_details` gives it.
     pub system: String,
+    /// The marker of the Cerno that runs, which lists the reports it writes (D-156).
+    pub marker: Option<Arc<Marker>>,
 }
 
 /// What the hook keeps while Cerno runs.
@@ -121,6 +125,9 @@ impl Hook {
             Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(marker) = &reports.marker {
+            marker.note_report(&name);
+        }
         let section = backtrace_section(&format!("{backtrace:#}"), &reports.homes);
         if let Err(e) = append(&path, &section) {
             eprintln!("cerno: can't add the backtrace to the crash report {name}: {e}");
@@ -176,16 +183,40 @@ pub(crate) mod tests {
     /// How a child copy of the test binary ended.
     pub(crate) struct Ended {
         pub success: bool,
+        /// The signal that ended it, if one did.
+        pub signal: Option<i32>,
         pub stderr: String,
+    }
+
+    /// Held while a child starts. A child holds a copy of each open file until it starts its
+    /// program, and with it the lock on a marker, so a test that checks for a lock holds this.
+    static SPAWN: Mutex<()> = Mutex::new(());
+
+    /// Keeps any child from starting until it's dropped.
+    pub(crate) fn no_spawns() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Runs the test `name` in `module` alone, in a child copy of this test binary, with `folder`
     /// as its temp folder. A panic hook there never reaches the other tests. The child starts in
     /// the root folder, and fails when it takes over a minute.
     pub(crate) fn run_child(module: &str, name: &str, folder: &Path) -> Ended {
+        run_child_with(module, name, folder, |_| {})
+    }
+
+    /// Runs a child as `run_child` does, and calls `meanwhile` with it once it has started.
+    pub(crate) fn run_child_with(
+        module: &str,
+        name: &str,
+        folder: &Path,
+        meanwhile: impl FnOnce(&std::process::Child),
+    ) -> Ended {
         // Test names leave out the crate's name.
         let (_, module) = module.split_once("::").unwrap();
         let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
+        let spawning = no_spawns();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
             .args(["--test-threads", "1"])
@@ -195,6 +226,8 @@ pub(crate) mod tests {
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
             .unwrap();
+        drop(spawning);
+        meanwhile(&child);
         let until = Instant::now() + Duration::from_secs(60);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -210,6 +243,7 @@ pub(crate) mod tests {
         assert!(stdout.contains("running 1 test"), "{stdout}");
         Ended {
             success: status.success(),
+            signal: std::os::unix::process::ExitStatusExt::signal(&status),
             stderr: fs::read_to_string(&err).unwrap(),
         }
     }
@@ -228,6 +262,7 @@ pub(crate) mod tests {
             log_folder: Some(folder.join("logs")),
             homes: Homes::new(&[folder.to_path_buf()]),
             system: system_details(),
+            marker: None,
         }
     }
 
