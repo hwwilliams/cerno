@@ -1,4 +1,4 @@
-//! Cerno's log file (D-140 to D-145): one file a day, in the system's folder for logs.
+//! Cerno's log file (D-147 to D-152): one file a day, in the system's folder for logs.
 
 use std::ffi::OsString;
 use std::fs;
@@ -9,13 +9,13 @@ use chrono::NaiveDate;
 
 use crate::folders::absolute;
 
-/// How many days of logs are kept, besides today's (D-141).
+/// How many days of logs are kept, besides today's (D-148).
 pub const KEEP_DAYS: i64 = 14;
 
-/// How big all the log files together can grow, in bytes (D-141).
+/// How big all the log files together can grow, in bytes (D-148).
 pub const MOST_BYTES: u64 = 50_000_000;
 
-/// Where the logs go (D-140). That is `~/Library/Logs/Cerno` on macOS, and on Linux
+/// Where the logs go (D-147). That is `~/Library/Logs/Cerno` on macOS, and on Linux
 /// `$XDG_STATE_HOME/cerno/logs`, or `~/.local/state/cerno/logs` when that isn't set. None when
 /// there is no home folder.
 pub fn default_folder() -> Option<PathBuf> {
@@ -72,7 +72,7 @@ pub fn newest(folder: &Path) -> Option<PathBuf> {
 
 /// Deletes the log files in `folder` that are more than `KEEP_DAYS` older than `today`, and those
 /// dated after it, which only a wrong clock can leave. Then deletes the oldest of the rest until
-/// all of them together are under `MOST_BYTES` (D-141). Today's file is never deleted. Gives how
+/// all of them together are under `MOST_BYTES` (D-148). Today's file is never deleted. Gives how
 /// many bytes the files left hold. A file that can't be deleted is passed over, and counts.
 pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
     clean_to(folder, today, MOST_BYTES - 1)
