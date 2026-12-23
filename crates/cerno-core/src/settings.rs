@@ -354,9 +354,7 @@ impl Settings {
 
     /// Sets the values in `doc`.
     fn write(&self, doc: &mut DocumentMut) -> io::Result<()> {
-        // An inline table can't hold a list of tables.
-        let inline_export = doc.get("export").is_some_and(Item::is_inline_table);
-        let marking = section(doc.as_table_mut(), "marking");
+        let (marking, marking_inline) = section(doc.as_table_mut(), false, "marking");
         set(marking, "go_to_next", self.go_to_next);
         set(marking, "delete_mark", self.delete_mark.key());
         for (i, target) in self.targets.iter().enumerate() {
@@ -368,7 +366,8 @@ impl Settings {
             if target.is_empty() && !listed {
                 continue;
             }
-            let entry = section(marking, "targets")
+            let entry = section(marking, marking_inline, "targets")
+                .0
                 .entry(&key)
                 .or_insert_with(|| toml_edit::value(InlineTable::new()))
                 .as_table_like_mut()
@@ -377,25 +376,26 @@ impl Settings {
             set(entry, "folder", target.folder.as_str());
         }
 
-        let viewing = section(doc.as_table_mut(), "viewing");
+        let (viewing, viewing_inline) = section(doc.as_table_mut(), false, "viewing");
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
-        let overlay = section(viewing, "overlay");
+        let (overlay, _) = section(viewing, viewing_inline, "overlay");
         write_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
 
-        let export = section(doc.as_table_mut(), "export");
+        // An inline table can't hold a list of tables.
+        let (export, inline_export) = section(doc.as_table_mut(), false, "export");
         set(export, "folder", self.export_folder.as_str());
         set(export, "name_pattern", self.name_pattern.as_str());
         set(export, "number_repeated_names", self.number_repeated_names);
         write_presets(export, &self.presets, inline_export);
 
-        let metadata = section(doc.as_table_mut(), "metadata");
+        let (metadata, metadata_inline) = section(doc.as_table_mut(), false, "metadata");
         set(metadata, "artist", self.artist.as_str());
         set(metadata, "copyright", self.copyright.as_str());
-        let remove = section(metadata, "remove");
+        let (remove, _) = section(metadata, metadata_inline, "remove");
         write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
 
-        let cache = section(doc.as_table_mut(), "cache");
+        let (cache, _) = section(doc.as_table_mut(), false, "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
         set(cache, "limit_mb", limit);
         let folder = self.cache_folder.as_deref().unwrap_or(Path::new(""));
@@ -842,18 +842,25 @@ fn write_switches<T: Ord + Copy>(
 /// Why a save can count on each table being one: `parse` read the file, or it's a new one.
 const CHECKED: &str = "a table, or `parse` would have failed";
 
-/// The table `key` in `table`, made if it isn't there. A new one gets a header of its own only
-/// when it holds more than other tables.
-fn section<'a>(table: &'a mut dyn TableLike, key: &str) -> &'a mut dyn TableLike {
-    table
-        .entry(key)
-        .or_insert_with(|| {
+/// The table `key` in `parent`, made if it isn't there. A new one in an inline table is inline too,
+/// since an inline table can't hold a table with a header. Elsewhere a new one gets a header of its
+/// own only when it holds more than other tables.
+fn section<'a>(
+    parent: &'a mut dyn TableLike,
+    inline: bool,
+    key: &str,
+) -> (&'a mut dyn TableLike, bool) {
+    let item = parent.entry(key).or_insert_with(|| {
+        if inline {
+            toml_edit::value(InlineTable::new())
+        } else {
             let mut table = Table::new();
             table.set_implicit(true);
             Item::Table(table)
-        })
-        .as_table_like_mut()
-        .expect(CHECKED)
+        }
+    });
+    let inline = item.is_inline_table();
+    (item.as_table_like_mut().expect(CHECKED), inline)
 }
 
 /// Sets `key` to `value`, and keeps the comment and the spacing around the old one.
@@ -1892,6 +1899,24 @@ max_mb = 0
 limit_mb = 500
 "#
         );
+    }
+
+    #[test]
+    fn a_table_on_one_line_keeps_the_tables_cerno_adds_to_it() {
+        // Saving put a table with a header inside the line, which toml_edit panicked on when the
+        // line ended in a comma (#156).
+        for table in ["metadata", "viewing", "marking"] {
+            for end in ["", ","] {
+                let text = format!("{table} = {{ x = 1{end} }}\n");
+                let (_tmp, path) = file(&text);
+                let mut settings = Settings::load(&path).unwrap();
+                settings.targets[0].folder = "./picks".into();
+                settings.remove_metadata = Metadata::ALL.into_iter().collect();
+                settings.overlay = Detail::ALL.into_iter().collect();
+                settings.save(&path).unwrap();
+                assert_eq!(Settings::load(&path).unwrap(), settings, "{text}");
+            }
+        }
     }
 
     #[test]
