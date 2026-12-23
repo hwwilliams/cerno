@@ -36,10 +36,11 @@ impl Open {
             look::checkbox(ui, &mut self.draft.check_for_updates, SWITCH);
         });
         ui.add_space(8.0);
-        let checking = line == Some(&Line::Checking);
         let clicked = ui
             .horizontal(|ui| {
-                let clicked = ui.add_enabled(!checking, egui::Button::new(CHECK_NOW));
+                // Left on while a check runs, so it keeps the keyboard's focus. A click then joins
+                // that check.
+                let clicked = ui.button(CHECK_NOW);
                 match line {
                     None => {}
                     Some(Line::Checking) => {
@@ -67,7 +68,7 @@ impl Open {
 
 #[cfg(test)]
 mod tests {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::super::tests::{click, dialog, is_off, open_at, shown, switch_is_kept};
     use super::super::{Section, SettingsDialog};
@@ -120,13 +121,19 @@ mod tests {
     }
 
     #[test]
-    fn check_now_is_off_while_a_check_runs() {
-        let mut harness = showing(Line::Checking);
-        harness.get_by_label("Checking…");
-        assert!(is_off(&harness, CHECK_NOW));
-        harness.state_mut().update_line = Some(Line::UpToDate);
+    fn check_now_keeps_the_focus_while_a_check_runs() {
+        let mut harness = showing(Line::UpToDate);
+        harness.get_by_label(CHECK_NOW).focus();
         harness.run_ok();
-        assert!(!is_off(&harness, CHECK_NOW));
+        harness.state_mut().update_line = Some(Line::Checking);
+        harness.run_ok();
+        harness.get_by_label("Checking…");
+        assert!(
+            harness
+                .get_by_label(CHECK_NOW)
+                .accesskit_node()
+                .is_focused()
+        );
     }
 
     #[test]

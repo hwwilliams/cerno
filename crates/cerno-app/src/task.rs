@@ -123,12 +123,18 @@ mod tests {
 
     #[test]
     fn dropping_a_detached_task_leaves_its_work_running() {
+        let ended = Arc::new(AtomicBool::new(false));
         let (send, held) = mpsc::channel::<()>();
-        let task = Task::start_detached(&egui::Context::default(), "test", move || {
-            let _ = held.recv();
-        });
-        // Would wait for ever, if dropping waited.
+        let task = {
+            let ended = ended.clone();
+            Task::start_detached(&egui::Context::default(), "test", move || {
+                // Held until the test lets go, or for at most 10 seconds when dropping waits.
+                let _ = held.recv_timeout(Duration::from_secs(10));
+                ended.store(true, Ordering::Relaxed);
+            })
+        };
         drop(task);
+        assert!(!ended.load(Ordering::Relaxed));
         drop(send);
     }
 }
