@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::file::{self, Stamp, TempFile, folder_of, remove_unchanged, rename_new};
+use crate::file::{self, Held, TempFile, folder_of, remove_unchanged, rename_new};
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
@@ -263,7 +263,7 @@ enum Step {
     /// The new sidecar, which holds `text`. The old one is still there.
     Added {
         at: PathBuf,
-        stamp: Stamp,
+        held: Held,
         text: String,
     },
 }
@@ -279,10 +279,10 @@ impl Steps {
     }
 
     fn add(&mut self, new: TempFile, to: &Path, text: &str) -> io::Result<()> {
-        let stamp = new.place(to).map_err(|e| about(to, e))?;
+        let held = new.place(to).map_err(|e| about(to, e))?;
         self.0.push(Step::Added {
             at: to.to_owned(),
-            stamp,
+            held,
             text: text.to_owned(),
         });
         Ok(())
@@ -309,7 +309,7 @@ impl Steps {
                 Step::Added { at, .. } if photo_stuck => {
                     stuck.push(format!("{} is left with it", at.display()));
                 }
-                Step::Added { at, stamp, text } => match remove_added(&at, stamp, &text) {
+                Step::Added { at, held, text } => match remove_added(&at, held, &text) {
                     Ok(()) => file::sync_folder(&at),
                     Err(e) => stuck.push(format!("{} is left there: {e}", at.display())),
                 },
@@ -324,11 +324,11 @@ impl Steps {
 
 /// Deletes the new sidecar at `path`, as long as no other app has changed it. Its time alone wouldn't
 /// tell on a disk that keeps it to the second.
-fn remove_added(path: &Path, stamp: Stamp, text: &str) -> io::Result<()> {
+fn remove_added(path: &Path, held: Held, text: &str) -> io::Result<()> {
     if sidecar::read(path)?.is_some_and(|now| now.text != text) {
         return Err(io::Error::other("it changed in the meantime"));
     }
-    remove_unchanged(path, stamp)
+    remove_unchanged(path, held)
 }
 
 /// `error` with the name of the file it's about.
