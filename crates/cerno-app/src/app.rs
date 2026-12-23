@@ -329,7 +329,11 @@ impl App {
         self.show_folder(folder.clone());
         self.root = Some(folder);
         self.stale = false;
-        self.changed.clear();
+        // The cache may still have what was made before these changed.
+        for key in self.changed.drain() {
+            self.thumbs.renew(&key);
+            self.details.renew(&key);
+        }
         self.built_at = None;
         self.opens += 1;
         self.thumbs.clear();
@@ -414,12 +418,22 @@ impl App {
             let old = self.current.key().map(Path::to_path_buf);
             let same = self.current.rebuilt(&self.rows, &rows);
             self.rows = rows;
-            // A photo that got or lost its JPEG has another key, and is still zoomed as it was.
-            if let (Some((seen, _)), Some(key)) = (&mut self.seen_size, self.current.key())
+            // A photo that got or lost its JPEG has another key. It's still zoomed as it was, and is
+            // still the one last viewed.
+            if let (Some(old), Some(key)) = (old, self.current.key())
                 && same
-                && old.as_ref() == Some(seen)
+                && old != key
             {
-                *seen = key.to_path_buf();
+                if let Some((seen, _)) = &mut self.seen_size
+                    && *seen == old
+                {
+                    *seen = key.to_path_buf();
+                }
+                if let Some(folder) = &self.selected
+                    && self.last_photos.get(folder) == Some(&old)
+                {
+                    self.last_photos.set(folder, key);
+                }
             }
             // The photo may have come into the rows only now, or moved as the scan sorts them. The
             // view stays with it, unless it was scrolled away.
@@ -2397,6 +2411,70 @@ mod tests {
         harness.get_by_label(
             "No unmarked photo after this one yet. Cerno is still reading the folder.",
         );
+    }
+
+    #[test]
+    fn a_change_seen_just_before_a_folder_is_opened_again_still_goes_past_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("open");
+        std::fs::create_dir(&root).unwrap();
+        // Both have the same size and time.
+        let mut jpegs = [(30, 20), (20, 30)].map(|(w, h)| crate::thumbs::tests::jpeg(w, h));
+        let len = jpegs[0].len().max(jpegs[1].len());
+        let key = root.join("a.jpg");
+        let mut put = |i: usize| {
+            jpegs[i].resize(len, 0);
+            std::fs::write(&key, &jpegs[i]).unwrap();
+            let file = std::fs::File::options().write(true).open(&key).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        };
+        put(0);
+        let cache = Arc::new(Cache::new(
+            &tmp.path().join("cache"),
+            cerno_core::DEFAULT_LIMIT,
+        ));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(root.clone()), Some(cache));
+        let shape = |app: &mut App| {
+            settle(app);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.thumbs.poll();
+                let photos = app.rows.iter().map(|row| (row.key.as_path(), &row.photo));
+                app.thumbs.want(photos);
+                if let Thumb::Ready(texture) = app.thumbs.get(&key) {
+                    return texture.resolution();
+                }
+                assert!(Instant::now() < deadline, "the thumbnail never came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        assert_eq!(shape(&mut app), [30, 20]);
+        put(1);
+        app.changed.insert(key.clone());
+        app.open(root);
+        assert_eq!(shape(&mut app), [20, 30]);
+    }
+
+    #[test]
+    fn the_photo_last_viewed_is_kept_by_its_new_name_when_its_jpeg_changes() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "b.raf"]);
+        let root = tmp.path().to_path_buf();
+        let mut app = App::new(&egui::Context::default(), Some(root.clone()), None);
+        settle(&mut app);
+        app.current.pick(&app.rows, 1);
+        app.keep_viewed();
+        assert_eq!(app.last_photos.get(&root), Some(&*root.join("b.jpg")));
+        let jpeg = root.join("b.jpeg");
+        std::fs::rename(root.join("b.jpg"), &jpeg).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.current.key() != Some(&jpeg) {
+            assert!(Instant::now() < deadline, "the new JPEG never came");
+            app.refresh();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.last_photos.get(&root), Some(&*jpeg));
     }
 
     #[test]
