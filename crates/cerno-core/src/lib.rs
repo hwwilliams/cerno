@@ -13,6 +13,7 @@ mod folders;
 mod maker_notes;
 pub mod metadata;
 mod mounts;
+pub mod names;
 mod network;
 pub mod pairing;
 pub mod picture;
