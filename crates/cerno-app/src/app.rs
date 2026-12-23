@@ -102,7 +102,7 @@ const NAME_SLOT_MAX: f32 = 220.0;
 /// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
 const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
 
-/// The width of the export's progress bar in the status bar.
+/// The least width of the export's progress bar in the status bar.
 const EXPORT_BAR: f32 = 160.0;
 
 /// The export's Stop button once it has been pressed, which is its widest.
@@ -725,8 +725,11 @@ impl App {
         let selected_room = (!self.selection.is_empty())
             .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
         let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
-        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0);
         let exporting = self.export.progress();
+        // At its widest for the export's count, so the keys don't change as it goes on.
+        let export_bar = exporting.map(|(_, total, _)| export_bar_width(ui, total));
+        let export_room = export_bar.map_or(0.0, |bar| export_width(ui, bar));
+        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         let mut clicked = None;
         let mut stop_export = false;
         let line = |ui: &mut egui::Ui| {
@@ -751,7 +754,6 @@ impl App {
                 ui.weak("·");
             }
             // It gives way in a narrow window, where the title bar still has it. The export doesn't.
-            let export_room = exporting.map_or(0.0, |_| export_width(ui));
             let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x - export_room;
             if let Some(filter) = self.filter_name(ui, room) {
                 ui.label(filter);
@@ -760,7 +762,7 @@ impl App {
                 ui.spinner();
                 ui.weak(text);
             }
-            if let Some((done, total, stopping)) = exporting {
+            if let (Some((done, total, stopping)), Some(bar)) = (exporting, export_bar) {
                 // With an id of its own, so it never takes the keyboard focus from the window.
                 let stop = ui.push_id("stop export", |ui| {
                     let text = if stopping { STOPPING } else { "Stop" };
@@ -769,11 +771,7 @@ impl App {
                 stop_export |= stop.inner.clicked();
                 let share = done as f32 / total.max(1) as f32;
                 let text = format!("Exporting {done} of {total}");
-                ui.add(
-                    egui::ProgressBar::new(share)
-                        .text(text)
-                        .desired_width(EXPORT_BAR),
-                );
+                ui.add(egui::ProgressBar::new(share).text(text).desired_width(bar));
             }
             // The photo's text gets the rest of the line, and is cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -2215,10 +2213,18 @@ fn photo_status(
     line.finish()
 }
 
-/// The width that the export's Stop button and progress bar take in the status bar, with the gaps
-/// after them.
-fn export_width(ui: &egui::Ui) -> f32 {
-    look::button_width(ui, STOPPING) + EXPORT_BAR + 2.0 * ui.spacing().item_spacing.x
+/// The width of the export's progress bar, for an export of `total` photos. It fits the text at its
+/// widest, with the bar's margin on each side.
+fn export_bar_width(ui: &egui::Ui, total: usize) -> f32 {
+    let text = format!("Exporting {total} of {total}");
+    let margins = 2.0 * ui.spacing().item_spacing.x;
+    (look::text_width(ui, text, egui::TextStyle::Button) + margins).max(EXPORT_BAR)
+}
+
+/// The width that the export's Stop button and a progress bar `bar` wide take in the status bar,
+/// with the gaps after them.
+fn export_width(ui: &egui::Ui, bar: f32) -> f32 {
+    look::button_width(ui, STOPPING) + bar + 2.0 * ui.spacing().item_spacing.x
 }
 
 /// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
@@ -3233,11 +3239,12 @@ mod tests {
         let mut app = app.with_settings(None, Settings::default(), None);
         settle(&mut app);
         select_all(&mut app);
-        let (word, gate) = mpsc::sync_channel(0);
-        app.export.gate = Some(gate);
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .build_eframe(|cc| styled(cc, app));
+        // After the window, so that it's dropped first and a failed test lets the export end.
+        let (word, gate) = mpsc::sync_channel(0);
+        harness.state_mut().export.gate = Some(gate);
         harness.key_press(egui::Key::E);
         step_until(&mut harness, |h| {
             h.query_by_label("Export 3 photos").is_some()
