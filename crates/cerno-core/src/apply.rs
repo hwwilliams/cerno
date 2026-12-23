@@ -287,7 +287,7 @@ impl Going<'_> {
             .and_then(|()| self.refuse_newcomers())
             .and_then(|()| self.sync());
         if let Err(e) = copied {
-            return Err(self.give_up(steps, sidecar, copies, e));
+            return Err(self.give_up(steps, sidecar, copies, &originals, e));
         }
         self.remove_originals(originals, steps)
     }
@@ -306,10 +306,11 @@ impl Going<'_> {
             let Copied { temp, original } =
                 copy_beside(file, self.folder).map_err(|e| about(file, e))?;
             copies.push((file, temp));
-            if original.version != version {
+            let same = original.version == version;
+            originals.push((file, original));
+            if !same {
                 return Err(changed(file));
             }
-            originals.push((file, original));
         }
         Ok(())
     }
@@ -331,12 +332,13 @@ impl Going<'_> {
         mut steps: Steps,
         mut sidecar: Option<TempFile>,
         copies: Vec<(&Path, TempFile)>,
+        originals: &[(&Path, Held)],
         error: io::Error,
     ) -> io::Error {
         let all_there = (copies.iter().map(|(file, _)| *file))
             .chain(steps.copied())
             .all(|file| exists(file).unwrap_or(false));
-        if all_there {
+        if all_there && !one_went(originals) {
             return steps.undo(error);
         }
         let hidden =
@@ -368,10 +370,10 @@ impl Going<'_> {
             .collect();
         let all_there = || files.iter().all(|file| exists(file).unwrap_or(false));
         // Once one is gone, another app may still save a file under its name.
-        let mut gone = false;
+        let mut gone = one_went(&originals);
         // A copy takes a while, so another app may have saved something since.
         if let Err(e) = self.refuse_changed(&originals) {
-            if e.kind() != io::ErrorKind::NotFound && all_there() {
+            if !gone && e.kind() != io::ErrorKind::NotFound && all_there() {
                 return Err(steps.undo(e));
             }
             gone = true;
@@ -402,8 +404,9 @@ impl Going<'_> {
         if found.is_some() && !exists(path)? {
             return Err(about(path, io::ErrorKind::NotFound.into()));
         }
-        for (file, original) in originals {
-            if !original.is_at(file)? {
+        for (n, (file, original)) in originals.iter().enumerate() {
+            // The bytes of the first one are compared as it's deleted, when the rest can still stay.
+            if !original.is_at(file)? || (n > 0 && !original.has_same_bytes(file)?) {
                 found = Some(file);
             }
         }
@@ -469,6 +472,11 @@ impl Going<'_> {
         file::sync_folder(path);
         Some(about(path, why).to_string())
     }
+}
+
+/// Whether one of the photo's files was gone once it was copied.
+fn one_went(originals: &[(&Path, Held)]) -> bool {
+    originals.iter().any(|(_, original)| original.gone)
 }
 
 /// The files of one photo that are in their new place so far.
@@ -681,6 +689,7 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::tests::save_with_the_old_time;
     use crate::sidecar::tests::{OTHER_APP, folder, names, photo};
     use crate::sidecar::write_mark;
 
@@ -1313,6 +1322,51 @@ mod tests {
         assert_eq!(copy, "a.raf");
     }
 
+    /// The file goes while it's copied, and has another one in its place before the next one is copied.
+    #[test]
+    fn a_file_that_comes_back_during_the_copy_never_costs_its_last_copy() {
+        for fails in [false, true] {
+            let (tmp, a) = marked("./picks");
+            let to = tempfile::tempdir().unwrap();
+            let raf = a.raf().unwrap().to_owned();
+            hooks::on_read(move |read| match read.extension().unwrap() == "raf" {
+                true => fs::remove_file(read).unwrap(),
+                false => fs::write(&raf, "another one").unwrap(),
+            });
+            hooks::NO_SYNC.set(fails);
+            let result = going(&a, to.path(), |going| going.copy());
+            assert_eq!(result.is_err(), fails);
+            let raf = fs::read_to_string(tmp.path().join("a.raf")).unwrap();
+            assert_eq!(raf, "another one");
+            assert_eq!(all(to.path())[1], ("a.raf".into(), "a.raf".into()));
+        }
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_size_and_the_time_keeps_the_photo() {
+        for changed in ["a.raf", "a.jpg"] {
+            let (tmp, a) = marked("./picks");
+            let (to, result) = copied_while(tmp.path(), &a, |dir| {
+                save_with_the_old_time(&dir.join(changed), "EDITS");
+            });
+            assert!(result.unwrap_err().to_string().contains(changed));
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            let now = fs::read_to_string(tmp.path().join(changed)).unwrap();
+            assert_eq!(now, "EDITS");
+            assert!(names(to.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_a_crash_could_lose_takes_no_copy() {
+        let (tmp, a) = marked_with_more();
+        let (to, before) = (tempfile::tempdir().unwrap(), all(tmp.path()));
+        hooks::NO_SYNC.set(true);
+        going(&a, to.path(), |going| going.copy().unwrap_err());
+        assert_eq!(all(tmp.path()), before);
+        assert!(names(to.path()).is_empty());
+    }
+
     #[test]
     fn a_sidecar_stays_when_its_new_one_is_gone() {
         let (tmp, a) = marked_with_more();
@@ -1388,7 +1442,7 @@ mod tests {
             going.copy_files(&mut copies, &mut originals).unwrap();
             meanwhile(tmp.path(), to.path());
             let error = io::Error::other("no room");
-            going.give_up(Steps::default(), sidecar, copies, error)
+            going.give_up(Steps::default(), sidecar, copies, &originals, error)
         });
         (to, error.to_string())
     }
