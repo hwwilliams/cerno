@@ -35,8 +35,8 @@ pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture};
 pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use settings::{
-    DeleteMark, Detail, FolderProblem, Metadata, MoveTarget, PatternProblem, Settings,
-    TargetProblem, full_folder,
+    DeleteMark, Detail, FolderProblem, Metadata, MoveTarget, NamePart, NameTag, PatternProblem,
+    Settings, TargetProblem, full_folder,
 };
 pub use sidecar::{
     Before, put_back, read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo,
