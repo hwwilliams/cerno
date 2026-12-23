@@ -112,12 +112,14 @@ impl Id {
 }
 
 /// The second in which the file at `path` was last written, renamed or put there. An app can set the
-/// time a file was saved, but not this one. Now where the system doesn't keep it.
+/// time a file was saved, but not this one. For a link, it's the later of its own time and its file's. Now
+/// where the system doesn't keep it.
 pub fn touched(path: &Path) -> io::Result<SystemTime> {
     let meta = fs::metadata(path)?;
     #[cfg(unix)]
     {
-        let at = std::os::unix::fs::MetadataExt::ctime(&meta);
+        use std::os::unix::fs::MetadataExt;
+        let at = meta.ctime().max(fs::symlink_metadata(path)?.ctime());
         Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(at.max(0) as u64))
     }
     #[cfg(not(unix))]
@@ -306,6 +308,19 @@ pub(crate) fn sync_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_there_now_counts_as_touched_now_whatever_it_links_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        // It was there before this was built.
+        let old = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let link = tmp.path().join("a.xmp");
+        std::os::unix::fs::symlink(old, &link).unwrap();
+        assert!(touched(&link).unwrap() > touched(old).unwrap());
+        std::os::unix::fs::symlink("gone", tmp.path().join("b.xmp")).unwrap();
+        assert!(touched(&tmp.path().join("b.xmp")).is_err());
+    }
 
     #[test]
     fn a_bare_file_name_is_in_the_current_folder() {
