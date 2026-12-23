@@ -14,6 +14,8 @@ workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 fast_image_resize = "6.2.0"
 kamadak-exif = "0.6.2"
+# Says when another app changes the open folders: inotify on Linux, FSEvents on macOS (D-103).
+notify = "9.0.1"
 quick-xml = "0.43.0"
 # Develops raw files, in Rust (D-66).
 rawler = "0.8.0"
@@ -27,6 +29,10 @@ rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"]
 toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
+
+# Says whether a folder is on a network drive. Linux lists that in a file.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
 chrono-tz = "0.10.4"

@@ -9,11 +9,19 @@ on:
   pull_request:
     paths:
       - "packaging/**"
+      # The list of accepted licences changes with the dependencies. notices.yml checks it.
+      - "!packaging/notices/about.toml"
       - "assets/logo/**"
       - ".github/workflows/release.yml"
 
 permissions:
   contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it. Each tag's
+# run finishes.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
@@ -52,7 +60,11 @@ jobs:
       # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runner has
       # cmake already. On Apple Silicon it needs no nasm. The runner has no GPU, so the window
       # tests that draw use Mesa's software Vulkan driver.
-      - run: sudo apt-get update && sudo apt-get install -y nasm mesa-vulkan-drivers
+      - run: |
+          # A download that hangs is dropped after 15 seconds and tried again.
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm mesa-vulkan-drivers
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
       # Cerno's own crates. A release build from a tag always compiles from scratch.
@@ -77,7 +89,7 @@ jobs:
   macos:
     needs: version
     # Apple Silicon (D-15).
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable

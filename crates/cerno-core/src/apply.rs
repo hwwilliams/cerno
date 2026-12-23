@@ -44,7 +44,7 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     let mark = Mark::Move(to.to_owned());
     let (sidecar_path, sidecar) = check(photo, &mark)?;
     // A link may hold a path that starts at its own folder, so it would lead nowhere from another.
-    for path in photo.files().chain([sidecar_path.as_path()]) {
+    for path in photo.images().chain([sidecar_path.as_path()]) {
         if fs::symlink_metadata(path)?.is_symlink() {
             let why = "it's a link to another file, and Cerno doesn't move links";
             return Err(about(path, io::Error::new(io::ErrorKind::Unsupported, why)));
@@ -106,7 +106,7 @@ fn move_into(
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
 fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     sidecar::refuse_duplicate(photo)?;
-    for file in photo.files() {
+    for file in photo.images() {
         let meta = fs::symlink_metadata(file).map_err(|e| about(file, e))?;
         if !meta.is_file() && !meta.is_symlink() {
             let why = io::Error::new(io::ErrorKind::InvalidInput, "it isn't a file any more");
@@ -115,7 +115,7 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     }
     // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
     // the photo's own is a photo by itself (D-72).
-    let folder = folder_of(photo.files().next().expect("a photo has a file"));
+    let folder = folder_of(photo.images().next().expect("a photo has a file"));
     for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &["jpg", "jpeg"])] {
         for ext in extensions {
             if let Some(found) = sidecar::file_named(folder, photo.base(), ext)?
@@ -205,7 +205,7 @@ impl Going<'_> {
         let sidecar = self.new_sidecar()?;
         let mut steps = Steps::default();
         let gone = self.add_sidecar(&mut steps, sidecar).and_then(|()| {
-            (self.photo.files()).try_for_each(|file| steps.rename(file, &self.at(file)))
+            (self.photo.images()).try_for_each(|file| steps.rename(file, &self.at(file)))
         });
         gone.map_err(|e| steps.undo(e))?;
         file::sync_folder(&self.at(self.sidecar.0));
