@@ -113,6 +113,11 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - One frame alone isn't a group. It has no line and no place.
 - When the first frame is gone, the others stay a group. Two are enough.
 - When two bursts meet, the camera's own count of its photos tells them apart, even with the second one's first frames gone. A camera that doesn't write that count can leave the two as one group. That happens only when the numbers go on rising from the first burst to the second.
+- An edited copy of a frame doesn't end the group (D-131). By default the copy has no line and no place, and the line breaks there. The place counts only the frames. With "Show edited copies as part of a burst" on in Settings, the line runs under the copy too, and the copy counts as one of the photos.
+- Cerno takes a photo for an edited copy by its name and its number. The name is the frame's name with more after it, such as "DSCF0002-edit" or "DSCF0002 (1)". A digit right after the frame's name makes it another photo. The number is the frame's own, or missing, since some editors leave it out.
+- A copy has to sort right after its frame, or after another copy of it. Files can be named so that other frames come in between, such as "101500", "101500-1", "101500-2" and then the copy "101500-edit". Cerno takes that copy for a photo of its own.
+- A copy whose original is gone is a frame like the others when it kept its number.
+- Any other photo with no number ends the group. The frames after it can form a group of their own.
 - A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
 - Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
 
@@ -325,7 +330,7 @@ Settings opens on the section used last. A list on the left switches between six
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether to sharpen developed raws, on by default (D-108). |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
