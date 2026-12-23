@@ -28,12 +28,9 @@ concurrency:
 
 jobs:
   notices:
-    strategy:
-      fail-fast: false
-      matrix:
-        # The release workflow's runners, since each build writes the notices itself.
-        os: [ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    # The release workflow's Linux runner. The notices cover both systems and come out the same on
+    # either. A change to the script also runs the Release workflow, which tries it on a Mac.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
