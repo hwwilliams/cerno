@@ -82,6 +82,7 @@ mod tests {
         image: egui::ColorImage,
         paint: impl Fn(&egui::Painter, &egui::TextureHandle),
     ) -> Vec<[u8; 4]> {
+        let _turn = crate::graphics_turn::wait();
         let mut texture = None;
         let mut harness = Harness::builder()
             .with_size([100.0, 80.0])

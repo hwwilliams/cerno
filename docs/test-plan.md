@@ -17,6 +17,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
+  - A portrait photo with the focus point off centre, to check where its square goes (D-98).
   - Sidecars written by Adobe Bridge, digiKam and darktable, to test that Cerno keeps their fields.
 
 ## Automated tests
@@ -44,8 +45,10 @@ Unit tests sit next to their code. They cover:
 - **Settings:** values read back after a restart, comments kept through a save, and a copy of a damaged file (#60). These use temp folders, never the real settings or cache.
 - **Developed raws:** sharpened only when Settings says so. A save that changes it develops the current photo's raw again, and pictures made from JPEGs stay (#54).
 - **Shot details:** shutter, aperture, ISO, focal length, lens, film simulation and capture time, each from a RAF and from a JPEG (#8). A photo with no EXIF has no details and gives no error. An ignored test compares every sample file with exiftool, which has to be installed.
+- **Focus point:** the point read from a RAF and from a JPEG, turned with the photo, and left out when it isn't on the photo (#51). The square sits on it in every view, and Shift+Z centres on it, after a turn too (#50). The ignored test above compares the sample files' points too.
 - **Orientation:** portrait photos and their previews come out upright (#4). A turn in the sidecar wins over the files' own orientation, for each photo kind, and a turned photo gets a new thumbnail (#50).
 - **Marks:** each key's effect on the sidecar, undo, and a mark that can't be written (#10).
+- **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet. They also skip photos that can't be marked (#46).
 - **Filter by mark:** the photos each filter shows and its count, photos that stay in view after a new mark or an undo, and a mark that can't be written (#11).
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.

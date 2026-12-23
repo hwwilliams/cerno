@@ -1,0 +1,1299 @@
+//! Follows a folder tree after its scan, so what other apps add, remove or change shows (D-103).
+//!
+//! The system says which files something happened to, a few times for each. Those are gathered for a
+//! moment, and then their folders are read again. That way it doesn't matter what the system says
+//! happened, or in which order. A new file is held back until whatever writes it is done.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime};
+
+use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
+use notify::{Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use rayon::prelude::*;
+
+use crate::file::{Id, Stamp, touched_since};
+use crate::network::is_network;
+use crate::pairing::{FileType, Photo, file_type, pair};
+use crate::scan::{Folder, Listing, is_hidden, list, walk_files};
+use crate::stream::{Out, Update, send_times};
+
+/// How long changes are gathered before the folders are read again. After a read that took long, as
+/// of a huge folder, it's longer, so a copy into it doesn't keep a core busy.
+const GATHER: Duration = Duration::from_millis(200);
+
+/// A file that hasn't changed for this long counts as whole, and one missing for this long as gone.
+/// Some apps save a file by deleting it and writing it again.
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// The longest that changes are gathered.
+const GATHER_MOST: Duration = Duration::from_secs(2);
+
+/// How far the clock of a file system may be behind, for telling what changed since the scan began.
+const CLOCK_SLACK: Duration = Duration::from_secs(2);
+
+/// A scan looks for half-written files only in folders where a file was added this lately. That
+/// saves a look at each file of an older shoot.
+const FILLED_LATELY: Duration = Duration::from_secs(600);
+
+/// A photo that another app changed, or a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The photo as it is now.
+    pub photo: Photo,
+    /// Its RAF or its JPEG changed, came or went, or the photo is new. Otherwise only its sidecar did.
+    pub files: bool,
+}
+
+/// Why Cerno can't see every change in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unwatched {
+    /// The tree is on a network drive. The system tells only what this computer changes there.
+    Network,
+    /// The system won't watch some or all of the folders, and why.
+    Failed(String),
+}
+
+/// What the thread that follows the tree hears.
+#[derive(Debug)]
+pub(crate) enum Message {
+    /// Something happened to a file or a folder. `whole` says that a file there was closed after
+    /// writing, or renamed into place.
+    Seen {
+        path: PathBuf,
+        whole: bool,
+    },
+    /// The system lost count, so anything may have changed.
+    Lost,
+    /// Cerno itself changed what these folders hold, and is done.
+    ReadAgain(Vec<PathBuf>),
+    Stop,
+}
+
+/// Scans the tree under `root` as a plain scan does, then follows it until the scan is cancelled.
+/// `send` is the other end of `heard`.
+pub(crate) fn run(root: &Path, out: &Out, send: Sender<Message>, heard: &Receiver<Message>) {
+    let mut follower = Follower::new(root, out, Watching::new(root, send));
+    if follower.scan() {
+        follower.follow(heard);
+    }
+}
+
+/// The system's watch on the tree's folders.
+struct Watching {
+    root: PathBuf,
+    watcher: Option<RecommendedWatcher>,
+    failed: Option<String>,
+    /// Which folder was at each path when it was last listed.
+    ids: HashMap<PathBuf, Id>,
+    /// The numbers of the drives the tree is on.
+    drives: HashSet<u64>,
+    /// One of them is a network drive.
+    network: bool,
+}
+
+impl Watching {
+    fn new(root: &Path, send: Sender<Message>) -> Watching {
+        let mut kinds = EventKindMask::CREATE
+            | EventKindMask::REMOVE
+            | EventKindMask::MODIFY_NAME
+            | EventKindMask::ACCESS_CLOSE;
+        // Linux says when a file is closed, so it needn't tell of each write before that.
+        if cfg!(target_os = "macos") {
+            kinds |= EventKindMask::MODIFY_DATA;
+        }
+        let config = notify::Config::default()
+            .with_event_kinds(kinds)
+            .with_follow_symlinks(false);
+        let root = root.to_path_buf();
+        let top = root.clone();
+        let hear = move |event| {
+            for message in messages(&top, event) {
+                let _ = send.send(message);
+            }
+        };
+        match RecommendedWatcher::new(hear, config) {
+            Ok(watcher) => Watching::with(root, Some(watcher), None),
+            Err(e) => Watching::with(root, None, failure(&e)),
+        }
+    }
+
+    fn with(
+        root: PathBuf,
+        watcher: Option<RecommendedWatcher>,
+        failed: Option<String>,
+    ) -> Watching {
+        Watching {
+            root,
+            watcher,
+            failed,
+            ids: HashMap::new(),
+            drives: HashSet::new(),
+            network: false,
+        }
+    }
+
+    /// Watches `folder` and then lists it, so nothing that changes in between is missed.
+    fn list(&mut self, folder: &Path) -> io::Result<Listing> {
+        self.add(folder);
+        list(folder)
+    }
+
+    /// Watches `folder`, and gives whether another folder had its place when it was last listed. One
+    /// watched already may have lost its watch, by moving away and back.
+    ///
+    /// Linux watches one folder at a time, and leaving that to `notify` would hide which ones failed.
+    /// On macOS, a watch on the top folder covers the whole tree and stays.
+    fn add(&mut self, folder: &Path) -> bool {
+        let known = self.ids.contains_key(folder);
+        let mode = match cfg!(target_os = "macos") {
+            true if known || folder != self.root => None,
+            true => Some(RecursiveMode::Recursive),
+            false => Some(RecursiveMode::NonRecursive),
+        };
+        // Once one failed, as when the system's limit is reached, the others would too.
+        if self.failed.is_none()
+            && let (Some(watcher), Some(mode)) = (&mut self.watcher, mode)
+            && let Err(e) = watcher.watch(folder, mode)
+        {
+            self.failed = failure(&e);
+        }
+        let Some(id) = Id::of(folder) else {
+            return false;
+        };
+        if self.drives.insert(id.drive) {
+            self.network |= is_network(folder);
+        }
+        let old = self.ids.insert(folder.to_path_buf(), id);
+        old.is_some_and(|old| old != id)
+    }
+
+    fn remove(&mut self, folder: &Path) {
+        self.ids.remove(folder);
+        if let Some(watcher) = &mut self.watcher
+            && !cfg!(target_os = "macos")
+        {
+            // It fails when the watch went with its folder.
+            let _ = watcher.unwatch(folder);
+        }
+    }
+}
+
+/// Why folders can't be watched. None for a folder that is gone or can't be opened, since the tree
+/// shows that already.
+fn failure(error: &notify::Error) -> Option<String> {
+    use io::ErrorKind::{NotFound, PermissionDenied};
+    match &error.kind {
+        notify::ErrorKind::PathNotFound => None,
+        notify::ErrorKind::Io(e) if matches!(e.kind(), NotFound | PermissionDenied) => None,
+        notify::ErrorKind::Io(e) => Some(e.to_string()),
+        notify::ErrorKind::MaxFilesWatch => {
+            Some("the system's limit on watched folders is reached".to_owned())
+        }
+        _ => Some(error.to_string()),
+    }
+}
+
+/// What an event says, without the hidden files and folders (D-73, D-74).
+fn messages(root: &Path, event: notify::Result<Event>) -> Vec<Message> {
+    let event = match event {
+        Ok(event) if !event.need_rescan() => event,
+        _ => return vec![Message::Lost],
+    };
+    let whole = match event.kind {
+        // Its two halves come on their own too.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => return Vec::new(),
+        // From macOS, which goes on telling of a rename for a while after it.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => false,
+        EventKind::Modify(ModifyKind::Name(_))
+        | EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        _ => false,
+    };
+    let shown = |path: &PathBuf| {
+        path.strip_prefix(root)
+            .is_ok_and(|under| !under.iter().any(is_hidden))
+    };
+    let paths = event.paths.into_iter().filter(shown);
+    paths.map(|path| Message::Seen { path, whole }).collect()
+}
+
+/// A file that something happened to, until it's whole or gone.
+struct Unsettled {
+    /// The file as last looked at. None when it's missing.
+    stamp: Option<Stamp>,
+    /// When it was first seen like that.
+    since: Instant,
+    /// Whatever wrote it closed it, or renamed it into place.
+    whole: bool,
+    /// It changed after the scan read its folder. Otherwise it was only new enough at the time that
+    /// it might.
+    changed: bool,
+}
+
+impl Unsettled {
+    fn new(path: &Path, whole: bool, changed: bool) -> Unsettled {
+        Unsettled {
+            stamp: Stamp::of(path),
+            since: Instant::now(),
+            whole,
+            changed,
+        }
+    }
+
+    /// Looks at the file again.
+    fn look(&mut self, path: &Path) {
+        let stamp = Stamp::of(path);
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.since = Instant::now();
+            self.changed = true;
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        self.whole && self.stamp.is_some() || self.since.elapsed() >= SETTLE
+    }
+}
+
+/// What reading folders again found.
+#[derive(Default)]
+struct Read {
+    /// Those that hold other photos than before, or can't be read any more, and whether another folder
+    /// took the place of the one before.
+    again: Vec<(Folder, bool)>,
+    gone: BTreeSet<PathBuf>,
+    new: Vec<PathBuf>,
+}
+
+/// The files and folders that a pass takes as they are.
+struct Whole {
+    settled: HashMap<PathBuf, Unsettled>,
+    /// The folders Cerno asked to read again. That goes for the files directly in them.
+    folders: HashSet<PathBuf>,
+}
+
+impl Whole {
+    fn has(&self, path: &Path) -> bool {
+        self.settled.contains_key(path) || is_in(path, &self.folders)
+    }
+}
+
+/// Whether the file at `path` is directly in one of `folders`.
+fn is_in(path: &Path, folders: &HashSet<PathBuf>) -> bool {
+    path.parent().is_some_and(|folder| folders.contains(folder))
+}
+
+/// The files that may still be being written.
+#[derive(Default)]
+struct Files {
+    held: HashMap<PathBuf, Unsettled>,
+    /// Their paths, as last sent.
+    sent: HashSet<PathBuf>,
+}
+
+impl Files {
+    /// Whether the new file at `path` has to wait until it's whole.
+    fn holds(&mut self, path: &Path) -> bool {
+        if self.held.contains_key(path) {
+            return true;
+        }
+        // Written so lately that word of it may still be on its way.
+        let file = Unsettled::new(path, false, true);
+        let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
+        if recent {
+            self.held.insert(path.to_path_buf(), file);
+        }
+        recent
+    }
+
+    /// Keeps an eye on those of a scanned folder's files that were written just now.
+    fn note(&mut self, folder: &Path, files: &[PathBuf]) {
+        if !Stamp::of(folder).is_some_and(|stamp| stamp.is_recent(FILLED_LATELY)) {
+            return;
+        }
+        // Side by side, since a network drive answers slowly.
+        let files = files.par_iter().filter(|path| file_type(path).is_some());
+        let recent = files.filter_map(|path| {
+            let file = Unsettled::new(path, false, false);
+            let recent = file.stamp.is_some_and(|stamp| stamp.is_recent(SETTLE));
+            recent.then(|| (path.clone(), file))
+        });
+        self.held.extend(recent.collect::<Vec<_>>());
+    }
+
+    /// Sends the paths when they aren't those sent last. Returns false when the scan was cancelled.
+    fn send(&mut self, out: &Out) -> bool {
+        let same = self.held.len() == self.sent.len()
+            && self.held.keys().all(|path| self.sent.contains(path));
+        if same {
+            return true;
+        }
+        self.sent = self.held.keys().cloned().collect();
+        out.send(Update::Unsettled(self.sent.clone()))
+    }
+}
+
+/// Keeps the window's tree true to the disk.
+struct Follower<'a> {
+    root: &'a Path,
+    out: &'a Out,
+    watching: Watching,
+    /// The photos of each folder, as sent.
+    folders: BTreeMap<PathBuf, Vec<Photo>>,
+    /// What was heard since the last pass, and whether a file there is whole.
+    seen: HashMap<PathBuf, bool>,
+    /// Everything has to be looked at again.
+    lost: bool,
+    /// When the scan began, by the clock of the slowest file system.
+    began: SystemTime,
+    /// The folders Cerno asked to read again since the last pass.
+    again: HashSet<PathBuf>,
+    /// The folders to read again.
+    dirty: BTreeSet<PathBuf>,
+    files: Files,
+    /// The photos whose sort times have been sent, by their keys.
+    timed: HashSet<PathBuf>,
+    /// The window knows that not every change can be seen.
+    said: bool,
+}
+
+impl<'a> Follower<'a> {
+    fn new(root: &'a Path, out: &'a Out, watching: Watching) -> Follower<'a> {
+        Follower {
+            root,
+            out,
+            watching,
+            folders: BTreeMap::new(),
+            seen: HashMap::new(),
+            lost: false,
+            began: SystemTime::now() - CLOCK_SLACK,
+            again: HashSet::new(),
+            dirty: BTreeSet::new(),
+            files: Files::default(),
+            timed: HashSet::new(),
+            said: false,
+        }
+    }
+
+    /// Reads the whole tree, and sends what a plain scan does. Returns false when the scan was
+    /// cancelled or the top folder can't be read.
+    fn scan(&mut self) -> bool {
+        let out = self.out;
+        let (watching, folders, held) = (&mut self.watching, &mut self.folders, &mut self.files);
+        let walked = walk_files(
+            self.root,
+            |folder| watching.list(folder),
+            |path, files| {
+                if let Ok(files) = &files {
+                    held.note(&path, files);
+                }
+                let folder = Folder::read(path, files.map(pair));
+                folders.insert(folder.path().to_path_buf(), folder.photos().to_vec());
+                // The unsettled files before the photos, so none is taken for damaged.
+                match held.send(out) && out.send(Update::Folder(folder)) {
+                    true => ControlFlow::Continue(()),
+                    false => ControlFlow::Break(()),
+                }
+            },
+        );
+        if let Err(e) = walked {
+            out.send(Update::Failed(e));
+            return false;
+        }
+        out.send(Update::Listed)
+            && self.say_unwatched()
+            && self.send_times()
+            && out.send(Update::Done)
+    }
+
+    /// Takes in what is heard, until the scan is cancelled.
+    fn follow(&mut self, heard: &Receiver<Message>) {
+        let mut gather = GATHER;
+        loop {
+            // With no file to look at again, nothing needs doing until something happens.
+            if self.files.held.is_empty()
+                && !next(heard, &mut gather).is_some_and(|message| self.hear(message))
+            {
+                return;
+            }
+            let until = Instant::now() + gather;
+            // What Cerno asks for is done at once.
+            while self.again.is_empty()
+                && let Some(left) = until.checked_duration_since(Instant::now())
+            {
+                match heard.recv_timeout(left) {
+                    Ok(message) => {
+                        if !self.hear(message) {
+                            return;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            let began = Instant::now();
+            if !self.pass() {
+                return;
+            }
+            gather = (4 * began.elapsed()).clamp(GATHER, GATHER_MOST);
+        }
+    }
+
+    /// Returns false when it's time to stop.
+    fn hear(&mut self, message: Message) -> bool {
+        match message {
+            // The last word on a file counts, since it may be written again.
+            Message::Seen { path, whole } => _ = self.seen.insert(path, whole),
+            Message::Lost => self.lost = true,
+            Message::ReadAgain(folders) => self.again.extend(folders),
+            Message::Stop => return false,
+        }
+        true
+    }
+
+    /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
+    fn pass(&mut self) -> bool {
+        self.sort_seen();
+        for (path, file) in &mut self.files.held {
+            file.look(path);
+        }
+        let folders = std::mem::take(&mut self.again);
+        let is_whole =
+            |path: &PathBuf, file: &mut Unsettled| file.is_settled() || is_in(path, &folders);
+        let settled = self.files.held.extract_if(is_whole).collect();
+        let whole = Whole { settled, folders };
+        for path in whole.settled.keys().chain(&whole.folders) {
+            self.dirty.extend(self.known(path));
+        }
+        let read = self.read_dirty(&whole);
+
+        // Those gone first. One that was renamed is still the same folder to the system, and
+        // watching it by its old name would go on under the new one.
+        for folder in read.gone {
+            self.forget(&folder);
+            if !self.out.send(Update::Gone(folder)) {
+                return false;
+            }
+        }
+        let mut new = Vec::new();
+        for folder in read.new {
+            // Not one in a folder that's gone meanwhile.
+            if folder
+                .parent()
+                .is_some_and(|p| self.folders.contains_key(p))
+            {
+                self.add(&folder, &whole, &mut new);
+            }
+        }
+        // Not one that's gone meanwhile, with a folder over it.
+        let mut again = read.again;
+        again.retain(|(folder, _)| self.folders.contains_key(folder.path()));
+        let mut changes = BTreeMap::new();
+        let mut updates = Vec::new();
+        for (folder, other) in again.into_iter().chain(new) {
+            self.keep(&folder, other, &mut changes);
+            updates.push(folder);
+        }
+        self.add_changes(&whole.settled, &mut changes);
+        let changes: Vec<Change> = changes.into_values().collect();
+        for change in changes.iter().filter(|change| change.files) {
+            change.photo.key().map(|key| self.timed.remove(key));
+        }
+
+        // The times first, so each photo goes straight to its place.
+        self.send_times()
+            && (updates.into_iter()).all(|folder| self.out.send(Update::Folder(folder)))
+            && (changes.is_empty() || self.out.send(Update::Changed(changes)))
+            && self.files.send(self.out)
+            && self.say_unwatched()
+    }
+
+    /// Sorts what was heard into files to look at and folders to read again.
+    fn sort_seen(&mut self) {
+        if std::mem::take(&mut self.lost) {
+            let photos: Vec<&Photo> = self.folders.values().flatten().collect();
+            let files = photos.par_iter().flat_map_iter(|photo| photo.files());
+            let changed = files.filter(|file| touched_since(file, self.began));
+            let changed: Vec<_> = changed.map(Path::to_path_buf).collect();
+            for file in changed {
+                self.seen.entry(file).or_insert(false);
+            }
+            self.dirty.extend(self.folders.keys().cloned());
+        }
+        for (path, whole) in std::mem::take(&mut self.seen) {
+            if self.folders.contains_key(&path) {
+                // It may be another folder by the same name, and then those under it are too.
+                self.dirty.extend(path.parent().and_then(|p| self.known(p)));
+                let under: Vec<_> = self.under(&path).cloned().collect();
+                self.dirty.extend(under);
+            } else if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                self.dirty.extend(self.known(&path));
+            } else if file_type(&path).is_some() {
+                // Its folder is read again once it has settled.
+                let new = || Unsettled::new(&path, whole, true);
+                let file = self.files.held.entry(path.clone()).or_insert_with(new);
+                file.whole = whole;
+                file.changed = true;
+            }
+        }
+    }
+
+    /// Reads the folders in `dirty` again.
+    fn read_dirty(&mut self, whole: &Whole) -> Read {
+        let mut read = Read::default();
+        for folder in std::mem::take(&mut self.dirty) {
+            if self.out.cancelled() {
+                break;
+            }
+            let known = self.subfolders(&folder);
+            let other = self.watching.add(&folder);
+            let photos = match list(&folder) {
+                Ok(listing) => {
+                    let now: HashSet<PathBuf> = listing.dirs.into_iter().collect();
+                    read.gone.extend(known.difference(&now).cloned());
+                    read.new.extend(now.difference(&known).cloned());
+                    let old = &self.folders[&folder];
+                    let before = if other { &[][..] } else { old };
+                    let photos = pair(taken_in(&mut self.files, before, listing.files, whole));
+                    // An empty one may have been unreadable before.
+                    if photos == *old && !old.is_empty() && !other {
+                        continue;
+                    }
+                    Ok(photos)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && folder != self.root => {
+                    read.gone.insert(folder);
+                    continue;
+                }
+                Err(e) => {
+                    read.gone.extend(known);
+                    Err(e)
+                }
+            };
+            read.again.push((Folder::read(folder, photos), other));
+        }
+        read
+    }
+
+    /// The nearest folder the window has: `path` itself, or one over it.
+    fn known(&self, path: &Path) -> Option<PathBuf> {
+        let mut near = path.ancestors();
+        near.find(|folder| self.folders.contains_key(*folder))
+            .map(Path::to_path_buf)
+    }
+
+    /// The folders directly in `folder` that the window has.
+    fn subfolders(&self, folder: &Path) -> HashSet<PathBuf> {
+        let under = self.under(folder);
+        under
+            .filter(|path| path.parent() == Some(folder))
+            .cloned()
+            .collect()
+    }
+
+    /// `folder` and every folder under it that the window has.
+    fn under<'b>(&'b self, folder: &'b Path) -> impl Iterator<Item = &'b PathBuf> {
+        // Paths sort by their parts, so these come one after another.
+        self.folders
+            .range(folder.to_path_buf()..)
+            .map(|(path, _)| path)
+            .take_while(move |path| path.starts_with(folder))
+    }
+
+    /// Drops `folder` and every folder under it.
+    fn forget(&mut self, folder: &Path) {
+        let under: Vec<_> = self.under(folder).cloned().collect();
+        for path in under {
+            self.watching.remove(&path);
+            // Another folder may come by this name, with photos taken at other times.
+            for photo in self.folders.remove(&path).into_iter().flatten() {
+                photo.key().map(|key| self.timed.remove(key));
+            }
+        }
+    }
+
+    /// Reads a new folder and every folder under it into `added`.
+    fn add(&mut self, folder: &Path, whole: &Whole, added: &mut Vec<(Folder, bool)>) {
+        let (watching, held, out) = (&mut self.watching, &mut self.files, self.out);
+        let walked = walk_files(
+            folder,
+            |folder| watching.list(folder),
+            |path, files| {
+                let photos = files.map(|files| pair(taken_in(held, &[], files, whole)));
+                added.push((Folder::read(path, photos), false));
+                match out.cancelled() {
+                    true => ControlFlow::Break(()),
+                    false => ControlFlow::Continue(()),
+                }
+            },
+        );
+        match walked {
+            // It's gone already.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => added.push((Folder::read(folder.to_path_buf(), Err(e)), false)),
+            Ok(()) => {}
+        }
+    }
+
+    /// Keeps what a folder holds now, and adds the photos that are new or have other files to
+    /// `changes`. All of them are new when it's another folder than before.
+    fn keep(&mut self, folder: &Folder, other: bool, changes: &mut BTreeMap<PathBuf, Change>) {
+        let now = folder.photos();
+        let old = (self.folders).insert(folder.path().to_path_buf(), now.to_vec());
+        let old = old.unwrap_or_default();
+        let keyed = |photo| Some((Photo::key(photo)?, photo));
+        let mut left: HashMap<&Path, &Photo> = old.iter().filter_map(keyed).collect();
+        for (key, photo) in now.iter().filter_map(keyed) {
+            let before = left.remove(key).filter(|_| !other);
+            if before != Some(photo) {
+                let files = !before.is_some_and(|before| before.has_same_files(photo));
+                let photo = photo.clone();
+                changes.insert(key.to_path_buf(), Change { photo, files });
+            }
+        }
+        // Another photo may come by the same name.
+        for key in left.into_keys() {
+            self.timed.remove(key);
+        }
+    }
+
+    /// Adds the photos that the settled files belong to.
+    fn add_changes(
+        &self,
+        settled: &HashMap<PathBuf, Unsettled>,
+        changes: &mut BTreeMap<PathBuf, Change>,
+    ) {
+        for (path, _) in settled.iter().filter(|(_, file)| file.changed) {
+            let photos = path.parent().and_then(|folder| self.folders.get(folder));
+            let (Some(photos), Some(base)) = (photos, path.file_stem()) else {
+                continue;
+            };
+            let files = !matches!(file_type(path), Some(FileType::Xmp));
+            for photo in named(photos, base) {
+                if let Some(key) = photo.key() {
+                    let photo = photo.clone();
+                    let change = Change {
+                        photo,
+                        files: false,
+                    };
+                    changes.entry(key.to_path_buf()).or_insert(change).files |= files;
+                }
+            }
+        }
+    }
+
+    /// Sends the sort times that haven't been sent. A tree of one folder needs none (D-32). Returns
+    /// false when the scan was cancelled.
+    fn send_times(&mut self) -> bool {
+        if self.folders.len() < 2 {
+            return !self.out.cancelled();
+        }
+        let mut photos = Vec::new();
+        for photo in self.folders.values().flatten() {
+            if let Some(key) = photo.key().filter(|key| !self.timed.contains(*key)) {
+                self.timed.insert(key.to_path_buf());
+                photos.push(photo.clone());
+            }
+        }
+        send_times(&photos, self.out)
+    }
+
+    /// Says, once, that not every change can be seen.
+    fn say_unwatched(&mut self) -> bool {
+        let failed = self.watching.failed.clone().map(Unwatched::Failed);
+        let network = self.watching.network;
+        let Some(why) = failed.or(network.then_some(Unwatched::Network)) else {
+            return true;
+        };
+        std::mem::replace(&mut self.said, true) || self.out.send(Update::Unwatched(why))
+    }
+}
+
+/// Waits for the next message. None when no more can come. `gather` starts over when nothing was said
+/// during the last read. Otherwise a copy is still going on, and it stays as long as that read made it.
+fn next(heard: &Receiver<Message>, gather: &mut Duration) -> Option<Message> {
+    if let Ok(message) = heard.try_recv() {
+        return Some(message);
+    }
+    *gather = GATHER;
+    heard.recv().ok()
+}
+
+/// The photos with this base name. `photos` are in the order `pair` gives them.
+fn named<'a>(photos: &'a [Photo], base: &OsStr) -> &'a [Photo] {
+    let start = photos.partition_point(|photo| photo.base() < base);
+    let end = photos.partition_point(|photo| photo.base() <= base);
+    &photos[start..end]
+}
+
+/// The files of a folder that make up its photos now. A new file that may be only half there is left
+/// out, and one that went missing just now is still in.
+fn taken_in(
+    files: &mut Files,
+    old: &[Photo],
+    mut listed: Vec<PathBuf>,
+    whole: &Whole,
+) -> Vec<PathBuf> {
+    let mut old: HashSet<&Path> = old.iter().flat_map(Photo::files).collect();
+    listed.retain(|path| {
+        // Taken out of the old ones, which leaves those that went missing.
+        let is_old = old.remove(path.as_path());
+        file_type(path).is_some() && (is_old || whole.has(path) || !files.holds(path))
+    });
+    for path in old.into_iter().filter(|path| !whole.has(path)) {
+        // It may have gone too lately to be heard of.
+        let new = || Unsettled::new(path, false, true);
+        files.held.entry(path.to_path_buf()).or_insert_with(new);
+        listed.push(path.to_path_buf());
+    }
+    listed
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
+
+    use super::*;
+    use crate::pairing::Kind;
+    use crate::stream::{Scan, Scanned};
+
+    /// A folder holding these files, saved long enough ago to count as whole.
+    fn shoot(files: &[&str]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in files {
+            add(tmp.path(), file);
+        }
+        tmp
+    }
+
+    /// Moves a file into place as a file manager does, saved a day ago.
+    fn add(root: &Path, file: &str) {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let hidden = root.join(".moving");
+        let day = Duration::from_secs(86_400);
+        let made = File::create(&hidden).unwrap();
+        made.set_modified(SystemTime::now() - day).unwrap();
+        fs::rename(hidden, path).unwrap();
+    }
+
+    fn watch(root: &Path) -> Scan {
+        let mut scan = Scan::watch(root.to_path_buf(), || {});
+        while scan.wait() {}
+        scan
+    }
+
+    /// Waits until macOS has told what happened a moment before `scan` began. It counts as changes.
+    fn let_late_news_pass(scan: &mut Scan) {
+        if cfg!(target_os = "macos") {
+            thread::sleep(3 * SETTLE);
+            scan.poll();
+            scan.take_changes();
+        }
+    }
+
+    /// Polls until `there` holds.
+    fn until(scan: &mut Scan, there: impl Fn(&Scanned) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !there(scan.scanned()) {
+            assert!(Instant::now() < deadline, "it never came");
+            thread::sleep(Duration::from_millis(5));
+            scan.poll();
+        }
+    }
+
+    /// The photos under `root` in view order, such as "a/x RafJpg".
+    fn photos(scanned: &Scanned, root: &Path) -> Vec<String> {
+        let view = scanned.view(root).unwrap();
+        let photos = view.entries().iter().map(|e| {
+            let folder = view.subfolder_of(e).unwrap_or(Path::new(""));
+            let name = folder.join(e.photo().base());
+            format!("{} {:?}", name.display(), e.photo().kind())
+        });
+        photos.collect()
+    }
+
+    /// Polls until a change comes for the photo with this base name.
+    fn change(scan: &mut Scan, base: &str) -> Change {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "no change came");
+            scan.poll();
+            let mut changes = scan.take_changes().into_iter();
+            if let Some(change) = changes.find(|c| c.photo.base() == base) {
+                return change;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn photos_and_folders_that_come_join_the_tree_and_a_pair_is_completed() {
+        let tmp = shoot(&["b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        add(root, "a.jpg");
+        add(root, "b.raf");
+        add(root, "notes.txt");
+        until(&mut scan, |s| photos(s, root) == ["a Jpg", "b RafJpg"]);
+        // A whole folder comes, with one in it, and then more photos in both.
+        add(root, ".elsewhere/x/c.jpg");
+        fs::rename(root.join(".elsewhere"), root.join("new")).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+        add(root, "new/d.jpg");
+        add(root, "new/x/e.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 5);
+        assert_eq!(scan.scanned().tree().unwrap().total_subfolders(), 2);
+    }
+
+    #[test]
+    fn a_new_photo_comes_with_its_time_so_it_goes_straight_to_its_place() {
+        let tmp = shoot(&["a.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        // The first subfolder, so the photo there already needs its time too.
+        add(root, "sub/b.jpg");
+        let timed = |s: &Scanned| {
+            let photos = s.view(root).unwrap();
+            let mut photos = photos.entries().iter().map(|e| e.photo());
+            photos.all(|photo| s.time(photo).is_some())
+        };
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
+        assert!(timed(scan.scanned()));
+        add(root, "c.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+        assert!(timed(scan.scanned()));
+    }
+
+    #[test]
+    fn photos_and_folders_that_go_leave_the_tree() {
+        let tmp = shoot(&[
+            "a.jpg",
+            "b.raf",
+            "b.jpg",
+            "c.jpg",
+            "sub/d.jpg",
+            "sub/x/e.jpg",
+        ]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        fs::remove_file(root.join("b.jpg")).unwrap();
+        fs::rename(root.join("sub/x"), root.join("y")).unwrap();
+        fs::rename(root.join("c.jpg"), root.join(".c.jpg")).unwrap();
+        until(&mut scan, |s| {
+            photos(s, root).len() == 3 && photos(s, &root.join("y")) == ["e Jpg"]
+        });
+        assert!(photos(scan.scanned(), root).contains(&"b Raf".to_owned()));
+        // The renamed folder is watched by its new name.
+        add(root, "y/f.jpg");
+        until(&mut scan, |s| photos(s, &root.join("y")).len() == 2);
+        fs::remove_dir_all(root.join("sub")).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 1);
+        // The top folder itself.
+        fs::remove_dir_all(root).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().error().is_some());
+        assert_eq!(scan.scanned().tree().unwrap().total_photos(), 0);
+    }
+
+    #[test]
+    fn a_folder_opened_through_a_link_is_followed_too() {
+        let tmp = shoot(&["shoot/a.jpg"]);
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("shoot"), &link).unwrap();
+        let mut scan = watch(&link);
+        add(tmp.path(), "shoot/b.jpg");
+        until(&mut scan, |s| photos(s, &link).len() == 2);
+    }
+
+    #[test]
+    fn a_folder_that_takes_the_place_of_another_brings_its_own_times() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        let sub = root.join("sub");
+        let time = |s: &Scanned| s.time(s.view(&sub).unwrap().entries()[0].photo());
+        let old = time(scan.scanned()).unwrap();
+        fs::rename(&sub, root.join(".sub")).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 0);
+        let photo = File::open(root.join(".sub/b.jpg")).unwrap();
+        photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        fs::rename(root.join(".sub"), &sub).unwrap();
+        // The photo may come after the folder, since a file heard of just now is held back.
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
+        assert_ne!(time(scan.scanned()).unwrap(), old);
+    }
+
+    #[test]
+    fn a_file_still_being_written_waits_until_its_whole() {
+        let tmp = shoot(&["a.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        let mut file = File::create(root.join("b.jpg")).unwrap();
+        let began = Instant::now();
+        while began.elapsed() < SETTLE + 3 * GATHER {
+            file.write_all(b"more").unwrap();
+            scan.poll();
+            assert_eq!(photos(scan.scanned(), root), ["a Jpg"]);
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(file);
+        until(&mut scan, |s| photos(s, root) == ["a Jpg", "b Jpg"]);
+        assert!(change(&mut scan, "b").files);
+    }
+
+    #[test]
+    fn a_file_written_as_the_folder_is_scanned_is_unsettled_for_a_moment() {
+        let tmp = shoot(&["old.jpg"]);
+        let root = tmp.path();
+        File::create(root.join("new.jpg")).unwrap();
+        let mut scan = watch(root);
+        let is_unsettled = |s: &Scanned, name: &str| {
+            let photos = s.tree().unwrap().photos();
+            let photo = photos.iter().find(|p| p.base() == name).unwrap();
+            s.is_unsettled(photo)
+        };
+        assert!(is_unsettled(scan.scanned(), "new"));
+        assert!(!is_unsettled(scan.scanned(), "old"));
+        until(&mut scan, |s| !is_unsettled(s, "new"));
+        // macOS also tells what happened a moment before.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(scan.take_changes(), [], "nothing wrote it since");
+        }
+    }
+
+    #[test]
+    fn changed_files_and_sidecars_are_told_apart() {
+        let tmp = shoot(&["a.raf", "a.jpg", "a.xmp", "b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
+        fs::write(root.join("a.xmp"), b"other").unwrap();
+        assert!(!change(&mut scan, "a").files);
+        fs::write(root.join("a.raf"), b"other").unwrap();
+        assert!(change(&mut scan, "a").files);
+        fs::write(root.join("b.xmp"), b"new").unwrap();
+        let b = change(&mut scan, "b");
+        assert!(!b.files);
+        assert_eq!(b.photo.sidecar(), Some(root.join("b.xmp").as_path()));
+        fs::remove_file(root.join("b.xmp")).unwrap();
+        assert_eq!(change(&mut scan, "b").photo.sidecar(), None);
+    }
+
+    #[test]
+    fn a_file_deleted_and_written_again_never_leaves() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        let removed = Instant::now();
+        while removed.elapsed() < 2 * GATHER {
+            scan.poll();
+            assert_eq!(photos(scan.scanned(), root).len(), 2);
+            thread::sleep(Duration::from_millis(5));
+        }
+        fs::write(root.join("a.jpg"), b"again").unwrap();
+        assert!(change(&mut scan, "a").files);
+        assert_eq!(photos(scan.scanned(), root).len(), 2);
+    }
+
+    /// A follower whose watch failed, which has scanned `root`. Gives what it sent too.
+    fn unwatched(root: &Path, test: impl FnOnce(&mut Follower, &Receiver<Update>)) {
+        let (tx, sent) = mpsc::channel();
+        let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
+        let failed = Some("no more".to_owned());
+        let watching = Watching::with(root.to_path_buf(), None, failed);
+        let mut follower = Follower::new(root, &out, watching);
+        assert!(follower.scan());
+        test(&mut follower, &sent);
+    }
+
+    #[test]
+    fn a_tree_that_cant_be_watched_says_so_once_and_can_be_read_again() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, sent| {
+            let said = |update: &Update| matches!(update, Update::Unwatched(Unwatched::Failed(why)) if why == "no more");
+            assert_eq!(sent.try_iter().filter(said).count(), 1);
+            // Cerno moves a photo to a new folder, and writes its sidecar there.
+            fs::create_dir(root.join("sub/picks")).unwrap();
+            fs::rename(root.join("a.jpg"), root.join("sub/picks/a.jpg")).unwrap();
+            fs::write(root.join("sub/picks/a.xmp"), b"").unwrap();
+            follower.hear(Message::ReadAgain(vec![
+                root.to_path_buf(),
+                root.join("sub/picks"),
+            ]));
+            assert!(follower.pass());
+            assert!(follower.folders[root].is_empty());
+            let moved = &follower.folders[&root.join("sub/picks")];
+            assert_eq!(moved.len(), 1);
+            assert!(moved[0].sidecar().is_some(), "it isn't held back");
+            assert!(!sent.try_iter().any(|update| said(&update)));
+        });
+    }
+
+    #[test]
+    fn a_change_to_a_sidecar_alone_leaves_the_photos_as_they_are() {
+        let tmp = shoot(&["a.jpg", "a.xmp", "sub/b.jpg"]);
+        let root = tmp.path();
+        let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
+        // Polls until the change comes, and gives whether the photos changed by then.
+        let mut write = |name: &str| {
+            fs::write(root.join(name), b"other").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut changed = false;
+            loop {
+                assert!(Instant::now() < deadline, "no change came");
+                changed |= scan.poll();
+                if !scan.take_changes().is_empty() {
+                    return changed;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert!(!write("a.xmp"));
+        assert!(!write("sub/b.xmp"), "a new one");
+        assert!(write("a.jpg"));
+    }
+
+    /// The photos that the updates sent so far say changed, by their base names.
+    fn changed(sent: &Receiver<Update>) -> Vec<String> {
+        let changes = sent.try_iter().filter_map(|update| match update {
+            Update::Changed(changes) => Some(changes),
+            _ => None,
+        });
+        let changes = changes.flatten().inspect(|change| assert!(change.files));
+        let name = |change: Change| change.photo.base().to_string_lossy().into_owned();
+        changes.map(name).collect()
+    }
+
+    #[test]
+    fn when_the_system_loses_count_what_changed_is_still_found() {
+        let tmp = shoot(&["a.jpg", "sub/b.raf", "sub/b.xmp", "sub/d.jpg"]);
+        let root = tmp.path();
+        // File systems keep this time in whole seconds here.
+        thread::sleep(Duration::from_millis(1100));
+        unwatched(root, |follower, sent| {
+            follower.began = SystemTime::now();
+            add(root, "sub/c.jpg");
+            fs::write(root.join("sub/b.raf"), b"other").unwrap();
+            fs::remove_file(root.join("sub/d.jpg")).unwrap();
+            follower.hear(Message::Lost);
+            assert!(follower.pass());
+            let sub = root.join("sub");
+            assert_eq!(follower.folders[&sub].len(), 3, "d may be written again");
+            thread::sleep(SETTLE);
+            assert!(follower.pass());
+            assert_eq!(follower.folders[&sub].len(), 2);
+            assert_eq!(changed(sent), ["c", "b"], "a didn't change");
+        });
+    }
+
+    #[test]
+    fn an_old_file_that_joins_or_leaves_a_photo_unheard_of_changes_it() {
+        let tmp = shoot(&["a.raf", "b.raf"]);
+        let root = tmp.path();
+        unwatched(root, |follower, sent| {
+            // The files made above don't count as written since.
+            follower.began = SystemTime::now() + Duration::from_secs(3600);
+            let mut changes = |message| {
+                follower.hear(message);
+                assert!(follower.pass());
+                let changes = sent.try_iter().filter_map(|update| match update {
+                    Update::Changed(changes) => Some(changes),
+                    _ => None,
+                });
+                let change = |c: Change| (c.photo.sidecar().is_some(), c.photo.kind(), c.files);
+                changes.flatten().map(change).collect::<Vec<_>>()
+            };
+            let again = || Message::ReadAgain(vec![root.to_path_buf()]);
+            add(root, "a.xmp");
+            assert_eq!(changes(Message::Lost), [(true, Kind::Raf, false)]);
+            add(root, "a.jpg");
+            assert_eq!(changes(again()), [(true, Kind::RafJpg, true)]);
+            fs::remove_file(root.join("a.xmp")).unwrap();
+            assert_eq!(changes(again()), [(false, Kind::RafJpg, false)]);
+            assert_eq!(changes(again()), []);
+        });
+    }
+
+    #[test]
+    fn changes_are_gathered_for_longer_as_long_as_more_come() {
+        let (send, heard) = mpsc::channel();
+        let mut gather = GATHER_MOST;
+        send.send(Message::Lost).unwrap();
+        assert!(next(&heard, &mut gather).is_some());
+        assert_eq!(gather, GATHER_MOST);
+        drop(send);
+        assert!(next(&heard, &mut gather).is_none());
+        assert_eq!(gather, GATHER);
+    }
+
+    #[test]
+    fn a_folder_made_again_while_the_system_lost_count_is_watched() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let (tx, _sent) = mpsc::channel();
+        let out = Out::new(tx, || {}, Arc::new(AtomicBool::new(false)));
+        let (send, heard) = mpsc::channel();
+        let mut follower = Follower::new(root, &out, Watching::new(root, send));
+        assert!(follower.scan());
+        fs::remove_dir_all(root.join("sub")).unwrap();
+        add(root, "sub/b.jpg");
+        // What was said about it is lost.
+        while heard.recv_timeout(SETTLE).is_ok() {}
+        follower.hear(Message::Lost);
+        assert!(follower.pass());
+        add(root, "sub/c.jpg");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let is_c = |message| matches!(message, Message::Seen { path, .. } if path == root.join("sub/c.jpg"));
+        while !is_c(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {
+            assert!(Instant::now() < deadline);
+        }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_another_is_read_and_watched_to_its_depth() {
+        let tmp = shoot(&["a.jpg", "sub/x/e.jpg", ".other/x/e.jpg"]);
+        let root = tmp.path();
+        let photo = File::open(root.join(".other/x/e.jpg")).unwrap();
+        photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let mut scan = watch(root);
+        let x = root.join("sub/x");
+        let time = |s: &Scanned| s.time(s.view(&x).unwrap().entries()[0].photo());
+        let old = time(scan.scanned());
+        fs::rename(root.join("sub"), root.join(".old")).unwrap();
+        fs::rename(root.join(".other"), root.join("sub")).unwrap();
+        assert!(change(&mut scan, "e").files);
+        assert_ne!(time(scan.scanned()), old);
+        add(root, "sub/x/f.jpg");
+        until(&mut scan, |s| photos(s, &x).len() == 2);
+        // Away and straight back.
+        fs::rename(root.join("sub"), root.join(".sub")).unwrap();
+        fs::rename(root.join(".sub"), root.join("sub")).unwrap();
+        thread::sleep(3 * GATHER);
+        add(root, "sub/x/g.jpg");
+        until(&mut scan, |s| photos(s, &x).len() == 3);
+    }
+
+    #[test]
+    fn a_photo_read_again_under_the_name_of_one_that_left_is_new() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, sent| {
+            let again = || Message::ReadAgain(vec![root.to_path_buf()]);
+            fs::rename(root.join("a.jpg"), root.join(".a.jpg")).unwrap();
+            follower.hear(again());
+            assert!(follower.pass());
+            assert_eq!(changed(sent), [""; 0]);
+            fs::rename(root.join(".a.jpg"), root.join("a.jpg")).unwrap();
+            follower.hear(again());
+            assert!(follower.pass());
+            let updates: Vec<Update> = sent.try_iter().collect();
+            let has = |is: fn(&Update) -> bool| updates.iter().any(is);
+            assert!(has(
+                |u| matches!(u, Update::Times(times) if times.len() == 1)
+            ));
+            assert!(has(
+                |u| matches!(u, Update::Changed(changes) if changes.len() == 1)
+            ));
+        });
+    }
+
+    #[test]
+    fn reading_a_folder_again_leaves_half_written_files_under_it_out() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        unwatched(root, |follower, _| {
+            for name in ["c.jpg", "sub/d.jpg"] {
+                fs::write(root.join(name), b"half").unwrap();
+                let path = root.join(name);
+                follower.hear(Message::Seen { path, whole: false });
+            }
+            follower.hear(Message::ReadAgain(vec![root.to_path_buf()]));
+            assert!(follower.pass());
+            assert_eq!(follower.folders[root].len(), 2);
+            assert_eq!(follower.folders[&root.join("sub")].len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops_reading_a_new_folder() {
+        let tmp = shoot(&["a.jpg", ".new/b.jpg", ".new/x/c.jpg"]);
+        let root = tmp.path();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, _sent) = mpsc::channel();
+        let out = Out::new(tx, || {}, cancel.clone());
+        let watching = Watching::with(root.to_path_buf(), None, None);
+        let mut follower = Follower::new(root, &out, watching);
+        assert!(follower.scan());
+        let whole = Whole {
+            settled: HashMap::new(),
+            folders: HashSet::new(),
+        };
+        cancel.store(true, Ordering::Relaxed);
+        let mut added = Vec::new();
+        follower.add(&root.join(".new"), &whole, &mut added);
+        assert_eq!(added.len(), 1);
+    }
+
+    #[test]
+    fn hidden_files_and_halves_of_a_rename_are_left_out() {
+        let seen = |kind, paths: &[&str]| {
+            let mut event = Event::new(kind);
+            event.paths = paths.iter().map(PathBuf::from).collect();
+            let seen = messages(Path::new("/.top/s"), Ok(event)).into_iter();
+            seen.map(|message| match message {
+                Message::Seen { path, whole } => (path.display().to_string(), whole),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+        };
+        let name = |mode| EventKind::Modify(ModifyKind::Name(mode));
+        let hidden = ["/.top/s/.cerno-1-0.tmp", "/.top/s/.Trash-1/a.jpg"];
+        assert_eq!(seen(name(RenameMode::To), &hidden), []);
+        let both = ["/.top/s/a.jpg", "/.top/s/b.jpg"];
+        assert_eq!(seen(name(RenameMode::Both), &both), []);
+        let to = seen(name(RenameMode::To), &both[..1]);
+        assert_eq!(to, [("/.top/s/a.jpg".to_owned(), true)]);
+        let to = seen(name(RenameMode::Any), &both[..1]);
+        assert_eq!(to, [("/.top/s/a.jpg".to_owned(), false)], "from macOS");
+        let any = seen(EventKind::Any, &["/.top/s"]);
+        assert_eq!(any, [("/.top/s".to_owned(), false)]);
+        let lost = messages(Path::new("/s"), Err(notify::Error::generic("no")));
+        assert!(matches!(lost[..], [Message::Lost]));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_or_locked_isnt_said_to_be_unwatched() {
+        let error = notify::Error::new;
+        let io = |kind| error(notify::ErrorKind::Io(io::Error::from(kind)));
+        assert_eq!(failure(&error(notify::ErrorKind::PathNotFound)), None);
+        assert_eq!(failure(&io(io::ErrorKind::NotFound)), None);
+        assert_eq!(failure(&io(io::ErrorKind::PermissionDenied)), None);
+        assert!(failure(&error(notify::ErrorKind::MaxFilesWatch)).is_some());
+        assert!(failure(&io(io::ErrorKind::Other)).is_some());
+    }
+
+    #[test]
+    fn a_dropped_scan_stops_watching() {
+        let tmp = shoot(&["a.jpg"]);
+        let (tx, rx) = mpsc::channel::<()>();
+        // The scan's thread drops this when it ends.
+        let mut scan = Scan::watch(tmp.path().to_path_buf(), move || _ = &tx);
+        while scan.wait() {}
+        drop(scan);
+        let ended = rx.recv_timeout(Duration::from_secs(20));
+        assert_eq!(ended, Err(RecvTimeoutError::Disconnected));
+    }
+}

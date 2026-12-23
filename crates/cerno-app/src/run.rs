@@ -192,7 +192,7 @@ fn carry_out(
                     Some(to) => *outcome.moved.entry(to).or_default() += 1,
                     None => {
                         outcome.trashed += 1;
-                        outcome.trashed_files += job.photo.files().count();
+                        outcome.trashed_files += job.photo.images().count();
                     }
                 }
                 outcome.gone.insert(job.key);
