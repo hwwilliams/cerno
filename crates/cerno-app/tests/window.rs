@@ -4317,6 +4317,16 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
     }
 }
 
+/// Waits until macOS has told of the photos written a moment before the folder opened. They load again
+/// then, and Shift+Z does nothing until they have.
+fn let_late_news_pass(harness: &mut Harness<'_, App>) {
+    let opened = Instant::now();
+    while cfg!(target_os = "macos") && opened.elapsed() < Duration::from_secs(3) {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Shift+Z, pressed with the mouse at `mouse`.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
@@ -4338,6 +4348,7 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     ]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
+    let_late_news_pass(&mut harness);
     // b first, at fit, so its details are there when it's stepped to while zoomed.
     for (key, picture) in [
         (egui::Key::D, "Picture of b"),
@@ -4380,6 +4391,7 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
 #[test]
 fn shift_z_with_no_focus_point_zooms_like_z() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    let_late_news_pass(&mut harness);
     wait_for_split_photo_at_fit(&mut harness);
     // At 100%, the seam 100 points from the pointer at fit is 400 points away.
     press_shift_z(&mut harness, egui::pos2(400.0, 350.0));
@@ -4396,6 +4408,7 @@ fn shift_z_with_no_focus_point_zooms_like_z() {
 fn zoom_keys_pressed_in_one_frame_act_in_order() {
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
     let (_tmp, mut harness) = open_full_photo(photo);
+    let_late_news_pass(&mut harness);
     press(&mut harness, egui::Key::I);
     wait_for_label(&mut harness, FOCUS);
     let shift = egui::Modifiers::SHIFT;
@@ -4632,6 +4645,7 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
     // Focused a quarter of the way in from the left.
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
     let (_tmp, mut harness) = open_full_photo(photo);
+    let_late_news_pass(&mut harness);
     let turns: [(&[Pressed], _, _, _); 2] = [
         (&[RIGHT], RED, BLUE, 0.25),
         (&[LEFT, LEFT], BLUE, RED, 0.75),
@@ -4663,6 +4677,7 @@ fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_poin
         (plain, "Shot details: photo, 1/250, f/2.8, ISO 400", true),
     ] {
         let (_tmp, mut harness) = open_full_photo(photo);
+        let_late_news_pass(&mut harness);
         press(&mut harness, egui::Key::I);
         wait_for_label(&mut harness, loaded);
         // Esc leaves full view when Shift+Z did nothing, and goes back to fit when it zoomed.
