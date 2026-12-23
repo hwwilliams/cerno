@@ -5,7 +5,8 @@
 //! not.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
 
 use cerno_core::{Folder, bursts};
 
@@ -45,8 +46,8 @@ pub struct Line {
 /// The bursts in the folder shown and its subfolders.
 #[derive(Default)]
 pub struct Bursts {
-    /// By the photo's key.
-    places: HashMap<PathBuf, Place>,
+    /// By the photo's key. A whole folder is looked up at once, and whole strings hash faster than paths.
+    places: HashMap<OsString, Place>,
     /// The last number given to a burst, or to photos that may be one. No two have the same.
     count: u64,
 }
@@ -85,7 +86,7 @@ impl Bursts {
                 } else {
                     continue;
                 };
-                self.places.insert(key.to_path_buf(), place);
+                self.places.insert(key.into(), place);
             }
         }
         for folder in folder.children() {
@@ -96,7 +97,7 @@ impl Bursts {
     /// The photo's place in its burst, by its row's key. None when it isn't in one, or that isn't known
     /// yet.
     pub fn place(&self, key: &Path) -> Option<Place> {
-        self.places.get(key).copied()
+        self.places.get(key.as_os_str()).copied()
     }
 
     /// The place of the photo at `index` of the `rows` shown, and the line under it. The line joins
@@ -115,6 +116,8 @@ impl Bursts {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::marks::tests::rows;
 
