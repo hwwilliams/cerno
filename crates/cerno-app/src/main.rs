@@ -242,7 +242,9 @@ mod tests {
         assert_eq!(parse(&[]), Args::default());
         assert_eq!(parse(&[""]), Args::default());
         let args = parse(&["--new-window", folder, "other"]);
-        assert_eq!(args.folder.as_deref(), Some(tmp.path()));
+        // The Mac's temp folder is under /var, a link to /private/var, and links are resolved.
+        let real = std::fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(args.folder, Some(real));
         assert!(args.new_window);
         assert_eq!(parse(&[folder, "--new-window"]), args);
         // A folder that isn't there keeps its full path.
