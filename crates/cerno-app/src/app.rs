@@ -1403,7 +1403,7 @@ impl App {
     /// Ctrl or Cmd, it selects the photo, or takes it out of the selection, and the current photo
     /// stays where it is.
     fn click_photo(&mut self, ui: &egui::Ui, i: usize) {
-        if ui.input(|input| input.modifiers.command_only()) {
+        if ui.input(click_modifiers).command {
             self.selection.toggle(&self.rows[i].key);
         } else {
             self.selection.clear();
@@ -1544,11 +1544,11 @@ impl App {
     /// Does what one key does.
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H and I, which change only the picture. U moves the
-        // view only when it finds a photo.
+        // leaves the view as it is, and so do H and I, which change only the picture, and Esc when
+        // it only selects no photo. U moves the view only when it finds a photo.
         self.reveal |= !matches!(
             act,
-            Act::Open(_) | Act::Clipped | Act::Details | Act::Unmarked { .. }
+            Act::Open(_) | Act::Clipped | Act::Details | Act::Deselect | Act::Unmarked { .. }
         );
         match act {
             // The current photo stays current, and the new layout scrolls to it.
@@ -1983,6 +1983,21 @@ impl eframe::App for App {
         }
         self.saved_root = Some(root);
     }
+}
+
+/// The keys held down as the click in this frame came up. Those of the frame can differ, when a key
+/// was let go of in the same frame. A click from a screen reader has no button, and gets those.
+fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
+    let released = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers,
+            ..
+        } => Some(*modifiers),
+        _ => None,
+    });
+    released.unwrap_or(input.modifiers)
 }
 
 /// The width of each slot in the status bar's text about a photo. They keep the text still while
@@ -4212,12 +4227,9 @@ mod tests {
         events.push(egui::Event::ModifiersChanged(modifiers));
         events.push(egui::Event::PointerMoved(at));
         events.extend(click);
+        // Let go of in the same frame, as a quick click can be.
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         harness.step();
-        // Let go in the next frame.
-        if !modifiers.is_none() {
-            let events = &mut harness.input_mut().events;
-            events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        }
     }
 
     fn picked(asked: &mpsc::Receiver<(Action, PathBuf)>) -> (Action, PathBuf) {
@@ -4783,7 +4795,8 @@ mod tests {
         assert_eq!(harness.state().layout, Layout::Grid);
         assert_eq!(selected(harness.state()), ["b", "d"]);
         click_photo(&mut harness, "b", command);
-        click_photo(&mut harness, "a", command);
+        // Shift doesn't take Ctrl or Cmd's place.
+        click_photo(&mut harness, "a", command | egui::Modifiers::SHIFT);
         assert_eq!(selected(harness.state()), ["a", "d"]);
         assert_eq!(harness.state().current.index(), Some(0));
         click_photo(&mut harness, "c", egui::Modifiers::NONE);
@@ -4802,6 +4815,11 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert!(harness.state().full_view);
+        (harness.state_mut().zoom).centre_on(egui::pos2(0.5, 0.5));
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().zoom.is_fit());
+        assert_eq!(selected(harness.state()), ["b"]);
         harness.key_press(egui::Key::Escape);
         harness.run();
         assert!(harness.state().selection.is_empty());
@@ -4809,6 +4827,15 @@ mod tests {
         harness.key_press(egui::Key::Escape);
         harness.run();
         assert!(!harness.state().full_view);
+    }
+
+    #[test]
+    fn esc_that_selects_no_photo_leaves_the_view_where_it_is() {
+        let (_tmp, mut app) = open_jpegs(2);
+        app.selection.toggle(&app.rows[1].key.clone());
+        app.act(Act::Deselect, &egui::Context::default());
+        assert!(app.selection.is_empty());
+        assert!(!app.reveal);
     }
 
     #[test]
