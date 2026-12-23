@@ -239,8 +239,6 @@ enum Job {
         ask: u64,
         photo: Photo,
         generation: u64,
-        /// No other photo is waiting to be read.
-        last: bool,
     },
 }
 
@@ -656,7 +654,6 @@ impl Queue {
                     ask,
                     photo,
                     generation: self.generation,
-                    last: self.photos.is_empty(),
                 });
             }
         }
@@ -676,18 +673,20 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     };
     let mut writer = Writer::default();
     loop {
-        let job = {
-            let mut queue = lock(shared);
-            loop {
-                if let Some(job) = queue.next() {
-                    break job;
-                }
-                if queue.stop {
-                    return;
-                }
-                queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+        let mut queue = lock(shared);
+        let Some(job) = queue.next() else {
+            if !marks.is_empty() {
+                // Nothing else may come for a long time.
+                drop(queue);
+                send_marks(&mut marks, read_for);
+            } else if queue.stop {
+                return;
+            } else {
+                drop(shared.wake.wait(queue));
             }
+            continue;
         };
+        drop(queue);
         match job {
             Job::Edit(edit) => {
                 // First, so nothing read before the edit is taken for newer than it.
@@ -708,7 +707,6 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                 ask,
                 photo,
                 generation,
-                last,
             } => {
                 if read_for != generation {
                     marks.clear();
@@ -718,7 +716,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                     since = Instant::now();
                 }
                 marks.push((key, ask, read(&photo)));
-                if last || since.elapsed() >= BATCH {
+                if since.elapsed() >= BATCH {
                     send_marks(&mut marks, generation);
                 }
             }
@@ -1664,13 +1662,11 @@ pub(crate) mod tests {
         marks.renew(rows[1].key.clone(), now.clone());
         let mut queue = lock(&marks.shared);
         let mut next = || match queue.next()? {
-            Job::Read {
-                key, photo, last, ..
-            } => Some((key, photo, last)),
+            Job::Read { key, photo, .. } => Some((key, photo)),
             Job::Edit(_) => None,
         };
-        assert_eq!(next(), Some((rows[1].key.clone(), now, false)));
-        let first = (rows[0].key.clone(), rows[0].photo.clone(), true);
+        assert_eq!(next(), Some((rows[1].key.clone(), now)));
+        let first = (rows[0].key.clone(), rows[0].photo.clone());
         assert_eq!(next(), Some(first));
         assert_eq!(next(), None);
     }
@@ -1684,13 +1680,33 @@ pub(crate) mod tests {
         marks.set(&rows[1], Some(Mark::Delete));
         let mut queue = lock(&marks.shared);
         let mut next = || match queue.next().unwrap() {
-            Job::Edit(Edit::Mark(write)) => (write.key, None),
-            Job::Edit(Edit::Turn { key, .. }) => (key, None),
-            Job::Read { key, last, .. } => (key, Some(last)),
+            Job::Edit(Edit::Mark(write)) => (write.key, "write"),
+            Job::Edit(Edit::Turn { key, .. }) => (key, "turn"),
+            Job::Read { key, .. } => (key, "read"),
         };
-        assert_eq!(next(), (rows[1].key.clone(), None));
-        assert_eq!(next(), (rows[0].key.clone(), Some(false)));
-        assert_eq!(next(), (rows[1].key.clone(), Some(true)));
+        assert_eq!(next(), (rows[1].key.clone(), "write"));
+        assert_eq!(next(), (rows[0].key.clone(), "read"));
+        assert_eq!(next(), (rows[1].key.clone(), "read"));
+    }
+
+    #[test]
+    fn a_photo_read_while_the_others_waiting_go_still_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // The worker is often quicker than this thread, so it takes a few tries.
+        for _ in 0..200 {
+            marks.want(&rows);
+            while lock(&marks.shared).photos.contains_key(&rows[0].key) {}
+            marks.forget(&keys(&rows[1..]));
+            while !marks.is_known(&rows[0].key) {
+                assert!(Instant::now() < deadline, "its mark never came");
+                thread::sleep(Duration::from_millis(1));
+                marks.poll();
+            }
+            marks.clear();
+        }
     }
 
     #[test]
