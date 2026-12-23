@@ -26,6 +26,11 @@
 //! film_simulation = false
 //! capture_time = false
 //!
+//! [export]
+//! folder = "./export"
+//! name_pattern = "{name}_{preset}"
+//! number_repeated_names = true
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -57,6 +62,9 @@ const TRIES: usize = 3;
 /// What errors call the file.
 const FILE: &str = "the settings file";
 
+/// What an export file-name pattern can hold in braces, such as `{name}` (D-46).
+pub const NAME_TAGS: [&str; 4] = ["name", "preset", "date", "n"];
+
 /// Where the settings are kept: `settings.toml` in the system's folder for settings (D-114). That
 /// is `~/Library/Application Support/cerno` on macOS, and on Linux `$XDG_CONFIG_HOME/cerno`, or
 /// `~/.config/cerno` when that isn't set. None when there is no home folder.
@@ -87,6 +95,14 @@ pub struct Settings {
     pub overlay: BTreeSet<Detail>,
     /// The folder the cache is in. None for the default one (D-115).
     pub cache_folder: Option<PathBuf>,
+    /// The folder export starts with, as written. One that starts with `./` is inside each
+    /// photo's own folder, and a full path may start with `~/` (D-45).
+    pub export_folder: String,
+    /// The pattern export names files by, without the extension (D-46).
+    pub name_pattern: String,
+    /// Whether export adds a number to the end when two photos would get the same name. When
+    /// it doesn't, the export is blocked (D-46).
+    pub number_repeated_names: bool,
     /// The cache's size limit, in megabytes (D-55).
     pub cache_limit_mb: u64,
 }
@@ -100,6 +116,9 @@ impl Default for Settings {
             sharpen_raws: true,
             copies_in_bursts: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
+            export_folder: "./export".to_owned(),
+            name_pattern: "{name}_{preset}".to_owned(),
+            number_repeated_names: true,
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
         }
@@ -159,6 +178,58 @@ impl Settings {
             .map(TargetProblem::SameAs)
     }
 
+    /// Why the export folder can't be used. None when it can.
+    pub fn export_folder_problem(&self) -> Option<FolderProblem> {
+        let folder = self.export_folder.as_str();
+        if folder.trim().is_empty() {
+            return Some(FolderProblem::Empty);
+        }
+        if folder.contains(char::REPLACEMENT_CHARACTER) {
+            return Some(FolderProblem::NotText);
+        }
+        // `./` alone is each photo's own folder.
+        if let Some(inside) = folder.strip_prefix("./") {
+            let mut parts = Path::new(inside).components();
+            if parts.any(|part| part == Component::ParentDir) {
+                return Some(FolderProblem::NotInside);
+            }
+        } else if folder != "." && !folder.starts_with("~/") && !Path::new(folder).is_absolute() {
+            return Some(FolderProblem::NotFull);
+        }
+        None
+    }
+
+    /// Why the file-name pattern can't be used. None when it can.
+    pub fn pattern_problem(&self) -> Option<PatternProblem> {
+        let pattern = self.name_pattern.as_str();
+        if pattern.trim().is_empty() {
+            return Some(PatternProblem::Empty);
+        }
+        if let Some(c) = pattern.chars().find(|c| matches!(c, '/' | '\0')) {
+            return Some(PatternProblem::Character(c));
+        }
+        let unknown = |text: &str| Some(PatternProblem::Unknown(text.to_owned()));
+        let mut rest = pattern;
+        while let Some(start) = rest.find(['{', '}']) {
+            rest = &rest[start..];
+            if rest.starts_with('}') {
+                return unknown("}");
+            }
+            // A tag runs from `{` to the next brace, which closes it.
+            let Some(end) = rest[1..].find(['{', '}']).map(|end| end + 1) else {
+                return unknown(rest);
+            };
+            if !rest[end..].starts_with('}') {
+                return unknown(&rest[..end]);
+            }
+            if !NAME_TAGS.contains(&&rest[1..end]) {
+                return unknown(&rest[..=end]);
+            }
+            rest = &rest[end + 1..];
+        }
+        None
+    }
+
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
     /// other value stays as the file has it, even one changed by hand since `before` was loaded.
     /// When the file can't be used, those come from `before`. Gives the settings saved.
@@ -177,6 +248,9 @@ impl Settings {
             sharpen_raws,
             copies_in_bursts,
             overlay,
+            export_folder,
+            name_pattern,
+            number_repeated_names,
             cache_folder,
             cache_limit_mb,
         } = self;
@@ -200,6 +274,13 @@ impl Settings {
                 now.overlay.remove(detail);
             }
         }
+        copy_change(export_folder, &before.export_folder, &mut now.export_folder);
+        copy_change(name_pattern, &before.name_pattern, &mut now.name_pattern);
+        copy_change(
+            number_repeated_names,
+            &before.number_repeated_names,
+            &mut now.number_repeated_names,
+        );
         copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
         copy_change(
             cache_limit_mb,
@@ -298,6 +379,11 @@ impl Settings {
         for detail in Detail::ALL {
             set(overlay, detail.key(), self.overlay.contains(&detail));
         }
+
+        let export = section(doc.as_table_mut(), "export");
+        set(export, "folder", self.export_folder.as_str());
+        set(export, "name_pattern", self.name_pattern.as_str());
+        set(export, "number_repeated_names", self.number_repeated_names);
 
         let cache = section(doc.as_table_mut(), "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -413,6 +499,18 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
                     None => continue,
                 };
             }
+        }
+    }
+    if let Some(export) = get(doc.as_table(), "export", "a table", Item::as_table_like)? {
+        let text = |key: &str| get(export, &format!("export.{key}"), "text", Item::as_str);
+        if let Some(folder) = text("folder")? {
+            folder.clone_into(&mut settings.export_folder);
+        }
+        if let Some(pattern) = text("name_pattern")? {
+            pattern.clone_into(&mut settings.name_pattern);
+        }
+        if let Some(on) = switch(export, "export.number_repeated_names")? {
+            settings.number_repeated_names = on;
         }
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
@@ -545,6 +643,31 @@ pub enum TargetProblem {
     SameAs(usize),
 }
 
+/// Why the export folder can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderProblem {
+    /// There is none.
+    Empty,
+    /// It has the sign that stands in for a part that isn't UTF-8 text.
+    NotText,
+    /// It starts with `./`, and goes outside the photo's own folder.
+    NotInside,
+    /// It starts with none of `./`, `~/` and `/`.
+    NotFull,
+}
+
+/// Why the export file-name pattern can't be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternProblem {
+    /// There is none.
+    Empty,
+    /// It has this character, which a file name can't hold.
+    Character(char),
+    /// It has this in braces, which isn't one of `NAME_TAGS`, or a brace that isn't closed or
+    /// opened.
+    Unknown(String),
+}
+
 /// How a thumbnail shows that its photo is marked for delete (D-111).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteMark {
@@ -643,8 +766,25 @@ mod tests {
         assert!(!settings.copies_in_bursts);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
+        assert_eq!(settings.export_folder, "./export");
+        assert_eq!(settings.name_pattern, "{name}_{preset}");
+        assert!(settings.number_repeated_names);
+        assert_eq!(settings.export_folder_problem(), None);
+        assert_eq!(settings.pattern_problem(), None);
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
+    }
+
+    #[test]
+    fn a_file_from_before_export_has_the_export_defaults() {
+        let (_tmp, path) = file("[marking]\ngo_to_next = false\n[cache]\nlimit_mb = 500\n");
+        let settings = Settings::load(&path).unwrap();
+        let expected = Settings {
+            go_to_next: false,
+            cache_limit_mb: 500,
+            ..Settings::default()
+        };
+        assert_eq!(settings, expected);
     }
 
     /// Settings with every value unlike its default.
@@ -655,6 +795,9 @@ mod tests {
             sharpen_raws: false,
             copies_in_bursts: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
+            export_folder: "~/Exports/été".into(),
+            name_pattern: "{date}-{n} \"{name}\"".into(),
+            number_repeated_names: false,
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
             ..Settings::default()
@@ -722,6 +865,11 @@ focal_length = false
 lens = false
 film_simulation = false
 capture_time = false
+
+[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
 
 [cache]
 limit_mb = 1000
@@ -797,6 +945,11 @@ copies_in_bursts = false
 # the fast SSD
 folder = "" # 2 TB
 limit_mb = 2000
+
+[export]
+folder = "./export"
+name_pattern = "{name}_{preset}"
+number_repeated_names = true
 "#
         );
     }
@@ -833,6 +986,10 @@ limit_mb = 2000
             b"[viewing]\ncopies_in_bursts = 1",
             b"[viewing]\noverlay = \"lens\"",
             b"[viewing.overlay]\nlens = 1",
+            b"[export]\nfolder = 1",
+            b"[export]\nname_pattern = 1",
+            b"[export]\nnumber_repeated_names = \"yes\"",
+            b"export = 1",
             b"[cache]\nlimit_mb = -1",
             b"[cache]\nfolder = 1",
         ] {
@@ -993,6 +1150,62 @@ limit_mb = 2000
     }
 
     #[test]
+    fn an_export_folder_that_cant_be_used_says_why() {
+        use FolderProblem::*;
+        for (folder, problem) in [
+            ("./export", None),
+            ("./", None),
+            (".", None),
+            ("./a/b", None),
+            ("~/Exports", None),
+            ("/photos/été/out", None),
+            ("", Some(Empty)),
+            ("  ", Some(Empty)),
+            ("/photos/caf\u{fffd}", Some(NotText)),
+            ("./../out", Some(NotInside)),
+            ("./out/..", Some(NotInside)),
+            ("export", Some(NotFull)),
+            ("../out", Some(NotFull)),
+            ("~", Some(NotFull)),
+        ] {
+            let settings = Settings {
+                export_folder: folder.into(),
+                ..Settings::default()
+            };
+            assert_eq!(settings.export_folder_problem(), problem, "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_that_cant_be_used_says_why() {
+        use PatternProblem::*;
+        let unknown = |tag: &str| Some(Unknown(tag.into()));
+        for (pattern, problem) in [
+            ("{name}_{preset}", None),
+            ("{date}-{n}", None),
+            ("holiday", None),
+            ("{name}{name} été", None),
+            ("", Some(Empty)),
+            (" ", Some(Empty)),
+            ("a/{name}", Some(Character('/'))),
+            ("a\0b", Some(Character('\0'))),
+            ("{size}", unknown("{size}")),
+            ("{name}_{}", unknown("{}")),
+            ("{Name}", unknown("{Name}")),
+            ("{name", unknown("{name")),
+            ("{a{name}", unknown("{a")),
+            ("name}", unknown("}")),
+            ("{name}}", unknown("}")),
+        ] {
+            let settings = Settings {
+                name_pattern: pattern.into(),
+                ..Settings::default()
+            };
+            assert_eq!(settings.pattern_problem(), problem, "{pattern:?}");
+        }
+    }
+
+    #[test]
     fn two_targets_with_one_folder_name_each_other() {
         let mut settings = all_changed();
         settings.targets[4] = target("Again", "./picks/");
@@ -1065,6 +1278,11 @@ limit_mb = 2000
             (
                 "[viewing.overlay]\nlens = 1",
                 "viewing.overlay.lens should be true or false",
+            ),
+            ("[export]\nfolder = 1", "export.folder should be text"),
+            (
+                "[export]\nnumber_repeated_names = 1",
+                "export.number_repeated_names should be true or false",
             ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
         ] {
