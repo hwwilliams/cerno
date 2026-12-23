@@ -37,6 +37,7 @@ pub struct Details {
     loading: Option<Task<Vec<(PathBuf, Loaded)>>>,
     /// Leaves out the details asked for before the window started over.
     generations: Generations,
+    version: u64,
 }
 
 /// What reading a photo gave.
@@ -59,6 +60,7 @@ impl Details {
             rest: VecDeque::new(),
             loading: None,
             generations: Generations::default(),
+            version: 0,
         }
     }
 
@@ -73,6 +75,7 @@ impl Details {
                 self.loaded.insert(key, loaded);
             }
         }
+        self.version += 1;
     }
 
     /// Asks for the details of the current photo and the few near it, the one needed soonest first, and
@@ -165,6 +168,11 @@ impl Details {
         (self.loaded.get(key)).is_some_and(|l| l.generation == self.generations.of(key))
     }
 
+    /// A number that goes up when what `get` and `sequence` give may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Puts a loaded photo's focus point here.
     #[cfg(test)]
     pub(crate) fn set_focus(&mut self, key: &Path, focus: [f64; 2]) {
@@ -178,6 +186,7 @@ impl Details {
         self.loaded.clear();
         self.rest.clear();
         self.generations.start_over();
+        self.version += 1;
     }
 }
 
