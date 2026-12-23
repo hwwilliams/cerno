@@ -8,10 +8,10 @@ use super::{BROWSE_WIDTH, Open, SettingsDialog, pick_into, typed_field};
 use crate::look;
 
 /// The field for the output folder.
-pub(super) const FOLDER: &str = "Output folder";
+pub(crate) const FOLDER: &str = "Output folder";
 
 /// The field for the file-name pattern.
-pub(super) const PATTERN: &str = "File names";
+pub(crate) const PATTERN: &str = "File names";
 
 /// The switch for numbering repeated names.
 const NUMBER: &str = "Add a number to the end when file names repeat";
