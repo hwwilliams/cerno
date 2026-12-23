@@ -1,4 +1,4 @@
-//! What the photo fuzz tests do with a photo: everything Cerno reads from its files. Errors are
+//! What the photo fuzz tests do with a photo: everything Cerno reads from a photo's files. Errors are
 //! fine, since a damaged file should give one. A panic, a hang or a picture whose size doesn't
 //! match its pixels is a bug.
 
@@ -25,9 +25,9 @@ pub fn everything(photo: &Photo) {
             thumbnail.width.min(thumbnail.height) > 0,
             "a thumbnail isn't empty"
         );
-        if let Ok(rgb) = thumbnail.rgb(THUMBNAIL_SIZE / 2) {
-            check(&rgb, THUMBNAIL_SIZE / 2);
-        }
+        // Cerno made the thumbnail's JPEG itself, so it always decodes.
+        let rgb = (thumbnail.rgb(THUMBNAIL_SIZE / 2)).expect("the thumbnail decodes");
+        check(&rgb, THUMBNAIL_SIZE / 2);
     }
     // A picture for the browser's space, and one at 100% in a big window.
     for long in [300, ZOOMED] {

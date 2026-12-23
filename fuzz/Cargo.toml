@@ -37,11 +37,6 @@ overflow-checks = false
 overflow-checks = false
 
 [[bin]]
-name = "seeds"
-test = false
-doc = false
-
-[[bin]]
 name = "jpeg"
 path = "fuzz_targets/jpeg.rs"
 test = false

@@ -1,5 +1,6 @@
 //! Writes the files the fuzz tests start from to `corpus/<test>/`, where `cargo fuzz run` looks
-//! for them. Run it before a fuzz test's first run: `cargo run --bin seeds`.
+//! for them. Run it from the repository's root before a fuzz test's first run:
+//! `cargo run --manifest-path fuzz/Cargo.toml --example seeds`.
 
 use std::path::Path;
 

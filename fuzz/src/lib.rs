@@ -42,17 +42,17 @@ pub fn photo(dir: &str, files: &[(&str, &[u8])]) -> Photo {
 /// Makes a panic count as a crash unless rawler raised it. Cerno catches rawler's panics on
 /// purpose (`develop.rs`), and a raw that won't develop then shows its preview. libFuzzer's own
 /// hook reports and aborts on every panic, so it's passed only the others. A panic in Cerno's code
-/// still aborts the run, even where Cerno catches it. rawler's source sits in a folder named after
-/// its version, such as `rawler-0.8.0`.
+/// still aborts the run, even where Cerno catches it.
+///
+/// A panic counts as rawler's when rawler's code is on the stack. Where it was raised isn't
+/// enough, since rawler's calls into other crates, such as byteorder, panic in those.
 pub fn crash_on_panics_outside_rawler() {
     static SET: Once = Once::new();
     SET.call_once(|| {
         let libfuzzer = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let in_rawler = info
-                .location()
-                .is_some_and(|at| at.file().contains("/rawler-"));
-            if !in_rawler {
+            let stack = std::backtrace::Backtrace::force_capture().to_string();
+            if !stack.contains(" rawler::") {
                 libfuzzer(info);
             }
         }));
