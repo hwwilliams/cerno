@@ -400,12 +400,14 @@ impl Open {
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
+                log::warn!("{why}");
                 self.problem = Some(why);
                 return true;
             }
             Ok(Saved::Failed(why)) => why,
             Err(_) => "Saving the settings stopped partway.".to_owned(),
         };
+        log::error!("{failed}");
         self.problem = Some(failed);
         false
     }

@@ -3,12 +3,13 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::run::Places;
 use cerno_core::log_file::{Homes, LogFile};
-use cerno_core::{Mark, Settings, Trash, pair, write_mark};
+use cerno_core::{Cache, DEFAULT_LIMIT, Mark, Settings, Trash, pair, write_mark};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -87,11 +88,12 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     let mut settings = Settings::default();
     settings.targets[0].folder = "./picks".into();
     let folder = shoot.clone();
+    let cache = Arc::new(Cache::new(&home.join("cache"), DEFAULT_LIMIT));
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(30)
         .build_eframe(move |cc| {
-            App::new(&cc.egui_ctx, Some(folder), None)
+            App::new(&cc.egui_ctx, Some(folder), Some(cache))
                 .with_settings(None, settings, None)
                 .with_places(places)
         });
@@ -108,12 +110,12 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
         .unwrap()
         .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
         .collect::<String>();
-    let lines: Vec<&str> = text.lines().map(|line| &line[24..]).collect();
+    let lines: Vec<&str> = text.lines().filter_map(|line| line.get(24..)).collect();
     for expected in [
         "info  Applying the marks of 3 photos",
         "info  Put ~/shoot/a.jpg in the trash",
         "info  Moved ~/shoot/b.jpg to ~/shoot/picks",
-        "warn  Can't move ~/shoot/c.jpg to ~/shoot/picks: ~/shoot/picks already has c.jpg",
+        "error Can't move ~/shoot/c.jpg to ~/shoot/picks: ~/shoot/picks already has c.jpg",
         "info  Done: 1 to the trash (1 file), 1 to Target 1. 1 still marked.",
         // The warning on screen.
         "warn  Can't apply the mark of c: ~/shoot/picks already has c.jpg",
@@ -124,5 +126,7 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     let loaded =
         |l: &&str| l.starts_with("debug Took ") && l.contains(" ms to load ~/shoot/a.jpg at ");
     assert!(lines.iter().any(loaded), "{text}");
+    let cached = |l: &&str| l.starts_with("debug The cache added the thumbnail of ~/shoot/");
+    assert!(lines.iter().any(cached), "{text}");
     assert!(!text.contains(home.to_str().unwrap()), "{text}");
 }

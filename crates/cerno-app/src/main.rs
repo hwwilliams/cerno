@@ -74,24 +74,54 @@ fn main() -> eframe::Result {
             })))
         }),
     );
-    log::info!("Closed");
+    if let Err(e) = &result {
+        log::error!("Can't open the window: {e}");
+    }
+    // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     result
 }
 
-/// Starts writing the log, in the system's folder for logs (D-140). With no home folder there is
-/// no log.
+/// Starts writing the log, in the system's folder for logs (D-140). With no home folder to hold
+/// it, warnings and errors go to the terminal instead.
 fn start_log(level: LevelFilter) {
-    let Some(folder) = log_file::default_folder() else {
-        return;
+    let installed = match log_file::default_folder() {
+        Some(folder) => LogFile::start(folder, level, Homes::of_user())
+            .install()
+            .is_ok(),
+        None => false,
     };
-    let _ = LogFile::start(folder, level, Homes::of_user()).install();
+    if !installed && log::set_logger(&Terminal).is_ok() {
+        log::set_max_level(LevelFilter::Warn);
+    }
+}
+
+/// Writes warnings and errors to the terminal, for a Cerno with no log file.
+struct Terminal;
+
+impl log::Log for Terminal {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("cerno: {}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 /// Says in the log which settings file Cerno read, and how that went (D-125). A file that can't be
 /// used stays as it is until the next save, which keeps a copy of it (D-114).
 fn report_settings(path: Option<&Path>, loaded: Option<&std::io::Result<Settings>>) {
     match (path, loaded) {
+        // A file that isn't there has the defaults, as `Settings::load` gives them.
+        (Some(path), Some(Ok(_))) if !path.try_exists().unwrap_or(true) => log::info!(
+            "There's no settings file at {}, so Cerno uses the defaults",
+            path.display()
+        ),
         (Some(path), Some(Ok(_))) => log::info!("Read the settings in {}", path.display()),
         (Some(path), Some(Err(e))) => log::warn!(
             "Can't use the settings in {}, so Cerno uses the defaults: {e}",
