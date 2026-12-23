@@ -108,6 +108,16 @@ pub(crate) fn jpeg_header(path: &Path) -> io::Result<JpegHeader> {
     })
 }
 
+/// What the header of the JPEG built into the RAF at `path` says of its picture. Only the header is
+/// read.
+pub(crate) fn raf_preview_header(path: &Path) -> io::Result<JpegHeader> {
+    let headers = Headers::read(&mut BufReader::new(open_raf_preview(path)?), false)?;
+    Ok(JpegHeader {
+        orientation: headers.read_orientation(),
+        size: headers.size.filter(|&(w, h)| w > 0 && h > 0),
+    })
+}
+
 /// The whole JPEG at `path`, as its own preview. For a JPEG whose FlashPix preview is damaged.
 pub(crate) fn whole_jpeg(path: &Path) -> io::Result<Preview> {
     let jpeg = read_jpeg(path)?;

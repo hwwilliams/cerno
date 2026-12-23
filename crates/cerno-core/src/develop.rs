@@ -44,6 +44,10 @@ const MOST_RAF_BYTES: u64 = 256 << 20;
 /// where sRGB gamma is steepest, still land on separate values.
 const LEVELS: usize = 1 << 16;
 
+/// Held while a raw is developed. A develop takes up to 1.2 GB of memory, so the viewer and an export
+/// develop one raw at a time between them.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The Fujifilm maker notes' tags for the dynamic range. Exiv2 and ExifTool name the last two the
 /// other way round from each other. These are Exiv2's names, which fit the sample shot with D-Range
 /// Priority: it says Fixed, and has only 0x1444.
@@ -65,11 +69,7 @@ pub(crate) fn develop_raw(
     long: u32,
     sharpened: bool,
 ) -> io::Result<Rgb> {
-    // A develop takes up to 1.2 GB of memory, so tests develop one raw at a time.
-    #[cfg(test)]
-    let _one = tests::ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
     // Read whole rather than mapped into memory, where a card pulled out while it's read would
     // end the app.
@@ -329,8 +329,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// Held while a test develops a raw.
-    pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use crate::maker_notes::tests::maker_notes;
     use crate::preview::raf_preview;
     use crate::preview::tests::{jpeg_with_maker_notes, raf_with, solid_jpeg};
@@ -587,5 +585,27 @@ pub(crate) mod tests {
         std::fs::write(&path, raf_with(&preview)).unwrap();
         let preview = raf_preview(&path).unwrap();
         assert!(develop_raw(&path, &preview, (60, 40), 100, true).is_err());
+    }
+
+    #[test]
+    fn a_develop_waits_for_the_one_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.raf");
+        std::fs::write(&path, raf_with(&solid_jpeg(60, 40, [0; 3]))).unwrap();
+        let preview = raf_preview(&path).unwrap();
+        let held = ONE_AT_A_TIME.lock().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = develop_raw(&path, &preview, (60, 40), 100, true);
+                done.send(()).unwrap();
+            });
+            let wait = std::time::Duration::from_millis(200);
+            assert!(ended.recv_timeout(wait).is_err(), "it didn't wait");
+            drop(held);
+            // Long enough for the sample tests' develops, which may take the lock first.
+            let deadline = std::time::Duration::from_secs(120);
+            assert!(ended.recv_timeout(deadline).is_ok());
+        });
     }
 }
