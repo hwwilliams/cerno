@@ -1,4 +1,4 @@
-//! Crash reports (D-153 to D-157). A panic hook writes each panic to a report file, with the home
+//! Crash reports (D-154 to D-158). A panic hook writes each panic to a report file, with the home
 //! folder shown as `~`. The folder is always given, so tests write to a temp folder.
 
 use std::ffi::OsString;
@@ -15,13 +15,13 @@ mod hook;
 
 pub use hook::{Reports, WAIT};
 
-/// How many reports are kept (D-153).
+/// How many reports are kept (D-154).
 pub const KEEP: usize = 10;
 
-/// How many lines of the log end a report (D-153).
+/// How many lines of the log end a report (D-154).
 pub const LOG_LINES: usize = 200;
 
-/// Where the reports go (D-153). That is `~/Library/Logs/Cerno/crashes` on macOS, and on Linux
+/// Where the reports go (D-154). That is `~/Library/Logs/Cerno/crashes` on macOS, and on Linux
 /// `$XDG_STATE_HOME/cerno/crashes`, or `~/.local/state/cerno/crashes` when that isn't set. None
 /// when there is no home folder.
 pub fn default_folder() -> Option<PathBuf> {
@@ -79,7 +79,7 @@ pub fn reports(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found.into_iter().map(|(_, path)| path).collect())
 }
 
-/// Deletes all but the `KEEP` newest reports in `folder` (D-153). One that can't be deleted is
+/// Deletes all but the `KEEP` newest reports in `folder` (D-154). One that can't be deleted is
 /// passed over, and reported on the terminal by its name alone.
 pub fn keep_newest(folder: &Path) {
     let Ok(found) = reports(folder) else {
@@ -96,7 +96,7 @@ pub fn keep_newest(folder: &Path) {
     }
 }
 
-/// Cerno's version and the system's name and version, which start each report (D-153).
+/// Cerno's version and the system's name and version, which start each report (D-154).
 pub fn system_details() -> String {
     format!(
         "Cerno {}\nSystem: {}, {}",
@@ -157,7 +157,7 @@ pub struct Panic {
     pub thread: String,
 }
 
-/// The start of a report, up to the backtrace, with each of `homes` shown as `~` (D-154).
+/// The start of a report, up to the backtrace, with each of `homes` shown as `~` (D-155).
 /// `system` comes first, as `system_details` gives it.
 pub fn report_text(system: &str, panic: &Panic, written: DateTime<Local>, homes: &Homes) -> String {
     let written = written.format("%Y-%m-%d %H:%M:%S %:z");
