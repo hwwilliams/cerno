@@ -1,15 +1,18 @@
 //! Saves a photo as a resized sRGB JPEG in another folder (D-51). The photo's own files never
 //! change.
 
+use std::fs;
 use std::io;
+use std::path::Path;
 
 use crate::colour::to_srgb;
 use crate::develop::develop_raw;
+use crate::file::{Id, TempFile, folder_of, replace, sync_folder};
 use crate::pairing::Photo;
 use crate::picture::{RafSizes, Size, invalid, picture, raf_sizes, size, upright};
 use crate::preview::{Preview, camera_orientation, whole_jpeg};
 use crate::settings::MB;
-use crate::sidecar::shown_orientation;
+use crate::sidecar::{shown_orientation, sidecar_path};
 use crate::thumb::Rgb;
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
@@ -155,6 +158,96 @@ fn jpeg_at(rgb: &Rgb, quality: u8) -> io::Result<Vec<u8>> {
 /// `jpeg` with `header` after its start marker.
 fn with_header(jpeg: &[u8], header: &[u8]) -> Vec<u8> {
     [&jpeg[..2], header, &jpeg[2..]].concat()
+}
+
+/// What to do when the export's file name is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfTaken {
+    /// Leave the file that's there. The export is an error of the kind `AlreadyExists`.
+    Keep,
+    /// Put the export in its place. A photo's own files are never replaced (D-45).
+    Replace,
+}
+
+/// What an export saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub width: u32,
+    pub height: u32,
+    /// The file's size in bytes.
+    pub bytes: u64,
+    /// The JPEG quality it was saved at, lower than asked when it had to fit a size limit.
+    pub quality: u8,
+    pub source: Source,
+}
+
+/// Saves `photo` as a JPEG at `to`, as `export` says, in a folder that's there already. The file
+/// gets its name only once it's whole, so a failure leaves nothing behind. The photo's own files
+/// never change.
+pub fn export_photo(
+    photo: &Photo,
+    export: &Export,
+    to: &Path,
+    if_taken: IfTaken,
+) -> io::Result<Exported> {
+    let (rgb, source) = export_picture(photo, export)?;
+    let (file, quality) = encode(&rgb, export, &[])?;
+    save(photo, &file, to, if_taken)?;
+    Ok(Exported {
+        width: rgb.width,
+        height: rgb.height,
+        bytes: file.len() as u64,
+        quality,
+        source,
+    })
+}
+
+/// Writes `file` at `to`, whole or not at all. It goes to a hidden file in the same folder first,
+/// which then gets its name. A full disk or a failed write leaves no file behind. `to` is never
+/// one of `photo`'s own files, which is checked again just before a replace.
+pub fn save(photo: &Photo, file: &[u8], to: &Path, if_taken: IfTaken) -> io::Result<()> {
+    if is_own_file(photo, to)? {
+        return Err(own_file());
+    }
+    match if_taken {
+        IfTaken::Keep => {
+            TempFile::holding(folder_of(to), None, file)?.place(to)?;
+            sync_folder(to);
+        }
+        IfTaken::Replace => {
+            if !replace(to, None, file, || Ok(!is_own_file(photo, to)?))? {
+                return Err(own_file());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn own_file() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "that's the name of one of the photo's own files",
+    )
+}
+
+/// Whether `to` is one of `photo`'s files, or where its sidecar would go. A file counts by
+/// what it is as well as by its name, so a link to one, another name for it, or the name in
+/// another letter case on a disk that ignores case all count.
+fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
+    let sidecar = sidecar_path(photo);
+    let own: Vec<&Path> = photo.files().chain(sidecar.as_deref()).collect();
+    let file = Id::of(to);
+    if file.is_some() && own.iter().any(|&path| Id::of(path) == file) {
+        return Ok(true);
+    }
+    let Some(name) = to.file_name() else {
+        return Ok(false);
+    };
+    let folder = fs::canonicalize(folder_of(to))?;
+    Ok(own.iter().any(|path| {
+        path.file_name() == Some(name)
+            && fs::canonicalize(folder_of(path)).is_ok_and(|own| own == folder)
+    }))
 }
 
 #[cfg(test)]
@@ -431,6 +524,178 @@ mod tests {
         let (soft, _) = export_picture(&p, &export(6000, false)).unwrap();
         assert_eq!((soft.width, soft.height), (sharp.width, sharp.height));
         assert!(soft.pixels != sharp.pixels);
+    }
+
+    /// The names in `folder`, hidden ones included, in order.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Each file in `folder` and its bytes.
+    fn contents(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        let files = names(folder)
+            .into_iter()
+            .filter(|n| folder.join(n).is_file());
+        files
+            .map(|n| (n.clone(), fs::read(folder.join(&n)).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn an_export_saves_a_whole_jpeg_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(600, 400, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a_share.jpg");
+        let export = Export {
+            quality: 85,
+            ..sized(Some(300), false)
+        };
+        let saved = export_photo(&p, &export, &to, IfTaken::Keep).unwrap();
+        let file = fs::read(&to).unwrap();
+        assert_eq!(
+            saved,
+            Exported {
+                width: 300,
+                height: 200,
+                bytes: file.len() as u64,
+                quality: 85,
+                source: Source::Jpeg,
+            }
+        );
+        let header = turbojpeg::read_header(&file).unwrap();
+        assert_eq!((header.width, header.height), (300, 200));
+        assert_eq!(names(out.path()), ["a_share.jpg"]);
+    }
+
+    #[test]
+    fn a_taken_name_is_kept_or_replaced_as_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("taken.jpg");
+        fs::write(&to, "someone's file").unwrap();
+        let e = export_photo(&p, &sized(None, false), &to, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"someone's file");
+        assert_eq!(names(out.path()), ["taken.jpg"], "no hidden file is left");
+        export_photo(&p, &sized(None, false), &to, IfTaken::Replace).unwrap();
+        assert_eq!(
+            turbojpeg::read_header(&fs::read(&to).unwrap())
+                .unwrap()
+                .width,
+            60
+        );
+        assert_eq!(names(out.path()), ["taken.jpg"]);
+    }
+
+    #[test]
+    fn the_photos_own_files_are_never_written_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_with(&solid_jpeg(60, 40, RED))),
+                ("a.jpg", solid_jpeg(60, 40, BLUE)),
+            ],
+        );
+        let unturned = p.clone();
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        let p =
+            crate::pairing::pair(names(tmp.path()).iter().map(|n| tmp.path().join(n))).remove(0);
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("a.jpg"), tmp.path().join("link.jpg")).unwrap();
+        fs::hard_link(tmp.path().join("a.raf"), tmp.path().join("hard.raf")).unwrap();
+        let before = contents(tmp.path());
+        let own = [
+            "a.jpg",
+            "a.raf",
+            "a.xmp",
+            "sub/../a.jpg",
+            "link.jpg",
+            "hard.raf",
+        ];
+        for (name, if_taken) in own
+            .iter()
+            .flat_map(|n| [(n, IfTaken::Keep), (n, IfTaken::Replace)])
+        {
+            let to = tmp.path().join(name);
+            let e = export_photo(&p, &sized(None, false), &to, if_taken).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}");
+            assert!(e.to_string().contains("own files"), "{name}: {e}");
+            assert_eq!(contents(tmp.path()), before, "{name}");
+        }
+        // Where its sidecar would go, when it has none yet.
+        let e = export_photo(
+            &unturned,
+            &sized(None, false),
+            &tmp.path().join("a.xmp"),
+            IfTaken::Replace,
+        );
+        assert!(e.is_err());
+        // Another name in the same folder is fine, and the photo's files stay as they were.
+        export_photo(
+            &p,
+            &sized(None, false),
+            &tmp.path().join("a_export.jpg"),
+            IfTaken::Keep,
+        )
+        .unwrap();
+        let mut after = contents(tmp.path());
+        after.retain(|(name, _)| name != "a_export.jpg");
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_export_that_fails_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", b"not a jpeg".to_vec())]);
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("a.jpg");
+        assert!(export_photo(&p, &sized(None, false), &to, IfTaken::Keep).is_err());
+        // Too big at quality 50.
+        let p = photo(tmp.path(), &[("b.jpg", solid_jpeg(60, 40, BLUE))]);
+        let tiny = Export {
+            most_bytes: Some(10),
+            ..sized(None, false)
+        };
+        let e = export_photo(&p, &tiny, &to, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+        // A folder that isn't there.
+        let gone = out.path().join("gone/a.jpg");
+        let e = export_photo(&p, &sized(None, false), &gone, IfTaken::Keep).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(names(out.path()).is_empty());
+    }
+
+    /// Runs `on_a_full_disk` with a disk of its own, which takes a user namespace. Some systems
+    /// don't allow one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_fills_up_leaves_no_half_file() {
+        crate::file::tests::on_small_disk("export::tests::on_a_full_disk");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by a_disk_that_fills_up_leaves_no_half_file"]
+    fn on_a_full_disk() {
+        let Some(disk) = crate::file::tests::small_disk() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(60, 40, BLUE))]);
+        let file = vec![0xAB; 2_000_000];
+        for if_taken in [IfTaken::Keep, IfTaken::Replace] {
+            let e = save(&p, &file, &disk.join("a.jpg"), if_taken).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::StorageFull, "{e}");
+            assert!(names(&disk).is_empty());
+        }
     }
 
     #[test]
