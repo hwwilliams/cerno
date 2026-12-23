@@ -502,15 +502,7 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            // The keyboard is always in the dialog, not on what's behind it. It's on Apply once that is on,
-            // unless it was moved to something else.
-            let focus = ui.ctx().memory(egui::Memory::focused);
-            let was_waiting = std::mem::replace(&mut self.waiting, !ready);
-            if ready && (focus.is_none() || was_waiting && focus == Some(back.id)) {
-                apply.request_focus();
-            } else if !ready && focus.is_none_or(|id| id == apply.id) {
-                back.request_focus();
-            }
+            dialog::focus_finish(ui, &mut self.waiting, ready, (&apply, &back));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
                 if waiting {

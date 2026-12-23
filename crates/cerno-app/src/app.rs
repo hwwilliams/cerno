@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Settings, ShotDetails,
-    Size, Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Scanned, Settings,
+    ShotDetails, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -1890,9 +1890,7 @@ impl App {
             in_view: self.show.photos(),
             all: &|| list::rows(scanned, root),
             built_at: self.built_at,
-            // Also while capture times come in, since they still sort the photos again.
-            looking: list::progress(scanned.is_listed(), scanned.is_done())
-                .or(self.stale.then_some("Looking for photos…")),
+            looking: self.looking(scanned),
             filter: self.show.picked().map(Choice::label),
             root,
             marks: &mut self.marks,
@@ -1931,6 +1929,13 @@ impl App {
         }
     }
 
+    /// What a dialog says while the scan may still find photos. None once it can't. It's also said while
+    /// capture times come in, since they still sort the photos again.
+    fn looking(&self, scanned: &Scanned) -> Option<&'static str> {
+        list::progress(scanned.is_listed(), scanned.is_done())
+            .or(self.stale.then_some("Looking for photos…"))
+    }
+
     /// Draws the Export dialog when it's open. Once an export has ended, a message says how it went, and
     /// the folders it saved files in are read again.
     fn show_export(&mut self, ctx: &egui::Context) {
@@ -1949,12 +1954,9 @@ impl App {
             Some(Err(_)) => self.notice.warn("The export stopped partway."),
             None => {}
         }
-        let (Some(scan), Some(root)) = (&self.scan, &self.root) else {
+        let (Some(scan), Some(root), true) = (&self.scan, &self.root, self.export.is_open()) else {
             return;
         };
-        if !self.export.is_open() {
-            return;
-        }
         let scanned = scan.scanned();
         let window = export_dialog::Window {
             current: self.current.index().and_then(|i| self.rows.get(i)),
@@ -1963,8 +1965,7 @@ impl App {
             marks: &self.marks,
             details: &self.details,
             settings: &self.settings.in_use,
-            looking: list::progress(scanned.is_listed(), scanned.is_done())
-                .or(self.stale.then_some("Looking for photos…")),
+            looking: self.looking(scanned),
             scanned,
             root,
             export_folder: &self.export_folder.1,
