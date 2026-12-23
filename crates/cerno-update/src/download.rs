@@ -13,8 +13,9 @@ use crate::{Asset, Download, Error};
 /// The largest release file Cerno downloads. Its AppImage and `.dmg` are tens of megabytes.
 const LARGEST: u64 = 1 << 30;
 
-/// The largest signature Cerno reads. A minisign signature is under 400 bytes.
-const SIGNATURE_MOST: u64 = 4096;
+/// The largest signature Cerno reads. An Ed25519 signature from minisign is under 400 bytes, and
+/// one from its post-quantum key, SLH-DSA, is about 8 kB.
+const SIGNATURE_MOST: u64 = 1 << 14;
 
 /// The longest the signature's download may take.
 const SIGNATURE_TOTAL: Duration = Duration::from_secs(60);
@@ -39,6 +40,7 @@ pub fn fetch(
         )));
     }
     // The signature first, since it's small and a release without a good one is no use.
+    stopped(stop)?;
     let signature = fetch_signature(client, download.signature)?;
     let checker = Checker::new(&signature, &asset.name, public_key)?;
     let file = OpenOptions::new()
@@ -77,6 +79,7 @@ fn save(
     mut progress: impl FnMut(u64),
 ) -> Result<(), Error> {
     let mut check = checker.start()?;
+    stopped(stop)?;
     let mut response = client
         .get(&asset.url, "application/octet-stream", None)?
         .ok_or_else(|| missing(asset))?;
@@ -86,9 +89,7 @@ fn save(
     let mut chunk = vec![0; 1 << 16];
     let mut arrived = 0;
     loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(Error::Stopped);
-        }
+        stopped(stop)?;
         let n = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
@@ -119,6 +120,15 @@ fn read_error(e: io::Error) -> Error {
         }
         Ok(e) => Error::Download(e.to_string()),
         Err(e) => Error::Download(e.to_string()),
+    }
+}
+
+/// An error once `stop` is set.
+fn stopped(stop: &AtomicBool) -> Result<(), Error> {
+    if stop.load(Ordering::Relaxed) {
+        Err(Error::Stopped)
+    } else {
+        Ok(())
     }
 }
 
@@ -255,6 +265,27 @@ mod tests {
             setup.file.size = listed;
             setup.assert_failed(|e| matches!(e, Error::Download(_)));
         }
+    }
+
+    #[test]
+    fn a_file_much_longer_than_listed_stops_at_the_limit() {
+        let mut setup = Setup::new(&[1; 100_000]);
+        setup.file.size = 10;
+        let e = setup.fetch().unwrap_err();
+        assert!(
+            e.to_string().contains("longer than the release says"),
+            "{e}"
+        );
+        assert!(!setup.to().exists());
+    }
+
+    #[test]
+    fn stop_before_the_start_asks_for_nothing() {
+        let setup = Setup::new(b"Cerno");
+        let result = setup.fetch_with(&AtomicBool::new(true), |_| {});
+        assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+        assert!(setup.server.paths().is_empty());
+        assert!(!setup.to().exists());
     }
 
     #[test]
