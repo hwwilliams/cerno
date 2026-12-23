@@ -6,6 +6,7 @@ pub mod clipped;
 pub mod details;
 pub mod filter_list;
 pub mod flash;
+pub mod focus;
 mod generations;
 #[cfg(test)]
 mod graphics_turn;

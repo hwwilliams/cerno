@@ -57,7 +57,9 @@ pub const NO_MARK_LIT: Color32 = RAISED;
 pub const NO_MARK_EDGE: Color32 = DIM_TEXT;
 /// Over a lit mark key's own colour, for the cap in it.
 pub const LIT_CAP: Color32 = Color32::from_black_alpha(64);
-/// Over the picture, behind the shot details.
+/// The square where the camera focused.
+pub const FOCUS: Color32 = TEXT;
+/// Over the picture, behind the shot details and around the focus point's square.
 pub const SHADE: Color32 = Color32::from_black_alpha(184);
 /// Over the window, behind a dialog.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
