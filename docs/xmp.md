@@ -61,6 +61,7 @@ A photo marked for target 1 with a crop:
 - **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark or turn `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
+- **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
 - **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked or turned (D-92).
 
 ## When Cerno reads it

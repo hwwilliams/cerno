@@ -118,7 +118,8 @@ pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Befo
     write_locked(photo, |old| {
         let had = old.map_or(Ok(None), xmp::mark)?;
         let new = xmp::with_mark(old, mark)?;
-        // A target that Cerno wouldn't write can't be written back, so its text is kept.
+        // A mark that can't be written back keeps its text instead, such as one whose edit would
+        // leave XML that isn't well-formed.
         let back = xmp::with_mark(new.as_deref(), had.as_ref()).ok();
         let keep = new.is_none() || back.as_ref().map(Option::as_deref) != Some(old);
         before = Some(Before {
