@@ -66,7 +66,10 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let (requests, waker) = mac_open();
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let requests = cerno_core::instance::Mailbox::default();
+    let (requests, waker) = (
+        cerno_core::instance::Mailbox::default(),
+        Arc::<std::sync::OnceLock<egui::Context>>::default(),
+    );
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
@@ -116,7 +119,6 @@ fn main() -> eframe::Result {
                 None => log::info!("No folder to open"),
             }
             let app = App::new(&cc.egui_ctx, folder, cache);
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
@@ -169,9 +171,11 @@ fn mac_open() -> (
             return;
         };
         log::info!("The system asks to open {}", path.display());
-        mailbox.put(Request::Open(path));
-        // Not there yet while Cerno starts, and the window takes the request once it opens.
-        if let Some(ctx) = wake.get() {
+        // The context isn't there yet while Cerno starts, and the window takes the request once it
+        // opens.
+        if mailbox.put(Request::Open(path))
+            && let Some(ctx) = wake.get()
+        {
             ctx.request_repaint();
         }
     });

@@ -50,16 +50,12 @@ pub fn listen(on_open: impl Fn(Vec<PathBuf>) + 'static) {
 /// What the handler calls with the paths of an event.
 type OnOpen = Box<dyn Fn(Vec<PathBuf>)>;
 
-struct Ivars {
-    on_open: OnOpen,
-}
-
 define_class!(
     // SAFETY: NSObject has no rules for subclasses, and `Opener` doesn't implement `Drop`.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CernoOpener"]
-    #[ivars = Ivars]
+    #[ivars = OnOpen]
     struct Opener;
 
     impl Opener {
@@ -83,14 +79,14 @@ define_class!(
 
         #[unsafe(method(openDocuments:withReply:))]
         fn open_documents(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-            (self.ivars().on_open)(paths(event));
+            (self.ivars())(paths(event));
         }
     }
 );
 
 impl Opener {
     fn new(main: MainThreadMarker, on_open: OnOpen) -> Retained<Self> {
-        let this = Self::alloc(main).set_ivars(Ivars { on_open });
+        let this = Self::alloc(main).set_ivars(on_open);
         // SAFETY: NSObject's `init` takes no arguments and gives back the object it was sent to.
         unsafe { msg_send![super(this), init] }
     }
