@@ -624,6 +624,15 @@ impl ExportDialog {
         Some((done, total, run.is_stopping()))
     }
 
+    /// Starts exporting the photos in `order`, at the gate when a test has set one.
+    fn start(&mut self, ctx: &egui::Context, order: Order) -> ExportRun {
+        #[cfg(test)]
+        if let Some(gate) = self.gate.take() {
+            return ExportRun::start_gated(ctx, order, gate);
+        }
+        ExportRun::start(ctx, order)
+    }
+
     /// How the export went, once, when it has ended. An error means that Cerno panicked outside a photo.
     pub fn poll(&mut self) -> Option<thread::Result<Outcome>> {
         let outcome = self.run.as_mut()?.poll()?;
@@ -675,14 +684,7 @@ impl ExportDialog {
         match clicked {
             Some(Click::Export) => {
                 if let Some(order) = plan.order(&open.picked, window) {
-                    #[cfg(test)]
-                    let run = match self.gate.take() {
-                        Some(gate) => ExportRun::start_gated(ctx, order, gate),
-                        None => ExportRun::start(ctx, order),
-                    };
-                    #[cfg(not(test))]
-                    let run = ExportRun::start(ctx, order);
-                    self.run = Some(run);
+                    self.run = Some(self.start(ctx, order));
                     self.open = None;
                 }
             }

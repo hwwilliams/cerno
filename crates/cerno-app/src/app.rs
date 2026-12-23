@@ -105,6 +105,9 @@ const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
 /// The width of the export's progress bar in the status bar.
 const EXPORT_BAR: f32 = 160.0;
 
+/// The export's Stop button once it has been pressed, which is its widest.
+const STOPPING: &str = "Stopping…";
+
 /// The space left of the mark keys in the status bar, besides the one between any two parts of it.
 const KEYS_LEFT: f32 = 8.0;
 
@@ -760,14 +763,14 @@ impl App {
             if let Some((done, total, stopping)) = exporting {
                 // With an id of its own, so it never takes the keyboard focus from the window.
                 let stop = ui.push_id("stop export", |ui| {
-                    let text = if stopping { "Stopping…" } else { "Stop" };
+                    let text = if stopping { STOPPING } else { "Stop" };
                     ui.add_enabled(!stopping, egui::Button::new(text))
                 });
                 stop_export |= stop.inner.clicked();
-                let part = done as f32 / total.max(1) as f32;
+                let share = done as f32 / total.max(1) as f32;
                 let text = format!("Exporting {done} of {total}");
                 ui.add(
-                    egui::ProgressBar::new(part)
+                    egui::ProgressBar::new(share)
                         .text(text)
                         .desired_width(EXPORT_BAR),
                 );
@@ -2212,19 +2215,15 @@ fn photo_status(
     line.finish()
 }
 
-/// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
-/// such as the filter's name. So the keys stay as they are while stepping and marking.
 /// The width that the export's Stop button and progress bar take in the status bar, with the gaps
 /// after them.
 fn export_width(ui: &egui::Ui) -> f32 {
-    let style = ui.style();
-    let text = egui::WidgetText::from("Stopping…");
-    let galley = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-    let button = galley.size().x + 2.0 * style.spacing.button_padding.x;
-    button + EXPORT_BAR + 2.0 * style.spacing.item_spacing.x
+    look::button_width(ui, STOPPING) + EXPORT_BAR + 2.0 * ui.spacing().item_spacing.x
 }
 
+/// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
+/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
+/// such as the filter's name. So the keys stay as they are while stepping and marking.
 fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
     let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
