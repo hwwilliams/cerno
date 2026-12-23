@@ -12,8 +12,10 @@ use chrono::{DateTime, Local, NaiveDateTime};
 use crate::log_file::{self, Homes};
 
 mod hook;
+mod marker;
 
 pub use hook::{Reports, WAIT};
+pub use marker::{Ending, Marker, last_ending};
 
 /// How many reports are kept (D-153).
 pub const KEEP: usize = 10;

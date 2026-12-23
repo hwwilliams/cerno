@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use chrono::Local;
 
-use super::{Panic, backtrace_section, keep_newest, log_section, report_text, write_report};
+use super::{
+    Marker, Panic, backtrace_section, keep_newest, log_section, report_text, write_report,
+};
 use crate::log_file::{self, Homes};
 
 /// How long the failing thread waits for its report (D-154).
@@ -33,6 +35,8 @@ pub struct Reports {
     pub homes: Homes,
     /// What starts each report, as `system_details` gives it.
     pub system: String,
+    /// The marker of the Cerno that runs, which lists the reports it writes (D-155).
+    pub marker: Option<Arc<Marker>>,
 }
 
 /// What the hook keeps while Cerno runs.
@@ -72,6 +76,9 @@ impl Hook {
             place: info.location().map(ToString::to_string),
             thread: thread::current().name().unwrap_or("unnamed").to_owned(),
         };
+        if let Some(marker) = &self.reports.marker {
+            marker.note_panic(thread::current().id());
+        }
         if !self.first_at(&panic) {
             log::error!(
                 "Cerno hit the same error again on the thread {}: {}",
@@ -121,6 +128,9 @@ impl Hook {
             Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(marker) = &reports.marker {
+            marker.note_report(&name);
+        }
         let section = backtrace_section(&format!("{backtrace:#}"), &reports.homes);
         if let Err(e) = append(&path, &section) {
             eprintln!("cerno: can't add the backtrace to the crash report {name}: {e}");
@@ -228,6 +238,7 @@ pub(crate) mod tests {
             log_folder: Some(folder.join("logs")),
             homes: Homes::new(&[folder.to_path_buf()]),
             system: system_details(),
+            marker: None,
         }
     }
 
