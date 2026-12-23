@@ -38,7 +38,8 @@ impl Args {
 }
 
 /// The full path, with `..` and links resolved, so the tree and the title show real names. A folder
-/// that doesn't exist keeps its path, and the window says it can't open it.
+/// that doesn't exist keeps its path. A window of this start's own then says it can't open it, and a
+/// Cerno that's already open refuses it (D-141).
 fn full_path(given: PathBuf) -> PathBuf {
     std::fs::canonicalize(&given)
         .or_else(|_| std::path::absolute(&given))
@@ -138,11 +139,15 @@ mod one_window {
             Ok(Start::First(claimed)) => Begin::Window(Some(claimed)),
             Ok(Start::Sent(Ok(()))) => Begin::Quit(0),
             Ok(Start::Sent(Err(why))) => {
-                let folder = args.folder.as_deref().unwrap_or(&runtime);
-                eprintln!(
-                    "cerno: the open Cerno can't open {}: {why}",
-                    folder.display()
-                );
+                match &args.folder {
+                    Some(folder) => {
+                        eprintln!(
+                            "cerno: the open Cerno can't open {}: {why}",
+                            folder.display()
+                        );
+                    }
+                    None => eprintln!("cerno: the open Cerno refused to come to the front: {why}"),
+                }
                 Begin::Quit(1)
             }
             Err(e) => {
@@ -181,8 +186,8 @@ mod one_window {
                 .map_or_else(Mailbox::default, Server::mailbox)
         }
 
-        /// Where the window puts its context, which a request then wakes. One that came before waits in
-        /// the mailbox for the first frame. The window takes this rather than the socket, which has to
+        /// Where the window puts its context, which a request then wakes. A request that comes before the
+        /// window has put it there waits in the mailbox for the first frame. The window takes this rather than the socket, which has to
         /// stay open until `main` ends.
         pub fn waker(&self) -> Arc<OnceLock<egui::Context>> {
             self.ctx.clone()

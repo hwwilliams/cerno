@@ -52,9 +52,9 @@ pub const LAST_SECTION: &str = "last_settings_section";
 /// In a big tree it's less often, so the window isn't kept busy rebuilding.
 const REBUILD_EVERY: Duration = Duration::from_millis(100);
 
-/// How long, in seconds, the window waits to get the focus after a later start asked it to come to the
-/// front. It then asks for attention.
-const FOCUS_WAIT: f64 = 0.2;
+/// How long the window waits to get the focus after a later start asked it to come to the front. It then
+/// asks for attention.
+const FOCUS_WAIT: Duration = Duration::from_millis(200);
 
 /// The long side thumbnails are loaded at, in points. Every layout draws them this size or
 /// smaller, so they share one set.
@@ -284,10 +284,17 @@ pub struct App {
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
     /// A folder from a later start, which opens once nothing keeps it waiting (D-142).
-    waiting: Option<PathBuf>,
-    /// When the window was asked to come to the front, in egui's time. It asks for attention if it
-    /// doesn't have the focus soon after.
-    asked_front: Option<f64>,
+    waiting: Option<Waiting>,
+    /// When the window was asked to come to the front. It asks for attention if it doesn't have the
+    /// focus soon after. egui's own time stands still while the window is hidden.
+    asked_front: Option<Instant>,
+}
+
+/// A folder from a later start, while something keeps it waiting.
+struct Waiting {
+    folder: PathBuf,
+    /// The message that said what it waits for, as last shown.
+    said: Option<String>,
 }
 
 impl App {
@@ -675,7 +682,7 @@ impl App {
             if ui.button("Open folder").clicked()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
-                self.open(folder);
+                self.open_picked(folder);
             }
             let export = ui.add_enabled(self.scan.is_some(), egui::Button::new("Export"));
             if export.on_hover_text("E").clicked() {
@@ -2035,46 +2042,73 @@ impl App {
 }
 
 impl App {
+    /// Opens a folder picked with Open folder. It takes the place of one from a later start (D-142).
+    fn open_picked(&mut self, folder: PathBuf) {
+        self.requests.take();
+        if let Some(said) = self.waiting.take().and_then(|waiting| waiting.said) {
+            self.notice.withdraw(&said);
+        }
+        self.open(folder);
+    }
+
     /// Takes a request from a later start (D-140). The window comes to the front, and the folder opens
-    /// once nothing keeps it waiting (D-142).
+    /// once nothing keeps it waiting (D-142). It runs while the window is hidden too.
     fn take_requests(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
+        let now = Instant::now();
         if let Some(request) = self.requests.take() {
+            // The system leaves a window that's minimized where it is.
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.asked_front = Some(now);
             if let Request::Open(folder) = request {
-                if let Some(until) = self.busy() {
-                    let name = display_name(&folder);
-                    self.notice.say(format!("{name} opens once {until}."));
-                }
-                self.waiting = Some(folder);
+                self.waiting = Some(Waiting { folder, said: None });
             }
         }
         self.ask_for_attention(ctx, now);
-        if self.busy().is_none()
-            && let Some(folder) = self.waiting.take()
-        {
-            self.close_dialogs();
-            self.full_view = false;
-            self.fit();
-            self.open(folder);
+        let Some(waiting) = &self.waiting else {
+            return;
+        };
+        if let Some(until) = self.busy() {
+            // Said again when what it waits for changes.
+            let text = format!("{} opens once {until}.", display_name(&waiting.folder));
+            if waiting.said.as_deref() != Some(text.as_str()) {
+                self.notice.say(text.clone());
+                self.waiting = Some(Waiting {
+                    folder: waiting.folder.clone(),
+                    said: Some(text),
+                });
+            }
+            return;
         }
+        let Some(Waiting { folder, said }) = self.waiting.take() else {
+            return;
+        };
+        if let Some(said) = said {
+            self.notice.withdraw(&said);
+        }
+        self.close_dialogs();
+        self.full_view = false;
+        self.fit();
+        self.open(folder);
     }
 
     /// Where the desktop doesn't let a window come to the front by itself, as on Wayland, the window asks
     /// for attention instead, and the desktop marks it (O-19).
-    fn ask_for_attention(&mut self, ctx: &egui::Context, now: f64) {
+    fn ask_for_attention(&mut self, ctx: &egui::Context, now: Instant) {
         let Some(asked) = self.asked_front else {
             return;
         };
+        let waited = now.duration_since(asked);
         if ctx.input(|i| i.focused) {
             self.asked_front = None;
-        } else if now - asked >= FOCUS_WAIT {
+        } else if waited >= FOCUS_WAIT {
             let attention = egui::UserAttentionType::Informational;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(attention));
             self.asked_front = None;
         } else {
-            ctx.request_repaint_after_secs((FOCUS_WAIT - (now - asked)) as f32);
+            ctx.request_repaint_after(FOCUS_WAIT - waited);
         }
     }
 
@@ -2085,6 +2119,7 @@ impl App {
         } else if self.export.is_running() {
             Some("the export ends")
         } else if self.settings.has_changes()
+            || self.settings.shows_problem()
             || self.apply.has_changes()
             || self.export.has_changes()
         {
@@ -2108,6 +2143,8 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // A later start then waits for this Cerno to end, rather than hand it a folder no window opens.
+        self.requests.close();
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
@@ -2121,8 +2158,11 @@ impl Drop for App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_requests(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.take_requests(ui.ctx());
         // First, so the rows are built once with all that came in, and a picture from before a turn is
         // left out.
         self.poll_marks();
@@ -3451,6 +3491,7 @@ mod tests {
             harness.step();
             assert!(sent(harness, &egui::ViewportCommand::Focus));
             (0..60).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
                 harness.step();
                 sent(harness, &attention)
             })
@@ -3517,6 +3558,89 @@ mod tests {
         step_until(&mut harness, |h| is_open_on(h, second.path()));
         // Nothing was applied.
         assert!(tmp.path().join("b.jpg").exists());
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_settings_with_changes_or_a_problem() {
+        let (first, second) = (shoot(&["a.jpg"]), shoot(&["z.jpg"]));
+        let file = first.path().join("settings.toml");
+        let app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        let app = app.with_settings(Some(file), Settings::default(), None);
+        let (mailbox, mut harness) = taking_requests(app);
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        // Unchanged, it closes.
+        mailbox.put(Request::Open(second.path().into()));
+        harness.step();
+        assert!(is_open_on(&harness, second.path()));
+        assert!(!harness.state().settings.is_open());
+
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        harness.get_by_label("A red cross over the photo").click();
+        harness.run_steps(4);
+        opens_later(&mut harness, &mailbox, first.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, first.path()));
+
+        // A problem the dialog shows keeps it open too, here that there's no file to save to.
+        harness.state_mut().settings.file = None;
+        harness.key_press(egui::Key::Comma);
+        harness.run_steps(4);
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, second.path()));
+    }
+
+    #[test]
+    fn a_folder_from_a_later_start_waits_for_export_choices_and_the_last_one_opens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jpeg = crate::thumbs::tests::jpeg(48, 32);
+        fs::write(tmp.path().join("a.jpg"), jpeg).unwrap();
+        let (second, third) = (shoot(&["y.jpg"]), shoot(&["z.jpg"]));
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut app = app.with_settings(None, Settings::default(), None);
+        settle(&mut app);
+        let (mailbox, mut harness) = taking_requests(app);
+        harness.key_press(egui::Key::E);
+        step_until(&mut harness, |h| {
+            h.query_by_label_contains("Custom").is_some()
+        });
+        harness.run();
+        harness.get_by_label_contains("Custom").click();
+        harness.run_steps(4);
+        assert!(harness.state().export.has_changes());
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        // A newer folder takes its place, and says so.
+        opens_later(&mut harness, &mailbox, third.path(), "this dialog closes");
+        harness.get_by_label("Cancel").click();
+        step_until(&mut harness, |h| is_open_on(h, third.path()));
+        // The message went with the wait.
+        assert!(harness.query_by_label_contains("opens once").is_none());
+    }
+
+    /// The process may take a while to end after the window, and a later start waits for it (D-141).
+    #[test]
+    fn a_closed_window_takes_no_more_requests() {
+        let mailbox = Mailbox::default();
+        let app = App::new(&egui::Context::default(), None, None).with_requests(mailbox.clone());
+        drop(app);
+        assert!(!mailbox.put(Request::Front));
+    }
+
+    /// A folder picked with Open folder comes after the one that waits, so it stays.
+    #[test]
+    fn a_folder_picked_while_one_from_a_later_start_waits_takes_its_place() {
+        let (_tmp, mailbox, mut harness) = plan_taking_requests();
+        let (second, picked) = (shoot(&["y.jpg"]), shoot(&["z.jpg"]));
+        harness.get_by_label("c").click();
+        harness.run();
+        opens_later(&mut harness, &mailbox, second.path(), "this dialog closes");
+        harness.get_by_label("Back").click();
+        harness.state_mut().open_picked(picked.path().into());
+        harness.run_steps(4);
+        assert!(is_open_on(&harness, picked.path()));
+        assert!(harness.query_by_label_contains("opens once").is_none());
     }
 
     #[test]
