@@ -1,7 +1,7 @@
 //! Cerno's log file (D-140 to D-145): one file a day, in the system's folder for logs.
 //!
-//! Lines are formatted where they're logged and written on a thread of their own, so a step
-//! never waits on the disk. Every line shows the home folder as `~`, from Cerno and from other
+//! A message is formatted where it's logged. The rest of the line is added, and the line is
+//! written, on a thread of its own, so a step never waits on the disk. Every line shows the home folder as `~`, from Cerno and from other
 //! libraries alike. The folder is always given, so tests write to a temp folder.
 
 use std::borrow::Cow;
@@ -145,7 +145,8 @@ impl Homes {
     pub fn new(folders: &[PathBuf]) -> Homes {
         let mut texts: Vec<String> = folders
             .iter()
-            .filter_map(|home| Some(home.to_str()?.trim_end_matches('/').to_owned()))
+            // As `Path::display` writes it, which is how messages show a path.
+            .map(|home| home.to_string_lossy().trim_end_matches('/').to_owned())
             .filter(|home| !home.is_empty())
             .collect();
         texts.sort_by_key(|home| std::cmp::Reverse(home.len()));
@@ -186,7 +187,9 @@ fn hide_home(text: &str, home: &str) -> String {
     let mut rest = text;
     while let Some(at) = rest.find(home) {
         let (before, after) = (&rest[..at], &rest[at + home.len()..]);
-        let starts = before.chars().next_back().is_none_or(|c| !in_name(c));
+        // A URL such as `file:///home/ana` puts it after a `/` too.
+        let starts =
+            before.chars().next_back().is_none_or(|c| !in_name(c)) || before.ends_with("://");
         // A full stop after it can end the sentence.
         let mut next = after.chars();
         let ends = match next.next() {
@@ -222,7 +225,7 @@ struct Line {
     /// system's time zone.
     time: SystemTime,
     level: Level,
-    /// The library's name, for a line that isn't Cerno's.
+    /// The name of the library's crate, for a line that isn't Cerno's.
     library: Option<String>,
     text: String,
 }
@@ -303,17 +306,18 @@ impl Log for LogFile {
     /// dropped and counted, so the caller never waits.
     fn log(&self, record: &Record) {
         let target = record.target();
-        let cerno = is_cerno(target);
+        let krate = target.split("::").next().unwrap_or(target);
+        let cerno = is_cerno(krate);
         if record.level() > self.level_for(cerno) {
             return;
         }
         let line = Line {
             time: SystemTime::now(),
             level: record.level(),
-            library: (!cerno).then(|| target.to_owned()),
+            library: (!cerno).then(|| krate.to_owned()),
             text: record.args().to_string(),
         };
-        // A stopped thread can't be told anything, and only a failed write stops it.
+        // The thread stops only when it panics, and then nothing can be told.
         if let Err(TrySendError::Full(_)) = self.send.try_send(Message::Line(line)) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -370,8 +374,9 @@ impl Writer {
         self.clean(today, MOST_BYTES);
         while let Ok(message) = receive.recv() {
             let mut answers = Vec::new();
-            // Writes all that's waiting, then saves it to the disk once.
-            for message in std::iter::once(message).chain(receive.try_iter()) {
+            // Writes what's waiting, then saves it to the disk once. A batch has an end, so lines
+            // that keep coming never hold up the save and the answers to `flush`.
+            for message in std::iter::once(message).chain(receive.try_iter().take(QUEUE)) {
                 match message {
                     Message::Line(line) => self.write(&line),
                     Message::Flush(answer) => answers.push(answer),
@@ -404,7 +409,10 @@ impl Writer {
     fn write(&mut self, line: &Line) {
         let time = DateTime::<Local>::from(line.time);
         let day = time.date_naive();
-        if self.day != Some(day) {
+        // Lines can come a little out of order around midnight, since each takes its time
+        // before it's queued. An earlier day's line goes in the open file, so a file never
+        // goes back to a day that `open` would count as ahead of it.
+        if self.day.is_none_or(|open| day > open) {
             self.open(day);
         }
         if self.file.is_none() {
@@ -426,12 +434,20 @@ impl Writer {
                     MOST_BYTES / 1_000_000
                 );
                 text = self.format(time, &Line::warn(line.time, note));
+                // A file that's full already has its note from an earlier start.
+                if self.total + text.len() as u64 >= MOST_BYTES {
+                    text.clear();
+                }
             }
         }
-        if let Some(file) = &mut self.file
-            && file.write_all(text.as_bytes()).is_ok()
-        {
-            self.total += text.len() as u64;
+        if let Some(file) = &mut self.file {
+            match file.write_all(text.as_bytes()) {
+                Ok(()) => self.total += text.len() as u64,
+                Err(e) => {
+                    eprintln!("cerno: can't write the log, so the rest of the day's is lost: {e}");
+                    full = true;
+                }
+            }
         }
         if full {
             self.save();
@@ -624,6 +640,7 @@ mod tests {
         assert_eq!(hide("/mnt/home/ana/x"), "/mnt/home/ana/x");
         assert_eq!(hide("/home/anabel and /home/ana/x"), "/home/anabel and ~/x");
         assert_eq!(hide("no home"), "no home");
+        assert_eq!(hide("file:///home/ana/a%20b.jpg"), "file://~/a%20b.jpg");
 
         // A home inside another goes after it, so the longer one is never cut in half.
         let homes = Homes::new(&[PathBuf::from("/home"), PathBuf::from("/home/ana")]);
@@ -646,9 +663,13 @@ mod tests {
     }
 
     /// What the log in `tmp` holds today.
+    /// What the logs in `tmp` hold, oldest first. A test may run across midnight.
     fn written(tmp: &Path) -> String {
-        let file = tmp.join("logs").join(file_name(Local::now().date_naive()));
-        fs::read_to_string(file).unwrap_or_default()
+        let files = log_files(&tmp.join("logs")).unwrap_or_default();
+        let texts = files
+            .iter()
+            .map(|(_, path, _)| fs::read_to_string(path).unwrap());
+        texts.collect()
     }
 
     #[test]
@@ -704,7 +725,12 @@ mod tests {
 
         line(&info, "cerno_app", Level::Debug, format_args!("not kept"));
         line(&info, "wgpu_core", Level::Info, format_args!("not kept"));
-        line(&info, "wgpu_core", Level::Warn, format_args!("No adapter"));
+        line(
+            &info,
+            "wgpu_core::instance",
+            Level::Warn,
+            format_args!("No adapter"),
+        );
         info.flush();
         let text = written(tmp.path());
         assert!(text.ends_with(" warn  [wgpu_core] No adapter\n"), "{text}");
@@ -773,6 +799,57 @@ mod tests {
         let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
         assert!(read("2027-01-05").ends_with(" info  late\n"));
         assert!(read("2027-01-06").ends_with(" info  early\n"));
+    }
+
+    #[test]
+    fn an_earlier_days_line_goes_in_the_open_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut writer = writer(tmp.path());
+        writer.write(&at("2027-01-06 00:00", "first"));
+        writer.write(&at("2027-01-05 23:59", "queued late"));
+        writer.save();
+        let text = fs::read_to_string(tmp.path().join(file_name(day("2027-01-06")))).unwrap();
+        assert!(text.ends_with(" info  queued late\n"), "{text}");
+        assert!(text.contains(" info  first\n"), "{text}");
+        assert!(!tmp.path().join(file_name(day("2027-01-05"))).exists());
+    }
+
+    #[test]
+    fn a_full_day_gets_one_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        // As a file left full by an earlier start, with its note.
+        let path = log_of(tmp.path(), day("2027-01-05"), MOST_BYTES - 50);
+        let mut writer = writer(tmp.path());
+        writer.write(&at("2027-01-05 10:00", "doesn't fit"));
+        writer.save();
+        assert_eq!(fs::metadata(&path).unwrap().len(), MOST_BYTES - 50);
+    }
+
+    #[test]
+    fn the_byte_count_stays_when_the_folder_cant_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = tmp.path().join("file");
+        fs::write(&blocked, "").unwrap();
+        let mut writer = writer(&blocked);
+        writer.total = 123;
+        writer.clean(day("2027-01-05"), MOST_BYTES);
+        assert_eq!(writer.total, 123);
+    }
+
+    #[test]
+    fn a_full_queue_drops_lines_and_counts_them() {
+        let (send, receive) = mpsc::sync_channel(1);
+        let log = LogFile {
+            folder: PathBuf::new(),
+            level: LevelFilter::Info,
+            send,
+            dropped: Arc::new(AtomicU64::new(0)),
+        };
+        for _ in 0..3 {
+            line(&log, "cerno", Level::Info, format_args!("waiting"));
+        }
+        assert_eq!(log.dropped.load(Ordering::Relaxed), 2);
+        drop(receive);
     }
 
     #[test]
