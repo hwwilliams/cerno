@@ -488,7 +488,7 @@ body.full #thumbs,body.full #tree{display:none}
 
 <dialog id="dClear" aria-labelledby="hClear">
  <div class="dh"><h2 id="hClear">Clear marks</h2><p id="clrSub"></p>
-  <label class="opt" for="clrAll"><input type="checkbox" id="clrAll"> <span id="clrAllL">Include other folders</span></label></div>
+  <label class="opt" for="clrAll"><input type="checkbox" id="clrAll"> <span id="clrAllL">Include marks in other folders</span></label></div>
  <div class="df"><button type="button" id="clrCancel">Cancel</button><button type="button" id="clrGo" class="pri" autofocus>Clear marks</button></div>
 </dialog>
 
@@ -1084,9 +1084,9 @@ $('#bFull').onclick=toggleFull;$('#exitFull').onclick=toggleFull;$('#bCmp').oncl
 function clrList(){const sc=scope(),out=LIST.filter(f=>f.mark);if($('#clrAll').checked)for(const fd of F)if(!sc.includes(fd))out.push(...fd.frames.filter(f=>f.mark));return out}
 function drawClear(){
  const inScope=scope(),here=inScope.reduce((s,x)=>s+marked(x),0),others=F.filter(x=>!inScope.includes(x)).reduce((s,x)=>s+marked(x),0),n=clrList().length;
- $('#clrSub').textContent=n?`This clears ${n} ${n===1?'mark':'marks'}${S.flt!=='all'?' on the photos shown':''}. Crops stay. Ctrl/⌘ Z brings the marks back.`:`Nothing is marked ${S.flt!=='all'?'among the photos shown':'in '+fo().name}.`;
- $('#clrAllL').textContent=`Include other folders (${others})`;$('#clrAll').disabled=!others;
- $('#clrGo').disabled=!n;if(!here&&others&&!$('#clrAll').checked)$('#clrSub').textContent=`Nothing is marked in ${fo().name}. Tick the box to clear the other folders.`;
+ $('#clrSub').textContent=n?`This clears ${n} ${n===1?'mark':'marks'}${S.flt!=='all'?' on the photos shown':''}. Crops stay. Ctrl/⌘ Z brings the marks back.`:`Nothing is marked ${S.flt!=='all'?'among the photos shown':'in this folder'}.`;
+ $('#clrAllL').textContent=`Include marks in other folders (${others})`;$('#clrAll').disabled=!others;
+ $('#clrGo').disabled=!n;if(!here&&others&&!$('#clrAll').checked)$('#clrSub').textContent=`Nothing is marked in this folder. Tick the box to clear the other folders.`;
 }
 function openClear(){$('#clrAll').checked=false;drawClear();$('#dClear').showModal()}
 function clearGo(){const l=clrList();S.undo.push({batch:l.map(f=>[f,f.mark])});for(const f of l)f.mark=null;$('#dClear').close();renderAll();toast(`${l.length} ${l.length===1?'mark':'marks'} cleared. Ctrl/⌘ Z brings them back.`)}
