@@ -1,6 +1,7 @@
 //! Moving through the photos of the browser view, in its strip and grid layouts (D-13, D-24).
 //! Kept apart from drawing, so it can be tested.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cerno_core::Kind;
@@ -128,8 +129,15 @@ impl Current {
         }
     }
 
-    /// Forgets the photo last viewed in this folder, if it hasn't been found yet. For a cache that
-    /// starts empty, so a photo kept by `start_over` stays.
+    /// Keeps the photo that's current now, even as others come before it. For when the photos that show
+    /// are all known, so a photo added later doesn't take the view.
+    pub fn stay(&mut self) {
+        self.picked |= self.key.is_some();
+        self.forget_last();
+    }
+
+    /// Forgets the photo last viewed in this folder, if it hasn't been found yet. A photo kept by
+    /// `start_over` stays.
     pub fn forget_last(&mut self) {
         if !self.was_current {
             self.last = None;
@@ -198,34 +206,53 @@ impl Current {
             })
     }
 
-    /// Finds the current photo again in rebuilt rows. A photo no longer in them gives its place
-    /// to the one now there, or to the last. Rows left empty start over.
+    /// Finds the current photo again in `rows`, which were rebuilt from `before`. One that got or lost
+    /// a JPEG is still the same photo. One no longer in them gives way to the next that is, or else to
+    /// the last before it. Rows left empty start over.
     ///
     /// The photo last viewed in the folder becomes current once it's in the rows. Until then, and
     /// when it's gone, the first photo is.
-    pub fn find(&mut self, rows: &[Row]) {
+    ///
+    /// Whether the current photo is the one it was.
+    pub fn rebuilt(&mut self, before: &[Row], rows: &[Row]) -> bool {
         if rows.is_empty() {
             let (last, was_current) = (self.last.take(), self.was_current);
             self.start_at(last);
             self.was_current = was_current;
-            return;
+            return false;
         }
         if let Some(i) = self.last.as_deref().and_then(|last| row_of(rows, last)) {
+            let same = self.key.as_ref() == Some(&rows[i].key);
             self.pick(rows, i);
-            return;
+            return same;
         }
-        let found = self
-            .key
-            .as_ref()
-            .filter(|_| self.picked)
-            .and_then(|key| rows.iter().position(|r| &r.key == key));
-        let index = match found {
-            Some(i) => Some(i),
-            None if self.picked => Some(self.index.unwrap_or(0).min(rows.len() - 1)),
-            None => Some(0),
+        let old = self.index.unwrap_or(0);
+        let still = self.key.as_deref().and_then(|key| {
+            // By its files, since another photo can have its name.
+            let find = |file: &Path| rows.iter().position(|row| files(row).any(|f| f == file));
+            match before.get(old).filter(|row| row.key == key) {
+                Some(was) => files(was).find_map(find),
+                None => find(key),
+            }
+        });
+        let index = match still {
+            _ if !self.picked => 0,
+            Some(still) => still,
+            None => {
+                // It's the one viewed now.
+                self.viewed = true;
+                nearest(before, rows, old).unwrap_or(old.min(rows.len() - 1))
+            }
         };
-        self.index = index;
-        self.key = index.map(|i| rows[i].key.clone());
+        self.index = Some(index);
+        self.key = Some(rows[index].key.clone());
+        still == Some(index)
+    }
+
+    /// As `rebuilt`, when the rows before don't matter.
+    #[cfg(test)]
+    pub(crate) fn find(&mut self, rows: &[Row]) {
+        self.rebuilt(&[], rows);
     }
 
     /// Starts over in the same folder, for rows with other photos in them. The current photo stays
@@ -248,13 +275,30 @@ impl Current {
     }
 }
 
+/// Where the first photo of `before` after `index` that's still in `rows` sits there, or else the last
+/// one before `index`. One that got or lost a JPEG is still the same photo.
+fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
+    let there: HashMap<&Path, usize> = (rows.iter().zip(0..))
+        .flat_map(|(row, i)| files(row).map(move |file| (file, i)))
+        .collect();
+    let (earlier, later) = before.split_at_checked(index)?;
+    let mut near = later.iter().chain(earlier.iter().rev());
+    near.find_map(|row| files(row).find_map(|file| there.get(file).copied()))
+}
+
+/// The photo's RAF and JPEG, as far as it has them. The RAF comes first, since a photo that gets
+/// another JPEG is still the same one.
+fn files(row: &Row) -> impl Iterator<Item = &Path> {
+    [row.photo.raf(), row.photo.jpg()].into_iter().flatten()
+}
+
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
 /// other one, a RAF for a JPEG or a JPEG for a RAF, with the same base name (D-01). A second file of
 /// the same kind is another photo (D-72).
-fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
+pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
-    let has = |row: &Row| [row.photo.jpg(), row.photo.raf()].contains(&Some(path));
+    let has = |row: &Row| files(row).any(|file| file == path);
     let other = |row: &Row| {
         !row.duplicate
             && row.kind != Kind::RafJpg
@@ -410,6 +454,105 @@ mod tests {
         let e = rows(&["a", "b"]);
         current.find(&e);
         assert_eq!(name(&current, &e), Some("a"));
+    }
+
+    #[test]
+    fn a_photo_that_leaves_with_others_gives_way_to_the_next_one_left() {
+        let a = rows(&["a", "b", "c", "d", "e"]);
+        let after = |names: &[&str]| {
+            let mut current = Current::default();
+            current.pick(&a, 2);
+            current.take_viewed();
+            let b = rows(names);
+            current.rebuilt(&a, &b);
+            let viewed = current.take_viewed().is_some();
+            (name(&current, &b).unwrap().to_owned(), viewed)
+        };
+        assert_eq!(after(&["x", "y", "z", "b", "e"]), ("e".to_owned(), true));
+        assert_eq!(after(&["a", "b", "z"]), ("b".to_owned(), true));
+        assert_eq!(after(&["a", "c"]), ("c".to_owned(), false), "it's there");
+        assert_eq!(after(&["x"]), ("x".to_owned(), true));
+    }
+
+    #[test]
+    fn a_photo_that_gets_or_loses_its_jpeg_stays_current() {
+        let mut raw = rows(&["a", "b"]);
+        raw[1].key = "/s/b.raf".into();
+        raw[1].kind = Kind::Raf;
+        raw[1].photo = cerno_core::pair(["/s/b.raf".into()]).remove(0);
+        let mut pair = rows(&["x", "a", "b"]);
+        pair[2].kind = Kind::RafJpg;
+        pair[2].photo = cerno_core::pair(["/s/b.raf".into(), "/s/b.jpg".into()]).remove(0);
+        let mut current = Current::default();
+        current.pick(&raw, 1);
+        for (before, rows) in [(&raw, &pair), (&pair, &raw)] {
+            current.rebuilt(before, rows);
+            assert_eq!(name(&current, rows), Some("b"));
+        }
+        // One takes the place of a photo that goes in the same rebuild too.
+        for (before, mut rows) in [(raw.clone(), pair.clone()), (pair, raw)] {
+            let at = before.len() - 2;
+            current.pick(&before, at);
+            rows.remove(rows.len() - 2);
+            current.rebuilt(&before, &rows);
+            assert_eq!(name(&current, &rows), Some("b"));
+        }
+    }
+
+    #[test]
+    fn a_photo_that_goes_doesnt_give_way_to_another_by_its_name() {
+        let row = |files: &[&str]| {
+            let photo = cerno_core::pair(files.iter().map(PathBuf::from)).remove(0);
+            Row {
+                key: photo.key().unwrap().to_path_buf(),
+                name: files[0].to_owned(),
+                kind: photo.kind(),
+                photo,
+                subfolder: None,
+                duplicate: false,
+            }
+        };
+        // Both JPEGs called a go at once, and the RAF of the other photo stays.
+        let before = [
+            row(&["/s/a.jpeg", "/s/a.raf"]),
+            row(&["/s/a.jpg"]),
+            row(&["/s/b.jpg"]),
+        ];
+        let after = [row(&["/s/a.raf"]), row(&["/s/b.jpg"])];
+        let mut current = Current::default();
+        current.pick(&before, 1);
+        assert!(!current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/b.jpg"));
+        current.pick(&before, 0);
+        assert!(current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/a.raf"));
+        // Its RAF gets another JPEG, and its own one comes first as a photo by itself.
+        let before = [row(&["/s/a.jpg", "/s/a.raf"]), row(&["/s/b.jpg"])];
+        let after = [
+            row(&["/s/a.jpg"]),
+            row(&["/s/a.jpeg", "/s/a.raf"]),
+            row(&["/s/b.jpg"]),
+        ];
+        current.pick(&before, 0);
+        assert!(current.rebuilt(&before, &after));
+        assert_eq!(name(&current, &after), Some("/s/a.jpeg"));
+    }
+
+    #[test]
+    fn once_all_photos_are_known_an_earlier_one_doesnt_take_the_view() {
+        let mut current = last("gone.jpg");
+        current.find(&rows(&["b"]));
+        current.stay();
+        let a = rows(&["a", "b", "gone"]);
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("b"));
+        assert_eq!(current.take_viewed(), None);
+        // A folder that was empty starts at its first photo.
+        let mut current = Current::default();
+        current.find(&[]);
+        current.stay();
+        current.find(&a);
+        assert_eq!(name(&current, &a), Some("a"));
     }
 
     #[test]

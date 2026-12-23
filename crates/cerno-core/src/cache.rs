@@ -153,6 +153,15 @@ impl Cache {
         }
     }
 
+    /// As `rgb`, but made again even when the cache has it. For a photo known to have changed, since an
+    /// app can leave its size and time as they were. The one kept goes first, so it doesn't come back
+    /// when the photo can't be read now.
+    pub fn rgb_afresh(&self, photo: &Photo, long: u32) -> io::Result<Rgb> {
+        let stamp = Stamp::of(photo)?;
+        let _ = self.with_db(|inner, _| inner.forget(&stamp.path));
+        self.make(photo, stamp)?.rgb(long)
+    }
+
     /// Makes the photo's thumbnail and keeps it. `stamp` is from before it was made: if the file
     /// changed meanwhile, the next look misses and makes it again.
     fn make(&self, photo: &Photo, mut stamp: Stamp) -> io::Result<Thumbnail> {
@@ -176,9 +185,30 @@ impl Cache {
     /// kept. A cache that can't be read or written doesn't stop them being read. It doesn't count as
     /// a view.
     pub fn details(&self, photo: &Photo) -> io::Result<ShotDetails> {
+        self.details_if(photo, |stamp| {
+            let kept = self.with_db(|inner, _| inner.details(stamp));
+            kept.ok().flatten()
+        })
+    }
+
+    /// As `details`, but read again even when the cache has them, for a photo known to have changed.
+    /// Those kept go first, as in `rgb_afresh`.
+    pub fn details_afresh(&self, photo: &Photo) -> io::Result<ShotDetails> {
+        self.details_if(photo, |stamp| {
+            let _ = self.with_db(|inner, _| inner.forget_details(&stamp.path));
+            None
+        })
+    }
+
+    /// The photo's details. Those of a file that `kept` gives none for are read and kept.
+    fn details_if(
+        &self,
+        photo: &Photo,
+        kept: impl Fn(&Stamp) -> Option<ShotDetails>,
+    ) -> io::Result<ShotDetails> {
         details_with(photo, |file, read| {
             let stamp = Stamp::of_file(file)?;
-            if let Ok(Some(details)) = self.with_db(|inner, _| inner.details(&stamp)) {
+            if let Some(details) = kept(&stamp) {
                 return Ok(details);
             }
             let details = read()?;
@@ -633,6 +663,25 @@ impl Inner {
             self.recount()?;
         }
         self.keep_to(limit)
+    }
+
+    /// Drops the thumbnail kept for the file at `path`.
+    fn forget(&mut self, path: &[u8]) -> rusqlite::Result<()> {
+        let bytes: Option<i64> = self
+            .db
+            .prepare_cached("DELETE FROM thumbs WHERE path = ?1 RETURNING bytes")?
+            .query_row([path], |r| r.get(0))
+            .optional()?;
+        let bytes = bytes.and_then(|b| u64::try_from(b).ok()).unwrap_or(0);
+        self.total = self.total.saturating_sub(bytes);
+        Ok(())
+    }
+
+    /// Drops the details kept for the file at `path`.
+    fn forget_details(&mut self, path: &[u8]) -> rusqlite::Result<()> {
+        let mut delete = (self.db).prepare_cached("DELETE FROM details_3 WHERE path = ?1")?;
+        delete.execute([path])?;
+        Ok(())
     }
 
     fn details(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<ShotDetails>> {
@@ -1197,6 +1246,64 @@ mod tests {
         fs::write(p.jpg().unwrap(), longer).unwrap();
         assert_eq!(cache.details(&p).unwrap(), shot_details(&p).unwrap());
         assert_eq!(kept_details(&cache).len(), 1);
+    }
+
+    #[test]
+    fn a_photo_changed_without_a_trace_is_made_afresh_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let cache = open(tmp.path());
+        let red = cache.rgb(&p, 64).unwrap();
+        cache.details(&p).unwrap();
+        // Another one with the same size and time.
+        let jpg = p.jpg().unwrap();
+        let old = fs::metadata(jpg).unwrap();
+        let mut other = detailed_jpeg((1, 60));
+        let marker = other
+            .windows(2)
+            .position(|two| two == [0xFF, 0xDB])
+            .unwrap();
+        // Its first quantization table is all ones, which changes the colours.
+        other[marker + 5..marker + 69].fill(1);
+        assert_eq!(other.len() as u64, old.len());
+        fs::write(jpg, other).unwrap();
+        let file = fs::File::options().write(true).open(jpg).unwrap();
+        file.set_modified(old.modified().unwrap()).unwrap();
+
+        let shutter = |details: io::Result<ShotDetails>| details.unwrap().shutter;
+        assert_eq!(shutter(cache.details(&p)), Some(1.0 / 250.0));
+        assert_eq!(shutter(cache.details_afresh(&p)), Some(1.0 / 60.0));
+        assert_eq!(shutter(cache.details(&p)), Some(1.0 / 60.0), "it's kept");
+        assert_eq!(cache.rgb(&p, 64).unwrap().pixels, red.pixels);
+        let afresh = cache.rgb_afresh(&p, 64).unwrap();
+        assert_ne!(afresh.pixels, red.pixels);
+        assert_eq!(cache.rgb(&p, 64).unwrap().pixels, afresh.pixels);
+
+        // Then one that can't be read, again with the same size and time.
+        fs::write(jpg, vec![0; old.len() as usize]).unwrap();
+        let file = fs::File::options().write(true).open(jpg).unwrap();
+        file.set_modified(old.modified().unwrap()).unwrap();
+        assert!(cache.rgb_afresh(&p, 64).is_err());
+        assert!(cache.rgb(&p, 64).is_err(), "the old one came back");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn details_that_cant_be_read_any_more_dont_come_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let cache = open(tmp.path());
+        cache.details(&p).unwrap();
+        // It keeps its size and time.
+        fs::set_permissions(p.jpg().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(cache.details(&p).is_ok(), "the cache can't tell");
+        // Root can read any file.
+        if is_root() {
+            return;
+        }
+        assert!(cache.details_afresh(&p).is_err());
+        assert!(cache.details(&p).is_err(), "the old ones came back");
     }
 
     #[test]

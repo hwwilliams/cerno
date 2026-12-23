@@ -41,7 +41,8 @@ pub struct Picture {
     undevelopable: HashSet<PathBuf>,
     /// Whether a raw is sharpened as it's developed (D-108).
     sharpen: bool,
-    /// Leaves out the pictures asked for before the window started over or their photo turned.
+    /// Leaves out the pictures asked for before the window started over or their photo turned
+    /// or changed.
     generations: Generations,
     workers: Vec<JoinHandle<()>>,
 }
@@ -168,8 +169,8 @@ struct Loaded {
     sharpened: Option<bool>,
     /// `sharpened` isn't what's wanted now, so it shows only until another picture comes.
     outdated: bool,
-    /// The generation it was asked for in. One from before its photo turned shows until the new one
-    /// comes.
+    /// The generation it was asked for in. One from before its photo turned or changed shows until the
+    /// new one comes.
     generation: u64,
 }
 
@@ -254,7 +255,7 @@ impl Picture {
         }
         drop(slot);
         for Done { asked, image } in done {
-            // Asked for before the window started over or the photo turned.
+            // Asked for before the window started over or the photo turned or changed.
             if asked.generation != self.generations.of(&asked.key) {
                 continue;
             }
@@ -447,8 +448,8 @@ impl Picture {
         pixels.saturating_mul(4)
     }
 
-    /// The photo's picture, unless the photo has turned since. What's known of that one's shape is out
-    /// of date too.
+    /// The photo's picture, unless the photo turned or changed since. What's known of that one's shape
+    /// is out of date too.
     fn up_to_date(&self, key: &Path) -> Option<&Loaded> {
         let generation = self.generations.of(key);
         (self.loaded.get(key)).filter(|loaded| loaded.generation == generation)
@@ -483,17 +484,18 @@ impl Picture {
         loaded.texture.is_some().then_some(loaded.orientation)
     }
 
-    /// Whether the picture shown is from before its photo turned, so the turned one is still to come.
+    /// Whether the picture shown is from before its photo turned or changed, so the new one is still to
+    /// come.
     pub fn is_outdated(&self, key: &Path) -> bool {
         self.loaded.contains_key(key) && self.up_to_date(key).is_none()
     }
 
-    /// The photo's picture, by its key.
+    /// The photo's picture, by its key. One that failed before the photo changed is tried again.
     pub fn get(&self, key: &Path) -> Shown<'_> {
-        match self.loaded.get(key) {
-            Some(l) => (l.texture.as_ref())
-                .map_or(Shown::Failed, |texture| Shown::Ready(SeeThrough(texture))),
-            None => Shown::Loading,
+        match self.loaded.get(key).map(|loaded| &loaded.texture) {
+            Some(Some(texture)) => Shown::Ready(SeeThrough(texture)),
+            Some(None) if self.up_to_date(key).is_some() => Shown::Failed,
+            _ => Shown::Loading,
         }
     }
 
@@ -537,10 +539,11 @@ impl Picture {
         slot.develop = None;
     }
 
-    /// Has a turned photo's picture load again when it's next asked for. The one from before shows
-    /// until the new one comes.
+    /// Has the picture of a photo that turned or changed load again when it's next asked for. The one
+    /// from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        self.generations.change(key);
+        self.undevelopable.remove(key);
+        self.generations.change_uncached(key);
     }
 }
 
@@ -1042,13 +1045,20 @@ mod tests {
         assert_eq!(size(&picture, &a), Some([400, 300]));
         want(&mut picture, &a, &pa, 1000);
         assert!(!waiting(&picture));
-        // Opened again, it's tried again.
-        picture.clear();
-        want(&mut picture, &a, &pa, 1000);
-        let preview = take(&picture);
-        finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
-        want(&mut picture, &a, &pa, 1000);
-        assert_eq!(take(&picture).kind, Kind::Develop);
+        // Once its file changed, or the folder is opened again, it's tried again.
+        for changed in [true, false] {
+            match changed {
+                true => picture.renew(&a),
+                false => picture.clear(),
+            }
+            want(&mut picture, &a, &pa, 1000);
+            let preview = take(&picture);
+            finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+            want(&mut picture, &a, &pa, 1000);
+            let raw = take(&picture);
+            assert_eq!(raw.kind, Kind::Develop);
+            finish(&mut picture, raw, None);
+        }
     }
 
     #[test]
@@ -1734,5 +1744,15 @@ mod tests {
         for (i, (key, _)) in photos.iter().enumerate() {
             assert_eq!(wait(&mut picture, key), Some([100 + i, 50]));
         }
+    }
+
+    #[test]
+    fn starting_over_lets_go_of_the_photos_that_changed() {
+        let mut picture = Picture::with_workers(&egui::Context::default(), Vec::new());
+        picture.renew(Path::new("a"));
+        let before = picture.generations.of(Path::new("a"));
+        picture.clear();
+        assert_eq!(picture.generations.remembered(), 0);
+        assert_ne!(picture.generations.of(Path::new("a")), before);
     }
 }
