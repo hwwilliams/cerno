@@ -14,6 +14,7 @@ use crate::look;
 use crate::task::Task;
 
 mod cache;
+mod export;
 mod marking;
 mod metadata;
 mod viewing;
@@ -30,14 +31,16 @@ pub enum Section {
     #[default]
     Marking,
     Viewing,
+    Export,
     Metadata,
     Cache,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::Marking,
         Section::Viewing,
+        Section::Export,
         Section::Metadata,
         Section::Cache,
     ];
@@ -46,6 +49,7 @@ impl Section {
         match self {
             Section::Marking => "Marking",
             Section::Viewing => "Viewing",
+            Section::Export => "Export",
             Section::Metadata => "Metadata",
             Section::Cache => "Cache",
         }
@@ -56,6 +60,7 @@ impl Section {
         match self {
             Section::Marking => "marking",
             Section::Viewing => "viewing",
+            Section::Export => "export",
             Section::Metadata => "metadata",
             Section::Cache => "cache",
         }
@@ -274,6 +279,7 @@ impl SettingsDialog {
             }
             Some(Button::Cancel) => self.close(),
             Some(Button::Marking(click)) => self.marking_clicked(click),
+            Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
             None => {}
         }
@@ -287,6 +293,7 @@ enum Button {
     Save,
     Cancel,
     Marking(marking::Click),
+    Export(export::Click),
     Cache(cache::Click),
 }
 
@@ -324,6 +331,8 @@ impl Open {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
         for (id, text) in [
+            (export::field_id(export::FOLDER), &mut edited.export_folder),
+            (export::field_id(export::PATTERN), &mut edited.name_pattern),
             (metadata::field_id(metadata::ARTIST), &mut edited.artist),
             (
                 metadata::field_id(metadata::COPYRIGHT),
@@ -351,6 +360,7 @@ impl Open {
         match section {
             Section::Marking => marking::has_problem(&self.edited()),
             Section::Viewing | Section::Metadata => false,
+            Section::Export => export::has_problem(&self.edited()),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -419,6 +429,9 @@ impl Open {
                             clicked = self.marking_section(ui, can_save).map(Button::Marking);
                         }
                         Section::Viewing => self.viewing_section(ui, can_save),
+                        Section::Export => {
+                            clicked = self.export_section(ui, can_save).map(Button::Export);
+                        }
                         Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
