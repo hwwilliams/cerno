@@ -41,6 +41,10 @@ impl ClearDialog {
         self.open.get_or_insert_default();
     }
 
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
     /// Draws the dialog when it's open. Call it after the window, so it's over that. Clear takes the marks
     /// off the photos, and this gives how many it took off.
     #[must_use]
