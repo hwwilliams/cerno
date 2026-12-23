@@ -1802,11 +1802,10 @@ impl App {
             root,
             marks: &mut self.marks,
             targets: &self.settings.in_use.targets,
-            thumbs: &mut self.thumbs,
         };
         // The dialog asks for those there are now.
         self.all_marks |= self.apply.is_open();
-        let Some(outcome) = self.apply.show(ctx, window) else {
+        let Some(outcome) = self.apply.show(ctx, window, &mut self.thumbs) else {
             return;
         };
         match outcome {
