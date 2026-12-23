@@ -259,7 +259,7 @@ fn start_log(level: LevelFilter) -> Option<PathBuf> {
 }
 
 /// Reads how the last Cerno ended, makes this one's marker, and writes a report for each panic
-/// from now on (D-154 to D-158). Gives the ending, and the marker to mark closed when this Cerno
+/// from now on (D-154 to D-159). Gives the ending, and the marker to mark closed when this Cerno
 /// closes normally. With no home folder to hold them, there are no reports.
 fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<Arc<Marker>>) {
     let Some(folder) = crash::default_folder() else {
