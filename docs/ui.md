@@ -291,7 +291,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
 - **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-135). Export stays off until a running export finishes.
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137). Export stays off until a running export finishes.
 
 ### Clear marks (dialog)
 
@@ -302,6 +302,15 @@ The Clear all button in the Show section removes every mark from the photos in v
 - Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
 - Enter presses Clear marks once it's on. Esc, Cancel and a click outside close the dialog.
 - A message then says how many marks were cleared. When some couldn't be, one message counts them and gives the reason for the first.
+
+### Update (dialog)
+
+When a newer version is out, an "Update to 0.2.0" button shows at the right end of the status bar (D-134). It opens the update dialog, which names the version and links to its release page. Install downloads the new version and checks its signature. Cerno then replaces the running copy with it (D-135). The status bar button then says "Restart to update". A restart closes Cerno the way closing the window does. Then the new version opens on the same folder. Not now closes the dialog and leaves the button in the status bar.
+
+- When the download fails, its signature doesn't match, the disk is full or Cerno can't write the file, the running version stays as it is. A warning says why.
+- On Linux only an AppImage can update itself. Any other Cerno on Linux, such as one built from source, has a button that opens the release page in place of Install.
+- On a Mac, Cerno can't replace itself while it runs from the `.dmg` or another place it can't write to. The dialog then asks you to move Cerno to Applications first.
+- A check at start that can't reach GitHub shows nothing.
 
 ## Key map (draft)
 
@@ -349,16 +358,17 @@ When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by
 
 ## Settings
 
-Settings opens on the section used last. A list on the left switches between six sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). When that file can't be read, the dialog says so and shows the settings Cerno is using now (D-125). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
+Settings opens on the section used last. A list on the left switches between seven sections (D-54). Save keeps the changes, and Cancel drops them. They are kept in a file that can also be edited by hand (D-114). When that file can't be read, the dialog says so and shows the settings Cerno is using now (D-125). A value that can't be used shows its problem beside it, and its section shows a warning sign in the list. Save stays off until it's corrected.
 
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
 | Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
-| Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-137). |
+| Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
+| Updates | The version of Cerno in use. Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
 
 A move target's folder starts with `./` when it's inside the shoot. A full path starts with `~/` or `/`. Cerno makes a target's folder during a move when it isn't there (D-129). Two targets can't have the same folder, because a mark stores only the folder (D-41). A target with no name is called by its number, such as "Target 2".
 
