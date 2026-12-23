@@ -76,6 +76,8 @@ pub struct Outcome {
     failed: Vec<(String, io::Error)>,
     /// What was left behind in the old folders of photos that were moved.
     left: Vec<String>,
+    /// It was stopped before it came to every photo.
+    stopped: bool,
 }
 
 impl Run {
@@ -188,6 +190,7 @@ fn carry_out(
     let mut outcome = Outcome::default();
     for job in jobs {
         if progress.stop.load(Ordering::Relaxed) {
+            outcome.stopped = true;
             break;
         }
         // Also when it fails, since its files may not all be back.
@@ -225,7 +228,7 @@ pub fn count(n: usize, what: &str) -> String {
 
 impl Outcome {
     /// What was done, such as "Done: 3 to the trash (5 files), 2 to Picks. 1 still marked." None when
-    /// nothing was.
+    /// nothing was, unless that's because it was stopped.
     pub fn done(&self, still_marked: usize) -> Option<String> {
         let trashed = (self.trashed > 0).then(|| {
             let files = count(self.trashed_files, "file");
@@ -234,7 +237,7 @@ impl Outcome {
         let moved = self.moved.values().map(|(to, n)| format!("{n} to {to}"));
         let parts: Vec<String> = trashed.into_iter().chain(moved).collect();
         if parts.is_empty() {
-            return None;
+            return (self.stopped).then(|| "Stopped. No marks were applied.".to_owned());
         }
         let mut text = format!("Done: {}.", parts.join(", "));
         if still_marked > 0 {
@@ -430,5 +433,12 @@ mod tests {
             },
         );
         assert_eq!((tried.get(), outcome.gone.len()), (2, 2));
+
+        // Stopped before the first one.
+        let outcome = carry_out(jobs(&plan, None), &progress, || (), |_| panic!());
+        assert_eq!(
+            outcome.done(3).as_deref(),
+            Some("Stopped. No marks were applied.")
+        );
     }
 }

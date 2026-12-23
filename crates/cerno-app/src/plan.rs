@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 use cerno_core::{Mark, MoveTarget};
 
 use crate::list::{self, Row};
-use crate::marks::Marks;
+use crate::marks::{Marks, base};
 
 /// The photos that applying the marks will move or trash, in groups.
 #[derive(Default)]
 pub struct Plan {
     groups: Vec<Group>,
-    /// The photos left out this time, by their rows' keys. They keep their marks.
+    /// The photos left out this time, by their `base`, since a photo that gets its JPEG has another key.
+    /// They keep their marks.
     left_out: HashSet<PathBuf>,
-    /// The groups left out as a whole, each with the photos it has had since, by their rows' keys. A
+    /// The groups left out as a whole, each with the photos it has had since, by their `base`. A
     /// photo that joins one later, once its mark is read, is left out too. One that was taken in again by
     /// itself stays in, also when the group goes and comes back.
     groups_out: HashMap<(PathBuf, Place), HashSet<PathBuf>>,
@@ -165,8 +166,8 @@ impl Plan {
                 continue;
             };
             for photo in &group.photos {
-                if had.insert(photo.row.key.clone()) {
-                    self.left_out.insert(photo.row.key.clone());
+                if had.insert(base(&photo.row.key)) {
+                    self.left_out.insert(base(&photo.row.key));
                 }
             }
         }
@@ -202,7 +203,7 @@ impl Plan {
     }
 
     pub fn has(&self, photo: &Planned) -> bool {
-        !self.left_out.contains(&photo.row.key)
+        !self.left_out.contains(&base(&photo.row.key))
     }
 
     /// The photos that the marks will be applied to.
@@ -235,8 +236,9 @@ impl Plan {
 
     /// Leaves the photo with this row's key out, or takes it in again.
     pub fn toggle(&mut self, key: &Path) {
-        if !self.left_out.remove(key) {
-            self.left_out.insert(key.to_path_buf());
+        let photo = base(key);
+        if !self.left_out.remove(&photo) {
+            self.left_out.insert(photo);
         }
     }
 
@@ -247,16 +249,16 @@ impl Plan {
         };
         let out = self.included_of(group) == Included::All;
         if out {
-            let has = group.photos.iter().map(|photo| photo.row.key.clone());
+            let has = group.photos.iter().map(|photo| base(&photo.row.key));
             self.groups_out.insert(group.id(), has.collect());
         } else {
             self.groups_out.remove(&group.id());
         }
         for photo in &group.photos {
             if out {
-                self.left_out.insert(photo.row.key.clone());
+                self.left_out.insert(base(&photo.row.key));
             } else {
-                self.left_out.remove(&photo.row.key);
+                self.left_out.remove(&base(&photo.row.key));
             }
         }
     }
@@ -477,6 +479,37 @@ mod tests {
         shoot.with_others = true;
         shoot.update("ac", "ac");
         assert_eq!(shoot.groups(), ["day2: trash: (b)d"]);
+    }
+
+    #[test]
+    fn a_photo_that_gets_its_jpeg_stays_out_or_in() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete.clone(), None, delete.clone(), None, delete], &[]);
+        let jpgs = shoot.rows.clone();
+        for row in &mut shoot.rows {
+            let raf = row.key.with_extension("raf");
+            std::fs::rename(&row.key, &raf).unwrap();
+            row.photo = cerno_core::pair([raf.clone()]).remove(0);
+            row.key = raf;
+            shoot.marks.read_now(row);
+        }
+        shoot.update("ace", "ace");
+        shoot.plan.toggle(&shoot.key("a"));
+        assert_eq!(shoot.groups(), ["day1: trash: (a)ce"]);
+        // The group goes, and c is taken in again by itself.
+        shoot.plan.toggle_group(0);
+        shoot.plan.toggle_group(0);
+        shoot.plan.toggle(&shoot.key("c"));
+        let before = shoot.groups();
+        assert_eq!(before, ["day1: trash: (a)c(e)"]);
+        for (row, jpg) in shoot.rows.iter_mut().zip(jpgs) {
+            std::fs::write(&jpg.key, "").unwrap();
+            row.photo = cerno_core::pair([row.key.clone(), jpg.key.clone()]).remove(0);
+            row.key = jpg.key;
+            shoot.marks.read_now(row);
+        }
+        shoot.update("ace", "ace");
+        assert_eq!(shoot.groups(), before);
     }
 
     #[test]
