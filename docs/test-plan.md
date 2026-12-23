@@ -58,6 +58,7 @@ Unit tests sit next to their code. They cover:
 - **Changes by other apps:** photos, folders and sidecars that come, go or change while the folder is open, and a file that is still being written (#48).
 - **Right-click menu:** its entries for each photo kind, and how a file's name is passed on (#47). The tests put a call of their own in place of the system's, so they never open another app.
 - **Apply:** the plan built from the marks, photos left out keeping their marks, and moves that never overwrite a file (#12). Moves are also tested with a file that can't follow the others, files changed since the plan, and two Cernos that move one photo at once. On Linux, they also cover a move to another disk and to one that fills up partway. The last one needs a system that lets the test mount a small disk, and is skipped elsewhere. These run on temp copies.
+- **Trash:** a photo in the trash with the note that says where it was, two files with one name, and a file that can't go back (#12). These use a trash in a temp folder, never the user's own. An ignored test has KDE's trash tool restore the files, and needs that tool installed.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
 

@@ -1,4 +1,4 @@
-//! Carries out a photo's mark (D-03). Nothing else in Cerno moves a photo.
+//! Carries out a photo's mark (D-03). Nothing else in Cerno moves or deletes a photo.
 //!
 //! A photo's RAF, JPEG and sidecar go together. When one of them can't, those that went come back,
 //! and the photo keeps its mark. No file ever takes the place of another. Each photo's files are
@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use crate::file::hooks;
 use crate::file::{
-    self, Before, Copied, Held, Id, Renamed, TempFile, Went, copy_beside, exists, folder_of,
+    self, Before, Copied, Held, Id, Renamed, Seen, TempFile, Went, copy_beside, exists, folder_of,
     remove_when, rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
 use crate::pairing::Photo;
 use crate::settings::folder_problem;
 use crate::sidecar::{self, Sidecar};
+use crate::trash::{Trash, Trashed};
 use crate::xmp::{self, Mark};
 
 /// A photo that was moved.
@@ -29,6 +30,153 @@ pub struct Moved {
     pub folder: PathBuf,
     /// What couldn't be deleted from its old folder, and why. The photo is whole in the new one.
     pub left: Option<String>,
+}
+
+/// Puts the photo's files and its sidecar in the trash, for its delete mark. The sidecar goes as it is,
+/// so a photo that is restored has its mark again.
+///
+/// After an error, the files are where they were, unless its text says otherwise.
+pub fn trash_photo(photo: &Photo, trash: &Trash) -> io::Result<()> {
+    let _writing = sidecar::lock();
+    trash_with(photo, |path| trash.put(path))
+}
+
+/// Does what `trash_photo` does, for a caller that holds the sidecar lock. `put` puts one file in the
+/// trash. Another Cerno doesn't share the lock.
+fn trash_with(photo: &Photo, mut put: impl FnMut(&Path) -> io::Result<Trashed>) -> io::Result<()> {
+    let (sidecar_path, _) = check(photo, &Mark::Delete)?;
+    // The sidecar goes last, so a crash partway leaves the mark with what is still there.
+    let files = || photo.images().chain([sidecar_path.as_path()]);
+    for path in files() {
+        refuse_locked(path, &fs::symlink_metadata(path)?)?;
+    }
+    // Before the first one goes.
+    let images = (photo.images())
+        .map(|path| match Seen::at(path) {
+            Ok(Seen::Other) => Err(about(path, not_a_file())),
+            seen => seen.map_err(|e| about(path, e)),
+        })
+        .collect::<io::Result<Vec<Seen>>>()?;
+    let link = match fs::read_link(&sidecar_path) {
+        Ok(to) => {
+            let file = fs::canonicalize(&sidecar_path).map_err(|e| about(&sidecar_path, e))?;
+            Some(Link { to, file })
+        }
+        Err(_) => None,
+    };
+    let mut gone: Vec<Trashed> = Vec::new();
+    // As they reached the trash, since a copy's time may not be as exact there.
+    let mut arrived = Vec::new();
+    for (n, path) in files().enumerate() {
+        // The sidecar has none. Its mark is what counts.
+        let before = images.get(n);
+        // Another app may have changed the mark or a file while the last one was copied to the trash.
+        let same = match before {
+            None => refuse_other_mark(path, &Mark::Delete).map_err(|e| about(path, e)),
+            Some(before) => match Seen::at(path) {
+                Ok(now) if now == *before => Ok(()),
+                Ok(_) => Err(trashed_changed(path)),
+                Err(e) => Err(about(path, e)),
+            },
+        };
+        let trashed = match same.and_then(|()| put(path).map_err(|e| about(path, e))) {
+            Ok(trashed) => trashed,
+            Err(e) => return Err(put_back(&gone, e)),
+        };
+        // None when Cerno can't look at it there.
+        let now = trashed.at().and_then(|at| Seen::at(at).ok());
+        // Or while this one was on its way. One that was copied is known exactly.
+        let same = match (before, trashed.copied(), &now) {
+            (Some(before), Some(copied), _) => *before == Seen::File(copied),
+            (Some(before), None, Some(now)) => before.went_to(now),
+            _ => true,
+        };
+        gone.push(trashed);
+        arrived.push(now);
+        if !same {
+            return Err(put_back(&gone, trashed_changed(path)));
+        }
+    }
+    // Another app may have replaced the sidecar after the check, until it went.
+    if let Some(at) = gone.last().and_then(Trashed::at)
+        && let Err(e) = refuse_other_sidecar(at, link.as_ref())
+    {
+        return Err(put_back(&gone, about(&sidecar_path, e)));
+    }
+    // One that still has a file open can change it in the trash. A file that can't be looked at there has
+    // been emptied from it, or macOS doesn't let Cerno in.
+    let changed = (gone.iter().zip(&arrived)).find(|(trashed, arrived)| {
+        let now = trashed.at().and_then(|at| Seen::at(at).ok());
+        now.is_some() && now != **arrived
+    });
+    if let Some((trashed, _)) = changed {
+        return Err(put_back(&gone, trashed_changed(trashed.from())));
+    }
+    // An app may have saved one again under its old name, and that one needs the others.
+    if let Some(path) = files().find(|path| exists(path).unwrap_or(false)) {
+        return Err(put_back(&gone, trashed_changed(path)));
+    }
+    Ok(())
+}
+
+fn trashed_changed(path: &Path) -> io::Error {
+    about(
+        path,
+        io::Error::other("it changed while Cerno trashed the photo"),
+    )
+}
+
+/// A sidecar that is a link.
+struct Link {
+    /// What the link says, which may lead nowhere from another folder.
+    to: PathBuf,
+    /// The file it led to from the photo's own folder.
+    file: PathBuf,
+}
+
+/// An error when the sidecar at `at`, in the trash, isn't the one that was checked just before: one with a
+/// delete mark, or a `link` to a file that still has one.
+fn refuse_other_sidecar(at: &Path, link: Option<&Link>) -> io::Result<()> {
+    // The mark was right just before, so not being let in is no reason to bring the photo back.
+    let kept_out =
+        |e: &io::Error| cfg!(target_os = "macos") && e.kind() == io::ErrorKind::PermissionDenied;
+    let is_link = match fs::symlink_metadata(at) {
+        Ok(meta) => meta.is_symlink(),
+        // The user has emptied the trash.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || kept_out(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if is_link || link.is_some() {
+        let same = |link: &&Link| is_link && fs::read_link(at).is_ok_and(|to| to == link.to);
+        let link = link.filter(same).ok_or_else(mark_changed)?;
+        return refuse_other_mark(&link.file, &Mark::Delete);
+    }
+    match refuse_other_mark(at, &Mark::Delete) {
+        Err(e) if kept_out(&e) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(at).unwrap_or(true) => Ok(()),
+        other => other,
+    }
+}
+
+/// An error when the sidecar at `path` no longer holds `mark`.
+fn refuse_other_mark(path: &Path, mark: &Mark) -> io::Result<()> {
+    match sidecar::read(path)? {
+        Some(now) if xmp::mark(&now.text)?.as_ref() == Some(mark) => Ok(()),
+        Some(_) => Err(mark_changed()),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, mark_changed())),
+    }
+}
+
+/// Takes files back out of the trash after `error`, the last one first. Gives the error, with the files
+/// that couldn't go back.
+fn put_back(gone: &[Trashed], error: io::Error) -> io::Error {
+    let stuck: Vec<String> = (gone.iter().rev())
+        .filter_map(|trashed| {
+            let e = trashed.put_back().err()?;
+            Some(format!("{} is in the trash: {e}", name(trashed.from())))
+        })
+        .collect();
+    with_stuck(error, &stuck)
 }
 
 /// Moves the photo's files to `to`, the folder its move mark holds, and takes the mark out of its
@@ -56,10 +204,7 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
             let why = "it's a link to another file, and Cerno doesn't move links";
             return Err(about(path, io::Error::new(io::ErrorKind::Unsupported, why)));
         }
-        if is_locked(&meta) {
-            let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
-            return Err(about(path, why));
-        }
+        refuse_locked(path, &meta)?;
     }
     if sidecar.permissions.readonly() {
         let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's read-only");
@@ -74,6 +219,14 @@ fn move_locked(photo: &Photo, to: &str, home: Option<&Path>) -> io::Result<Moved
     let left = move_into(photo, &folder, &mark, (&sidecar_path, &sidecar))
         .inspect_err(|_| remove_made(&made))?;
     Ok(Moved { folder, left })
+}
+
+fn refuse_locked(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if is_locked(meta) {
+        let why = io::Error::new(io::ErrorKind::PermissionDenied, "it's locked");
+        return Err(about(path, why));
+    }
+    Ok(())
 }
 
 /// Whether the file is locked in the Finder, so that it can be copied but not deleted.
@@ -151,8 +304,7 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     for file in photo.images() {
         let meta = fs::symlink_metadata(file).map_err(|e| about(file, e))?;
         if !meta.is_file() && !meta.is_symlink() {
-            let why = io::Error::new(io::ErrorKind::InvalidInput, "it isn't a file any more");
-            return Err(about(file, why));
+            return Err(about(file, not_a_file()));
         }
     }
     // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
@@ -185,6 +337,10 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
 fn changed(path: &Path) -> io::Error {
     let why = "it changed while Cerno copied the photo";
     about(path, io::Error::other(why))
+}
+
+fn not_a_file() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "it isn't a file any more")
 }
 
 fn mark_changed() -> io::Error {
@@ -1771,6 +1927,393 @@ mod tests {
             // The folder made for it is gone too.
             assert!(names(&disk).is_empty());
         }
+    }
+
+    /// A folder with the pair `a`, marked for delete, and a trash of the test's own.
+    fn deleted() -> (tempfile::TempDir, Photo, tempfile::TempDir) {
+        let tmp = folder(&[("a.raf", "a.raf"), ("a.jpg", "a.jpg")]);
+        write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
+        let a = photo(tmp.path(), "a");
+        (tmp, a, tempfile::tempdir().unwrap())
+    }
+
+    #[test]
+    fn a_photo_goes_to_the_trash_with_its_sidecar() {
+        let (tmp, a, bin) = deleted();
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap();
+        assert!(names(tmp.path()).is_empty());
+        let files = bin.path().join("files");
+        assert_eq!(names(&files), ["a.jpg", "a.raf", "a.xmp"]);
+        // Restored, it's the same photo with its mark.
+        let restored = photo(&files, "a");
+        assert_eq!(sidecar::read_mark(&restored).unwrap(), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn a_photo_whose_mark_or_files_changed_isnt_trashed() {
+        type Change = fn(&Path);
+        let changes: [Change; 4] = [
+            |dir| mark(dir, "./picks"),
+            |dir| {
+                write_mark(&photo(dir, "a"), None).unwrap();
+            },
+            |dir| fs::remove_file(dir.join("a.jpg")).unwrap(),
+            |dir| fs::write(dir.join("a.jpeg"), "").unwrap(),
+        ];
+        for change in changes {
+            let (tmp, a, bin) = deleted();
+            change(tmp.path());
+            let before = all(tmp.path());
+            trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap_err();
+            assert_eq!(all(tmp.path()), before);
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_trash_that_takes_no_file_keeps_the_photo() {
+        let (tmp, a, bin) = deleted();
+        fs::write(bin.path().join("files"), "in the way").unwrap();
+        let before = all(tmp.path());
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap_err();
+        assert_eq!(all(tmp.path()), before);
+    }
+
+    #[test]
+    fn a_mark_that_changes_partway_brings_the_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                // As another Cerno does, which doesn't share the lock.
+                mark(tmp.path(), "./picks");
+            }
+            trash.put(path)
+        });
+        assert!(error.unwrap_err().to_string().contains("mark has changed"));
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(
+            sidecar::read_mark(&a).unwrap(),
+            Some(Mark::Move("./picks".into()))
+        );
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_changes_partway_brings_the_others_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            let trashed = trash.put(path);
+            if path == a.raf().unwrap() {
+                // As another app does while a big RAF is copied.
+                fs::write(a.jpg().unwrap(), "changed since").unwrap();
+            }
+            trashed
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.jpg: it changed"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(all(bin.path()).is_empty());
+    }
+
+    /// Another app gets to a file right before it goes, after Cerno looked at it.
+    #[test]
+    fn a_file_that_changes_as_it_goes_comes_back() {
+        let changes: [fn(&Path); 2] = [
+            |path| fs::write(path, "edited").unwrap(),
+            |path| {
+                fs::remove_file(path).unwrap();
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("theirs"), "").unwrap();
+            },
+        ];
+        for (change, copies) in [(changes[0], false), (changes[0], true), (changes[1], false)] {
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            hooks::ONLY_COPIES.set(copies);
+            let jpg = a.jpg().unwrap();
+            let error = trash_with(&a, |path| {
+                if path == jpg {
+                    change(path);
+                }
+                trash.put(path)
+            });
+            let error = error.unwrap_err().to_string();
+            assert!(error.starts_with("a.jpg: it changed"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    /// Puts another file at `path`, as an app does that saves a new one over it. It holds `text`, and has
+    /// the old one's time.
+    fn put_another_at(path: &Path, text: &str) {
+        let new = path.with_extension("new");
+        fs::write(&new, text).unwrap();
+        let saved = fs::metadata(path).unwrap().modified().unwrap();
+        (fs::File::options().write(true).open(&new))
+            .and_then(|file| file.set_modified(saved))
+            .unwrap();
+        fs::rename(&new, path).unwrap();
+    }
+
+    #[test]
+    fn another_file_with_the_same_size_and_time_doesnt_go() {
+        // While the RAF goes, or right before the JPEG goes. Once the JPEG went, only Linux can tell.
+        for (when, copies) in [("raf", false), ("raf", true), ("jpg", true), ("jpg", false)] {
+            if when == "jpg" && !copies && !cfg!(target_os = "linux") {
+                continue;
+            }
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            hooks::ONLY_COPIES.set(copies);
+            let error = trash_with(&a, |path| {
+                if path.extension().unwrap() == when {
+                    put_another_at(a.jpg().unwrap(), "other");
+                }
+                // One that came before its turn never goes, not even for a moment.
+                assert!(when == "jpg" || path != a.jpg().unwrap());
+                trash.put(path)
+            });
+            let error = error.unwrap_err().to_string();
+            assert!(error.starts_with("a.jpg: it changed"), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            let jpg = fs::read_to_string(a.jpg().unwrap()).unwrap();
+            assert_eq!(jpg, "other", "{when} {copies}");
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_raf_saved_again_while_the_photo_goes_gets_its_other_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let raf = a.raf().unwrap();
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                fs::write(raf, "edited").unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.raf: it changed"), "{error}");
+        assert!(error.contains("a.raf is in the trash"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(fs::read_to_string(raf).unwrap(), "edited");
+        let old = fs::read_to_string(bin.path().join("files/a.raf")).unwrap();
+        assert_eq!(old, "a.raf");
+    }
+
+    /// As a FAT disk does, which keeps the time to two seconds.
+    #[test]
+    fn a_trash_that_keeps_no_exact_time_takes_a_photo() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        hooks::ONLY_COPIES.set(true);
+        let result = trash_with(&a, |path| {
+            let trashed = trash.put(path)?;
+            let file = fs::File::options()
+                .write(true)
+                .open(trashed.at().unwrap())?;
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+            Ok(trashed)
+        });
+        result.unwrap();
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_photo_that_is_a_link_goes_only_while_it_leads_to_the_same_place() {
+        for changed in [None, Some("elsewhere"), Some("")] {
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let jpg = a.jpg().unwrap();
+            fs::create_dir(tmp.path().join("own")).unwrap();
+            fs::rename(jpg, tmp.path().join("own/a.jpg")).unwrap();
+            std::os::unix::fs::symlink("own/a.jpg", jpg).unwrap();
+            let result = trash_with(&a, |path| {
+                // What another app put there never goes, not even for a moment.
+                assert!(changed.is_none() || path != jpg);
+                let trashed = trash.put(path);
+                if let Some(to) = changed.filter(|_| path == a.raf().unwrap()) {
+                    fs::remove_file(jpg).unwrap();
+                    match to {
+                        "" => fs::create_dir(jpg).unwrap(),
+                        to => std::os::unix::fs::symlink(to, jpg).unwrap(),
+                    }
+                }
+                trashed
+            });
+            assert_eq!(result.is_ok(), changed.is_none());
+            if let Err(e) = result {
+                assert!(e.to_string().starts_with("a.jpg: it changed"), "{e}");
+                assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp", "own"]);
+                assert!(all(bin.path()).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_another_app_still_writes_in_the_trash_comes_back() {
+        use std::io::Write;
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        // An editor has the RAF open, and saves into it once it's in the trash.
+        let raf = a.raf().unwrap();
+        let mut open = fs::File::options().append(true).open(raf).unwrap();
+        let error = trash_with(&a, |path| {
+            if path == a.jpg().unwrap() {
+                open.write_all(b", edited").unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.raf: it changed"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(fs::read_to_string(raf).unwrap(), "a.raf, edited");
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_changes_behind_a_link_brings_the_photo_back() {
+        let (tmp, _, bin) = deleted();
+        let at = |name: &str| tmp.path().join(name);
+        fs::create_dir(at("sidecars")).unwrap();
+        fs::rename(at("a.xmp"), at("sidecars/a.xmp")).unwrap();
+        std::os::unix::fs::symlink("sidecars/a.xmp", at("a.xmp")).unwrap();
+        let a = photo(tmp.path(), "a");
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path == at("a.xmp") {
+                fs::write(at("sidecars/a.xmp"), xmp::NEW_SIDECAR).unwrap();
+            }
+            trash.put(path)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("a.xmp: its mark has changed"), "{error}");
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp", "sidecars"]);
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_becomes_a_link_as_it_goes_brings_the_files_back() {
+        let (tmp, a, bin) = deleted();
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let error = trash_with(&a, |path| {
+            if path.extension().is_some_and(|ext| ext == "xmp") {
+                fs::remove_file(path).unwrap();
+                std::os::unix::fs::symlink("nowhere", path).unwrap();
+            }
+            trash.put(path)
+        });
+        assert!(error.unwrap_err().to_string().starts_with("a.xmp: "));
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(all(bin.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sidecar_that_is_a_link_goes_to_the_trash_as_one() {
+        let (tmp, _, bin) = deleted();
+        let at = |name: &str| tmp.path().join(name);
+        fs::create_dir(at("sidecars")).unwrap();
+        fs::rename(at("a.xmp"), at("sidecars/a.xmp")).unwrap();
+        // From the trash, this leads nowhere.
+        std::os::unix::fs::symlink("sidecars/a.xmp", at("a.xmp")).unwrap();
+        let a = photo(tmp.path(), "a");
+        trash_photo(&a, &Trash::in_folder(bin.path().to_owned())).unwrap();
+        assert_eq!(names(tmp.path()), ["sidecars"]);
+        assert_eq!(
+            names(&bin.path().join("files")),
+            ["a.jpg", "a.raf", "a.xmp"]
+        );
+        assert!(at("sidecars/a.xmp").exists());
+    }
+
+    #[test]
+    fn a_mark_that_changes_as_the_sidecar_goes_brings_the_files_back() {
+        let picks = Mark::Move("./picks".into());
+        let other = xmp::with_mark(None, Some(&picks)).unwrap().unwrap();
+        // The second one can't be read.
+        for (text, holds) in [(&*other, true), ("not XMP", false)] {
+            let (tmp, a, bin) = deleted();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let error = trash_with(&a, |path| {
+                if path.extension().is_some_and(|ext| ext == "xmp") {
+                    // After the last check, as another app does.
+                    fs::write(path, text).unwrap();
+                }
+                trash.put(path)
+            });
+            let error = error.unwrap_err().to_string();
+            assert!(error.starts_with("a.xmp: "), "{error}");
+            assert_eq!(names(tmp.path()), ["a.jpg", "a.raf", "a.xmp"]);
+            assert_eq!(sidecar::read_mark(&a).is_ok(), holds);
+            assert!(all(bin.path()).is_empty());
+        }
+    }
+
+    /// On a disk of its own, the photo is copied to the trash.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_cernos_that_trash_one_photo_leave_none_of_it_behind() {
+        let mut disks = vec![std::env::temp_dir()];
+        disks.extend(Some(PathBuf::from("/dev/shm")).filter(|shm| shm.is_dir()));
+        for round in 0..200 {
+            let tmp = tempfile::tempdir_in(&disks[round % disks.len()]).unwrap();
+            for name in ["a.raf", "a.jpg"] {
+                fs::write(tmp.path().join(name), name).unwrap();
+            }
+            write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
+            let a = photo(tmp.path(), "a");
+            let bin = tempfile::tempdir().unwrap();
+            let trash = Trash::in_folder(bin.path().to_owned());
+            let start = std::sync::Barrier::new(2);
+            let won = std::thread::scope(|s| {
+                let runs = [0, 1].map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        trash_with(&a, |path| trash.put(path)).is_ok()
+                    })
+                });
+                runs.map(|run| run.join().unwrap())
+            });
+            let held = names(&bin.path().join("files"));
+            let what = format!("round {round}, {won:?}, {held:?}");
+            assert_eq!(won.iter().filter(|won| **won).count(), 1, "{what}");
+            assert!(names(tmp.path()).is_empty(), "{what}");
+            // The name may be `a.2.raf`, when the other one had taken the first.
+            let texts: Vec<String> = (held.iter())
+                .map(|name| fs::read_to_string(bin.path().join("files").join(name)).unwrap())
+                .collect();
+            for text in ["a.raf", "a.jpg", "<x:xmpmeta"] {
+                assert!(texts.iter().any(|held| held.contains(text)), "{what}");
+            }
+            // A trash shows only the files with a note.
+            assert_eq!(names(&bin.path().join("info")).len(), held.len(), "{what}");
+        }
+    }
+
+    #[test]
+    fn files_that_reached_the_trash_come_back_after_an_error() {
+        let (tmp, a, bin) = deleted();
+        let before = all(tmp.path());
+        let trash = Trash::in_folder(bin.path().to_owned());
+        let gone = [
+            trash.put(a.raf().unwrap()).unwrap(),
+            trash.put(a.jpg().unwrap()).unwrap(),
+        ];
+        let error = put_back(&gone, io::Error::other("no room"));
+        assert_eq!(error.to_string(), "no room");
+        assert_eq!(all(tmp.path()), before);
+        assert!(all(bin.path()).is_empty());
+
+        // One whose old name was taken in the meantime stays in the trash, and is named.
+        let gone = [trash.put(a.raf().unwrap()).unwrap()];
+        fs::write(a.raf().unwrap(), "theirs").unwrap();
+        let error = put_back(&gone, io::Error::other("no room")).to_string();
+        assert!(error.contains("a.raf is in the trash"), "{error}");
+        assert_eq!(paths(bin.path()), ["files/a.raf", "info/a.raf.trashinfo"]);
     }
 
     /// A RAF and a JPEG with one base name, from two folders, moved to one folder by two Cernos.

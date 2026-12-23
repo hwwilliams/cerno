@@ -20,11 +20,12 @@ mod sharpen;
 pub mod sidecar;
 pub mod stream;
 pub mod thumb;
+pub mod trash;
 pub mod view;
 pub mod watch;
 pub mod xmp;
 
-pub use apply::{Moved, move_photo};
+pub use apply::{Moved, move_photo, trash_photo};
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
@@ -39,6 +40,7 @@ pub use sidecar::{
 };
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
+pub use trash::Trash;
 pub use view::{Entry, View};
 pub use watch::{Change, Unwatched};
 pub use xmp::Mark;
