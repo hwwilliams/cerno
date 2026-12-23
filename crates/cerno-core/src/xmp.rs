@@ -912,7 +912,8 @@ mod tests {
     #[test]
     fn a_prefix_nothing_declares_is_an_error() {
         // Declaring xmp for the new mark would have made a second xmp:Rating (#156).
-        let undeclared = BRIDGE.replace("xmlns:xmp=", "s:xmp=");
+        let undeclared = BRIDGE.replace(r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/""#, "");
+        assert!(!undeclared.contains("xmlns:xmp="));
         let err = with_mark(Some(&undeclared), Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let lang = wrap(
