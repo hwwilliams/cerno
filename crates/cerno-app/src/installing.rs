@@ -3,8 +3,9 @@
 //! cerno-update crate.
 
 use std::io;
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cerno_update::{Client, Error, Place, Release, System};
 use eframe::egui;
@@ -64,6 +65,23 @@ fn installer(place: Place, key: &'static str) -> Installer {
 
 fn cant_replace(why: &str) -> Error {
     Error::Write(io::Error::other(why))
+}
+
+/// Where the window leaves word that it closed to restart, and on which folder, for `main` to
+/// start the new version once the window is gone.
+#[derive(Clone, Default)]
+pub struct Restart(Arc<Mutex<Option<Option<PathBuf>>>>);
+
+impl Restart {
+    /// Asks for a restart on `folder`, or on the folder open last when there's none.
+    pub fn ask(&self, folder: Option<PathBuf>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
+    }
+
+    /// The folder to restart on, when a restart was asked for.
+    pub fn take(&self) -> Option<Option<PathBuf>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 /// How the install stands.
