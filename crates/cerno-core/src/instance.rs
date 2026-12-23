@@ -1,6 +1,6 @@
 //! Keeps to one Cerno for each user on Linux (D-140, D-141). The first Cerno takes a lock in the folder
 //! `cerno` of the user's runtime folder and listens on a socket there. A later start finds the lock
-//! taken, and so it knows that another Cerno runs.
+//! taken, so it sends its request to the socket and quits.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
@@ -12,14 +12,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// The lock file, which the Cerno that listens holds while it runs.
 const LOCK: &str = "lock";
 /// The socket that the Cerno holding the lock listens on.
 const SOCKET: &str = "socket";
-/// The longest path a request may hold, in bytes. It's Linux's own limit.
+/// The longest path a request may hold, in bytes (D-141). Linux takes no longer path.
 const LONGEST_PATH: usize = 4096;
 /// What a request to open a folder starts with. The folder's path comes after it, as its bytes.
 const OPEN: &[u8] = b"cerno 1 open\n";
@@ -44,8 +44,8 @@ pub fn folder(runtime: Option<OsString>) -> Option<PathBuf> {
 pub enum Start {
     /// No other Cerno runs, and this one now holds the lock and the socket.
     First(Claimed),
-    /// Another Cerno holds the lock.
-    Running,
+    /// Another Cerno runs, and it took the request, or refused it for this reason.
+    Sent(Result<(), String>),
 }
 
 /// The lock and the socket of the Cerno that runs.
@@ -54,13 +54,65 @@ pub struct Claimed {
     /// Holds the lock until it's dropped. The system drops it when the process ends, even after a crash.
     lock: File,
     listener: UnixListener,
-    socket: PathBuf,
+    socket: Socket,
 }
 
-/// Takes the lock in `folder`, making the folder when it isn't there, and listens on its socket. A socket
-/// whose lock no one holds was left by a Cerno that crashed, and this one takes its place. Fails when
-/// someone else can open the folder, so that no other user can reach the socket.
-pub fn start(folder: &Path) -> io::Result<Start> {
+/// The socket's path, and the file that this Cerno made there.
+#[derive(Debug)]
+struct Socket {
+    path: PathBuf,
+    /// The file's device and inode. When the folder is made again while Cerno runs, another Cerno may
+    /// put its own socket at the path, and this one then leaves that in place.
+    file: (u64, u64),
+}
+
+impl Socket {
+    fn file_at(path: &Path) -> io::Result<(u64, u64)> {
+        let found = fs::symlink_metadata(path)?;
+        Ok((found.dev(), found.ino()))
+    }
+
+    fn remove(&self) {
+        if Socket::file_at(&self.path).is_ok_and(|file| file == self.file) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Becomes the Cerno that runs, or sends `request` to the one that does. Waits up to `wait` for that
+/// Cerno to answer. One that is just starting or just quitting may not answer, and this start then
+/// tries again, so that it takes the lock once the other has let go of it. Fails when someone else can
+/// open `folder`, so that no other user can reach the socket.
+pub fn start(folder: &Path, request: &Request, wait: Duration) -> io::Result<Start> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(claimed) = claim(folder)? {
+            return Ok(Start::First(claimed));
+        }
+        match send(folder, request, deadline) {
+            Ok(reply) => return Ok(Start::Sent(reply)),
+            Err(e) if is_between_cernos(&e) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether `e` comes from a Cerno that holds the lock but doesn't answer on its socket: it takes the lock
+/// just before it listens, and lets go of it just after it stops.
+fn is_between_cernos(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        NotFound | ConnectionRefused | ConnectionReset | BrokenPipe | UnexpectedEof
+    )
+}
+
+/// Takes the lock in `folder`, making the folder when it isn't there, and listens on its socket. None
+/// when another Cerno holds the lock. A socket whose lock no one holds was left by a Cerno that crashed,
+/// and this one takes its place.
+fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
     make_private(folder)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -71,21 +123,22 @@ pub fn start(folder: &Path) -> io::Result<Start> {
         .open(folder.join(LOCK))?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(Start::Running),
+        Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
     }
-    let socket = folder.join(SOCKET);
-    if let Err(e) = fs::remove_file(&socket)
+    let path = folder.join(SOCKET);
+    if let Err(e) = fs::remove_file(&path)
         && e.kind() != io::ErrorKind::NotFound
     {
         return Err(e);
     }
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
-    Ok(Start::First(Claimed {
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let file = Socket::file_at(&path)?;
+    Ok(Some(Claimed {
         lock,
         listener,
-        socket,
+        socket: Socket { path, file },
     }))
 }
 
@@ -129,7 +182,8 @@ impl Request {
         }
     }
 
-    /// Reads a request from another program, which may send anything. Gives why it's refused.
+    /// Reads a request from another program, which may send anything. Gives why it's refused. The reason
+    /// leaves out the path, which the sender has and which may be too long for a reply.
     fn from_bytes(bytes: &[u8]) -> Result<Request, String> {
         if bytes == FRONT {
             return Ok(Request::Front);
@@ -148,7 +202,7 @@ impl Request {
             return Err("the path isn't a full path".into());
         }
         if !fs::metadata(path).is_ok_and(|found| found.is_dir()) {
-            return Err(format!("{} isn't a folder", path.display()));
+            return Err("the path doesn't name a folder".into());
         }
         Ok(Request::Open(path.to_path_buf()))
     }
@@ -181,36 +235,30 @@ impl Mailbox {
 pub struct Server {
     mailbox: Mailbox,
     stop: Arc<AtomicBool>,
-    socket: PathBuf,
-    thread: Option<JoinHandle<()>>,
+    /// The socket that the thread listens on, to wake it when it's to stop.
+    listener: UnixListener,
+    socket: Socket,
+    lock: Option<File>,
 }
 
 impl Claimed {
     /// Starts answering on the socket. Each request goes to the server's mailbox, and `wake` is called.
     pub fn serve(self, wake: impl Fn() + Send + 'static) -> io::Result<Server> {
-        let Claimed {
-            lock,
-            listener,
-            socket,
-        } = self;
         let mailbox = Mailbox::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let (mailbox, stop, socket) = (mailbox.clone(), stop.clone(), socket.clone());
+        let listener = self.listener.try_clone()?;
+        {
+            let (mailbox, stop) = (mailbox.clone(), stop.clone());
             thread::Builder::new()
                 .name("cerno socket".into())
-                .spawn(move || {
-                    listen(&listener, &mailbox, &stop, wake);
-                    // Before the lock is let go, so that a newer Cerno's socket is never removed.
-                    let _ = fs::remove_file(&socket);
-                    drop(lock);
-                })?
-        };
+                .spawn(move || listen(&self.listener, &mailbox, &stop, wake))?;
+        }
         Ok(Server {
             mailbox,
             stop,
-            socket,
-            thread: Some(thread),
+            listener,
+            socket: self.socket,
+            lock: Some(self.lock),
         })
     }
 }
@@ -223,27 +271,26 @@ impl Server {
 }
 
 impl Drop for Server {
-    /// Stops answering, removes the socket and lets go of the lock.
+    /// Stops answering, removes the socket and lets go of the lock. It doesn't wait for the thread, which
+    /// may be held up by a folder on a network drive that doesn't answer.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        // The thread waits for the next start, so this wakes it. Without the socket, it would wait for
-        // ever.
-        if UnixStream::connect(&self.socket).is_ok()
-            && let Some(thread) = self.thread.take()
-        {
-            let _ = thread.join();
-        }
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the thread, which gets an error from its wait for the next start and sees `stop`.
+        let _ = rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Read);
+        // Before the lock is let go, so that a newer Cerno's socket is never removed.
+        self.socket.remove();
+        drop(self.lock.take());
     }
 }
 
 fn listen(listener: &UnixListener, mailbox: &Mailbox, stop: &AtomicBool, wake: impl Fn()) {
     for stream in listener.incoming() {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::SeqCst) {
             return;
         }
         match stream {
             Ok(mut stream) => {
-                if answer(&mut stream, mailbox) {
+                if answer(&mut stream, mailbox, stop) {
                     wake();
                 }
             }
@@ -254,10 +301,15 @@ fn listen(listener: &UnixListener, mailbox: &Mailbox, stop: &AtomicBool, wake: i
 }
 
 /// Reads one request from `stream`, puts it in the mailbox and replies. Gives whether the mailbox got it.
-fn answer(stream: &mut UnixStream, mailbox: &Mailbox) -> bool {
+/// Once this Cerno is quitting, nothing takes the request, so it gets no reply, and the sender tries again
+/// with the next Cerno.
+fn answer(stream: &mut UnixStream, mailbox: &Mailbox, stop: &AtomicBool) -> bool {
     let request = from_this_user(stream)
         .and_then(|()| read_request(stream))
         .and_then(|bytes| Request::from_bytes(&bytes));
+    if stop.load(Ordering::SeqCst) {
+        return false;
+    }
     let (reply, taken) = match request {
         Ok(request) => {
             mailbox.put(request);
@@ -319,30 +371,17 @@ fn time_left(deadline: Instant) -> io::Result<Duration> {
     Ok(left)
 }
 
-/// Sends `request` to the Cerno that runs, and waits up to `wait` for the socket and the reply. Gives why
-/// that Cerno refused it.
-pub fn send(folder: &Path, request: &Request, wait: Duration) -> io::Result<Result<(), String>> {
-    let deadline = Instant::now() + wait;
-    let socket = folder.join(SOCKET);
-    let mut stream = loop {
-        match UnixStream::connect(&socket) {
-            Ok(stream) => break stream,
-            // That Cerno takes the lock just before it listens.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(e),
-        }
-    };
+/// Sends `request` to the Cerno that runs, and waits for the reply until `deadline`. Gives why that Cerno
+/// refused it. No reply at all is an `UnexpectedEof` error.
+fn send(folder: &Path, request: &Request, deadline: Instant) -> io::Result<Result<(), String>> {
+    let mut stream = UnixStream::connect(folder.join(SOCKET))?;
     stream.set_write_timeout(Some(time_left(deadline)?))?;
     stream.write_all(&request.to_bytes())?;
     stream.shutdown(Shutdown::Write)?;
     let reply = read_all(&mut stream, LONGEST_REPLY, deadline)?;
+    if reply.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     let reply = String::from_utf8_lossy(&reply);
     let reply = reply.strip_suffix('\n');
     match reply.map(|reply| (reply, reply.strip_prefix("no "))) {
@@ -369,10 +408,19 @@ mod tests {
         (tmp, folder)
     }
 
-    fn claim(folder: &Path) -> Claimed {
-        match start(folder).unwrap() {
-            Start::First(claimed) => claimed,
-            Start::Running => panic!("another Cerno holds the lock"),
+    fn take_lock(folder: &Path) -> Claimed {
+        claim(folder)
+            .unwrap()
+            .expect("no other Cerno holds the lock")
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    /// Sends `request` from a later start, and gives the reply.
+    fn sent(folder: &Path, request: &Request) -> Result<(), String> {
+        match start(folder, request, WAIT).unwrap() {
+            Start::Sent(reply) => reply,
+            Start::First(_) => panic!("no Cerno ran to send it to"),
         }
     }
 
@@ -388,21 +436,21 @@ mod tests {
     #[test]
     fn the_first_start_makes_a_private_folder_and_listens() {
         let (_tmp, folder) = runtime();
-        let claimed = claim(&folder);
+        let claimed = take_lock(&folder);
         let mode = fs::metadata(&folder).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
-        assert_eq!(claimed.socket, folder.join(SOCKET));
-        UnixStream::connect(&claimed.socket).unwrap();
+        assert_eq!(claimed.socket.path, folder.join(SOCKET));
+        UnixStream::connect(&claimed.socket.path).unwrap();
     }
 
     #[test]
     fn a_start_while_the_lock_is_held_finds_cerno_running() {
         let (_tmp, folder) = runtime();
-        let claimed = claim(&folder);
-        assert!(matches!(start(&folder).unwrap(), Start::Running));
+        let claimed = take_lock(&folder);
+        assert!(claim(&folder).unwrap().is_none());
         // Once it's let go, as when that Cerno ends, the next start listens.
         drop(claimed);
-        claim(&folder);
+        take_lock(&folder);
     }
 
     /// `kill -9` leaves the socket, and the system drops the lock.
@@ -412,8 +460,8 @@ mod tests {
         make_private(&folder).unwrap();
         drop(UnixListener::bind(folder.join(SOCKET)).unwrap());
         assert!(UnixStream::connect(folder.join(SOCKET)).is_err());
-        let claimed = claim(&folder);
-        UnixStream::connect(&claimed.socket).unwrap();
+        let claimed = take_lock(&folder);
+        UnixStream::connect(&claimed.socket.path).unwrap();
     }
 
     #[test]
@@ -421,7 +469,7 @@ mod tests {
         let (_tmp, folder) = runtime();
         fs::create_dir(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-        let e = start(&folder).unwrap_err();
+        let e = claim(&folder).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         assert!(e.to_string().ends_with("can be opened by other users"));
         assert!(!folder.join(LOCK).exists());
@@ -434,7 +482,7 @@ mod tests {
         fs::create_dir(&elsewhere).unwrap();
         fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
         symlink(&elsewhere, &folder).unwrap();
-        let e = start(&folder).unwrap_err();
+        let e = claim(&folder).unwrap_err();
         assert!(e.to_string().ends_with("isn't a folder"));
         assert!(!elsewhere.join(LOCK).exists());
     }
@@ -443,26 +491,30 @@ mod tests {
     fn a_runtime_folder_that_isnt_there_is_an_error() {
         let (tmp, _) = runtime();
         let folder = tmp.path().join("gone").join("cerno");
-        assert_eq!(start(&folder).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(claim(&folder).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// The Cerno that runs, with how many times it has woken the window.
     fn serve(folder: &Path) -> (Server, Arc<AtomicUsize>) {
         let woken = Arc::new(AtomicUsize::new(0));
         let counter = woken.clone();
-        let server = claim(folder).serve(move || {
+        let server = take_lock(folder).serve(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         });
         (server.unwrap(), woken)
     }
-
-    const WAIT: Duration = Duration::from_secs(5);
 
     /// Sends `bytes` as they are, and gives the reply.
     fn send_bytes(folder: &Path, bytes: &[u8]) -> String {
         let mut stream = UnixStream::connect(folder.join(SOCKET)).unwrap();
         stream.write_all(bytes).unwrap();
         stream.shutdown(Shutdown::Write).unwrap();
+        reply(&mut stream)
+    }
+
+    /// The reply on `stream`, failing the test when it doesn't come.
+    fn reply(stream: &mut UnixStream) -> String {
+        stream.set_read_timeout(Some(WAIT)).unwrap();
         let mut reply = String::new();
         stream.read_to_string(&mut reply).unwrap();
         reply
@@ -476,16 +528,15 @@ mod tests {
     fn a_later_start_hands_its_folder_to_the_cerno_that_runs() {
         let (tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
-        assert!(matches!(start(&folder).unwrap(), Start::Running));
         let shoot = tmp.path().join("shoot");
         fs::create_dir(&shoot).unwrap();
         let open = Request::Open(shoot);
-        assert_eq!(send(&folder, &open, WAIT).unwrap(), Ok(()));
+        assert_eq!(sent(&folder, &open), Ok(()));
         assert_eq!(server.mailbox().take(), Some(open));
         assert_eq!(woken.load(Ordering::Relaxed), 1);
         assert_eq!(server.mailbox().take(), None);
 
-        assert_eq!(send(&folder, &Request::Front, WAIT).unwrap(), Ok(()));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
         assert_eq!(server.mailbox().take(), Some(Request::Front));
     }
 
@@ -518,13 +569,13 @@ mod tests {
         fs::write(&file, b"").unwrap();
         let gone = tmp.path().join("gone");
         let refused = [
-            (file.clone(), format!("{} isn't a folder", file.display())),
-            (gone.clone(), format!("{} isn't a folder", gone.display())),
-            ("shoot".into(), "the path isn't a full path".into()),
-            ("".into(), "the path isn't a full path".into()),
+            (file, "the path doesn't name a folder"),
+            (gone, "the path doesn't name a folder"),
+            ("shoot".into(), "the path isn't a full path"),
+            ("".into(), "the path isn't a full path"),
         ];
         for (path, why) in refused {
-            assert_eq!(send(&folder, &Request::Open(path), WAIT).unwrap(), Err(why));
+            assert_eq!(sent(&folder, &Request::Open(path)), Err(why.into()));
         }
         assert_eq!(server.mailbox().take(), None);
         assert_eq!(woken.load(Ordering::Relaxed), 0);
@@ -567,7 +618,10 @@ mod tests {
         let name = OsStr::from_bytes(b"caf\xe9");
         let shoot = tmp.path().join(name);
         let bytes = open_bytes(shoot.as_os_str().as_bytes());
-        assert!(send_bytes(&folder, &bytes).starts_with("no "));
+        assert_eq!(
+            send_bytes(&folder, &bytes),
+            "no the path doesn't name a folder\n"
+        );
         fs::create_dir(&shoot).unwrap();
         assert_eq!(send_bytes(&folder, &bytes), "ok\n");
         assert_eq!(server.mailbox().take(), Some(Request::Open(shoot)));
@@ -580,12 +634,40 @@ mod tests {
         let mut stalled = UnixStream::connect(folder.join(SOCKET)).unwrap();
         stalled.write_all(b"cerno 1").unwrap();
         let started = Instant::now();
-        assert_eq!(send(&folder, &Request::Front, WAIT).unwrap(), Ok(()));
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
         assert!(started.elapsed() < READ_WAIT + Duration::from_secs(2));
-        let mut reply = String::new();
-        stalled.read_to_string(&mut reply).unwrap();
-        assert_eq!(reply, "no the request didn't arrive in time\n");
+        assert_eq!(
+            reply(&mut stalled),
+            "no the request didn't arrive in time\n"
+        );
         assert_eq!(server.mailbox().take(), Some(Request::Front));
+    }
+
+    #[test]
+    fn a_sender_that_trickles_holds_up_the_others_for_a_second_at_most() {
+        let (_tmp, folder) = runtime();
+        let (server, _) = serve(&folder);
+        let mut trickling = UnixStream::connect(folder.join(SOCKET)).unwrap();
+        let trickle = {
+            let mut trickling = trickling.try_clone().unwrap();
+            thread::spawn(move || {
+                for byte in OPEN.iter().cycle().take(20) {
+                    if trickling.write_all(&[*byte]).is_err() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+            })
+        };
+        let started = Instant::now();
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
+        assert!(started.elapsed() < READ_WAIT + Duration::from_secs(2));
+        assert_eq!(
+            reply(&mut trickling),
+            "no the request didn't arrive in time\n"
+        );
+        assert_eq!(server.mailbox().take(), Some(Request::Front));
+        trickle.join().unwrap();
     }
 
     #[test]
@@ -598,8 +680,7 @@ mod tests {
         for shoot in &shoots {
             fs::create_dir(shoot).unwrap();
             send_bytes(&folder, &[0xff; 5000]);
-            let open = Request::Open(shoot.clone());
-            assert_eq!(send(&folder, &open, WAIT).unwrap(), Ok(()));
+            assert_eq!(sent(&folder, &Request::Open(shoot.clone())), Ok(()));
         }
         assert_eq!(woken.load(Ordering::Relaxed), 50);
         let last = shoots.last().unwrap().clone();
@@ -608,27 +689,82 @@ mod tests {
     }
 
     #[test]
-    fn a_send_waits_for_a_cerno_that_has_the_lock_but_isnt_listening_yet() {
+    fn a_start_waits_for_a_cerno_that_has_the_lock_but_isnt_answering_yet() {
         let (_tmp, folder) = runtime();
-        make_private(&folder).unwrap();
-        let later = {
-            let folder = folder.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(200));
-                serve(&folder)
-            })
-        };
-        assert_eq!(send(&folder, &Request::Front, WAIT).unwrap(), Ok(()));
-        let (server, _) = later.join().unwrap();
+        let claimed = take_lock(&folder);
+        let later = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            claimed.serve(|| {}).unwrap()
+        });
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
+        let server = later.join().unwrap();
         assert_eq!(server.mailbox().take(), Some(Request::Front));
     }
 
+    /// A start while the open Cerno quits opens a window of its own once that Cerno has let go of the lock.
     #[test]
-    fn a_send_with_no_cerno_to_answer_fails_once_the_wait_is_over() {
+    fn a_start_while_cerno_quits_becomes_the_cerno_that_runs() {
         let (_tmp, folder) = runtime();
-        fs::create_dir(&folder).unwrap();
+        let claimed = take_lock(&folder);
+        let quitting = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(claimed);
+        });
+        let started = start(&folder, &Request::Front, WAIT).unwrap();
+        assert!(matches!(started, Start::First(_)));
+        quitting.join().unwrap();
+
+        // The same goes for a request read just as the server stops.
+        drop(started);
+        let (server, _) = serve(&folder);
+        let mut late = UnixStream::connect(folder.join(SOCKET)).unwrap();
+        server.stop.store(true, Ordering::SeqCst);
+        late.write_all(FRONT).unwrap();
+        late.shutdown(Shutdown::Write).unwrap();
+        // Read or not, the request gets no reply, which a later start takes as a Cerno between two.
+        late.set_read_timeout(Some(WAIT)).unwrap();
+        let mut reply = String::new();
+        match late.read_to_string(&mut reply) {
+            Ok(_) => assert_eq!(reply, ""),
+            Err(e) => assert!(is_between_cernos(&e), "{e}"),
+        }
+        assert_eq!(server.mailbox().take(), None);
+    }
+
+    #[test]
+    fn a_start_with_no_cerno_answering_fails_once_the_wait_is_over() {
+        let (_tmp, folder) = runtime();
+        let claimed = take_lock(&folder);
+        // It holds the lock, but its socket is gone.
+        fs::remove_file(&claimed.socket.path).unwrap();
         let wait = Duration::from_millis(100);
-        let e = send(&folder, &Request::Front, wait).unwrap_err();
+        let e = start(&folder, &Request::Front, wait).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// `Server::drop` counts on this to stop the thread that waits for the next start.
+    #[test]
+    fn shutting_the_socket_wakes_a_thread_waiting_for_a_start() {
+        let (_tmp, folder) = runtime();
+        let claimed = take_lock(&folder);
+        let listener = claimed.listener.try_clone().unwrap();
+        let (woke, waking) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = woke.send(claimed.listener.accept().is_err());
+        });
+        thread::sleep(Duration::from_millis(100));
+        rustix::net::shutdown(&listener, rustix::net::Shutdown::Read).unwrap();
+        assert_eq!(waking.recv_timeout(WAIT), Ok(true));
+    }
+
+    /// When the folder is made again while Cerno runs, a newer Cerno's socket stays when the older quits.
+    #[test]
+    fn a_server_leaves_a_newer_cernos_socket_in_place() {
+        let (_tmp, folder) = runtime();
+        let (older, _) = serve(&folder);
+        fs::remove_dir_all(&folder).unwrap();
+        let (_newer, _) = serve(&folder);
+        drop(older);
+        assert_eq!(sent(&folder, &Request::Front), Ok(()));
     }
 }
