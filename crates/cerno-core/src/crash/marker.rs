@@ -187,6 +187,7 @@ mod tests {
     use crate::crash::hook::tests::{child_folder, no_spawns, run_child};
     use crate::crash::{Reports, reports};
     use crate::log_file::Homes;
+    use crate::system_info::{Details, Latest};
 
     fn marker_names(folder: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(folder)
@@ -341,7 +342,7 @@ mod tests {
                 folder: crashes,
                 log_folder: None,
                 homes: Homes::default(),
-                system: String::new(),
+                system: Latest::new(Details::gather(None, None)),
                 marker: Some(marker.clone()),
             }
             .install();

@@ -19,6 +19,7 @@ use chrono::{DateTime, Local, NaiveDate};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::absolute;
+use crate::system_info::Latest;
 
 /// How many days of logs are kept, besides today's (D-148).
 pub const KEEP_DAYS: i64 = 14;
@@ -271,14 +272,19 @@ struct Line {
 }
 
 impl Line {
-    /// A warning of Cerno's own, logged at `time`.
-    fn warn(time: SystemTime, text: String) -> Line {
+    /// A line of Cerno's own at `level`, logged at `time`.
+    fn cerno(time: SystemTime, level: Level, text: String) -> Line {
         Line {
             time,
-            level: Level::Warn,
+            level,
             library: None,
             text,
         }
+    }
+
+    /// A warning of Cerno's own, logged at `time`.
+    fn warn(time: SystemTime, text: String) -> Line {
+        Line::cerno(time, Level::Warn, text)
     }
 }
 
@@ -294,10 +300,17 @@ pub struct LogFile {
 
 impl LogFile {
     /// Starts the thread that writes to the log files in `folder`, after deleting the old ones
-    /// (D-148). Every line shows `homes` as `~`. Nothing is written until the first line.
-    pub fn start(folder: PathBuf, level: LevelFilter, homes: Homes) -> LogFile {
+    /// (D-148). Every line shows `homes` as `~`. Nothing is written until the first line. Each time
+    /// a file is opened, at the first line of each start and of each day, `details` go first
+    /// (D-162).
+    pub fn start(
+        folder: PathBuf,
+        level: LevelFilter,
+        homes: Homes,
+        details: Option<Latest>,
+    ) -> LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
-        let writer = Writer::new(folder.clone(), homes);
+        let writer = Writer::new(folder.clone(), homes, details);
         let dropped = writer.dropped.clone();
         let today = Local::now().date_naive();
         thread::Builder::new()
@@ -395,10 +408,12 @@ struct Writer {
     file: Option<BufWriter<File>>,
     /// How many bytes all the files hold.
     total: u64,
+    /// The details that start each file it opens.
+    details: Option<Latest>,
 }
 
 impl Writer {
-    fn new(folder: PathBuf, homes: Homes) -> Writer {
+    fn new(folder: PathBuf, homes: Homes, details: Option<Latest>) -> Writer {
         Writer {
             folder,
             homes,
@@ -406,6 +421,7 @@ impl Writer {
             day: None,
             file: None,
             total: 0,
+            details,
         }
     }
 
@@ -452,13 +468,22 @@ impl Writer {
         // Lines can come a little out of order around midnight, since each takes its time
         // before it's queued. An earlier day's line goes in the open file, so a file never
         // goes back to a day that `open` would count as ahead of it.
-        if self.day.is_none_or(|open| day > open) {
+        let opening = self.day.is_none_or(|open| day > open);
+        if opening {
             self.open(day);
         }
         if self.file.is_none() {
             return;
         }
         let mut text = self.format(time, line);
+        if opening && let Some(details) = &self.details {
+            let details = Line::cerno(line.time, Level::Info, details.text());
+            let with = self.format(time, &details) + &text;
+            // On a day that's nearly full, the line goes in without them.
+            if self.total + with.len() as u64 <= MOST_BYTES - NOTE_ROOM {
+                text = with;
+            }
+        }
         // The room left for lines, past the room kept for the note that the log is full.
         let room = MOST_BYTES - NOTE_ROOM;
         let len = text.len() as u64;
@@ -711,7 +736,8 @@ mod tests {
 
     /// A log at `level` in a new temp folder, with that folder as its home.
     fn log_in(tmp: &Path, level: LevelFilter) -> LogFile {
-        LogFile::start(tmp.join("logs"), level, Homes::new(&[tmp.to_path_buf()]))
+        let homes = Homes::new(&[tmp.to_path_buf()]);
+        LogFile::start(tmp.join("logs"), level, homes, None)
     }
 
     fn line(log: &LogFile, target: &str, level: Level, text: std::fmt::Arguments) {
@@ -838,7 +864,7 @@ mod tests {
 
     /// A writer for `folder`, as `LogFile::start` makes it.
     fn writer(folder: &Path) -> Writer {
-        Writer::new(folder.to_path_buf(), Homes::default())
+        Writer::new(folder.to_path_buf(), Homes::default(), None)
     }
 
     fn at(time: &str, text: &str) -> Line {
@@ -861,6 +887,60 @@ mod tests {
         let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
         assert!(read("2027-01-05").ends_with(" info  late\n"));
         assert!(read("2027-01-06").ends_with(" info  early\n"));
+    }
+
+    #[test]
+    fn each_start_and_each_day_begins_with_the_details() {
+        use crate::system_info::{Details, Graphics, Window};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let latest = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), None));
+        let started = |latest: &Latest| {
+            Writer::new(
+                tmp.path().to_path_buf(),
+                Homes::default(),
+                Some(latest.clone()),
+            )
+        };
+        let mut writer = started(&latest);
+        writer.write(&at("2027-01-05 23:58", "first"));
+        writer.write(&at("2027-01-05 23:59", "second"));
+        // The window opens, and the next day's file has what it draws with.
+        latest.set_window(Window {
+            graphics: Some(Graphics {
+                name: "Test card".into(),
+                driver: None,
+                api: "Vulkan".into(),
+            }),
+            screens: vec![1.0],
+        });
+        writer.write(&at("2027-01-06 00:01", "third"));
+        writer.save();
+        // Cerno starts again the same day, and adds to the file.
+        let mut again = started(&latest);
+        again.write(&at("2027-01-06 09:00", "fourth"));
+        again.save();
+        let read = |day| fs::read_to_string(tmp.path().join(file_name(self::day(day)))).unwrap();
+        let version = format!("Cerno {}, commit 1a2b3c4d5e6f", env!("CARGO_PKG_VERSION"));
+        let first = read("2027-01-05");
+        assert!(
+            first.starts_with("2027-01-05 23:58:00.000 info  "),
+            "{first}"
+        );
+        assert_eq!(first.matches(&version).count(), 1, "{first}");
+        let before = "\n    Graphics: not known before the window opens\n";
+        assert!(first.contains(before), "{first}");
+        assert!(first.ends_with(" info  first\n2027-01-05 23:59:00.000 info  second\n"));
+        let second = read("2027-01-06");
+        assert_eq!(second.matches(&version).count(), 2, "{second}");
+        assert_eq!(
+            second
+                .matches("\n    Graphics: Test card, Vulkan\n")
+                .count(),
+            2
+        );
+        assert!(second.contains(" info  third\n2027-01-06 09:00:00.000 info  Cerno "));
+        assert!(second.ends_with(" info  fourth\n"), "{second}");
     }
 
     #[test]
@@ -912,6 +992,23 @@ mod tests {
         }
         assert_eq!(log.dropped.load(Ordering::Relaxed), 2);
         drop(receive);
+    }
+
+    #[test]
+    fn a_nearly_full_day_takes_the_line_without_the_details() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = MOST_BYTES - NOTE_ROOM - 100;
+        let path = log_of(tmp.path(), day("2027-01-05"), before);
+        let details = Latest::new(crate::system_info::Details::gather(None, None));
+        let mut writer = Writer::new(tmp.path().to_path_buf(), Homes::default(), Some(details));
+        writer.write(&at("2027-01-05 10:00", "fits"));
+        writer.save();
+        let bytes = fs::read(&path).unwrap();
+        let end = String::from_utf8(bytes[before as usize..].to_vec()).unwrap();
+        assert!(
+            end.ends_with(" info  fits\n") && !end.contains("Cerno"),
+            "{end}"
+        );
     }
 
     #[test]
@@ -971,7 +1068,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let blocked = tmp.path().join("file");
         fs::write(&blocked, "").unwrap();
-        let log = LogFile::start(blocked.join("logs"), LevelFilter::Info, Homes::default());
+        let log = LogFile::start(
+            blocked.join("logs"),
+            LevelFilter::Info,
+            Homes::default(),
+            None,
+        );
         line(&log, "cerno", Level::Info, format_args!("lost"));
         log.flush();
         assert!(blocked.is_file());

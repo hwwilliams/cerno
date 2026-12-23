@@ -100,58 +100,6 @@ pub fn keep_newest(folder: &Path) {
     }
 }
 
-/// Cerno's version and the system's name and version, which start each report (D-154).
-pub fn system_details() -> String {
-    format!(
-        "Cerno {}\nSystem: {}, {}",
-        env!("CARGO_PKG_VERSION"),
-        system_name(),
-        std::env::consts::ARCH
-    )
-}
-
-/// The system's name and version, such as "Fedora Linux 41, Linux 6.12.5" or "macOS 15.1".
-fn system_name() -> String {
-    if cfg!(target_os = "macos") {
-        let plist = "/System/Library/CoreServices/SystemVersion.plist";
-        let text = fs::read_to_string(plist).unwrap_or_default();
-        let name = plist_string(&text, "ProductName").unwrap_or("macOS");
-        match plist_string(&text, "ProductVersion") {
-            Some(version) => format!("{name} {version}"),
-            None => name.to_owned(),
-        }
-    } else {
-        let release = fs::read_to_string("/etc/os-release")
-            .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
-            .unwrap_or_default();
-        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-        linux_name(&release, kernel.trim())
-    }
-}
-
-/// The distribution's name from the text of `/etc/os-release`, and the kernel's version.
-fn linux_name(os_release: &str, kernel: &str) -> String {
-    let pretty = os_release.lines().find_map(|line| {
-        let value = line.strip_prefix("PRETTY_NAME=")?.trim();
-        Some(value.trim_matches(|c| c == '"' || c == '\'').to_owned())
-    });
-    let distro = pretty.filter(|name| !name.is_empty());
-    let kernel = (!kernel.is_empty()).then(|| format!("Linux {kernel}"));
-    match (distro, kernel) {
-        (Some(distro), Some(kernel)) => format!("{distro}, {kernel}"),
-        (Some(name), None) | (None, Some(name)) => name,
-        (None, None) => "Linux".to_owned(),
-    }
-}
-
-/// The string that follows `<key>name</key>` in a property list's text.
-fn plist_string<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let after = &text[text.find(&format!("<key>{name}</key>"))?..];
-    let start = after.find("<string>")? + "<string>".len();
-    let end = after[start..].find("</string>")?;
-    Some(after[start..start + end].trim())
-}
-
 /// What a report says about the panic.
 #[derive(Debug, Clone)]
 pub struct Panic {
@@ -162,7 +110,7 @@ pub struct Panic {
 }
 
 /// The start of a report, up to the backtrace, with each of `homes` shown as `~` (D-155).
-/// `system` comes first, as `system_details` gives it.
+/// `system` comes first, as `system_info::Details::text` gives it.
 pub fn report_text(system: &str, panic: &Panic, written: DateTime<Local>, homes: &Homes) -> String {
     let written = written.format("%Y-%m-%d %H:%M:%S %:z");
     let place = panic.place.as_deref().unwrap_or("unknown");
@@ -343,25 +291,6 @@ mod tests {
         );
         assert!(reports(&tmp.path().join("gone")).is_err());
         keep_newest(&tmp.path().join("gone"));
-    }
-
-    #[test]
-    fn the_system_is_named_by_its_release_and_kernel() {
-        let release = "NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 41 (Workstation)\"\n";
-        assert_eq!(
-            linux_name(release, "6.12.5"),
-            "Fedora Linux 41 (Workstation), Linux 6.12.5"
-        );
-        assert_eq!(linux_name("PRETTY_NAME=Arch\n", ""), "Arch");
-        assert_eq!(linux_name("PRETTY_NAME=\"\"", "6.1"), "Linux 6.1");
-        assert_eq!(linux_name("", ""), "Linux");
-        let plist = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>15.1</string>\n</dict>";
-        assert_eq!(plist_string(plist, "ProductVersion"), Some("15.1"));
-        assert_eq!(plist_string(plist, "ProductName"), Some("macOS"));
-        assert_eq!(plist_string(plist, "BuildVersion"), None);
-        let details = system_details();
-        assert!(details.starts_with(&format!("Cerno {}\nSystem: ", env!("CARGO_PKG_VERSION"))));
-        assert!(details.ends_with(std::env::consts::ARCH), "{details}");
     }
 
     #[test]
