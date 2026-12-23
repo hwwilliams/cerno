@@ -1613,6 +1613,10 @@ impl App {
         let Some(key) = self.current.key() else {
             return;
         };
+        // One from before may be another photo's, which had this name.
+        if self.picture.is_outdated(key) {
+            return;
+        }
         let Some(size) = self.picture.full(key) else {
             return;
         };
@@ -2475,6 +2479,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(app.last_photos.get(&root), Some(&*jpeg));
+    }
+
+    #[test]
+    fn a_photo_stays_zoomed_when_its_jpeg_takes_a_duplicates_name() {
+        let tmp = shoot(&["a.raf"]);
+        let root = tmp.path().to_path_buf();
+        let [jpeg, duplicate] = ["a.jpeg", "a.jpg"].map(|name| root.join(name));
+        fs::write(&jpeg, crate::thumbs::tests::jpeg(400, 300)).unwrap();
+        fs::write(&duplicate, crate::thumbs::tests::jpeg(200, 100)).unwrap();
+        let mut app = App::new(&egui::Context::default(), Some(root), None);
+        settle(&mut app);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 200.0));
+        let load = |app: &mut App, keys: &[&PathBuf]| {
+            while keys
+                .iter()
+                .any(|key| app.picture.full(key).is_none() || app.picture.is_outdated(key))
+            {
+                assert!(Instant::now() < deadline, "the pictures never came");
+                std::thread::sleep(Duration::from_millis(1));
+                app.poll_picture();
+                app.want_near(space, 1.0);
+            }
+        };
+        // The duplicate's picture is loaded beforehand, as its neighbour.
+        load(&mut app, &[&jpeg, &duplicate]);
+        assert_eq!(app.current.key(), Some(&*jpeg));
+        let size = egui::vec2(400.0, 300.0);
+        app.zoom.toggle(size, space, 1.0, space.center());
+        fs::rename(&jpeg, &duplicate).unwrap();
+        while app.current.key() != Some(&*duplicate) {
+            assert!(Instant::now() < deadline, "the new JPEG never came");
+            app.refresh();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.picture.is_outdated(&duplicate));
+        app.poll_picture();
+        assert!(!app.zoom.is_fit());
+        load(&mut app, &[&duplicate]);
+        assert_eq!(app.picture.full(&duplicate), Some((400, 300)));
+        assert!(!app.zoom.is_fit());
     }
 
     #[test]
