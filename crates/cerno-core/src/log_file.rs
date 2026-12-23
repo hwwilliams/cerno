@@ -302,7 +302,7 @@ impl LogFile {
     /// Starts the thread that writes to the log files in `folder`, after deleting the old ones
     /// (D-148). Every line shows `homes` as `~`. Nothing is written until the first line. Each time
     /// a file is opened, at the first line of each start and of each day, `details` go first
-    /// (D-160).
+    /// (D-162).
     pub fn start(
         folder: PathBuf,
         level: LevelFilter,
@@ -478,7 +478,11 @@ impl Writer {
         let mut text = self.format(time, line);
         if opening && let Some(details) = &self.details {
             let details = Line::cerno(line.time, Level::Info, details.text());
-            text = self.format(time, &details) + &text;
+            let with = self.format(time, &details) + &text;
+            // On a day that's nearly full, the line goes in without them.
+            if self.total + with.len() as u64 <= MOST_BYTES - NOTE_ROOM {
+                text = with;
+            }
         }
         // The room left for lines, past the room kept for the note that the log is full.
         let room = MOST_BYTES - NOTE_ROOM;
@@ -908,7 +912,7 @@ mod tests {
                 driver: None,
                 api: "Vulkan".into(),
             }),
-            screens: Some(vec![1.0]),
+            screens: vec![1.0],
         });
         writer.write(&at("2027-01-06 00:01", "third"));
         writer.save();
@@ -988,6 +992,23 @@ mod tests {
         }
         assert_eq!(log.dropped.load(Ordering::Relaxed), 2);
         drop(receive);
+    }
+
+    #[test]
+    fn a_nearly_full_day_takes_the_line_without_the_details() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = MOST_BYTES - NOTE_ROOM - 100;
+        let path = log_of(tmp.path(), day("2027-01-05"), before);
+        let details = Latest::new(crate::system_info::Details::gather(None, None));
+        let mut writer = Writer::new(tmp.path().to_path_buf(), Homes::default(), Some(details));
+        writer.write(&at("2027-01-05 10:00", "fits"));
+        writer.save();
+        let bytes = fs::read(&path).unwrap();
+        let end = String::from_utf8(bytes[before as usize..].to_vec()).unwrap();
+        assert!(
+            end.ends_with(" info  fits\n") && !end.contains("Cerno"),
+            "{end}"
+        );
     }
 
     #[test]

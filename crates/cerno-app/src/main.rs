@@ -73,17 +73,15 @@ fn main() -> eframe::Result {
         .as_ref()
         .and_then(|loaded| loaded.as_ref().ok().cloned())
         .unwrap_or_default();
-    let log_folder = start_log(settings.log_level);
-    log::info!(
-        "Cerno {} on {} {}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    // What starts each log file and each crash report (D-162). The window adds to it once it opens.
+    let has_cache = settings.cache_folder_or_default().is_some();
+    let limit = has_cache.then(|| settings.cache_limit());
+    let details = Latest::new(Details::gather(None, limit));
+    let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
-    let (ending, marker) = start_crash_reports(log_folder.clone());
+    let (ending, marker) = start_crash_reports(log_folder.clone(), details);
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
@@ -245,11 +243,12 @@ mod one_window {
     }
 }
 
-/// Starts writing the log, in the system's folder for logs (D-147), and gives that folder. With no
-/// home folder to hold it, warnings and errors go to the terminal instead.
-fn start_log(level: LevelFilter) -> Option<PathBuf> {
+/// Starts writing the log, in the system's folder for logs (D-147), and gives that folder. Each file
+/// starts with `details`. With no home folder to hold it, warnings and errors go to the terminal
+/// instead.
+fn start_log(level: LevelFilter, details: &Latest) -> Option<PathBuf> {
     let installed = log_file::default_folder().and_then(|folder| {
-        LogFile::start(folder, level, Homes::of_user(), None)
+        LogFile::start(folder, level, Homes::of_user(), Some(details.clone()))
             .install()
             .ok()
     });
@@ -260,9 +259,13 @@ fn start_log(level: LevelFilter) -> Option<PathBuf> {
 }
 
 /// Reads how the last Cerno ended, makes this one's marker, and writes a report for each panic
-/// from now on (D-154 to D-159). Gives the ending, and the marker to mark closed when this Cerno
-/// closes normally. With no home folder to hold them, there are no reports.
-fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<Arc<Marker>>) {
+/// from now on (D-154 to D-159), each starting with `details`. Gives the ending, and the marker to
+/// mark closed when this Cerno closes normally. With no home folder to hold them, there are no
+/// reports.
+fn start_crash_reports(
+    log_folder: Option<PathBuf>,
+    details: Latest,
+) -> (Option<Ending>, Option<Arc<Marker>>) {
     let Some(folder) = crash::default_folder() else {
         return (None, None);
     };
@@ -289,7 +292,7 @@ fn start_crash_reports(log_folder: Option<PathBuf>) -> (Option<Ending>, Option<A
         folder,
         log_folder,
         homes: Homes::of_user(),
-        system: Latest::new(Details::gather(None, None)),
+        system: details,
         marker: marker.clone(),
     }
     .install();
