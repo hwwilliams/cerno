@@ -71,34 +71,32 @@ impl Release {
     /// The release GitHub describes in `json`, the answer to a request for one release. A draft
     /// or a pre-release is an error, since neither is offered (D-78).
     pub fn from_json(json: &[u8]) -> Result<Release, Error> {
-        let bad = |why: &str| Error::Answer(why.to_owned());
-        let value: Value =
-            serde_json::from_slice(json).map_err(|e| Error::Answer(e.to_string()))?;
+        let bad = |why: String| Error::Answer(why);
+        let value: Value = serde_json::from_slice(json).map_err(|e| bad(e.to_string()))?;
         let text = |key: &str| value.get(key).and_then(Value::as_str);
-        if value.get("draft").and_then(Value::as_bool) != Some(false)
-            || value.get("prerelease").and_then(Value::as_bool) != Some(false)
-        {
-            return Err(bad("the release isn't a published one"));
+        let unset = |key: &str| value.get(key).and_then(Value::as_bool) == Some(false);
+        if !unset("draft") || !unset("prerelease") {
+            return Err(bad("the release isn't a published one".into()));
         }
-        let tag = text("tag_name").ok_or_else(|| bad("the release has no tag"))?;
-        let version = Version::parse(tag)
-            .ok_or_else(|| Error::Answer(format!("the tag {tag:?} isn't a version")))?;
-        let page = text("html_url").ok_or_else(|| bad("the release has no page"))?;
+        let tag = text("tag_name").ok_or_else(|| bad("the release has no tag".into()))?;
+        let version =
+            Version::parse(tag).ok_or_else(|| bad(format!("the tag {tag:?} isn't a version")))?;
+        let page = text("html_url").ok_or_else(|| bad("the release has no page".into()))?;
         let files = value
             .get("assets")
             .and_then(Value::as_array)
-            .ok_or_else(|| bad("the release has no list of files"))?
+            .ok_or_else(|| bad("the release has no list of files".into()))?
             .iter()
             .map(|asset| {
-                let text = |key: &str| asset.get(key).and_then(Value::as_str).map(str::to_owned);
+                let field = |key: &str| asset.get(key).and_then(Value::as_str).map(str::to_owned);
                 Some(Asset {
-                    name: text("name")?,
-                    url: text("browser_download_url")?,
+                    name: field("name")?,
+                    url: field("browser_download_url")?,
                     size: asset.get("size")?.as_u64()?,
                 })
             })
             .collect::<Option<_>>()
-            .ok_or_else(|| bad("a file on the release has no name, address or size"))?;
+            .ok_or_else(|| bad("a file on the release has no name, address or size".into()))?;
         Ok(Release {
             version,
             page: page.to_owned(),

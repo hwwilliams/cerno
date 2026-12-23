@@ -14,7 +14,8 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// The longest the server may go quiet while it answers.
 const QUIET: Duration = Duration::from_secs(20);
 
-/// Makes requests for the update steps.
+/// Makes requests for the update steps. Building one reads the system's certificates, so make it
+/// where the request is made, off the window's thread, and drop it after.
 #[derive(Debug, Clone)]
 pub struct Client {
     agent: ureq::Agent,
@@ -57,15 +58,24 @@ impl Client {
         Client { agent }
     }
 
-    /// The answer to a GET of `url`, sent with `accept` as the kind of answer wanted. An answer
-    /// other than 2xx is `ureq::Error::StatusCode`.
-    pub(crate) fn get(
-        &self,
-        url: &str,
-        accept: &str,
-    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        self.agent.get(url).header("Accept", accept).call()
+    /// The answer to a GET of `url`, sent with `accept` as the kind of answer wanted. None when
+    /// the server says there's nothing there (404).
+    pub(crate) fn get(&self, url: &str, accept: &str) -> Result<Option<Response>, Error> {
+        match self.agent.get(url).header("Accept", accept).call() {
+            Ok(response) => Ok(Some(response)),
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(e) => Err(error(e)),
+        }
     }
+}
+
+/// An answer from a server.
+pub(crate) type Response = ureq::http::Response<ureq::Body>;
+
+/// The whole body of `response`, which may be up to `most` bytes long.
+pub(crate) fn read_small(response: &mut Response, most: u64) -> Result<Vec<u8>, Error> {
+    let body = response.body_mut().with_config().limit(most);
+    body.read_to_vec().map_err(error)
 }
 
 impl Default for Client {
@@ -75,7 +85,7 @@ impl Default for Client {
 }
 
 /// The update step's error for `e`, a failed request or answer.
-pub(crate) fn error(e: ureq::Error) -> Error {
+fn error(e: ureq::Error) -> Error {
     use ureq::Error as E;
     match e {
         E::StatusCode(code) => Error::Unreachable(format!("the server answered {code}")),
@@ -105,7 +115,6 @@ pub(crate) mod server {
     #[derive(Debug, Clone)]
     pub(crate) struct Answer {
         pub status: u16,
-        pub headers: Vec<(String, String)>,
         pub body: Vec<u8>,
         /// The length the answer claims, when it isn't the body's own.
         pub claimed_length: Option<usize>,
@@ -119,44 +128,58 @@ pub(crate) mod server {
         pub(crate) fn status(status: u16, body: impl Into<Vec<u8>>) -> Answer {
             Answer {
                 status,
-                headers: Vec::new(),
                 body: body.into(),
                 claimed_length: None,
             }
         }
     }
 
+    /// A request the server was sent: its first line, and its headers in the order sent.
+    #[derive(Debug, Clone)]
+    pub(crate) struct Request {
+        pub line: String,
+        pub headers: Vec<String>,
+    }
+
+    impl Request {
+        /// The path asked for.
+        pub(crate) fn path(&self) -> &str {
+            self.line.split(' ').nth(1).unwrap_or_default()
+        }
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        answers: Mutex<HashMap<String, Answer>>,
+        asked: Mutex<Vec<Request>>,
+    }
+
     /// The server. It answers each path with the answer given for it, and anything else with
-    /// 404. It stops when the test ends.
+    /// 404. Its thread runs until the tests end.
     pub(crate) struct Server {
-        pub base: String,
-        answers: Arc<Mutex<HashMap<String, Answer>>>,
-        asked: Arc<Mutex<Vec<String>>>,
+        base: String,
+        shared: Arc<Shared>,
     }
 
     impl Server {
         pub(crate) fn start() -> Server {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let answers = Arc::<Mutex<HashMap<String, Answer>>>::default();
-            let asked = Arc::<Mutex<Vec<String>>>::default();
-            let (a, b) = (answers.clone(), asked.clone());
+            let shared = Arc::<Shared>::default();
+            let server = shared.clone();
             thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let (answers, asked) = (a.clone(), b.clone());
-                    thread::spawn(move || serve(stream, &answers, &asked));
+                    let shared = server.clone();
+                    thread::spawn(move || serve(stream, &shared));
                 }
             });
-            Server {
-                base,
-                answers,
-                asked,
-            }
+            Server { base, shared }
         }
 
         /// Answers `path` with `answer` from now on.
         pub(crate) fn answer(&self, path: &str, answer: Answer) {
-            self.answers.lock().unwrap().insert(path.into(), answer);
+            let mut answers = self.shared.answers.lock().unwrap();
+            answers.insert(path.into(), answer);
         }
 
         /// The full address of `path` on this server.
@@ -164,45 +187,36 @@ pub(crate) mod server {
             format!("{}{path}", self.base)
         }
 
+        /// The requests sent so far, in order.
+        pub(crate) fn asked(&self) -> Vec<Request> {
+            self.shared.asked.lock().unwrap().clone()
+        }
+
         /// The paths asked for so far, in order.
-        pub(crate) fn asked(&self) -> Vec<String> {
-            self.asked.lock().unwrap().clone()
+        pub(crate) fn paths(&self) -> Vec<String> {
+            self.asked().iter().map(|r| r.path().to_owned()).collect()
         }
     }
 
-    fn serve(
-        stream: TcpStream,
-        answers: &Mutex<HashMap<String, Answer>>,
-        asked: &Mutex<Vec<String>>,
-    ) {
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
+    fn serve(mut stream: TcpStream, shared: &Shared) {
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let Some(Ok(line)) = lines.next() else {
             return;
-        }
-        let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
-        // The rest of the request, up to the blank line.
-        loop {
-            let mut header = String::new();
-            match reader.read_line(&mut header) {
-                Ok(0) | Err(_) => break,
-                Ok(_) if header == "\r\n" => break,
-                Ok(_) => {}
-            }
-        }
-        asked.lock().unwrap().push(path.clone());
-        let answer = answers.lock().unwrap().get(&path).cloned();
+        };
+        let headers = lines
+            .map_while(Result::ok)
+            .take_while(|header| !header.is_empty())
+            .collect();
+        let request = Request { line, headers };
+        let path = request.path().to_owned();
+        shared.asked.lock().unwrap().push(request);
+        let answer = shared.answers.lock().unwrap().get(&path).cloned();
         let answer = answer.unwrap_or_else(|| Answer::status(404, "Not Found"));
-        let mut head = format!(
-            "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+        let head = format!(
+            "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             answer.status,
             answer.claimed_length.unwrap_or(answer.body.len())
         );
-        for (name, value) in &answer.headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        head.push_str("\r\n");
-        let mut stream = stream;
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(&answer.body);
     }
