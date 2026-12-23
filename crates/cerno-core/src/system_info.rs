@@ -75,6 +75,23 @@ impl Latest {
         self.lock().cache = Some(cache);
     }
 
+    /// Sets the cache's size from a count started when Cerno did, unless a later count has set it
+    /// already.
+    pub fn set_first_count(&self, size: Option<u64>) {
+        if let Some(cache) = &mut self.lock().cache
+            && cache.size.is_none()
+        {
+            cache.size = size;
+        }
+    }
+
+    /// Sets the cache's limit, as Settings saved it. Nothing changes when Cerno has no cache.
+    pub fn set_cache_limit(&self, limit: u64) {
+        if let Some(cache) = &mut self.lock().cache {
+            cache.limit = limit;
+        }
+    }
+
     /// The details as text, as `Details::text` writes them.
     pub fn text(&self) -> String {
         self.lock().text()
@@ -555,6 +572,33 @@ mod tests {
                 .text()
                 .contains("\nGraphics: NVIDIA GeForce RTX 4070, ")
         );
+    }
+
+    #[test]
+    fn a_count_from_the_start_never_replaces_a_later_one() {
+        let latest = Latest::new(Details {
+            cache: Some(CacheUse {
+                size: None,
+                limit: 500 * MB,
+            }),
+            ..known()
+        });
+        latest.set_first_count(Some(10 * MB));
+        assert!(latest.text().ends_with("\nCache: 10 MB of 500 MB"));
+        latest.set_cache(CacheUse {
+            size: Some(20 * MB),
+            limit: 500 * MB,
+        });
+        latest.set_first_count(Some(10 * MB));
+        latest.set_cache_limit(800 * MB);
+        assert!(latest.text().ends_with("\nCache: 20 MB of 800 MB"));
+        let none = Latest::new(Details {
+            cache: None,
+            ..known()
+        });
+        none.set_first_count(Some(MB));
+        none.set_cache_limit(MB);
+        assert!(none.text().ends_with("\nCache: none"));
     }
 
     #[test]
