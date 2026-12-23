@@ -168,7 +168,7 @@ struct Held {
     writing: Option<u64>,
     /// The orientation in its sidecar, if there is one.
     orientation: Option<u16>,
-    /// When the sidecar was last written, as far as its file says. The time it was read when it came or
+    /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
 }
@@ -217,14 +217,25 @@ enum Edit {
 /// A mark to write to a photo's sidecar.
 struct Write {
     number: u64,
-    /// The key of the photo's row when it was marked. Undo goes by it.
+    /// The key of the photo's row.
     key: PathBuf,
-    /// The key of its row now. It's another one when the photo got or lost its JPEG since.
-    shown: PathBuf,
     photo: Photo,
     what: What,
     /// The last write that undo can't go back past any more.
     old_writes: u64,
+}
+
+impl Write {
+    /// What undo tells the photo by.
+    fn base(&self) -> PathBuf {
+        base(&self.key)
+    }
+}
+
+/// The path of a row's photo without its extension, by the row's key. The key changes when the photo
+/// gets or loses its JPEG, and this stays, as its sidecar does.
+fn base(key: &Path) -> PathBuf {
+    key.with_extension("")
 }
 
 enum What {
@@ -344,7 +355,7 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
-                    if let Some(held) = self.marks.get_mut(write.shown.as_os_str())
+                    if let Some(held) = self.marks.get_mut(write.key.as_os_str())
                         && held.writing == Some(write.number)
                     {
                         held.writing = None;
@@ -457,7 +468,7 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
-        self.write(row.key.clone(), row, mark.clone(), What::Mark(mark));
+        self.write(row, mark.clone(), What::Mark(mark));
         self.changes.push(Change {
             row: row.clone(),
             before,
@@ -479,9 +490,8 @@ impl Marks {
             return;
         };
         change.undone = true;
-        let (key, before) = (change.row.key.clone(), change.before.clone());
-        let what = What::Undo(change.write);
-        self.write(key, shown, before, what);
+        let (before, what) = (change.before.clone(), What::Undo(change.write));
+        self.write(shown, before, what);
     }
 
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
@@ -505,20 +515,18 @@ impl Marks {
         std::mem::take(&mut self.turned)
     }
 
-    /// Queues a write for the photo that had the row's key `key` when it was marked. In the row `shown`
-    /// it has `mark` until the worker says what its sidecar holds.
-    fn write(&mut self, key: PathBuf, shown: &Row, mark: Option<Mark>, what: What) {
+    /// Queues a write for `row`'s photo. It has `mark` until the worker says what its sidecar holds.
+    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What) {
         self.writes += 1;
         let write = self.writes;
-        let held = self.held(&shown.key, &shown.photo);
+        let held = self.held(&row.key, &row.photo);
         held.mark = Ok(mark);
         held.writing = Some(write);
         self.version += 1;
         self.queue(Edit::Mark(Write {
             number: write,
-            key,
-            shown: shown.key.clone(),
-            photo: shown.photo.clone(),
+            key: row.key.clone(),
+            photo: row.photo.clone(),
             what,
             old_writes: self.old_writes,
         }));
@@ -613,7 +621,7 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         // The sidecar went back to before this change, and so to before the photo's later ones.
         (_, Ok(Written::Undone)) => changes.retain(|change| {
             let undone = (number..write.number).contains(&change.write);
-            !undone || change.row.key != write.key
+            !undone || base(&change.row.key) != write.base()
         }),
         // It left the sidecar as it was, so there's nothing to take back.
         (What::Mark(_), result) => {
@@ -738,7 +746,7 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
 /// writes failed.
 #[derive(Default)]
 struct Writer {
-    /// By the number of the write that changed it: the photo's key, and its mark before.
+    /// By the number of the write that changed it: the photo's base path, and its mark before.
     before: BTreeMap<u64, (PathBuf, Option<Mark>)>,
 }
 
@@ -770,23 +778,24 @@ impl Writer {
         if before.as_ref() == mark {
             return Ok((Written::Same, Ok(before)));
         }
-        let kept = (write.key.clone(), before.clone());
+        let kept = (write.base(), before.clone());
         self.before.insert(write.number, kept);
         Ok((Written::Changed(before), Ok(mark.cloned())))
     }
 
     /// Gives what came of it, and the mark the photo has now.
     fn undo(&mut self, write: &Write, number: u64) -> io::Result<(Written, Reading)> {
+        let base = write.base();
         // When that one was never written, a later one still can be, if its own undo failed.
         let mut since = self.before.range(number..).map(|(_, before)| before);
-        let Some((_, before)) = since.find(|(key, _)| *key == write.key) else {
+        let Some((_, before)) = since.find(|(of, _)| *of == base) else {
             return Ok((Written::Undone, read(&write.photo).mark));
         };
         let before = before.clone();
         write_now(&write.photo, before.as_ref())?;
         // The photo's later changes went with it.
         self.before
-            .retain(|&later, (key, _)| later < number || *key != write.key);
+            .retain(|&later, (of, _)| later < number || *of != base);
         Ok((Written::Undone, Ok(before)))
     }
 }
@@ -801,7 +810,7 @@ fn read(photo: &Photo) -> Held {
         orientation,
         written: match photo.sidecar() {
             Some(path) => {
-                let written = std::fs::metadata(path).and_then(|meta| meta.modified());
+                let written = cerno_core::touched(path);
                 Some(written.unwrap_or_else(|_| SystemTime::now()))
             }
             None => orientation.map(|_| SystemTime::now()),
@@ -1343,6 +1352,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_undo_takes_back_a_photos_later_changes_after_it_got_a_jpeg_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pair = photo_that_can_fail(tmp.path());
+        let raf = Row {
+            key: tmp.path().join("a.raf"),
+            ..pair.clone()
+        };
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        marks.set(&raf, delete());
+        marks.set(&pair, move_to("a"));
+        marks.undo(&pair);
+        marks.undo(&pair);
+        // The undo of the later mark fails.
+        for number in 1..=4 {
+            write_next(&marks, &mut writer, number == 3);
+        }
+        assert_eq!(marks.poll().len(), 1);
+        assert!(holds(&pair, None));
+        assert!(marks.to_undo().is_none());
+        assert!(writer.before.is_empty());
+    }
+
+    #[test]
     fn an_undo_leaves_other_photos_changes_to_undo() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b", "c"]);
@@ -1580,17 +1613,22 @@ pub(crate) mod tests {
             std::fs::write(&row.key, crate::thumbs::tests::jpeg(30, 20)).unwrap();
             turn_photo(&row.photo, Turn::Right).unwrap();
         }
-        // As a scan finds them. The first one was turned long ago.
+        // As a scan finds them.
         let sidecar = |name| tmp.path().join(name);
         let photo =
             |i: usize, name| cerno_core::pair([rows[i].key.clone(), sidecar(name)]).remove(0);
-        let old = std::fs::File::options()
+        // An app that copies a sidecar here can keep the time it was saved.
+        let copied = std::fs::File::options()
             .write(true)
-            .open(sidecar("a.xmp"))
+            .open(sidecar("b.xmp"))
             .unwrap();
-        old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        copied.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         let mut marks = Marks::without_worker().0;
-        marks.take_in(rows[0].key.clone(), read(&photo(0, "a.xmp")));
+        let long_ago = Held {
+            written: Some(SystemTime::UNIX_EPOCH),
+            ..read(&photo(0, "a.xmp"))
+        };
+        marks.take_in(rows[0].key.clone(), long_ago);
         assert!(marks.take_turned().is_empty());
         marks.take_in(rows[1].key.clone(), read(&photo(1, "b.xmp")));
         assert_eq!(marks.take_turned(), [rows[1].key.clone()]);
