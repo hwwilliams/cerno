@@ -62,6 +62,9 @@ struct Queue {
     /// Leaves out the thumbnails asked for before the window started over or their photo turned
     /// or changed.
     generations: Generations,
+    /// The keys of the photos that turned or changed and haven't been made since. The cache can't tell
+    /// when their file kept its size and time.
+    changed: HashSet<PathBuf>,
     stop: bool,
 }
 
@@ -250,7 +253,9 @@ impl Thumbs {
     /// Has the thumbnail of a photo that turned or changed made again when it's next asked for. The
     /// one from before shows until the new one comes.
     pub fn renew(&mut self, key: &Path) {
-        lock(&self.shared).generations.change(key);
+        let mut queue = lock(&self.shared);
+        queue.generations.change(key);
+        queue.changed.insert(key.to_path_buf());
     }
 }
 
@@ -272,7 +277,7 @@ impl Drop for Thumbs {
 /// A worker: makes the next wanted thumbnail until the window stops.
 fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
     loop {
-        let job = {
+        let (job, changed) = {
             let mut queue = lock(shared);
             loop {
                 if queue.stop {
@@ -280,15 +285,15 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
                 }
                 if let Some(job) = queue.wanted.pop() {
                     queue.making.insert(job.key.clone());
-                    break job;
+                    let changed = queue.changed.remove(&job.key);
+                    break (job, changed);
                 }
                 queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A panic fails this photo, and the worker goes on to the next.
-        let image = catch_unwind(AssertUnwindSafe(|| image(cache, &job.photo, job.long)))
-            .ok()
-            .flatten();
+        let make = || image(cache, &job.photo, job.long, changed);
+        let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
         let done = Done {
             key: job.key,
             generation: job.generation,
@@ -301,12 +306,19 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
     }
 }
 
-fn image(cache: Option<&Cache>, photo: &Photo, long: u32) -> Option<egui::ColorImage> {
+/// The photo's thumbnail. It's made from its file again when the photo `changed`.
+fn image(
+    cache: Option<&Cache>,
+    photo: &Photo,
+    long: u32,
+    changed: bool,
+) -> Option<egui::ColorImage> {
     let Rgb {
         width,
         height,
         pixels,
     } = match cache {
+        Some(cache) if changed => cache.rgb_afresh(photo, long),
         Some(cache) => cache.rgb(photo, long),
         None => make_thumbnail(photo).and_then(|t| t.rgb(long)),
     }
@@ -561,6 +573,40 @@ pub(crate) mod tests {
         drop(thumbs);
         let cache = Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT);
         assert!(cache.get(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_changed_photo_is_made_again_though_the_cache_cant_tell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [mut wide, mut tall] = [jpeg(30, 20), jpeg(20, 30)];
+        let len = wide.len().max(tall.len());
+        wide.resize(len, 0);
+        tall.resize(len, 0);
+        let p = photo(tmp.path(), "a", &wide);
+        let cache = Arc::new(Cache::new(tmp.path(), cerno_core::DEFAULT_LIMIT));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbs::with_workers(&ctx, Some(cache), 72.0, 1);
+        load(&mut thumbs, &[&p]);
+        let saved = std::fs::metadata(key(&p)).unwrap().modified().unwrap();
+        std::fs::write(key(&p), tall).unwrap();
+        let file = std::fs::File::options().write(true).open(key(&p)).unwrap();
+        file.set_modified(saved).unwrap();
+        thumbs.renew(key(&p));
+        // It's asked for until the new one has come. After that, it comes from the cache.
+        for _ in 0..2 {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                load(&mut thumbs, &[&p]);
+                if let Thumb::Ready(texture) = thumbs.get(key(&p))
+                    && texture.resolution() == [20, 30]
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the old one still shows");
+            }
+            assert!(lock(&thumbs.shared).changed.is_empty());
+            thumbs.clear();
+        }
     }
 
     #[test]

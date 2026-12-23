@@ -211,6 +211,56 @@ fn a_zoomed_photo_saved_in_another_shape_goes_back_to_fit() {
 }
 
 #[test]
+fn a_photo_changed_without_a_trace_shows_as_it_is_now_with_a_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, cache) = (tmp.path().join("open"), tmp.path().join("cache"));
+    fs::create_dir(&root).unwrap();
+    // Both have the same size and time.
+    let hidden = root.join(".moving");
+    let put = |iso| {
+        fs::write(&hidden, exposed_jpeg((1, 11), 20, iso)).unwrap();
+        let file = File::options().write(true).open(&hidden).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        fs::rename(&hidden, root.join("a.jpg")).unwrap();
+    };
+    put(100);
+    let mut harness = open_cached(&root, &cache);
+    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 100");
+    put(800);
+    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 800");
+}
+
+/// A RAF with this JPEG as its preview, and no raw data.
+fn raf(preview: &[u8]) -> Vec<u8> {
+    let mut raf = b"FUJIFILMCCD-RAW ".to_vec();
+    raf.resize(84, 0);
+    raf.extend(100u32.to_be_bytes());
+    raf.extend((preview.len() as u32).to_be_bytes());
+    raf.resize(100, 0);
+    raf.extend(preview);
+    raf
+}
+
+#[test]
+fn a_zoomed_raf_that_gets_a_bigger_jpeg_goes_back_to_fit() {
+    let tmp = tempfile::tempdir().unwrap();
+    put(tmp.path(), "photo.raf", &raf(&split_jpeg(RED, BLUE)));
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    press(&mut harness, egui::Key::I);
+    wait_for_split_photo_at_fit(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // Its size at 100% is the JPEG's now.
+    let row = [RED.repeat(4000), BLUE.repeat(4000)].concat();
+    let bigger = encode_jpeg(8000, 2000, &row.repeat(2000));
+    put(tmp.path(), "photo.jpg", &bigger);
+    wait_for_split_photo_at_fit(&mut harness);
+}
+
+#[test]
 fn a_folder_that_goes_while_it_shows_says_so() {
     let tmp = shoot(&[("a.jpg", 1), ("x/b.jpg", 2)]);
     let mut harness = open(tmp.path());
