@@ -102,15 +102,18 @@ struct Picture {
 /// `least` says, which holds a number for each photo and then starts over.
 fn picture(harness: &Harness<'_, App>, least: &[usize]) -> Picture {
     // The focus point is an image too (D-98), so the picture is found by its label.
-    let (index, shown) = harness
+    let labels: Vec<String> = harness
         .query_all_by_role(egui::accesskit::Role::Image)
         .filter_map(|image| image.accesskit_node().label())
+        .collect();
+    let (index, shown) = labels
+        .iter()
         .find_map(|label| {
-            let shown = |prefix, shown| Some((label.strip_prefix(prefix)?.to_owned(), shown));
+            let shown = |prefix, shown| Some((label.strip_prefix(prefix)?, shown));
             shown("Picture of frame-", true)
                 .or_else(|| shown("Loading the picture of frame-", false))
         })
-        .expect("full view shows a picture");
+        .unwrap_or_else(|| panic!("unexpected full-view pictures: {labels:?}"));
     let number: usize = index
         .parse()
         .expect("the photo name ends in a frame number");
