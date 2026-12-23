@@ -679,8 +679,10 @@ impl Inner {
             .query_row([path], |r| r.get(0))
             .optional()?;
         if let Some(bytes) = bytes {
-            let path = String::from_utf8_lossy(path);
-            log::debug!("The cache dropped the thumbnail of {path}, {bytes} bytes");
+            log::debug!(
+                "The cache dropped the thumbnail of {}, {bytes} bytes",
+                String::from_utf8_lossy(path)
+            );
         }
         let bytes = bytes.and_then(|b| u64::try_from(b).ok()).unwrap_or(0);
         self.total = self.total.saturating_sub(bytes);

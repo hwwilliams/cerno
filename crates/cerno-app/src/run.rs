@@ -195,8 +195,8 @@ fn carry_out(
     act: impl Fn(&Job) -> io::Result<Option<String>>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
-    log::info!("Applying the marks of {}", count(jobs.len(), "photo"));
     let total = jobs.len();
+    log::info!("Applying the marks of {}", count(total, "photo"));
     for (i, job) in jobs.into_iter().enumerate() {
         if progress.stop.load(Ordering::Relaxed) {
             outcome.stopped = true;
@@ -209,14 +209,9 @@ fn carry_out(
         // A panic keeps this photo from being applied, and the others go on.
         let went = catch_unwind(AssertUnwindSafe(|| act(&job)))
             .unwrap_or_else(|_| Err(io::Error::other("Cerno ran into a problem of its own")));
-        // Each photo the log names, as its files without their extensions (D-143).
-        let photo = job.key.display();
+        log_went(&job, &went);
         match went {
             Ok(left) => {
-                match job.folders.get(1) {
-                    Some(to) => log::info!("Moved {photo} to {}", to.display()),
-                    None => log::info!("Put {photo} in the trash"),
-                }
                 outcome.left.extend(left);
                 match job.to {
                     Some((to, name)) => outcome.moved.entry(to).or_insert((name, 0)).1 += 1,
@@ -228,10 +223,6 @@ fn carry_out(
                 outcome.gone.insert(job.key);
             }
             Err(error) => {
-                match job.folders.get(1) {
-                    Some(to) => log::warn!("Can't move {photo} to {}: {error}", to.display()),
-                    None => log::warn!("Can't put {photo} in the trash: {error}"),
-                }
                 let name = job.photo.base().to_string_lossy().into_owned();
                 outcome.failed.push((name, error));
             }
@@ -240,6 +231,26 @@ fn carry_out(
         wake();
     }
     outcome
+}
+
+/// Logs what became of the photo of `job` (D-143).
+fn log_went(job: &Job, went: &io::Result<Option<String>>) {
+    let photo = job.key.display();
+    // The folder it went to, or the mark's when that couldn't be worked out.
+    let to = match &job.mark {
+        Mark::Delete => None,
+        Mark::Move(folder) => Some(
+            job.folders
+                .get(1)
+                .map_or(folder.clone(), |to| to.display().to_string()),
+        ),
+    };
+    match (to, went) {
+        (Some(to), Ok(_)) => log::info!("Moved {photo} to {to}"),
+        (None, Ok(_)) => log::info!("Put {photo} in the trash"),
+        (Some(to), Err(e)) => log::warn!("Can't move {photo} to {to}: {e}"),
+        (None, Err(e)) => log::warn!("Can't put {photo} in the trash: {e}"),
+    }
 }
 
 /// "1 file", "2 files".
