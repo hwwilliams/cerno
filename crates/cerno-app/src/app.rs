@@ -1311,13 +1311,13 @@ impl App {
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
-                    picked = Some((i, ui.input(|input| input.modifiers.command_only())));
+                    picked = Some(i);
                 }
                 self.menu.open_on(&response, &row.photo);
             }
         });
-        if let Some((i, command)) = picked {
-            self.click_photo(i, command);
+        if let Some(i) = picked {
+            self.click_photo(ui, i);
         }
     }
 
@@ -1389,21 +1389,21 @@ impl App {
                 let thumb = thumb_of(thumbs, changing, row);
                 let response = photo_cell(ui, rect, photo, settings, thumb);
                 if response.clicked() {
-                    picked = Some((i, ui.input(|input| input.modifiers.command_only())));
+                    picked = Some(i);
                 }
                 self.menu.open_on(&response, &row.photo);
             }
         });
-        if let Some((i, command)) = picked {
-            self.click_photo(i, command);
+        if let Some(i) = picked {
+            self.click_photo(ui, i);
         }
     }
 
     /// A click on photo `i` in the strip or the grid makes it current and selects no photo. With
     /// Ctrl or Cmd, it selects the photo, or takes it out of the selection, and the current photo
     /// stays where it is.
-    fn click_photo(&mut self, i: usize, command: bool) {
-        if command {
+    fn click_photo(&mut self, ui: &egui::Ui, i: usize) {
+        if ui.input(|input| input.modifiers.command_only()) {
             self.selection.toggle(&self.rows[i].key);
         } else {
             self.selection.clear();
@@ -1587,9 +1587,7 @@ impl App {
             Act::Zoom | Act::ZoomToFocus if self.zoomed() => self.fit(),
             Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.picture_size().is_some(),
             Act::Fit => self.fit(),
-            Act::Deselect => {
-                self.selection.clear();
-            }
+            Act::Deselect => self.selection.clear(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
             Act::Open(Dialog::Settings) => self.settings.open(),
@@ -4215,7 +4213,7 @@ mod tests {
         events.push(egui::Event::PointerMoved(at));
         events.extend(click);
         harness.step();
-        // Let go of in the next frame.
+        // Let go in the next frame.
         if !modifiers.is_none() {
             let events = &mut harness.input_mut().events;
             events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
@@ -4765,6 +4763,12 @@ mod tests {
         rows.map(|row| row.name.as_str()).collect()
     }
 
+    fn select_all(app: &mut App) {
+        for row in &app.rows {
+            app.selection.toggle(&row.key);
+        }
+    }
+
     #[test]
     fn ctrl_or_cmd_click_selects_photos_in_both_layouts_and_a_plain_click_selects_none() {
         let (_tmp, mut harness, _) = with_menu(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], false);
@@ -4812,11 +4816,6 @@ mod tests {
         let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg", "x/d.jpg"]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let select_all = |app: &mut App| {
-            for row in app.rows.clone() {
-                app.selection.toggle(&row.key);
-            }
-        };
         select_all(&mut app);
         app.pick_filter(Filter::Delete);
         assert!(app.selection.is_empty());
@@ -4852,9 +4851,7 @@ mod tests {
             App::new(&egui::Context::default(), folder, None).with_settings(None, settings, None);
         settle(&mut app);
         read_marks(&mut app);
-        for row in app.rows.clone() {
-            app.selection.toggle(&row.key);
-        }
+        select_all(&mut app);
         app.current.pick(&app.rows, 1);
         app.mark(MarkKey::Delete);
         app.marks

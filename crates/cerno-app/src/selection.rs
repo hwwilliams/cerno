@@ -22,11 +22,9 @@ impl Selection {
         }
     }
 
-    /// Selects no photo. Gives whether any was selected.
-    pub fn clear(&mut self) -> bool {
-        let any = !self.keys.is_empty();
+    /// Selects no photo.
+    pub fn clear(&mut self) {
         self.keys.clear();
-        any
     }
 
     pub fn contains(&self, key: &Path) -> bool {
@@ -91,9 +89,8 @@ mod tests {
         selection.toggle(Path::new("/s/a.jpg"));
         assert!(!selection.contains(Path::new("/s/a.jpg")));
         assert!(selection.contains(Path::new("/s/b.jpg")));
-        assert!(selection.clear());
+        selection.clear();
         assert!(selection.is_empty());
-        assert!(!selection.clear());
     }
 
     #[test]
