@@ -29,7 +29,7 @@ The tree starts at a top folder picked with the Open folder button or given on t
 
 The Show section sits under the folder tree. It filters the strip or grid by mark (D-37). The choices are All, Unmarked, Delete, and one entry for each move target set in Settings. Each choice shows its count, which follows the marks as they change. In the strip and the grid layout, the section stays in view below the tree while the tree scrolls. In a short window, the section scrolls too.
 
-**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. Both buttons are off only when no photo in view and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
+**Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
 
 - The title bar and the status bar name the filter while it's on.
 - The filter stays on when you pick another folder (D-127).

@@ -82,13 +82,13 @@ pub fn apply_button(ui: &mut egui::Ui, marked: usize, on: bool) -> bool {
         0 => "Apply marks".to_owned(),
         n => format!("Apply {}", count(n, "mark")),
     };
-    let button = ui.horizontal_centered(|ui| {
-        let button = look::finish_button(&text).truncate();
-        let response = ui.add_enabled(on, button);
-        // The dialog has a button with the same words, which moves the photos.
-        look::name_for_readers(&response, format!("{text}, shows the plan first"));
-        response
-    });
+    // As wide as the section.
+    let space = ui.max_rect();
+    let size = egui::vec2(space.width(), ui.spacing().interact_size.y);
+    let line = egui::Rect::from_center_size(space.center(), size);
+    let button = ui.add_enabled_ui(on, |ui| ui.put(line, look::finish_button(&text).truncate()));
+    // The dialog has a button with the same words, which moves the photos.
+    look::name_for_readers(&button.inner, format!("{text}, shows the plan first"));
     button.inner.on_hover_text(COMMAND_ENTER).clicked()
 }
 

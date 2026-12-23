@@ -29,6 +29,7 @@
 //! folder = "/mnt/ssd/cerno"
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -131,8 +132,8 @@ impl Settings {
     }
 
     /// Why target `i`, counted from 0, can't be used. None when it can, and when it isn't in use.
-    /// A target needs no name.
-    pub fn target_problem(&self, i: usize) -> Option<TargetProblem> {
+    /// A target needs no name. `home` is the user's home folder.
+    pub fn target_problem(&self, i: usize, home: Option<&Path>) -> Option<TargetProblem> {
         let target = &self.targets[i];
         if target.is_empty() {
             return None;
@@ -143,7 +144,8 @@ impl Settings {
         }
         // A mark holds only the folder (D-41), so nothing would tell the two apart. Compared as
         // paths, since "./picks/" is "./picks" too.
-        let same = |other: &usize| Path::new(&self.targets[*other].folder) == Path::new(folder);
+        let path = full_folder(folder, home);
+        let same = |other: &usize| full_folder(&self.targets[*other].folder, home) == path;
         (0..TARGETS)
             .find(|other| *other != i && same(other))
             .map(TargetProblem::SameAs)
@@ -468,6 +470,15 @@ impl MoveTarget {
     /// Whether the target isn't in use.
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.folder.is_empty()
+    }
+}
+
+/// The path of a move folder, with a `~/` at its start written out as `home`, the user's home folder.
+pub fn full_folder<'a>(folder: &'a str, home: Option<&Path>) -> Cow<'a, Path> {
+    match (folder.strip_prefix("~/"), home) {
+        // A second `/` would make what's joined a full path of its own.
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')).into(),
+        _ => Path::new(folder).into(),
     }
 }
 
@@ -910,8 +921,12 @@ limit_mb = 2000
         ] {
             let mut settings = Settings::default();
             settings.targets[1] = target(name, folder);
-            assert_eq!(settings.target_problem(1), problem, "{name:?} {folder:?}");
-            assert_eq!(settings.target_problem(0), None);
+            assert_eq!(
+                settings.target_problem(1, None),
+                problem,
+                "{name:?} {folder:?}"
+            );
+            assert_eq!(settings.target_problem(0, None), None);
         }
     }
 
@@ -919,9 +934,24 @@ limit_mb = 2000
     fn two_targets_with_one_folder_name_each_other() {
         let mut settings = all_changed();
         settings.targets[4] = target("Again", "./picks/");
-        assert_eq!(settings.target_problem(0), Some(TargetProblem::SameAs(4)));
-        assert_eq!(settings.target_problem(4), Some(TargetProblem::SameAs(0)));
-        assert_eq!(settings.target_problem(8), None);
+        assert_eq!(
+            settings.target_problem(0, None),
+            Some(TargetProblem::SameAs(4))
+        );
+        assert_eq!(
+            settings.target_problem(4, None),
+            Some(TargetProblem::SameAs(0))
+        );
+        assert_eq!(settings.target_problem(8, None), None);
+
+        settings.targets[7].folder = "~/best".into();
+        settings.targets[8].folder = "/home/u/best/".into();
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(settings.target_problem(7, None), None);
+        for (i, other) in [(7, 8), (8, 7)] {
+            let same = Some(TargetProblem::SameAs(other));
+            assert_eq!(settings.target_problem(i, home), same);
+        }
     }
 
     #[test]

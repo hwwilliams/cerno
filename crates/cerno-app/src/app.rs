@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cerno_core::{Cache, Folder, Mark, MoveTarget, Scan, Settings, ShotDetails, Size, Turn};
+use cerno_core::{Cache, Folder, Mark, MoveTarget, Photo, Scan, Settings, ShotDetails, Size, Turn};
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
 use crate::apply_dialog::{ApplyDialog, Window};
@@ -626,10 +626,11 @@ impl App {
         {
             return others;
         }
-        let rows = list::rows(scan.scanned(), root);
-        let mut others = rows.iter().filter(|row| !row.key.starts_with(selected));
-        let others =
-            others.any(|row| matches!(self.marks.known(&row.key), None | Some(Ok(Some(_)))));
+        let scanned = scan.scanned();
+        // A scan that failed is done, though it never listed the folders.
+        let listing = !(scanned.is_listed() || scanned.is_done());
+        let others = listing
+            || (scanned.tree()).is_some_and(|tree| marked_outside(tree, selected, &self.marks));
         self.others_marked = Some((from, others));
         others
     }
@@ -1326,7 +1327,7 @@ impl App {
                 return self.notice.say(text);
             }
             // One typed into the settings file by hand.
-            MarkKey::Target(i) if settings.target_problem(i).is_some() => {
+            MarkKey::Target(i) if settings.target_problem(i, list::home()).is_some() => {
                 let n = i + 1;
                 let text = format!("Move target {n} can't be used. Press , to correct it.");
                 return self.notice.warn(text);
@@ -1462,7 +1463,8 @@ impl App {
             all: &|| list::rows(scanned, root),
             built_at: self.built_at,
             // Also while capture times come in, since they still sort the photos again.
-            is_looking: self.stale || !scanned.is_done(),
+            looking: list::progress(scanned.is_listed(), scanned.is_done())
+                .or(self.stale.then_some("Looking for photos…")),
             filter: self.show.picked().map(Choice::label),
             root,
             marks: &mut self.marks,
@@ -1493,6 +1495,8 @@ impl App {
             }
             Err(_) => {
                 self.notice.warn("Applying the marks stopped partway.");
+                // It isn't known which photos went, so none can be undone.
+                self.marks.clear();
                 self.read_again(&HashSet::new());
             }
         }
@@ -1511,6 +1515,8 @@ impl App {
         self.current.start_at(next.map(|row| row.key.clone()));
         let wake = self.ctx.clone();
         self.scan = Some(Scan::start(root, move || wake.request_repaint()));
+        // A photo that failed may have a mark that another app changed.
+        self.marks.read_again();
         self.stale = true;
         self.built_at = None;
         self.in_view = true;
@@ -1949,6 +1955,18 @@ pub(crate) fn paint_fitted(
 /// shows at once. Otherwise rebuilds wait for `REBUILD_EVERY`.
 fn rebuild_now(picked_folder: bool, scan_done: bool, since: Duration) -> bool {
     picked_folder || scan_done || since >= REBUILD_EVERY
+}
+
+/// Whether `folder` has a photo outside of `selected` that is marked, or whose mark hasn't been read.
+fn marked_outside(folder: &Folder, selected: &Path, marks: &Marks) -> bool {
+    if folder.path() == selected {
+        return false;
+    }
+    let may_be_marked = |photo: &Photo| {
+        list::key(photo).is_some_and(|key| matches!(marks.known(key), None | Some(Ok(Some(_)))))
+    };
+    folder.photos().iter().any(may_be_marked)
+        || (folder.children().iter()).any(|child| marked_outside(child, selected, marks))
 }
 
 /// One folder in the tree with its count, which includes its subfolders (D-31), then its

@@ -495,6 +495,15 @@ impl Marks {
         self.version += 1;
     }
 
+    /// Has the next `want` read every sidecar again, as some may have changed on the disk. What's known
+    /// shows until then, and undo stays. Only for when no mark is waiting to be written.
+    pub fn read_again(&mut self) {
+        self.asked.clear();
+        for held in self.marks.values_mut() {
+            held.write = 0;
+        }
+    }
+
     /// Starts over, for a folder opened again, so marks changed since are read afresh. The writes
     /// still waiting go first, so the marks made show until they're read back. Undo doesn't go back
     /// past this.
@@ -851,6 +860,33 @@ pub(crate) mod tests {
         marks.want(&rows);
         settle(&mut marks, &rows, 1);
         assert_eq!(marks.get(&rows[1].key), move_to("./picks").as_ref());
+    }
+
+    #[test]
+    fn a_mark_read_again_is_the_one_on_the_disk_and_undo_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        marks.set(&rows[0], Some(Mark::Delete));
+        marks.set(&rows[1], Some(Mark::Delete));
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        write_mark(&rows[0].photo, move_to("./picks").as_ref()).unwrap();
+        marks.read_again();
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        marks.want(&rows);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while marks.get(&rows[0].key) != move_to("./picks").as_ref() {
+            assert!(Instant::now() < deadline, "the new mark never came");
+            thread::sleep(Duration::from_millis(1));
+            assert!(marks.poll().is_empty());
+        }
+        assert_eq!(marks.get(&rows[1].key), Some(&Mark::Delete));
+        assert_eq!(marks.undo().unwrap().key, rows[1].key);
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(cerno_core::read_mark(&rows[1].photo).unwrap(), None);
     }
 
     #[test]
