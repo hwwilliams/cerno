@@ -18,6 +18,7 @@ use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
 use crate::details::Details;
+use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
 use crate::focus;
@@ -164,6 +165,8 @@ enum Dialog {
     KeyList,
     /// Ctrl+Enter, or Cmd+Enter on a Mac.
     Apply,
+    /// E.
+    Export,
 }
 
 pub struct App {
@@ -251,6 +254,7 @@ pub struct App {
     key_list: KeyList,
     apply: ApplyDialog,
     clear: ClearDialog,
+    export: ExportDialog,
     /// What `more_marked` gave last, and what it was worked out from.
     more_marked: Option<((u64, Option<Instant>), bool)>,
     /// The marks in every folder are read as photos come and go, since Apply marks or Clear marks was
@@ -318,6 +322,7 @@ impl App {
             key_list: KeyList::default(),
             apply: ApplyDialog::default(),
             clear: ClearDialog::default(),
+            export: ExportDialog::default(),
             more_marked: None,
             all_marks: false,
             notice: Notice::default(),
@@ -643,6 +648,10 @@ impl App {
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
                 self.open(folder);
+            }
+            let export = ui.add_enabled(self.scan.is_some(), egui::Button::new("Export"));
+            if export.on_hover_text("E").clicked() {
+                self.export.open();
             }
             let Some(path) = &self.selected else {
                 return;
@@ -1464,6 +1473,7 @@ impl App {
             || self.key_list.is_open()
             || self.apply.is_open()
             || self.clear.is_open()
+            || self.export.is_open()
             || self.menu.is_open()
     }
 
@@ -1540,6 +1550,7 @@ impl App {
                 egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
                 egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
+                egui::Key::E => once(Act::Open(Dialog::Export)),
                 // Not `once`. With Shift let go first, the key comes up as a /, so egui takes
                 // the next ? for a repeat.
                 egui::Key::Questionmark => Some(Act::Open(Dialog::KeyList)),
@@ -1641,6 +1652,8 @@ impl App {
             // With no folder there's nothing to apply, and nothing to draw the dialog from.
             Act::Open(Dialog::Apply) if self.scan.is_none() => {}
             Act::Open(Dialog::Apply) => self.apply.open(),
+            Act::Open(Dialog::Export) if self.scan.is_none() => {}
+            Act::Open(Dialog::Export) => self.export.open(),
             Act::Move(step) => {
                 let columns = if self.layout == Layout::Grid && !self.full_view {
                     self.columns
@@ -1862,6 +1875,7 @@ impl App {
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         self.show_mark_dialogs(ctx);
+        self.show_export(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
@@ -1921,6 +1935,47 @@ impl App {
         }
     }
 
+    /// Draws the Export dialog when it's open. Once an export has ended, a message says how it went, and
+    /// the folders it saved files in are read again.
+    fn show_export(&mut self, ctx: &egui::Context) {
+        match self.export.poll() {
+            Some(Ok(outcome)) => {
+                if let Some(done) = outcome.done() {
+                    self.notice.say(done);
+                }
+                for problem in outcome.problems() {
+                    self.notice.warn(problem);
+                }
+                if let Some(scan) = &self.scan {
+                    scan.read_again(outcome.folders.into_iter().collect());
+                }
+            }
+            Some(Err(_)) => self.notice.warn("The export stopped partway."),
+            None => {}
+        }
+        let (Some(scan), Some(root)) = (&self.scan, &self.root) else {
+            return;
+        };
+        if !self.export.is_open() {
+            return;
+        }
+        let scanned = scan.scanned();
+        let window = export_dialog::Window {
+            current: self.current.index().and_then(|i| self.rows.get(i)),
+            show: &self.show,
+            selection: &self.selection,
+            marks: &self.marks,
+            details: &self.details,
+            settings: &self.settings.in_use,
+            looking: list::progress(scanned.is_listed(), scanned.is_done())
+                .or(self.stale.then_some("Looking for photos…")),
+            scanned,
+            root,
+            export_folder: &self.export_folder.1,
+        };
+        self.export.show(ctx, &window);
+    }
+
     /// The OS window title: the selected folder's name.
     fn update_window_title(&mut self, ctx: &egui::Context) {
         let title = match &self.selected {
@@ -1939,6 +1994,7 @@ impl Drop for App {
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
+        self.export.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
         if self.settings.finish() {
