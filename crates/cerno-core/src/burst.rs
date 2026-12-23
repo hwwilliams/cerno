@@ -133,6 +133,10 @@ mod tests {
         // The count starts over.
         let over = [(1, 0x7fff), (2, 0), (3, 1), (4, 5), (5, 6)];
         assert_eq!(all_counted(&over), [vec![0, 1, 2], vec![3, 4]]);
+        // One that skips a count, though not by as much as a later burst would.
+        assert_eq!(all_counted(&[(2, 12), (3, 14)]), [[0, 1]]);
+        // The count is an earlier one.
+        assert_eq!(all_counted(&[(1, 20), (2, 19)]), [[0; 0]; 0]);
         // A camera that counts a burst as one photo.
         assert_eq!(all_counted(&[(1, 11), (2, 11), (3, 11)]), [[0, 1, 2]]);
         // Without a count, nothing tells them apart.

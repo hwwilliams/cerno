@@ -556,11 +556,14 @@ pub(crate) mod tests {
                 [part(x, theirs[9]), part(y, theirs[10])]
             });
             assert_eq!(ours.focus, focus, "{name}");
-            let frame = Frame {
-                number: theirs[11].parse().unwrap(),
-                image_count: Some(theirs[12].parse().unwrap()),
-            };
-            assert_eq!(ours.frame, Some(frame).filter(|f| f.number > 0), "{name}");
+            // A tag that the camera didn't write is a "-".
+            let number = theirs[11].parse().ok().filter(|number| *number > 0);
+            let image_count = theirs[12].parse().ok();
+            let frame = number.map(|number| Frame {
+                number,
+                image_count,
+            });
+            assert_eq!(ours.frame, frame, "{name}");
         }
     }
 }
