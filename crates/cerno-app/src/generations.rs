@@ -60,11 +60,18 @@ impl Generations {
         self.changed.insert(key.into(), Changed { at, unmade });
     }
 
-    /// Whether `key`'s photo changed and hasn't been made since, so the cache can't be trusted. It's made
-    /// from its file now, so the next call gives false.
-    pub fn make(&mut self, key: &Path) -> bool {
-        let changed = self.changed.get_mut(key.as_os_str());
-        changed.is_some_and(|changed| std::mem::take(&mut changed.unmade))
+    /// Whether `key`'s photo changed and nothing has been made from its file since, so the cache can't be
+    /// trusted.
+    pub fn is_unmade(&self, key: &Path) -> bool {
+        let changed = self.changed.get(key.as_os_str());
+        changed.is_some_and(|changed| changed.unmade)
+    }
+
+    /// Something was made from the file `key`'s photo has now, so the cache is right again.
+    pub fn made(&mut self, key: &Path) {
+        if let Some(changed) = self.changed.get_mut(key.as_os_str()) {
+            changed.unmade = false;
+        }
     }
 }
 
@@ -89,13 +96,14 @@ mod tests {
         let changed = [generations.of(a), generations.of(b)];
         assert_ne!(changed[0], start[0]);
         assert_eq!(changed[1], start[1]);
-        assert!(!generations.make(b));
+        assert!(!generations.is_unmade(b));
         generations.start_over();
         for (key, old) in [(a, start[0]), (a, changed[0]), (b, start[1])] {
             assert_ne!(generations.of(key), old);
         }
         assert_eq!(generations.of(a), generations.of(b));
-        assert!(generations.make(a), "the cache may have the old one");
-        assert!(!generations.make(a));
+        assert!(generations.is_unmade(a), "the cache may have the old one");
+        generations.made(a);
+        assert!(!generations.is_unmade(a));
     }
 }
