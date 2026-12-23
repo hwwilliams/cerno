@@ -7,10 +7,21 @@ use crate::pairing::Photo;
 /// Photos that follow each other in a folder, and are one burst or may turn out to be.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Run<'a> {
-    pub photos: Vec<&'a Photo>,
+    pub photos: Vec<Member<'a>>,
     /// Whether they are one burst or bracket. Otherwise a photo that decides it hasn't been read yet.
     pub is_burst: bool,
 }
+
+/// A photo in a run.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Member<'a> {
+    pub photo: &'a Photo,
+    /// It's an edited copy of the frame before it (D-131).
+    pub is_copy: bool,
+}
+
+/// What's known of a photo's `ShotDetails::frame`. None when it hasn't been read yet.
+type Known = Option<Option<Frame>>;
 
 /// The bursts among the `photos` of one folder, in the folder's order, and the photos that may be in
 /// one once more of them are read. `frame` gives a photo's `ShotDetails::frame`, or None when it hasn't
@@ -18,27 +29,95 @@ pub struct Run<'a> {
 ///
 /// The next photo joins a burst when its number is higher than the one before, unless the camera's
 /// image count shows that it's from a later burst. So a burst with frames missing is still one, its
-/// first frame too. A frame on its own isn't a burst. A duplicate (D-72) is passed over, since it
-/// repeats a number.
-pub fn bursts<'a>(
-    photos: &'a [Photo],
-    frame: impl Fn(&Photo) -> Option<Option<Frame>>,
-) -> Vec<Run<'a>> {
-    let photos = photos.iter().filter(|photo| !photo.is_duplicate());
-    let frames: Vec<_> = photos.map(|photo| (photo, frame(photo))).collect();
-    let runs = frames.chunk_by(|(_, before), (_, next)| may_follow(*before, *next));
+/// first frame too. It carries on past an edited copy of a frame. A frame on its own isn't a burst,
+/// even with a copy. A duplicate (D-72) is passed over, since it repeats a number.
+pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Known) -> Vec<Run<'a>> {
+    let shots = shots(photos.iter().filter(|photo| !photo.is_duplicate()), frame);
+    let runs = shots.chunk_by(|before, next| may_follow(before.frame, next.frame));
     // A photo on its own can't be in a burst, whatever its number turns out to be.
     let runs = runs.filter(|run| run.len() > 1);
     runs.map(|run| Run {
-        photos: run.iter().map(|(photo, _)| *photo).collect(),
-        is_burst: run.iter().all(|(_, frame)| frame.is_some()),
+        photos: run.iter().flat_map(Shot::members).collect(),
+        is_burst: run.iter().all(|shot| shot.frame.is_some()),
     })
     .collect()
 }
 
+/// A photo from the camera, with its edited copies.
+struct Shot<'a> {
+    photo: &'a Photo,
+    frame: Known,
+    copies: Vec<&'a Photo>,
+}
+
+impl<'a> Shot<'a> {
+    fn members(&self) -> impl Iterator<Item = Member<'a>> {
+        let copies = self.copies.iter().map(|copy| (*copy, true));
+        let photos = std::iter::once((self.photo, false)).chain(copies);
+        photos.map(|(photo, is_copy)| Member { photo, is_copy })
+    }
+}
+
+/// Puts each edited copy with the photo it's of, which is the nearest one before it that isn't a copy.
+fn shots<'a>(
+    photos: impl Iterator<Item = &'a Photo>,
+    frame: impl Fn(&Photo) -> Known,
+) -> Vec<Shot<'a>> {
+    let mut shots: Vec<Shot> = Vec::new();
+    let mut original: Option<(&Photo, Known)> = None;
+    for photo in photos {
+        let own = frame(photo);
+        let is_copy = match original {
+            Some((original, of)) if is_named_after(photo, original) => is_copy(of, own),
+            _ => Some(false),
+        };
+        if is_copy == Some(true)
+            && let Some(shot) = shots.last_mut()
+        {
+            shot.copies.push(photo);
+            continue;
+        }
+        if is_copy == Some(false) {
+            original = Some((photo, own));
+        }
+        shots.push(Shot {
+            photo,
+            // One that may be a copy or a frame is as good as unread.
+            frame: own.filter(|_| is_copy.is_some()),
+            copies: Vec::new(),
+        });
+    }
+    shots
+}
+
+/// Whether a photo with the frame `own`, named after one with the frame `of`, is an edited copy of it. A
+/// copy has the same frame, or none when the editor left the maker notes out. One with another frame is
+/// a photo of its own, as when the camera's files were renamed to "beach", "beach-1" and so on. None
+/// when that isn't known yet.
+fn is_copy(of: Known, own: Known) -> Option<bool> {
+    match (of, own) {
+        (_, Some(None)) => Some(true),
+        (Some(of), Some(Some(own))) => Some(of.is_some_and(|of| is_same_frame(of, own))),
+        _ => None,
+    }
+}
+
+/// Whether the photo's name is that of `original` with more after it, such as "DSCF0002-edit". A digit
+/// right after it makes another number.
+fn is_named_after(photo: &Photo, original: &Photo) -> bool {
+    let [name, original] = [photo, original].map(|photo| photo.base().as_encoded_bytes());
+    let more = name.strip_prefix(original).and_then(<[u8]>::first);
+    more.is_some_and(|c| !c.is_ascii_digit())
+}
+
+/// Whether two photos are of one frame.
+fn is_same_frame(a: Frame, b: Frame) -> bool {
+    a.number == b.number && b.taken_since(a).is_none_or(|taken| taken == 0)
+}
+
 /// Whether the photo `next` can be in the same burst as the one `before` it. One that hasn't been read
 /// may have any number.
-fn may_follow(before: Option<Option<Frame>>, next: Option<Option<Frame>>) -> bool {
+fn may_follow(before: Known, next: Known) -> bool {
     match (before, next) {
         (Some(None), _) | (_, Some(None)) => false,
         (Some(Some(before)), Some(Some(next))) => is_later_frame(before, next),
@@ -78,7 +157,7 @@ mod tests {
             .into_iter()
             .partition(|run| run.is_burst);
         let places = |runs: Vec<Run>| {
-            let places = |run: Run| run.photos.into_iter().map(at).collect();
+            let places = |run: Run| run.photos.iter().map(|member| at(member.photo)).collect();
             runs.into_iter().map(places).collect()
         };
         (places(bursts), places(unread))
@@ -178,7 +257,85 @@ mod tests {
         };
         assert!(run.is_burst);
         assert_eq!(run.photos.len(), 3);
-        assert!(run.photos.iter().all(|photo| !photo.is_duplicate()));
+        assert!(run.photos.iter().all(|m| !m.photo.is_duplicate()));
+    }
+
+    /// The runs among photos with these names and frames, in the order of their names. Each photo is
+    /// given by its name, with a "+" after a copy's, and a run that may not be a burst starts with a "?".
+    fn named(photos: &[(&str, Known)]) -> Vec<String> {
+        let files = photos.iter().map(|(name, _)| format!("/s/{name}.jpg"));
+        let paired = crate::pair(files.map(PathBuf::from));
+        let name = |photo: &Photo| photo.base().to_str().unwrap().to_owned();
+        let known = |photo: &Photo| photos.iter().find(|p| p.0 == name(photo)).unwrap().1;
+        let runs = bursts(&paired, known).into_iter().map(|run| {
+            let photos = run.photos.iter();
+            let names = photos.map(|m| name(m.photo) + if m.is_copy { "+" } else { "" });
+            let start = if run.is_burst { "" } else { "?" };
+            start.to_owned() + &names.collect::<Vec<_>>().join(" ")
+        });
+        runs.collect()
+    }
+
+    #[test]
+    fn a_burst_carries_on_past_an_edited_copy() {
+        let counted = |number| Some(frame(number, Some(10 + number)));
+        let [one, two, three] = [1, 2, 3].map(counted);
+        // The copy has its frame's numbers, only one of them, or none.
+        for copy in [two, Some(frame(2, None)), Some(None)] {
+            for name in ["a2-edit", "a2 (1)", "a2_v2", "a2b"] {
+                let photos = [("a1", one), ("a2", two), (name, copy), ("a3", three)];
+                assert_eq!(named(&photos), [format!("a1 a2 {name}+ a3")]);
+            }
+        }
+        // At either end, and two of one frame.
+        let photos = [
+            ("a1", one),
+            ("a1-bw", one),
+            ("a1-edit", Some(None)),
+            ("a3", three),
+            ("a3-edit", three),
+        ];
+        assert_eq!(named(&photos), ["a1 a1-bw+ a1-edit+ a3 a3-edit+"]);
+        // One frame and its copy.
+        assert!(named(&[("a1", one), ("a1-edit", one)]).is_empty());
+    }
+
+    #[test]
+    fn a_photo_thats_no_copy_isnt_taken_for_one() {
+        let [one, two, three] = [1, 2, 3].map(|number| Some(frame(number, None)));
+        // A burst that was renamed.
+        let renamed = [("a", one), ("a-1", two), ("a-2", three)];
+        assert_eq!(named(&renamed), ["a a-1 a-2"]);
+        // Another photo that sorts between two frames.
+        for name in ["a20", "b"] {
+            let photos = [("a1", one), ("a2", two), (name, Some(None)), ("c", three)];
+            assert_eq!(named(&photos), ["a1 a2"], "{name}");
+        }
+        // The same number in another burst.
+        let later = Some(frame(2, Some(30)));
+        let photos = [
+            ("a1", Some(frame(1, Some(11)))),
+            ("a2", Some(frame(2, Some(12)))),
+            ("a2-x", later),
+        ];
+        assert_eq!(named(&photos), ["a1 a2"]);
+    }
+
+    #[test]
+    fn a_photo_that_may_be_a_copy_leaves_its_burst_undecided() {
+        let [one, two, three] = [1, 2, 3].map(|number| Some(frame(number, None)));
+        let photos = |original, copy| {
+            [
+                ("a1", one),
+                ("a2", original),
+                ("a2-edit", copy),
+                ("a3", three),
+            ]
+        };
+        assert_eq!(named(&photos(two, None)), ["?a1 a2 a2-edit a3"]);
+        assert_eq!(named(&photos(None, two)), ["?a1 a2 a2-edit a3"]);
+        // One with no number is a copy, whatever the other has.
+        assert_eq!(named(&photos(None, Some(None))), ["?a1 a2 a2-edit+ a3"]);
     }
 
     /// Run with `cargo test -- --ignored`.
@@ -195,7 +352,7 @@ mod tests {
             .map(|run| {
                 run.photos
                     .iter()
-                    .map(|p| p.base().to_str().unwrap())
+                    .map(|m| m.photo.base().to_str().unwrap())
                     .collect()
             })
             .collect();
