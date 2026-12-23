@@ -634,24 +634,28 @@ fn copy_then_remove(
 ) -> io::Result<(Went, Option<NewCopy>)> {
     let mut file = create_new(to, true)?;
     let own = Id::of_meta(&file.metadata()?);
-    let copied = copy_into(from, &mut file).and_then(|original| {
-        if only.is_some_and(|only| original.id().ok() != Some(only)) {
-            return Err(not_the_one());
-        }
-        let version = Version::from_meta(&file.metadata()?)?;
-        // Its name has to be safe too before the original goes.
-        sync_names(to)?;
-        let copy = Held {
-            version,
-            file,
-            sum: original.sum,
-            gone: false,
-        };
-        Ok((original, copy))
-    });
-    let (original, copy) = copied.inspect_err(|_| {
+    let undo = |e: io::Error| {
         let _ = remove_only(to, own);
-    })?;
+        e
+    };
+    let original = copy_into(from, &mut file).map_err(undo)?;
+    let safe = match only {
+        Some(only) if original.id().ok() != Some(only) => Err(not_the_one()),
+        // Its name has to be safe too before the original goes.
+        _ => sync_names(to),
+    };
+    // Once the original is gone, nothing is deleted any more. This may be the last copy.
+    if let Err(e) = safe
+        && !original.gone
+    {
+        return Err(undo(e));
+    }
+    let copy = Held {
+        version: Version::from_meta(&file.metadata()?)?,
+        file,
+        sum: original.sum,
+        gone: false,
+    };
     #[cfg(test)]
     hooks::after_copy(to);
     let version = original.version;
@@ -1363,10 +1367,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rename_that_copies_keeps_the_copy_of_a_file_that_went() {
-        for rename in [copy_then_remove, RENAMES[3]] {
+        let ways = [copy_then_remove, RENAMES[3]];
+        for (rename, no_sync) in ways.map(|way| [(way, false), (way, true)]).concat() {
             let tmp = tempfile::tempdir().unwrap();
             let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
             fs::write(&from, "the last one").unwrap();
+            hooks::NO_SYNC.set(no_sync);
             hooks::on_read(|read| fs::remove_file(read).unwrap());
             // Another app takes the name right after.
             let theirs = from.clone();
