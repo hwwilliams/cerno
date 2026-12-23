@@ -896,6 +896,46 @@ fn undo_finds_a_photo_that_got_its_jpeg_since_it_was_marked() {
     wait_for_mark(&photo, None);
 }
 
+/// On a Mac, both sidecars would be the same file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mark_goes_to_the_sidecar_that_another_app_put_first() {
+    let tmp = shoot(&[("a.jpg", 1)]);
+    let root = tmp.path();
+    fs::write(root.join("a.xmp"), rated(3)).unwrap();
+    let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
+    let mut harness = open_to_mark(root, with_targets(&[]));
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    // The photo goes by a.XMP from now on, as its name comes first (D-72).
+    put(root, "a.XMP", rated(3).as_bytes());
+    wait_for_label(&mut harness, "a  ·  JPG only");
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.XMP", |_| deletes("a.XMP"));
+}
+
+/// As above.
+#[cfg(target_os = "linux")]
+#[test]
+fn undo_goes_to_the_sidecar_that_another_app_put_first() {
+    let tmp = shoot(&[("a.jpg", 1)]);
+    let root = tmp.path();
+    fs::write(root.join("a.xmp"), rated(3)).unwrap();
+    let deletes = |name| fs::read_to_string(root.join(name)).is_ok_and(|text| text.contains("-1"));
+    let mut harness = open_to_mark(root, with_targets(&[]));
+    press(&mut harness, egui::Key::X);
+    until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
+    put(root, "a.XMP", rated(-1).as_bytes());
+    // Long enough for Cerno to hear of it, since it shows nothing new.
+    let heard = Instant::now();
+    until(&mut harness, "a second", |_| {
+        heard.elapsed() > Duration::from_secs(1)
+    });
+    press_undo(&mut harness);
+    until(&mut harness, "no mark in a.XMP", |_| !deletes("a.XMP"));
+    assert!(deletes("a.xmp"));
+}
+
 #[test]
 fn a_zoomed_photo_stays_where_it_is_when_another_app_rates_it() {
     let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));

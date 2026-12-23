@@ -119,6 +119,10 @@ impl Show {
         &self.photos
     }
 
+    pub fn photos_mut(&mut self) -> &mut [Row] {
+        &mut self.photos
+    }
+
     pub fn filter(&self) -> &Filter {
         &self.filter
     }
@@ -170,12 +174,12 @@ impl Show {
     }
 
     /// Takes in the folder's photos, as the scan has them now. Gives the keys of those that are gone.
-    pub fn set_photos(&mut self, photos: Vec<Row>) -> Vec<PathBuf> {
+    pub fn set_photos(&mut self, photos: Vec<Row>) -> HashSet<PathBuf> {
         // Whole strings hash faster than paths, which go part by part.
         let there: HashSet<&OsStr> = photos.iter().map(|row| row.key.as_os_str()).collect();
         let before = std::mem::take(&mut self.photos).into_iter();
         let gone = before.map(|row| row.key);
-        let gone: Vec<PathBuf> = gone
+        let gone: HashSet<PathBuf> = gone
             .filter(|key| !there.contains(key.as_os_str()))
             .collect();
         // Another photo may come by the name of one of them. One kept before the scan found it isn't

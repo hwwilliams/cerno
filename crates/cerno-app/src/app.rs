@@ -1,6 +1,6 @@
 //! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -310,16 +310,27 @@ impl App {
         if scan.poll() {
             self.stale = true;
         }
+        let mut sidecars = HashMap::new();
         for change in scan.take_changes() {
             let Some(key) = change.photo.key().map(Path::to_path_buf) else {
                 continue;
             };
             if change.files {
                 self.changed.insert(key.clone());
+            } else {
+                sidecars.insert(key.clone(), change.photo.clone());
             }
             // Also when its files changed. It may be another photo with the same name, which has a
             // mark of its own.
             self.marks.renew(key, change.photo);
+        }
+        // The rows aren't built again for these, and one may have another sidecar now.
+        if !sidecars.is_empty() {
+            for row in self.show.photos_mut().iter_mut().chain(&mut self.rows) {
+                if let Some(photo) = sidecars.get(&row.key) {
+                    row.photo = photo.clone();
+                }
+            }
         }
         if let Some(why) = scan.take_unwatched() {
             self.notice.warn(list::unwatched(&why));
@@ -337,9 +348,8 @@ impl App {
         }
         let began = Instant::now();
         if let Some(selected) = &self.selected {
-            for gone in self.show.set_photos(list::rows(scan.scanned(), selected)) {
-                self.marks.forget(&gone);
-            }
+            let gone = self.show.set_photos(list::rows(scan.scanned(), selected));
+            self.marks.forget(&gone);
             self.name_slot = None;
         }
         for key in self.changed.drain() {
@@ -1372,12 +1382,12 @@ impl App {
             return self.notice.say("Nothing to undo.");
         };
         // It may have got or lost a JPEG since, and then its row has another key.
-        let key_now = |show: &Show| {
+        let row_now = |show: &Show| {
             let photos = show.photos();
-            Some(photos[browse::row_of(photos, &row.key)?].key.clone())
+            Some(photos[browse::row_of(photos, &row.key)?].clone())
         };
-        let mut key = key_now(&self.show);
-        if key.is_none()
+        let mut now = row_now(&self.show);
+        if now.is_none()
             && let Some(folder) = row.key.parent()
         {
             // One picked earlier in this frame is still the last viewed in the folder it leaves.
@@ -1389,16 +1399,16 @@ impl App {
             // Takes in the folder's photos now, for the next key and for scrolling to this one.
             self.picked_folder = true;
             self.refresh();
-            key = key_now(&self.show);
+            now = row_now(&self.show);
         }
-        if let Some(key) = &key {
-            self.show.keep(key);
+        if let Some(now) = &now {
+            self.show.keep(&now.key);
             self.update_rows();
-            if let Some(i) = self.rows.iter().position(|r| r.key == *key) {
+            if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
                 self.current.pick(&self.rows, i);
             }
         }
-        self.marks.undo(key.as_ref().unwrap_or(&row.key));
+        self.marks.undo(now.as_ref().unwrap_or(&row));
         self.flash.clear();
         self.notice.say("Mark undone.");
     }
