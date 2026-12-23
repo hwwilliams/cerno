@@ -2024,6 +2024,18 @@ impl App {
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         let emptied = self.settings.show(ctx);
+        // Later crash reports and log files have the cache's new limit, and its size once emptied.
+        let saved = std::mem::take(&mut self.settings.saved);
+        if let Some(system) = self.system.as_ref().filter(|_| saved || emptied) {
+            let limit = self.settings.in_use.cache_limit();
+            system.set_cache_limit(limit);
+            if emptied {
+                system.set_cache(CacheUse {
+                    size: Some(0),
+                    limit,
+                });
+            }
+        }
         if std::mem::take(&mut self.settings.logs_asked)
             && let Some(folder) = self.settings.log_folder.clone()
         {
@@ -5162,11 +5174,30 @@ mod tests {
     }
 
     #[test]
-    fn copy_system_info_copies_the_details_and_says_so() {
-        let (tmp, mut harness, _asked) = with_menu(&["a.jpg"], false);
-        let details = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), None));
-        harness.state_mut().system = Some(details.clone());
-        harness.state_mut().settings.section = Section::About;
+    fn copy_system_info_copies_the_details_with_the_cache_counted_and_says_so() {
+        let tmp = shoot(&["a.jpg"]);
+        let limit = 300 * cerno_core::settings::MB;
+        let cache = Arc::new(Cache::new(&tmp.path().join("cache"), limit));
+        let mut app = App::new(
+            &egui::Context::default(),
+            Some(tmp.path().into()),
+            Some(cache),
+        );
+        settle(&mut app);
+        app.settings.in_use.cache_limit_mb = 300;
+        app.settings.section = Section::About;
+        let details = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), Some(limit)));
+        let app = app.with_details(details.clone());
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        assert!(
+            details
+                .text()
+                .ends_with("\nCache: size not known, limit 300 MB")
+        );
         harness.key_press(egui::Key::Comma);
         harness.run();
         harness.get_by_label("Copy system info").click();
@@ -5185,6 +5216,8 @@ mod tests {
         let copied = copied.expect("nothing was copied");
         assert_eq!(copied, details.text());
         assert!(copied.starts_with("Cerno ") && copied.contains(", commit 1a2b3c4d5e6f\n"));
+        // Counted at the copy, and shared with the crash reports and the log.
+        assert!(copied.ends_with(" MB of 300 MB"), "{copied}");
         let folder = tmp.path().to_string_lossy();
         assert!(!copied.contains(folder.as_ref()), "{copied}");
     }

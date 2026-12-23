@@ -37,10 +37,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_commit_is_the_one_checked_out_or_none() {
-        // Tests run from a git checkout, or from a build given `CERNO_COMMIT`.
-        let commit = commit().expect("a commit");
-        assert!(!commit.contains(char::is_whitespace), "{commit}");
+    fn the_commit_is_one_word_or_none() {
+        // A build from a source tarball has none.
+        if let Some(commit) = commit() {
+            assert!(
+                commit.chars().all(|c| c.is_ascii_alphanumeric()),
+                "{commit}"
+            );
+        }
     }
 
     #[test]
