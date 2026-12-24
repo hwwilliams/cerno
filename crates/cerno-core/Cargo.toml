@@ -70,3 +70,7 @@ cerno-test-files = { path = "../cerno-test-files" }
 # on Linux alone.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gungraun = "0.20.2"
+
+[[bench]]
+name = "slow_paths"
+harness = false
