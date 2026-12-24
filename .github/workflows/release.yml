@@ -83,14 +83,17 @@ jobs:
       - run: packaging/linux/build-appimage.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
+      # With the notices that the step above made.
       - run: packaging/linux/build-packages.sh
         env:
+          CERNO_NOTICES: target/notices/notices.txt
           CERNO_VERSION: ${{ needs.version.outputs.version }}
       # For the upgrade in the packages job. The version 0.1.0-a sorts before every test build of
       # 0.1.0.
       - name: Build older packages to upgrade from
         run: CERNO_VERSION=${VERSION%%-*}-a packaging/linux/build-packages.sh target/older
         env:
+          CERNO_NOTICES: target/notices/notices.txt
           VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -99,12 +102,14 @@ jobs:
             target/dist/*.deb
             target/dist/*.rpm
             target/dist/*.pkg.tar.zst
+          compression-level: 0
           if-no-files-found: error
       # The release takes only the artifacts whose names start with release-.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: older-packages
           path: target/older/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -138,7 +143,7 @@ jobs:
             image: opensuse/leap:16.0@sha256:709fcfbedc4c14104f43dfcdf601342d947c25051c8f9242bbff7d08965b52b4
             type: rpm
           - system: Arch
-            image: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+            image: archlinux:base@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
             type: pkg.tar.zst
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,7 +196,7 @@ jobs:
           merge-multiple: true
       # Signs the AppImage and the .dmg with Cerno's update key, since Cerno installs no file
       # that fails this check (D-135). The packages are signed too, so that anyone can check a
-      # download. Each signature names its file, so it can't stand in for
+      # download. Only the notices, which nobody installs, go without. Each signature names its file, so it can't stand in for
       # another. The key is a minisign 2 SLH-DSA key, which Ubuntu's minisign can't use. So the
       # step takes minisign's own build, checked against its hash (D-171). The key has no
       # password, and minisign gets no input, so a key with one fails here instead of waiting.
@@ -216,7 +221,8 @@ jobs:
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" >"$key")
           cd "$GITHUB_WORKSPACE/dist"
-          for file in *.AppImage *.deb *.rpm *.pkg.tar.zst *.dmg; do
+          for file in *; do
+            if [[ $file == *-notices.txt ]]; then continue; fi
             "$minisign" -S -s "$key" -t "file:$file" -x "$file.minisig" -m "$file" </dev/null
             "$minisign" -V -p "$GITHUB_WORKSPACE/packaging/update-key.pub" -x "$file.minisig" -m "$file"
           done

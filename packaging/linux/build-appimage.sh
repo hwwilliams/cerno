@@ -46,5 +46,5 @@ mkdir -p target/dist
 # Unpacking appimagetool instead of mounting it means the build needs no FUSE.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
     --runtime-file "$tools/runtime-x86_64" "$appdir" "$out"
-cp "$notices" "target/dist/Cerno-$version-notices.txt"
+cp "$appdir/usr/share/doc/cerno/notices.txt" "target/dist/Cerno-$version-notices.txt"
 echo "$out"

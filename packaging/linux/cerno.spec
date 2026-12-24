@@ -1,5 +1,5 @@
-# The .rpm for Fedora and openSUSE (D-175). build-packages.sh gives the version and the folder with
-# the files, which are built already.
+# The .rpm for Fedora and openSUSE (D-175). build-packages.sh gives the version, the packager and the
+# folder with the files, which are built already.
 
 # The same program as in the other downloads, so nothing is stripped and there's no debug package.
 %global debug_package %{nil}
@@ -12,7 +12,6 @@ Release: 1
 Summary: Sort through JPEG and Fujifilm RAF shoots
 License: GPL-3.0-or-later
 URL: https://github.com/hwwilliams/cerno
-Packager: Cerno <https://github.com/hwwilliams/cerno>
 
 # rpmbuild finds glibc and libgcc by itself. Cerno opens these while it runs. The two systems have
 # other names for the packages, but the same names for the files in them.

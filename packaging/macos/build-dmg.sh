@@ -14,7 +14,7 @@ cd "$root"
 metadata=$(cargo metadata --no-deps --format-version 1)
 version=${CERNO_VERSION:-$(jq -r '.packages[] | select(.name == "cerno-app") | .version' <<<"$metadata")}
 # The version goes into file names, so only a plain version with an optional suffix will do.
-if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
     echo "Not a version Cerno can use in a file name: '$version'" >&2
     exit 1
 fi

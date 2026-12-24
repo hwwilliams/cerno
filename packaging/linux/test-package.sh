@@ -106,13 +106,12 @@ done
 if grep -vE '^/(usr(/.*)?|\.)?$' <<<"$files"; then fail "files outside /usr"; fi
 
 step "Start Cerno with the desktop entry's command"
-command=$(sed -n 's/^Exec=//p' "$desktop")
-[[ $command == "cerno %f" ]] || fail "unexpected command: $command"
+grep -qx "Exec=cerno %f" "$desktop" || fail "the desktop entry has another command"
 useradd --create-home tester
 state=/home/tester/.local/state/cerno
 mkdir /tmp/shoot
 Xvfb :99 -screen 0 1280x800x24 2>/dev/null &
-runuser -u tester -- env HOME=/home/tester DISPLAY=:99 "${command%% *}" /tmp/shoot &
+runuser -u tester -- env HOME=/home/tester DISPLAY=:99 cerno /tmp/shoot &
 cerno=$!
 # Cerno writes the file as its window opens, and logs what the window draws with.
 opened() {
