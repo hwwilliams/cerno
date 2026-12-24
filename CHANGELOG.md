@@ -15,6 +15,6 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Turn a photo by 90°.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - Photos and marks that another app adds or changes show without opening the folder again.
-- Cerno looks for a newer version when it starts, at most once a day, and installs it when you ask. A switch in Settings turns this off.
+- Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off.
 - A log and crash reports, which stay on your computer.
 - An AppImage for Linux (x86_64), and a disk image for Macs with Apple Silicon.
