@@ -9,7 +9,7 @@ mod clear;
 mod settings;
 mod sidecars;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write as _};
 use std::os::unix::process::ExitStatusExt;
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 use crate::crash::{child_command, child_folder, no_spawns};
+use crate::preview::tests::{camera_jpeg, solid_jpeg};
 use crate::scan_tree;
 
 /// How many kills `cargo test` runs of each write.
@@ -29,6 +30,10 @@ const FEW: usize = 6;
 
 /// How many kills an ignored test runs of each write, unless `CERNO_KILLS` gives another number.
 const MANY: usize = 10_000;
+
+/// The fewest kills whose share that came during the writes is checked. Fewer may all come late by
+/// chance.
+const SAMPLE: usize = 100;
 
 /// The folder in a kill's temp folder that the write works in.
 const RUN: &str = "run";
@@ -61,6 +66,29 @@ trait Write {
     /// Gives what it found that a kill may leave, such as a pair split between two folders.
     fn check(&self, run: &Path) -> Vec<&'static str>;
 }
+
+/// A camera JPEG of a few pixels, for a photo's files.
+fn tiny_jpeg() -> Vec<u8> {
+    camera_jpeg(&solid_jpeg(8, 8, [90, 120, 150]), Some(1), None, 0)
+}
+
+/// Makes the two tests of a write: `$few`, which kills it `FEW` times, and `$many`, an ignored test that
+/// kills it `MANY` times, or as many as `CERNO_KILLS` says. `$why` is the reason the second is ignored.
+macro_rules! kill_tests {
+    ($write:expr, $few:ident, $many:ident, $why:literal) => {
+        #[test]
+        fn $few() {
+            super::kill_often(&$write, module_path!(), stringify!($few), super::FEW);
+        }
+
+        #[test]
+        #[ignore = $why]
+        fn $many() {
+            super::kill_often(&$write, module_path!(), stringify!($many), super::many());
+        }
+    };
+}
+use kill_tests;
 
 /// Runs `write` in a child copy of the test binary and kills it, `kills` times, and checks the files
 /// after each kill. `test` is the name of the test in `module` that calls this, which the child runs
@@ -122,8 +150,8 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
     for (what, count) in &found {
         println!("{test}: {count} left {what}");
     }
-    // Too few would leave the writes untested. A few kills may all come late by chance.
-    if kills >= 100 {
+    // Too few would leave the writes untested.
+    if kills >= SAMPLE {
         assert!(
             during >= kills / 4,
             "only {during} kills came during the writes"
@@ -224,12 +252,8 @@ fn kill_after(
     (writing, ran)
 }
 
-/// What a file holds, as `Write::normal` gives it, or None for no file.
-type Contents = Option<Vec<u8>>;
-
-/// Every state that each file passed through in a run that wasn't killed, by its path in the run's
-/// folder.
-struct States(BTreeMap<PathBuf, BTreeSet<Contents>>);
+/// The files of a run that wasn't killed, as `files` gives them, at its start and after each step.
+struct States(Vec<BTreeMap<PathBuf, Vec<u8>>>);
 
 /// Runs `write` in a folder in `base` without a kill, and gives the states its files passed through.
 fn record(write: &impl Write, base: &Path) -> States {
@@ -239,15 +263,7 @@ fn record(write: &impl Write, base: &Path) -> States {
     write.setup(&run);
     let mut seen = vec![files(write, &run)];
     write.work(&run, &mut || seen.push(files(write, &run)));
-    let paths: BTreeSet<&PathBuf> = seen.iter().flat_map(BTreeMap::keys).collect();
-    let states = paths
-        .into_iter()
-        .map(|path| {
-            let held = seen.iter().map(|files| files.get(path).cloned()).collect();
-            (path.clone(), held)
-        })
-        .collect();
-    States(states)
+    States(seen)
 }
 
 impl States {
@@ -266,7 +282,7 @@ impl States {
             }
             match write.leftover(run, &run.join(path)) {
                 Some(what) => left.push(what),
-                None if self.0.contains_key(path) => panic!(
+                None if self.known(path) => panic!(
                     "{} holds what no write left:\n{}",
                     path.display(),
                     String::from_utf8_lossy(bytes)
@@ -274,7 +290,7 @@ impl States {
                 None => panic!("{} came from nowhere", path.display()),
             }
         }
-        for path in self.0.keys() {
+        for path in self.0.iter().flat_map(BTreeMap::keys) {
             assert!(
                 now.contains_key(path) || self.allow(path, None),
                 "{} has gone",
@@ -284,13 +300,19 @@ impl States {
         left
     }
 
+    /// Whether the file at `path` held `bytes` at some step, with None for no file.
     fn allow(&self, path: &Path, bytes: Option<&Vec<u8>>) -> bool {
-        (self.0.get(path)).is_some_and(|held| held.contains(&bytes.cloned()))
+        self.0.iter().any(|files| files.get(path) == bytes)
+    }
+
+    /// Whether there was a file at `path` at some step.
+    fn known(&self, path: &Path) -> bool {
+        self.0.iter().any(|files| files.contains_key(path))
     }
 }
 
 /// Whether `path` is the name of a hidden file that a write puts its contents in before the file gets
-/// its name (`file::TempFile`).
+/// its name. `file::TempFile::name` gives these names.
 fn is_temp(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let Some(middle) = (name.strip_prefix(".cerno-")).and_then(|name| name.strip_suffix(".tmp"))
@@ -306,7 +328,8 @@ fn is_temp(path: &Path) -> bool {
 /// The files in `run` and the folders in it, by their paths in `run`, each as `write` compares it. The
 /// path of `run` stands as `<run>` in their contents, since each kill has a folder of its own.
 fn files(write: &impl Write, run: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let names = [run.to_owned(), fs::canonicalize(run).unwrap()];
+    let mut names = vec![run.to_owned(), fs::canonicalize(run).unwrap()];
+    names.dedup();
     let mut found = BTreeMap::new();
     let mut folders = vec![run.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -333,15 +356,12 @@ fn files(write: &impl Write, run: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn replaced(bytes: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
-    while !rest.is_empty() {
-        if rest.starts_with(old) {
-            out.extend_from_slice(new);
-            rest = &rest[old.len()..];
-        } else {
-            out.push(rest[0]);
-            rest = &rest[1..];
-        }
+    while let Some(at) = rest.windows(old.len()).position(|part| part == old) {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(new);
+        rest = &rest[at + old.len()..];
     }
+    out.extend_from_slice(rest);
     out
 }
 
