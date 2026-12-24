@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::export::{Export, Exported, IfTaken, export_photo};
@@ -20,12 +21,19 @@ use crate::{photo, private_jpeg, private_raf, scratch};
 const ARTIST: &str = "Export Test Artist";
 const COPYRIGHT: &str = "Export Test Copyright";
 
-/// The intact files that a damaged one is paired with.
+/// The intact files that a damaged one is paired with, which the seeds start from too.
 static JPEG: LazyLock<Vec<u8>> = LazyLock::new(|| private_jpeg(48, 32, true));
 static RAF: LazyLock<Vec<u8>> = LazyLock::new(private_raf);
 
+/// The file each export is saved to, in a folder of its own in the scratch folder.
+static OUT: LazyLock<PathBuf> = LazyLock::new(|| {
+    let folder = scratch().join("export-out");
+    std::fs::create_dir_all(&folder).expect("the output folder can be made");
+    folder.join("x.jpg")
+});
+
 /// The choices an input makes, from its first `Choices::LEN` bytes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choices {
     /// What to leave out of the file.
     pub remove: BTreeSet<Metadata>,
@@ -95,6 +103,19 @@ impl Choices {
         ]
     }
 
+    /// The name of the damaged file in a photo's folder.
+    fn damaged_name(&self) -> &'static str {
+        if self.damaged_raf { "x.RAF" } else { "x.JPG" }
+    }
+
+    /// Exports `photo` to `to` as these choices say, and gives the file and what Cerno says of it.
+    fn export_photo(&self, photo: &Photo, to: &Path) -> Option<(Vec<u8>, Exported)> {
+        let metadata = self.metadata();
+        let exported = export_photo(photo, &self.export(), &metadata, to, IfTaken::Replace).ok()?;
+        let file = std::fs::read(to).expect("the exported file reads");
+        Some((file, exported))
+    }
+
     fn export(&self) -> Export {
         Export {
             long: Some(1 + 2 * u32::from(self.long)),
@@ -115,13 +136,12 @@ impl Choices {
     }
 }
 
-/// The seeds for the export test, as a name, the choices' bytes and the file. Each file carries
-/// everything an export can remove.
-pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
+/// The seeds for the export test, as a name, the choices and the file. Each file carries everything
+/// an export can remove.
+pub fn seeds() -> Vec<(&'static str, Choices, Vec<u8>)> {
     let all: BTreeSet<Metadata> = Metadata::ALL.into();
     let gps: BTreeSet<Metadata> = [Metadata::Gps].into();
-    let jpeg = || private_jpeg(48, 32, true);
-    let seeds = [
+    vec![
         // Full size, with only the GPS location removed, as Settings has it at first.
         (
             "jpeg-gps.bin",
@@ -131,7 +151,7 @@ pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
                 quality: 90,
                 ..Choices::default()
             },
-            jpeg(),
+            JPEG.clone(),
         ),
         // Everything removed, with the artist and copyright set, resized and under a limit.
         (
@@ -145,7 +165,7 @@ pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
                 limit: Some(40),
                 ..Choices::default()
             },
-            jpeg(),
+            JPEG.clone(),
         ),
         // Nothing removed. A small export comes from the RAF's preview.
         (
@@ -157,7 +177,7 @@ pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
                 quality: 80,
                 ..Choices::default()
             },
-            private_raf(),
+            RAF.clone(),
         ),
         // An export bigger than the preview develops the raw.
         (
@@ -172,49 +192,36 @@ pub fn seeds() -> Vec<(&'static str, [u8; Choices::LEN], Vec<u8>)> {
                 quality: 70,
                 ..Choices::default()
             },
-            private_raf(),
+            RAF.clone(),
         ),
-    ];
-    seeds
-        .into_iter()
-        .map(|(name, choices, file)| (name, choices.bytes(), file))
-        .collect()
+    ]
 }
 
 /// Exports the damaged file in `data` alone, then paired with an intact file, and checks each file
-/// exported. Gives how many were exported.
-pub fn check(data: &[u8]) -> usize {
+/// exported. Gives what Cerno says of each.
+pub fn check(data: &[u8]) -> Vec<Exported> {
     let Some((choices, file)) = Choices::read(data) else {
-        return 0;
+        return Vec::new();
     };
-    let (kind, name, other, intact) = match choices.damaged_raf {
-        true => ("raf", "x.RAF", "x.JPG", &*JPEG),
-        false => ("jpeg", "x.JPG", "x.RAF", &*RAF),
+    let name = choices.damaged_name();
+    let (kind, other, intact) = match choices.damaged_raf {
+        true => ("raf", "x.JPG", &*JPEG),
+        false => ("jpeg", "x.RAF", &*RAF),
     };
     let alone = photo(&format!("export-{kind}-alone"), &[(name, file)]);
     let pair = photo(
         &format!("export-{kind}-pair"),
         &[(name, file), (other, intact)],
     );
+    let metadata = choices.metadata();
     [alone, pair]
         .iter()
-        .filter(|photo| export_and_check(photo, &choices))
-        .count()
-}
-
-/// Exports `photo` as `choices` say and checks the file. Gives whether it was exported.
-fn export_and_check(photo: &Photo, choices: &Choices) -> bool {
-    let out = scratch().join("export-out");
-    std::fs::create_dir_all(&out).expect("the output folder can be made");
-    let to = out.join("x.jpg");
-    let metadata = choices.metadata();
-    let Ok(exported) = export_photo(photo, &choices.export(), &metadata, &to, IfTaken::Replace)
-    else {
-        return false;
-    };
-    let file = std::fs::read(&to).expect("the exported file reads");
-    check_file(&file, &exported, &metadata);
-    true
+        .filter_map(|photo| choices.export_photo(photo, &OUT))
+        .map(|(file, exported)| {
+            check_file(&file, &exported, &metadata);
+            exported
+        })
+        .collect()
 }
 
 /// Checks an exported file: it decodes at the size `exported` gives, it holds only Cerno's blocks,
@@ -274,7 +281,7 @@ enum Ifd {
 }
 
 /// What an EXIF reader found in an exported file.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Tags {
     /// Which reader it was.
     reader: &'static str,
@@ -294,7 +301,10 @@ impl Tags {
     fn kamadak(file: &[u8]) -> Tags {
         let exif = (Reader::new().read_from_container(&mut Cursor::new(file)))
             .expect("Cerno's reader reads the export's EXIF");
-        let mut tags = Tags::new("kamadak-exif");
+        let mut tags = Tags {
+            reader: "kamadak-exif",
+            ..Tags::default()
+        };
         for field in exif.fields() {
             let ifd = match (field.ifd_num, field.tag.context()) {
                 (In::PRIMARY, Context::Tiff) => Ifd::Main,
@@ -326,7 +336,10 @@ impl Tags {
     /// The tags as rexif, a second reader, reads them.
     fn rexif(file: &[u8]) -> Tags {
         let exif = (rexif::parse_buffer_quiet(file).0).expect("rexif reads the export's EXIF");
-        let mut tags = Tags::new("rexif");
+        let mut tags = Tags {
+            reader: "rexif",
+            ..Tags::default()
+        };
         for entry in exif.entries {
             let ifd = match entry.kind {
                 rexif::IfdKind::Ifd0 => Ifd::Main,
@@ -341,30 +354,23 @@ impl Tags {
                 rexif::TagValue::Ascii(text) => Some(text.clone()),
                 _ => None,
             };
-            match (ifd, code) {
-                (Ifd::Main, 0x0112) => tags.orientation = number(),
-                (Ifd::Exif, 0xA002) => tags.width = number(),
-                (Ifd::Exif, 0xA003) => tags.height = number(),
-                (Ifd::Main, 0x013B) => tags.artist = text(),
-                (Ifd::Main, 0x8298) => tags.copyright = text(),
-                (Ifd::Exif, 0x927C) => tags.maker_notes = Some(entry.ifd.data.clone()),
+            let context = match ifd {
+                Ifd::Main => Context::Tiff,
+                Ifd::Exif => Context::Exif,
+                Ifd::Gps => Context::Gps,
+                Ifd::Other => continue,
+            };
+            match Tag(context, code) {
+                Tag::Orientation => tags.orientation = number(),
+                Tag::PixelXDimension => tags.width = number(),
+                Tag::PixelYDimension => tags.height = number(),
+                Tag::Artist => tags.artist = text(),
+                Tag::Copyright => tags.copyright = text(),
+                Tag::MakerNote => tags.maker_notes = Some(entry.ifd.data.clone()),
                 _ => {}
             }
         }
         tags
-    }
-
-    fn new(reader: &'static str) -> Tags {
-        Tags {
-            reader,
-            tags: Vec::new(),
-            maker_notes: None,
-            orientation: None,
-            width: None,
-            height: None,
-            artist: None,
-            copyright: None,
-        }
     }
 
     /// Checks the tags against the picture's size and the choices.
@@ -393,24 +399,23 @@ impl Tags {
             "{reader}: the export has only the main, EXIF and GPS IFDs: {:?}",
             self.tags
         );
-        for kind in &metadata.remove {
-            let (exif, notes) = removed(*kind);
+        let kept_notes = self.note_tags();
+        for &kind in &metadata.remove {
+            let (exif, notes) = removed(kind);
             for &(ifd, code) in &self.tags {
-                let gps = *kind == Metadata::Gps && (ifd == Ifd::Gps || code == GPS_POINTER);
                 assert!(
-                    !gps && !exif.contains(&code),
+                    !removes(kind, exif, ifd, code),
                     "{reader}: the export keeps tag {code:#06x} of {kind:?}, which is removed"
                 );
             }
-            let kept = self.note_tags();
-            if let Some(tag) = kept.iter().find(|tag| notes.contains(tag)) {
+            if let Some(tag) = kept_notes.iter().find(|tag| notes.contains(tag)) {
                 panic!(
                     "{reader}: the maker notes keep tag {tag:#06x} of {kind:?}, which is removed"
                 );
             }
         }
         assert!(
-            !self.note_tags().contains(&FACE_NAMES),
+            !kept_notes.contains(&FACE_NAMES),
             "{reader}: the maker notes keep the names of faces"
         );
     }
@@ -438,41 +443,76 @@ impl Tags {
     }
 }
 
-/// The tag of the main IFD that points at the GPS IFD.
-const GPS_POINTER: u16 = 0x8825;
-
 /// The tag in the Fujifilm maker notes that holds the names and birthdays of faces, which an export
 /// never copies (D-136).
 const FACE_NAMES: u16 = 0x4282;
 
 /// The EXIF tags and the Fujifilm maker notes' tags that a choice removes (D-12, D-136). The GPS
-/// location is every tag of the GPS IFD, which `Tags::check` looks for by its IFD.
-fn removed(kind: Metadata) -> (&'static [u16], &'static [u16]) {
+/// location is every tag of the GPS IFD, which `removes` looks for by its IFD.
+fn removed(kind: Metadata) -> (&'static [Tag], &'static [u16]) {
     match kind {
-        Metadata::Gps => (&[], &[]),
-        Metadata::SerialNumbers => (&[0xA431, 0xA435], &[0x0010]),
-        Metadata::Camera => (&[0x010F, 0x0110, 0x0131], &[0x1447, 0x1448]),
+        Metadata::Gps => (&[Tag::GPSInfoIFDPointer], &[]),
+        Metadata::SerialNumbers => (&[Tag::BodySerialNumber, Tag::LensSerialNumber], &[0x0010]),
+        Metadata::Camera => (&[Tag::Make, Tag::Model, Tag::Software], &[0x1447, 0x1448]),
         Metadata::Lens => (
-            &[0xA432, 0xA433, 0xA434, 0x9205, 0x920A, 0xA405],
+            &[
+                Tag::LensSpecification,
+                Tag::LensMake,
+                Tag::LensModel,
+                Tag::MaxApertureValue,
+                Tag::FocalLength,
+                Tag::FocalLengthIn35mmFilm,
+            ],
             &[0x1404, 0x1405, 0x1406, 0x1407],
         ),
         Metadata::Exposure => (
             &[
-                0x829A, 0x829D, 0x9201, 0x9202, 0x9203, 0x9204, 0x8822, 0xA402, 0x9207, 0x8827,
-                0x8830, 0x8831, 0x8832, 0x8833, 0x8834, 0x8835,
+                Tag::ExposureTime,
+                Tag::FNumber,
+                Tag::ShutterSpeedValue,
+                Tag::ApertureValue,
+                Tag::BrightnessValue,
+                Tag::ExposureBiasValue,
+                Tag::ExposureProgram,
+                Tag::ExposureMode,
+                Tag::MeteringMode,
+                Tag::PhotographicSensitivity,
+                Tag::SensitivityType,
+                Tag::StandardOutputSensitivity,
+                Tag::RecommendedExposureIndex,
+                Tag::ISOSpeed,
+                Tag::ISOSpeedLatitudeyyy,
+                Tag::ISOSpeedLatitudezzz,
             ],
             &[],
         ),
-        // With the GPS date and time, in the GPS IFD. No other IFD uses these two numbers.
         Metadata::CaptureTime => (
             &[
-                0x0132, 0x9003, 0x9004, 0x9010, 0x9011, 0x9012, 0x9290, 0x9291, 0x9292, 0x001D,
-                0x0007,
+                Tag::DateTime,
+                Tag::DateTimeOriginal,
+                Tag::DateTimeDigitized,
+                Tag::OffsetTime,
+                Tag::OffsetTimeOriginal,
+                Tag::OffsetTimeDigitized,
+                Tag::SubSecTime,
+                Tag::SubSecTimeOriginal,
+                Tag::SubSecTimeDigitized,
+                Tag::GPSDateStamp,
+                Tag::GPSTimeStamp,
             ],
             &[],
         ),
-        Metadata::MakerNotes => (&[0x927C], &[]),
+        Metadata::MakerNotes => (&[Tag::MakerNote], &[]),
     }
+}
+
+/// Whether the tag `code` in `ifd` is one that `kind` removes, given its `exif` tags from
+/// `removed`. A tag counts by its number in any IFD, so one that a damaged file put in the wrong
+/// IFD counts too. GPS tags count only in the GPS IFD, where every tag counts for the GPS location.
+fn removes(kind: Metadata, exif: &[Tag], ifd: Ifd, code: u16) -> bool {
+    let in_gps = ifd == Ifd::Gps;
+    (kind == Metadata::Gps && in_gps)
+        || (exif.iter()).any(|tag| tag.1 == code && (tag.0 != Context::Gps || in_gps))
 }
 
 #[cfg(test)]
@@ -491,47 +531,23 @@ mod tests {
             limit: Some(9),
             ..Choices::default()
         };
-        let bytes = choices.bytes();
-        let data = [&bytes[..], b"rest"].concat();
+        let data = [&choices.bytes()[..], b"rest"].concat();
         let (read, file) = Choices::read(&data).unwrap();
-        assert_eq!(read.bytes(), bytes);
-        assert_eq!(read.remove, choices.remove);
+        assert_eq!(read, choices);
         assert_eq!(file, b"rest");
     }
 
     /// A seed that Cerno can't export would leave the fuzzer far from the code it tests. Each seed
-    /// exports alone and paired.
+    /// exports alone and paired, and the seeds reach each source: the JPEG, the RAF's preview and
+    /// the developed raw. `check` writes to one file, so the seeds take turns.
     #[test]
-    fn every_seed_exports_and_passes() {
-        for (name, choices, file) in seeds() {
-            let data = [&choices[..], &file].concat();
-            assert_eq!(check(&data), 2, "{name} exports alone and paired");
-        }
-    }
-
-    /// The seeds reach each source: the JPEG, the RAF's preview and the developed raw.
-    #[test]
-    fn the_seeds_reach_each_source() {
+    fn every_seed_exports_and_reaches_each_source() {
         use cerno_core::export::Source;
         let mut sources = Vec::new();
-        for (seed, bytes, file) in seeds() {
-            let (choices, _) = Choices::read(&bytes).unwrap();
-            let name = if choices.damaged_raf {
-                "x.RAF"
-            } else {
-                "x.JPG"
-            };
-            let photo = photo(&format!("seed-{seed}"), &[(name, &file)]);
-            let to = scratch().join(format!("seed-out-{seed}.jpg"));
-            let exported = export_photo(
-                &photo,
-                &choices.export(),
-                &choices.metadata(),
-                &to,
-                IfTaken::Replace,
-            )
-            .unwrap();
-            sources.push(exported.source);
+        for (name, choices, file) in seeds() {
+            let exported = check(&[&choices.bytes()[..], &file].concat());
+            assert_eq!(exported.len(), 2, "{name} exports alone and paired");
+            sources.extend(exported.iter().map(|e| e.source));
         }
         for source in [Source::Jpeg, Source::RafPreview, Source::Raw] {
             assert!(sources.contains(&source), "a seed exports from {source:?}");
@@ -541,21 +557,14 @@ mod tests {
     /// An export of the seed JPEG with nothing removed, and its file.
     fn kept_export() -> (Vec<u8>, Exported) {
         let photo = photo("plant", &[("x.JPG", &JPEG)]);
-        let to = scratch().join("plant-out.jpg");
         let choices = Choices {
             long: 255,
             quality: 90,
             ..Choices::default()
         };
-        let exported = export_photo(
-            &photo,
-            &choices.export(),
-            &choices.metadata(),
-            &to,
-            IfTaken::Replace,
-        )
-        .unwrap();
-        (std::fs::read(&to).unwrap(), exported)
+        // Each test that calls this saves to a file of its own.
+        let to = scratch().join(format!("plant-{:?}.jpg", std::thread::current().id()));
+        choices.export_photo(&photo, &to).unwrap()
     }
 
     /// The message of the panic that `check` raises.
