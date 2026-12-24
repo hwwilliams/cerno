@@ -1701,6 +1701,31 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_has_its_name_brings_the_rest_when_its_original_goes() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        let error = going(&a, to.path(), |going| {
+            let (mut copies, mut originals) = (Vec::new(), Vec::new());
+            let mut steps = Steps::default();
+            let sidecar = going.new_sidecar().unwrap();
+            going.copy_files(&mut copies, &mut originals).unwrap();
+            let (file, mut copy) = copies.remove(0);
+            steps.add(&mut copy, file, &going.at(file), None).unwrap();
+            fs::remove_file(file).unwrap();
+            going.give_up(
+                steps,
+                sidecar,
+                copies,
+                &originals,
+                io::Error::other("no room"),
+            )
+        });
+        assert!(error.to_string().contains("a.raf is left there"), "{error}");
+        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
+    }
+
+    #[test]
     fn an_original_stays_when_its_copy_was_replaced() {
         for also_gone in [false, true] {
             let (tmp, a) = marked("./picks");
@@ -2192,6 +2217,40 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecar_in_the_trash_is_the_one_that_was_checked_or_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let deleted = xmp::with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        fs::write(at("a.xmp"), deleted).unwrap();
+        std::os::unix::fs::symlink("a.xmp", at("link.xmp")).unwrap();
+        let link = |to: &str| Link {
+            to: to.into(),
+            file: at("a.xmp"),
+        };
+        refuse_other_sidecar(&at("a.xmp"), None).unwrap();
+        refuse_other_sidecar(&at("link.xmp"), Some(&link("a.xmp"))).unwrap();
+        // The user has emptied the trash.
+        refuse_other_sidecar(&at("gone.xmp"), None).unwrap();
+        // Each of these leads to a delete mark too, but it isn't the sidecar that was checked.
+        refuse_other_sidecar(&at("link.xmp"), None).unwrap_err();
+        refuse_other_sidecar(&at("link.xmp"), Some(&link("b.xmp"))).unwrap_err();
+        refuse_other_sidecar(&at("a.xmp"), Some(&link("a.xmp"))).unwrap_err();
+        refuse_other_sidecar(&at("a.xmp/b"), None).unwrap_err();
+    }
+
+    /// macOS may not let Cerno look into the trash. Elsewhere, that's an error.
+    #[test]
+    fn a_trash_that_cant_be_looked_at_is_an_error_except_on_a_mac() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |mode| fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode));
+        mode(0).unwrap();
+        let refused = refuse_other_sidecar(&tmp.path().join("a.xmp"), None);
+        mode(0o700).unwrap();
+        assert_eq!(refused.is_ok(), cfg!(target_os = "macos"), "{refused:?}");
+    }
+
+    #[test]
     fn a_sidecar_that_is_a_link_goes_to_the_trash_as_one() {
         let (tmp, _, bin) = deleted();
         let at = |name: &str| tmp.path().join(name);
@@ -2406,6 +2465,19 @@ mod tests {
                 [vec![], vec!["a.raf", "a.xmp"]][usize::from(keeps_sidecar)]
             );
         }
+    }
+
+    #[test]
+    fn a_raf_goes_back_to_its_jpeg_when_only_the_sidecar_went() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let (sidecar, taken) = (tmp.path().join("a.xmp"), to.path().join("a.jpg"));
+        hooks::on_rename(move |_| {
+            fs::remove_file(&sidecar).unwrap();
+            fs::write(&taken, "theirs").unwrap();
+        });
+        let error = going(&a, to.path(), |going| going.rename().unwrap_err());
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf"], "{error}");
     }
 
     /// Many disks give a new file the number of one that was just deleted.

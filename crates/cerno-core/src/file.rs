@@ -1552,6 +1552,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_may_hold_the_most_bytes_and_not_one_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.xmp");
+        let file = File::create(&path).unwrap();
+        file.set_len(MOST_BYTES).unwrap();
+        let (bytes, _) = read(&path, "the sidecar").unwrap().unwrap();
+        assert_eq!(bytes.len() as u64, MOST_BYTES);
+        file.set_len(MOST_BYTES + 1).unwrap();
+        let error = read(&path, "the sidecar").unwrap_err();
+        assert_eq!(error.to_string(), "the sidecar is too big");
+    }
+
+    #[test]
+    fn a_path_that_cant_be_looked_at_isnt_taken_for_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        fs::write(at("a"), "a").unwrap();
+        exists(&at("a/b")).unwrap_err();
+        assert!(Target::of(&at("a/b"), "the sidecar").is_err());
+        std::os::unix::fs::symlink("round", at("round")).unwrap();
+        let error = Target::of(&at("round"), "the sidecar").err().unwrap();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    #[test]
+    fn a_file_is_held_open_and_a_link_isnt_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, link) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&file, "a").unwrap();
+        std::os::unix::fs::symlink("a", &link).unwrap();
+        assert!(hold_open(&file).is_some());
+        assert!(hold_open(&link).is_none());
+    }
+
+    #[test]
+    fn a_new_file_that_is_gone_isnt_said_to_be_left() {
+        let error = io::Error::other("it's locked");
+        let gone = Err(io::ErrorKind::NotFound.into());
+        let error = with_left(error, Path::new("b"), gone);
+        assert_eq!(error.to_string(), "it's locked");
+    }
+
+    #[test]
+    fn a_hidden_file_that_cant_be_deleted_is_an_error_that_names_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        // The only thing in the folder by then is the hidden one that the file went into.
+        let room = |folder: &Path| fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        hooks::on_hide(move |path| mode(&room(folder_of(path)).path(), 0o500).unwrap());
+        let error = remove_if(&file, |_| Ok(true)).unwrap_err().to_string();
+        let room = room(tmp.path()).path();
+        mode(&room, 0o700).unwrap();
+        let hidden = room.join("a");
+        assert!(error.contains(hidden.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(hidden).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_hidden_file_that_is_gone_already_counts_as_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let removed = remove_if(&file, |hidden| fs::remove_file(hidden).map(|()| true));
+        assert!(removed.unwrap());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_looked_at_after_its_copy_isnt_taken_for_gone() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = from.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        hooks::on_read(move |read| mode(folder_of(read), 0).unwrap());
+        let copied = copy_beside(&file, to.path());
+        mode(from.path(), 0o700).unwrap();
+        let error = copied.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_dir(to.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_folder_syncs_and_one_that_isnt_there_doesnt() {
         let tmp = tempfile::tempdir().unwrap();
         sync_names(&tmp.path().join("a")).unwrap();
