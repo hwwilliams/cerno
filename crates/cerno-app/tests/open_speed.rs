@@ -11,7 +11,7 @@
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -20,11 +20,14 @@ use std::time::{Duration, Instant};
 use cerno_app::app::App;
 use cerno_app::update::Checker;
 use cerno_core::log_file::{Homes, LogFile};
-use cerno_core::{Cache, DEFAULT_LIMIT, Kind, scan_folder};
+use cerno_core::{Cache, DEFAULT_LIMIT};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use log::LevelFilter;
+use sample_pairs::sample_pairs;
+
+mod sample_pairs;
 
 const PHOTOS: usize = 3000;
 const START: u64 = 128 * 1024;
@@ -40,17 +43,18 @@ for entry in os.scandir(sys.argv[1]):
     os.close(file)
 ";
 
-fn shoot(samples: &Path, target: &Path) -> tempfile::TempDir {
-    let pairs = scan_folder(samples).expect("the samples can be read");
-    let pairs = pairs.iter().filter(|photo| photo.kind() == Kind::RafJpg);
+fn shoot(target: &Path) -> tempfile::TempDir {
     let start = |path: Option<&Path>| {
         let mut start = Vec::new();
         let file = File::open(path.unwrap()).unwrap();
         file.take(START).read_to_end(&mut start).unwrap();
         start
     };
-    let pairs: Vec<_> = pairs.map(|p| [start(p.raf()), start(p.jpg())]).collect();
-    assert!(!pairs.is_empty(), "no RAF+JPG pairs in the samples");
+    let pairs = sample_pairs();
+    let pairs: Vec<_> = pairs
+        .iter()
+        .map(|p| [start(p.raf()), start(p.jpg())])
+        .collect();
     let folder = tempfile::tempdir_in(target).unwrap();
     for (i, [raf, jpg]) in pairs.iter().cycle().take(PHOTOS).enumerate() {
         fs::write(folder.path().join(format!("frame-{i:04}.raf")), raf).unwrap();
@@ -128,12 +132,9 @@ fn opening_3000_photos_is_quick() {
     // Writes the log at its default level, as Cerno does (D-152).
     let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
     let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let samples =
-        std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
-    let target = root.join("target");
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     fs::create_dir_all(&target).unwrap();
-    let folder = shoot(&samples, &target);
+    let folder = shoot(&target);
     let time = |name: &str, [screen, details]: [Duration; 2]| {
         println!(
             "{name}: first screen {} ms, every photo's details {} ms",

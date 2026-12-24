@@ -7,34 +7,24 @@
 //! This test is ignored because it needs a release build, real samples and a quiet machine.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::list::Row;
-use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Photo, scan_folder};
+use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Photo};
 use eframe::egui;
 use egui_kittest::Harness;
+use sample_pairs::sample_pairs;
+
+mod sample_pairs;
 
 const PHOTOS: usize = 3000;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// How many photos the folder has before the copy.
 const BEFORE: usize = 100;
-
-fn samples() -> Vec<Photo> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let samples =
-        std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
-    let mut photos = match fs::canonicalize(&samples).and_then(|path| scan_folder(&path)) {
-        Ok(photos) => photos,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => panic!("could not read samples at {}: {err}", samples.display()),
-    };
-    photos.retain(|photo| photo.kind() == Kind::RafJpg);
-    photos
-}
 
 /// Copies `photos`, by number, into `folder`, each RAF before its JPEG.
 fn copy(samples: &[Photo], folder: &Path, photos: std::ops::Range<usize>) {
@@ -50,11 +40,7 @@ fn copy(samples: &[Photo], folder: &Path, photos: std::ops::Range<usize>) {
 #[test]
 #[ignore]
 fn copying_3000_photos_into_the_open_folder_keeps_up() {
-    let samples = samples();
-    if samples.is_empty() {
-        println!("Skipped: no RAF+JPG sample pairs. Set CERNO_SAMPLES to their folder.");
-        return;
-    }
+    let samples = sample_pairs();
     for grid in [false, true] {
         let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         fs::create_dir_all(&target).unwrap();
