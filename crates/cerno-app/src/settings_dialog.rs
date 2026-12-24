@@ -12,6 +12,7 @@ use self::cache::Held;
 use crate::dialog;
 use crate::look;
 use crate::task::Task;
+use crate::update::Line;
 
 mod about;
 mod cache;
@@ -99,6 +100,10 @@ pub struct SettingsDialog {
     pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
     pub section: Section,
+    /// How the last Check now went, for the About section to say.
+    pub(crate) update_line: Option<Line>,
+    /// Whether Check now was clicked since the window last took this.
+    pub(crate) check_asked: bool,
     /// The folder the log is written to. None when Cerno runs without a log file.
     pub log_folder: Option<PathBuf>,
     /// Whether Show logs was clicked since the window last took this.
@@ -237,6 +242,8 @@ impl SettingsDialog {
                 .pick_folder()
             }),
             section: Section::default(),
+            update_line: None,
+            check_asked: false,
             log_folder: None,
             logs_asked: false,
             copy_asked: false,
@@ -358,12 +365,20 @@ impl SettingsDialog {
         }
         let size = SIZE.min(dialog::room(ctx));
         let section = &mut self.section;
-        let can_save = self.file.is_some();
-        let default_folder = self.default_folder.as_deref();
-        let held = self.held.as_ref();
+        let around = Around {
+            can_save: self.file.is_some(),
+            default_folder: self.default_folder.as_deref(),
+            held: self.held.as_ref(),
+            update_line: self.update_line.as_ref(),
+        };
         let modal = dialog::show(ctx, "settings", |ui| {
-            open.contents(ui, size, section, can_save, default_folder, held)
+            open.contents(ui, size, section, &around)
         });
+        let Around {
+            default_folder,
+            held,
+            ..
+        } = around;
         if !open.is_changed() {
             open.ask = false;
         }
@@ -400,6 +415,7 @@ impl SettingsDialog {
             Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
+            Some(Button::About(about::Click::CheckNow)) => self.check_asked = true,
             Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
             Some(Button::About(about::Click::CopySystemInfo)) => {
                 self.copy_asked = true;
@@ -410,6 +426,15 @@ impl SettingsDialog {
         }
         emptied
     }
+}
+
+/// What the sections show from outside the open dialog.
+struct Around<'a> {
+    /// Whether there's a settings file to save to.
+    can_save: bool,
+    default_folder: Option<&'a Path>,
+    held: Option<&'a Held>,
+    update_line: Option<&'a Line>,
 }
 
 /// The buttons that need more than what the open dialog holds.
@@ -508,10 +533,9 @@ impl Open {
         ui: &mut egui::Ui,
         size: egui::Vec2,
         section: &mut Section,
-        can_save: bool,
-        default_folder: Option<&Path>,
-        held: Option<&Held>,
+        around: &Around<'_>,
     ) -> Option<Button> {
+        let can_save = around.can_save;
         let (_, space) = ui.allocate_space(size);
         // What's too wide for a small window is cut off, rather than making the dialog wider.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(space));
@@ -567,10 +591,13 @@ impl Open {
                         Section::Metadata => self.metadata_section(ui, can_save),
                         Section::Cache => {
                             clicked = self
-                                .cache_section(ui, can_save, default_folder, held)
+                                .cache_section(ui, can_save, around.default_folder, around.held)
                                 .map(Button::Cache);
                         }
-                        Section::About => clicked = self.about_section(ui).map(Button::About),
+                        Section::About => {
+                            clicked = (self.about_section(ui, can_save, around.update_line))
+                                .map(Button::About);
+                        }
                     });
                 });
         });
