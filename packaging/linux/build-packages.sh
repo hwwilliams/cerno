@@ -9,9 +9,11 @@
 # Usage: packaging/linux/build-packages.sh [folder]
 set -euo pipefail
 
-out=$(realpath -m "${1:-target/dist}")
+# A folder that's given is one in the caller's folder, which common.sh leaves.
+out=${1:+$(realpath -m "$1")}
 # shellcheck source=packaging/linux/common.sh
 source "$(dirname "$0")/common.sh"
+out=${out:-$PWD/target/dist}
 
 # Arch has no other way to run makepkg, and this image has it. A newer image is only needed when
 # Arch changes its package format. test-package.sh installs the package on today's Arch.

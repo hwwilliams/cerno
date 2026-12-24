@@ -39,8 +39,8 @@ Cerno is a photo browser for large shoots of JPEG and Fujifilm RAF files. It
 marks photos to delete or to move to a folder, and then applies all the marks.
 
 %install
-mkdir -p %{buildroot}
-cp -a %{cerno_files}/. %{buildroot}
+mkdir -p "%{buildroot}"
+cp -a "%{cerno_files}/." "%{buildroot}"
 
 %files
 /usr/bin/cerno
