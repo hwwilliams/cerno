@@ -75,3 +75,10 @@ path = "fuzz_targets/settings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "export"
+path = "fuzz_targets/export.rs"
+test = false
+doc = false
+bench = false
