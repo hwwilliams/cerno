@@ -12,6 +12,8 @@ pub mod export;
 mod file;
 mod folders;
 pub mod instance;
+#[cfg(test)]
+mod kills;
 pub mod log_file;
 mod maker_notes;
 pub mod metadata;
@@ -33,6 +35,7 @@ pub mod trash;
 pub mod view;
 pub mod watch;
 pub mod xmp;
+mod zone;
 
 pub use apply::{Moved, move_photo, target_folder, trash_photo};
 pub use burst::{Run, bursts};

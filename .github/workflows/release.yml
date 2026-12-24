@@ -29,7 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check the scripts
         run: shellcheck packaging/*/*.sh
       # A tag names the version, and must start with the version in Cargo.toml: v0.1.0, or
@@ -56,7 +56,7 @@ jobs:
     # The oldest Ubuntu runner, so the AppImage runs on systems with glibc 2.35 or later.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runner has
       # cmake already. On Apple Silicon it needs no nasm. The runner has no GPU, so the window
       # tests that draw use Mesa's software Vulkan driver.
@@ -69,18 +69,18 @@ jobs:
       # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
       # Cerno's own crates. A release build from a tag always compiles from scratch.
       - if: github.event_name == 'pull_request'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
       - run: packaging/linux/build-appimage.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: target/dist/*.AppImage
           if-no-files-found: error
       # On its own, since if-no-files-found fails only when a step finds no file at all.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notices
           path: target/dist/*-notices.txt
@@ -91,17 +91,17 @@ jobs:
     # Apple Silicon (D-15).
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
       # Cerno's own crates. A release build from a tag always compiles from scratch.
       - if: github.event_name == 'pull_request'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
       - run: packaging/macos/build-dmg.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: target/dist/*.dmg
@@ -114,8 +114,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true

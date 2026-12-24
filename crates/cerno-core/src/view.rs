@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::export::OutputFolder;
 use crate::mounts::real;
@@ -140,7 +140,7 @@ impl<'a> View<'a> {
     /// folders, photos sort by time, then by file name, then by folder (D-32). `time` gives each
     /// photo's sort time, normally [`crate::sort_time`]. It is called once per photo, and only
     /// when the view spans several folders.
-    pub fn new(folder: &'a Folder, time: impl FnMut(&Photo) -> DateTime<Utc>) -> Self {
+    pub fn new(folder: &'a Folder, time: impl FnMut(&Photo) -> Timestamp) -> Self {
         View::leaving_out(folder, &ExportFolder::None, time)
     }
 
@@ -149,7 +149,7 @@ impl<'a> View<'a> {
     pub fn leaving_out(
         folder: &'a Folder,
         export: &ExportFolder,
-        mut time: impl FnMut(&Photo) -> DateTime<Utc>,
+        mut time: impl FnMut(&Photo) -> Timestamp,
     ) -> Self {
         let mut entries = Vec::new();
         let subfolders = collect(folder, export, &mut entries);
@@ -220,13 +220,13 @@ mod tests {
     }
 
     /// Sort times by base name: "b" at minute 2 and so on. Unknown names get minute 0.
-    fn minutes(times: &'static [(&'static str, i64)]) -> impl Fn(&Photo) -> DateTime<Utc> {
+    fn minutes(times: &'static [(&'static str, i64)]) -> impl Fn(&Photo) -> Timestamp {
         move |p: &Photo| {
             let m = times
                 .iter()
                 .find(|(n, _)| p.base() == *n)
                 .map_or(0, |t| t.1);
-            DateTime::UNIX_EPOCH + chrono::TimeDelta::minutes(m)
+            Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_mins(m)
         }
     }
 
@@ -413,13 +413,13 @@ mod tests {
         let mut calls = 0;
         View::new(&root, |_| {
             calls += 1;
-            DateTime::UNIX_EPOCH
+            Timestamp::UNIX_EPOCH
         });
         assert_eq!(calls, 3);
         calls = 0;
         View::new(&root.children()[0], |_| {
             calls += 1;
-            DateTime::UNIX_EPOCH
+            Timestamp::UNIX_EPOCH
         });
         assert_eq!(calls, 0);
     }
