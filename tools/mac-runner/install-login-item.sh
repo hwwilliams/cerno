@@ -11,8 +11,6 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$here/common.sh"
-name=local.$service
-plist=$HOME/Library/LaunchAgents/$name.plist
 log=$HOME/Library/Logs/$service.log
 domain=gui/$(id -u)
 # launchd starts programs with a short PATH, which leaves out Homebrew's tools, so the login item
@@ -21,9 +19,9 @@ path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # Stopping the agent sends run.sh a SIGTERM, which deletes its VM and its runner. bootout can
 # return before run.sh has ended, and bootstrap fails until it has.
-launchctl bootout "$domain/$name" 2>/dev/null || true
+launchctl bootout "$domain/$agent" 2>/dev/null || true
 tries=0
-while launchctl print "$domain/$name" >/dev/null 2>&1; do
+while launchctl print "$domain/$agent" >/dev/null 2>&1; do
     tries=$((tries + 1))
     if ((tries > 200)); then
         echo "The login item didn't stop within 200 seconds." >&2
@@ -46,7 +44,7 @@ cat >"$plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>$name</string>
+    <string>$agent</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
