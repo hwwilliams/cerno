@@ -420,6 +420,9 @@ struct Sample {
     rounds: usize,
     /// In RAM and in swap. Other programs can push some of it to swap.
     memory: u64,
+    /// The average after each round since the last sample. It depends on the photos a round ends
+    /// on, and they come around again every few rounds. So one reading a minute could seem to grow
+    /// by chance.
     textures: u64,
     open_files: u64,
     watches: u64,
@@ -625,6 +628,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
 
     let start = Instant::now();
     let mut samples = Vec::new();
+    let mut textures = Vec::new();
     let mut rounds = 0;
     while start.elapsed() < length {
         // Each round ends in the same folder, since the folders differ in how many subfolders are
@@ -633,6 +637,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
             visit(&mut harness, folder, *photos, &full);
         }
         rounds += 1;
+        textures.push(texture_bytes(&harness));
         if rounds == 1 {
             unchanged();
         }
@@ -641,7 +646,9 @@ fn an_hour_of_use_leaves_nothing_growing() {
             for _ in 0..FPS {
                 frame(&mut harness);
             }
-            let sample = Sample::take(start.elapsed(), rounds, texture_bytes(&harness));
+            let average = textures.iter().sum::<u64>() / textures.len() as u64;
+            textures.clear();
+            let sample = Sample::take(start.elapsed(), rounds, average);
             println!("{}", sample.row());
             writeln!(out, "{}", sample.row()).unwrap();
             samples.push(sample);
