@@ -969,6 +969,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_starts_with_a_colon_is_an_error() {
+        // roxmltree takes such a name, so Cerno's own check has to refuse it.
+        let attribute = wrap(r#":Rating="3""#, "");
+        let element = wrap("", "<:Rating>3</:Rating>");
+        for xml in [attribute, element] {
+            assert!(roxmltree::Document::parse(&xml).is_ok(), "{xml}");
+            let err = mark(&xml).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+        }
+    }
+
+    #[test]
     fn a_reserved_prefix_or_namespace_is_an_error() {
         // Cerno wrote a move mark as `xmlns:MoveTarget`, which reads as a declaration (#215).
         let xmlns = wrap(r#"xmlns:xmlns="https://example.com/a/""#, "");
