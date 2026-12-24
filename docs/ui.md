@@ -269,6 +269,10 @@ A new border starts from the last one saved. A photo with a border has a small s
 
 When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-159). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
 
+### After an update
+
+The first start after an update shows the message "Updated to 0.2.0" near the bottom of the window (D-174). It stays until its Close button closes it. Its What's new button closes it too, and opens a dialog with that version's changes and a link to the changelog on GitHub. Page Up, Page Down, Home and End scroll a long list. When a warning about a crash shows at the same start, the message waits until that is closed.
+
 ### Dialogs
 
 A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog, except while it saves or applies marks.
@@ -383,7 +387,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
-| About | The version of Cerno in use, with a Show logs button beside it that opens the log folder (D-147). Beside those, a Copy system info button copies Cerno's version and the system's details for a bug report (D-162). A short message at the bottom of the window then says they were copied. Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
+| About | The version of Cerno in use, with a What's new link beside it that opens the changelog on GitHub (D-172). A Show logs button next to that opens the log folder (D-147). Beside those, a Copy system info button copies Cerno's version and the system's details for a bug report (D-162). A short message at the bottom of the window then says they were copied. Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
 
 The settings file also has keys that Settings has no control for. `log_level` sets which lines the log keeps: `"error"`, `"warn"`, `"info"` or `"debug"`, which is `"info"` by default (D-149). It goes at the top of the file, before the first section:
 
