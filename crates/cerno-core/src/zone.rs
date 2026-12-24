@@ -1,10 +1,11 @@
 //! The computer's own time zone, found as chrono's `Local` found it before Cerno moved to jiff
 //! (D-164).
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
@@ -45,25 +46,35 @@ impl Source {
 
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
+thread_local! {
+    /// Whether this thread holds `FOUND`. It stays set when a panic comes from inside, so the
+    /// panic hook doesn't wait for a lock that its own thread holds.
+    static HOLDING: Cell<bool> = const { Cell::new(false) };
+}
+
 /// The computer's time zone. It comes from `TZ`, or from `/etc/localtime` when `TZ` isn't set or
 /// names no zone. Then it comes from the name in `/etc/timezone`, and it's UTC when none of them
 /// gives a zone. A change to `TZ` or `/etc/localtime` shows within about a second.
 pub(crate) fn local() -> TimeZone {
-    let mut found = match FOUND.try_lock() {
-        Ok(found) => found,
-        Err(TryLockError::Poisoned(found)) => found.into_inner(),
-        // Another thread is looking. So is a panic hook whose panic came from in here, which
-        // waiting would never let go on.
-        Err(TryLockError::WouldBlock) => return Source::now().zone(),
-    };
+    if HOLDING.get() {
+        return Source::now().zone();
+    }
+    HOLDING.set(true);
+    let zone = kept(&mut FOUND.lock().unwrap_or_else(PoisonError::into_inner));
+    HOLDING.set(false);
+    zone
+}
+
+/// The zone in `found`, looked up again when it's a second old and its source has changed.
+fn kept(found: &mut Option<Found>) -> TimeZone {
     let now = Instant::now();
-    if let Some(last) = &*found
+    if let Some(last) = found
         && now - last.checked < RECHECK
     {
         return last.zone.clone();
     }
     let source = Source::now();
-    if let Some(last) = &mut *found
+    if let Some(last) = found
         && last.source == source
     {
         last.checked = now;
