@@ -15,7 +15,8 @@ pub use socket::{Claimed, Server, Start, folder, start};
 pub enum Request {
     /// Come to the front.
     Front,
-    /// Open this folder, given as a full path, and come to the front.
+    /// Open this folder, given as a full path, and come to the front. The Mac may send a file, which
+    /// stands for its folder (D-160, D-161).
     Open(PathBuf),
 }
 
@@ -42,6 +43,12 @@ impl Mailbox {
             held.request = Some(request);
         }
         true
+    }
+
+    /// Whether a folder waits to open, so a window that opens now can leave out the last one it had
+    /// (D-160).
+    pub fn holds_folder(&self) -> bool {
+        matches!(self.held().request, Some(Request::Open(_)))
     }
 
     pub fn take(&self) -> Option<Request> {
@@ -73,8 +80,11 @@ mod tests {
         mailbox.put(Request::Front);
         mailbox.put(Request::Open("/b".into()));
         mailbox.put(Request::Front);
+        assert!(mailbox.holds_folder());
         assert_eq!(mailbox.take(), Some(Request::Open("/b".into())));
         assert_eq!(mailbox.take(), None);
+        mailbox.put(Request::Front);
+        assert!(!mailbox.holds_folder());
     }
 
     #[test]
