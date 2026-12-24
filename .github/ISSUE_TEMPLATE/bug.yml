@@ -59,12 +59,12 @@ body:
     attributes:
       label: Crash report
       description: |
-        When Cerno hits an internal error, it saves a crash report. The warning at the next start has a Show in folder button that selects the newest one. Otherwise, the reports are in these folders:
+        When Cerno hits an internal error, it saves a crash report. At the next start, a warning says that Cerno saved a report, and its Show in folder button selects the newest one. The reports are in these folders:
 
         - Linux: `~/.local/state/cerno/crashes`, or `$XDG_STATE_HOME/cerno/crashes` when that variable is set.
         - macOS: `~/Library/Logs/Cerno/crashes`.
 
-        Read the report before you paste it, since issues are public. It names photos and folders, and your home folder shows as `~`. Take out anything you don't want to share.
+        Read the report before you paste it, since issues are public. It names photos and folders, and your home folder shows as `~`. Take out anything you don't want to share. A crash report starts with the system info and ends with the last lines of the log, so it can stand in for those two boxes.
       render: text
   - type: textarea
     id: log
