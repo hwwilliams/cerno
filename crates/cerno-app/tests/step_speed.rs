@@ -11,7 +11,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_file as symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -20,11 +20,14 @@ use std::time::{Duration, Instant};
 use cerno_app::app::App;
 use cerno_app::look;
 use cerno_core::log_file::{Homes, LogFile};
-use cerno_core::{Kind, Size, load_picture, scan_folder};
+use cerno_core::{Size, load_picture};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
+use sample_pairs::sample_pairs;
+
+mod sample_pairs;
 
 const PHOTOS: usize = 3000;
 const FPS: u32 = 60;
@@ -35,27 +38,9 @@ const PRESS_INTERVAL: Duration = Duration::from_millis(250);
 const MOST_TEXTURE_BYTES: usize = 1_000_000_000;
 
 /// The linked photos, and the long side at 100% of each sample they link to, in turn.
-fn shoot() -> Option<(tempfile::TempDir, Vec<usize>)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let samples =
-        std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
-    let pairs = match fs::canonicalize(&samples).and_then(|path| scan_folder(&path)) {
-        Ok(photos) => photos
-            .into_iter()
-            .filter(|photo| photo.kind() == Kind::RafJpg)
-            .collect::<Vec<_>>(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => panic!("could not read samples at {}: {err}", samples.display()),
-    };
-    if pairs.is_empty() {
-        println!(
-            "Skipped: no RAF+JPG sample pairs at {}. Set CERNO_SAMPLES to their folder.",
-            samples.display()
-        );
-        return None;
-    }
-
-    let target = root.join("target");
+fn shoot() -> (tempfile::TempDir, Vec<usize>) {
+    let pairs = sample_pairs();
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     fs::create_dir_all(&target).unwrap();
     let folder = tempfile::tempdir_in(target).unwrap();
     for (i, pair) in pairs.iter().cycle().take(PHOTOS).enumerate() {
@@ -75,7 +60,7 @@ fn shoot() -> Option<(tempfile::TempDir, Vec<usize>)> {
         let (width, height) = load_picture(pair, Size::long_side(100)).unwrap().full;
         width.max(height) as usize
     };
-    Some((folder, pairs.iter().map(long_side).collect()))
+    (folder, pairs.iter().map(long_side).collect())
 }
 
 fn key(key: egui::Key, pressed: bool) -> egui::Event {
@@ -348,7 +333,7 @@ fn stepping_through_3000_photos_keeps_up() {
     // Writes the log at its default level, as Cerno does (D-152).
     let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
     let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
-    let Some((tmp, full)) = shoot() else { return };
+    let (tmp, full) = shoot();
     let folder = tmp.path().to_path_buf();
     let most_textures = Arc::new(AtomicUsize::new(0));
     let count = most_textures.clone();
