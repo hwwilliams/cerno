@@ -19,7 +19,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0371" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0372" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono: cerno-core and rawler use it. https://github.com/hwwilliams/cerno/issues/245" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono comes in through rawler. Cerno's own crates use jiff (D-164). https://github.com/hwwilliams/cerno/issues/245" },
 ]
 
 [bans]

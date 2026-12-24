@@ -6,12 +6,12 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use log::{Level, LevelFilter, Log, Record};
 
 use super::{Write, kill_tests};
 use crate::crash::{Ending, Marker, append, last_ending, log_section, reports, write_report};
 use crate::log_file::{Homes, LogFile, clean, last_lines, newest};
+use crate::zone;
 
 /// The folders of the log and the crash reports in a run.
 const LOGS: &str = "logs";
@@ -49,7 +49,7 @@ impl Write for Start {
         let log = LogFile::start(run.join(LOGS), LevelFilter::Info, Homes::default(), None);
         log_lines(&log, "Opened", 200);
         step();
-        let time = Local::now().naive_local();
+        let time = zone::now().datetime();
         let report = write_report(&run.join(CRASHES), time, &report_text()).unwrap();
         let name = report.file_name().unwrap().to_str().unwrap();
         marker.note_report(name);
@@ -149,7 +149,7 @@ impl Write for Start {
             thread::sleep(Duration::from_millis(10));
         };
         assert!(log_section(Some(&newest), &Homes::default()).contains("The last "));
-        clean(&logs, Local::now().date_naive()).unwrap();
+        clean(&logs, zone::now().date()).unwrap();
         marker.finish();
         left
     }
