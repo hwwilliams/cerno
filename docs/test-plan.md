@@ -36,7 +36,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 Every pull request passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before it merges. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux on each push to a pull request and to `main`. It also runs clippy on the code that only the Mac app has.
 
-The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label. Add the label when a change:
+The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label, and the Actions tab can start it by hand. The run goes to one of GitHub's Macs, or to the maintainer's MacBook when the repo variable `MAC_RUNNER` is set (D-166). Add the label when a change:
 
 - touches code that only one system builds;
 - moves, trashes, watches or writes files;
@@ -44,7 +44,7 @@ The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a m
 
 A pull request with the label has to pass on a Mac before it merges. Never take the label off the pull request that merges next to get past a wait.
 
-In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
+In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs, and the MacBook runs one job at a time. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
 
 The Audit workflow checks where each dependency comes from and whether it has a known problem. [The dependency check](#the-dependency-check) describes it.
 
@@ -170,6 +170,7 @@ The fuzz tests feed Cerno's file readers thousands of damaged and unusual files 
 - **develop** develops the raw in a damaged RAF.
 - **sidecar** reads a mark and a turn from any text, then writes a mark and a turn into it. Both have to read back the same. roxmltree, a second XML reader, checks that every byte outside Cerno's fields stays as it was (D-85), and that valid XML stays valid.
 - **settings** opens any text as `settings.toml`, saves it and opens it again. The settings it saved have to load back the same.
+- **export** exports a damaged JPEG or RAF, alone and then paired with an intact file (#230). The first five bytes of the input pick whether the damaged file is a JPEG or a RAF, and whether a pair starts from its RAF. They pick the metadata to remove, the artist and copyright, the quality, a size limit and whether a developed raw is sharpened. They also pick the long side, which is at most 511 px so that the run doesn't spend its time developing big raws. Each exported file has to decode as a JPEG at the size Cerno gives. Then two EXIF readers read it: kamadak-exif, which Cerno uses, and rexif, which Cerno doesn't. Both have to find orientation 1 and the picture's width and height. Neither may find a tag that the choices remove, the names of faces, or a block of the photo's own, such as its FlashPix preview (D-12, D-136). The seeds carry a GPS location, serial numbers, an artist and copyright, and maker notes with face names and a serial number.
 
 The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
 
@@ -254,7 +255,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 2. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 3. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 4. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-5. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
+5. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
 6. Install each file and run the checks by hand above, then publish the draft.
 
 A test build such as `v0.2.0-rc.1` calls itself 0.2.0, because Cerno's version has no suffix. So it never offers the 0.2.0 release. Test the update to a release from the release before it.

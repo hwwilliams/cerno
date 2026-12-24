@@ -40,6 +40,10 @@ jobs:
             --target aarch64-apple-darwin
           rustup default stable
       - run: cargo fmt --all --check
+      # The Mac runner's scripts run only on the maintainer's MacBook (D-166), so nothing else
+      # checks them.
+      - name: Check the Mac runner's scripts
+        run: shellcheck -x tools/mac-runner/*.sh
       # The Mac app's own features (#79). The other checks build with the test libraries, which
       # turn more on, so they'd pass with these wrong. Without Metal, Cerno wouldn't start.
       - name: Check the Mac app's graphics features

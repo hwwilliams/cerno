@@ -1,7 +1,8 @@
 # Runs the tests on a Mac (#26): on every push to main that can change them, and on a pull request
-# only while it has the `mac` label. GitHub has few Macs, and a job can wait a long time for one or
-# be cancelled before it starts. checks.yml checks the Mac app's code on Linux for every pull
-# request.
+# only while it has the `mac` label. It can also be started by hand. GitHub has few Macs, and a job
+# can wait a long time for one or be cancelled before it starts. The repo variable MAC_RUNNER can
+# send the job to the maintainer's MacBook instead (D-166). checks.yml checks the Mac app's code on
+# Linux for every pull request.
 name: Mac
 
 on:
@@ -14,6 +15,7 @@ on:
     paths-ignore:
       - "docs/**"
       - "**.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,9 +30,10 @@ jobs:
   check:
     # A merge to main needs the check of this name.
     name: check (macos)
-    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'mac')
-    # Apple Silicon (D-15). The tests that draw use Metal.
-    runs-on: macos-26
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mac')
+    # Apple Silicon (D-15). The tests that draw use Metal. MAC_RUNNER, when set, names the runner's
+    # labels as a JSON list, such as ["self-hosted","cerno-mac"] for the MacBook (D-166).
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-26"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal && rustup default stable
