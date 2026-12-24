@@ -38,8 +38,8 @@ jobs:
           sudo apt-get "${options[@]}" install -y nasm valgrind
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # No cache: only a push to main may save one (checks.yml), and this workflow never runs there.
-      # A base with no benchmarks, or with ones that fail, leaves the pull request's counts with
-      # nothing to compare, and the summary says so.
+      # A base with no benchmarks, or with ones that fail, leaves some or all of the pull request's
+      # counts with nothing to compare, and the summary names them.
       - name: Benchmark the base and the pull request
         run: |
           # gungraun's runner has to be the version of the gungraun in Cargo.lock.
@@ -59,5 +59,11 @@ jobs:
           git checkout --quiet "$GITHUB_SHA"
           install_runner
           bench --baseline=base --output-format=json > "$RUNNER_TEMP/bench.json"
+      # Each side runs its own benchmarks and test files, so the summary says when they differ.
       - name: Write the summary
-        run: python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          changed=()
+          if ! git diff --quiet HEAD^1 HEAD -- crates/cerno-core/benches crates/cerno-test-files; then
+            changed=(--benchmarks-changed)
+          fi
+          python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "${changed[@]}" >> "$GITHUB_STEP_SUMMARY"

@@ -2,10 +2,12 @@
 """Writes the Benchmarks workflow's summary: a table of each benchmark's instruction count on the
 pull request's base and on the pull request, and the change (#233).
 
-    python3 tools/bench-summary.py <gungraun JSON lines>
+    python3 tools/bench-summary.py <gungraun JSON lines> [--benchmarks-changed]
 
 The JSON comes from `cargo bench ... -- --baseline=base --output-format=json`, one benchmark a
-line. It holds the base's counts too when the base was benchmarked.
+line. It holds the base's counts too when the base was benchmarked. `--benchmarks-changed` says
+that the pull request changes the benchmarks or the test files, so the two sides didn't run the
+same benchmarks.
 """
 
 import json
@@ -35,10 +37,23 @@ def main():
     rows = list(counts(sys.argv[1]))
     print("## Instruction counts")
     print()
-    if all(old is None for _, old, _ in rows):
+    missing = [name for name, old, _ in rows if old is None]
+    if len(missing) == len(rows):
         print(
             "The base wasn't benchmarked: it may have no benchmarks, or they failed. "
             "The step's log says which."
+        )
+        print()
+    elif missing:
+        print(
+            f"No count on the base for {', '.join(missing)}. A benchmark without one is new or "
+            "renamed, or the base's run stopped before it, which the step's log shows."
+        )
+        print()
+    if "--benchmarks-changed" in sys.argv[2:]:
+        print(
+            "This pull request changes the benchmarks or the files they make, and each side ran "
+            "its own. So a change below can come from the benchmarks rather than from Cerno."
         )
         print()
     print(
