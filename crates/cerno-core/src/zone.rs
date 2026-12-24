@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 
 /// How long jiff keeps the zone it found before Cerno asks it to look again. jiff alone keeps it
 /// for five minutes.
@@ -33,6 +34,11 @@ pub(crate) fn local() -> TimeZone {
         let tz = std::env::var_os("TZ");
         fallback(tz.as_deref(), Path::new("/etc/timezone"))
     })
+}
+
+/// The time now in the computer's time zone.
+pub(crate) fn now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(local())
 }
 
 /// The zone when jiff finds none with `tz` as the value of `TZ`. jiff gives up when `TZ` names no
