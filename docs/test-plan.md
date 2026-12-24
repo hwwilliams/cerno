@@ -20,11 +20,11 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 - `cargo test --release -p cerno-app --test export_speed -- --ignored --nocapture` times each frame while the window steps through 3,000 photos and marks some of them, as all 3,000 export behind it. It measures 20 seconds, then presses Stop. The photos link to the sample set, and the links and the exported files are made in `target/`.
 - `nice cargo test --release -p cerno-app --test soak -- --ignored --nocapture` drives the window for an hour to find leaks (#234). It runs on Linux only, because it counts the open files and the watched folders in `/proc`.
   - The photos are links to the sample set in two folders under `target/`. Some subfolders hold RAF+JPG pairs, one holds JPEGs alone and one holds RAFs alone, so that 100% develops raws.
-  - Each round opens the other folder and steps through photos at fit and at 100%. Then it marks photos, changes the filter, opens and closes each dialog, and undoes the marks.
+  - Each round visits both folders in turn. In each one it steps through photos at fit and at 100%. Then it marks photos, changes the filter, opens and closes each dialog, and undoes the marks.
   - The sidecars, the cache and the log go in folders under `target/`. The test has no settings file and no trash, and it never checks for updates.
-  - Sixty times over the run, the test records the resident memory, the texture memory, the open files and the watched folders. It writes them to a CSV file in `target/soak/` to chart. No GPU draws the pictures, so the texture memory is counted from egui's list of textures.
+  - After a round, once a minute in an hour, the test records the resident memory, the texture memory, the open files and the watched folders. It writes them to a CSV file in `target/soak/` to chart. No GPU draws the pictures, so the texture memory is counted from egui's list of textures.
   - The test fails when any of the four keeps growing. For an hour, that means the average of minutes 50 to 60 is more than 10% above the average of minutes 10 to 20.
-  - `CERNO_SOAK_MINUTES` sets a shorter run, and the two averages then cover the same sixths of it. Developing raws at full size takes up to 1.2 GB at a time, so the run needs that much memory to spare.
+  - `CERNO_SOAK_MINUTES` sets a shorter run, and the two averages then cover the same sixths of it. A run under about ten minutes ends before the memory settles, so it fails. Developing raws at full size takes up to 1.2 GB at a time, so the run needs that much memory to spare.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A RAF+JPG pair shot in Adobe RGB, to check that its export looks the same in another app as the camera JPEG (D-51).
