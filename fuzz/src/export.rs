@@ -556,14 +556,16 @@ mod tests {
 
     /// An export of the seed JPEG with nothing removed, and its file.
     fn kept_export() -> (Vec<u8>, Exported) {
-        let photo = photo("plant", &[("x.JPG", &JPEG)]);
+        // Each test that calls this has a photo and a file of its own, since the tests run at
+        // once.
+        let folder = format!("plant-{:?}", std::thread::current().id());
+        let photo = photo(&folder, &[("x.JPG", &JPEG)]);
         let choices = Choices {
             long: 255,
             quality: 90,
             ..Choices::default()
         };
-        // Each test that calls this saves to a file of its own.
-        let to = scratch().join(format!("plant-{:?}.jpg", std::thread::current().id()));
+        let to = scratch().join(format!("{folder}.jpg"));
         choices.export_photo(&photo, &to).unwrap()
     }
 
@@ -613,6 +615,15 @@ mod tests {
                 .retain(|&(_, code)| !matches!(code, 0xA431 | 0xA435));
             let message = panic_message(|| tags.check(size, &removing(&[Metadata::SerialNumbers])));
             assert!(message.contains("maker notes keep tag 0x0010"), "{message}");
+        }
+    }
+
+    /// The seed JPEG's own EXIF holds the names of faces, which no export keeps.
+    #[test]
+    fn the_names_of_faces_fail() {
+        for tags in [Tags::kamadak(&JPEG), Tags::rexif(&JPEG)] {
+            let message = panic_message(|| tags.check((48, 32), &removing(&[])));
+            assert!(message.contains("names of faces"), "{message}");
         }
     }
 
