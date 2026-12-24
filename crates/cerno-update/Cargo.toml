@@ -1,0 +1,33 @@
+[package]
+name = "cerno-update"
+description = "Finds a newer release of Cerno, downloads it, checks its signature and puts it in place."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Reads GitHub's answer about the latest release.
+serde_json = "1.0.149"
+# HTTPS in Rust, with rustls and no OpenSSL, so the AppImage and the .app need no TLS library on
+# the user's machine (D-94). Without ureq's default provider, aws-lc, whose OpenSSL licence can't
+# be combined with GPL-3.0 (D-124). The system's own certificates say whom to trust.
+ureq = { version = "3.6.0", default-features = false, features = [
+    "platform-verifier",
+    "rustls-no-provider",
+] }
+# rustls's cryptography, from ring. The same version as ureq's.
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
+# Checks the signature the Release workflow made with minisign (D-135). In Rust, with no dependencies.
+minisign-verify = "0.3.2"
+# Swaps the old Cerno.app and the new one in one step. The same version as cerno-core's.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+
+[dev-dependencies]
+# Signs the tests' files with keys made for each test.
+minisign = "0.11.0"
+tempfile = "3.27.0"
