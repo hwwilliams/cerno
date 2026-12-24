@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: How long each fuzz test runs, in seconds
+        description: How long each fuzz test runs, in seconds, up to 3600
         default: "300"
 
 permissions:
@@ -69,7 +69,8 @@ jobs:
     name: fuzz (${{ matrix.test }})
     needs: seeds
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    # Room for an hour of fuzzing, the longest a run started by hand asks for, and the build.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -96,10 +97,13 @@ jobs:
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y nasm
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
-      # After the cache, which then holds cargo-fuzz and saves building it each time.
+      # After the cache, which then holds cargo-fuzz and saves building it each time. The cache
+      # can't see the variables that fuzz/fuzz.sh sets, so the script's hash is part of its key.
+      # Otherwise a change to the script would rebuild libjpeg-turbo on every run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz -> target
+          key: ${{ hashFiles('fuzz/fuzz.sh') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo +"$NIGHTLY" install cargo-fuzz --locked --version 0.13.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -111,9 +115,9 @@ jobs:
           SECONDS_EACH: ${{ inputs.seconds || '300' }}
           TEST: ${{ matrix.test }}
           OPTIONS: ${{ matrix.options }}
-        # OPTIONS is split into words on purpose.
+        # fuzz/fuzz.sh says how it builds the C code (#238). OPTIONS is split into words on purpose.
         run: |
-          cargo +"$NIGHTLY" fuzz run "$TEST" -- -max_total_time="$SECONDS_EACH" $OPTIONS
+          fuzz/fuzz.sh run "$TEST" -- -max_total_time="$SECONDS_EACH" $OPTIONS
       - name: Keep the file that broke it
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
