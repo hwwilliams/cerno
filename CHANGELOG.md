@@ -1,0 +1,20 @@
+# Changelog
+
+This page lists what changed in each version of Cerno, with the newest version first. A change that isn't in a release yet is under Unreleased.
+
+## Unreleased
+
+### Added
+
+- Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo.
+- Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
+- Mark photos for delete, or to move to one of nine folders. Cerno shows the whole plan before it changes a file, and photos marked for delete go to the system trash.
+- Marks are kept in XMP sidecars beside the photos.
+- Show only the photos with one mark, or go straight to the next unmarked photo.
+- Photos taken in a burst or a bracket show as a group.
+- Turn a photo by 90°.
+- Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
+- Photos and marks that another app adds or changes show without opening the folder again.
+- Cerno looks for a newer version when it starts, at most once a day, and installs it when you ask. A switch in Settings turns this off.
+- A log and crash reports, which stay on your computer.
+- An AppImage for Linux (x86_64), and a disk image for Macs with Apple Silicon.

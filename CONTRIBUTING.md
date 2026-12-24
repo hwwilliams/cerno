@@ -57,7 +57,13 @@ A pull request that changes one of the actions in the speed targets gives its nu
 
 ## Send a pull request
 
-Fork the repo, make your change on a branch, and open a pull request against `main`. GitHub then runs these checks on it:
+Fork the repo and make your change on a branch. When someone who uses Cerno would notice the change, add a line about it to [CHANGELOG.md](CHANGELOG.md):
+
+- The line goes under `## Unreleased`, in the Added, Changed or Fixed list. Add the list's heading, such as `### Fixed`, when it isn't there yet.
+- Say what is different for the person using Cerno, in a sentence or two on one line. The update dialog shows the line as plain text, so leave out links and other Markdown.
+- A change to the tests, the docs or the code alone needs no line.
+
+Then open a pull request against `main`. GitHub runs these checks on it:
 
 - **Checks:** the formatting check, clippy and the tests from [Run the tests](#run-the-tests), on Linux. It also runs clippy on the code that only the Mac app builds. A merge needs this check to pass.
 - **Mac:** the tests on a Mac. They run on a pull request only while it has the `mac` label. The label goes on when a change touches code that only one system builds, or when it moves, trashes, watches or writes files. A new or updated dependency needs the label too. If your change needs it, say so in the pull request. A pull request with the label has to pass on a Mac before it merges.
