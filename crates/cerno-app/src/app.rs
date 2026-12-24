@@ -3923,7 +3923,7 @@ mod tests {
             app.marks.set(a, None);
             harness.step();
             // Its mark is read again, and isn't known when Apply ends.
-            harness.state_mut().marks.forget(&[a.key.clone()]);
+            harness.state_mut().marks.forget([&a.key]);
         });
         assert_eq!(done, "Done: 1 to the trash (1 file).");
     }
