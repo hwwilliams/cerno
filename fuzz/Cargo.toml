@@ -20,6 +20,9 @@ kamadak-exif = "0.6.2"
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 # A second XML reader, which Cerno doesn't use, to check the sidecars Cerno writes.
 roxmltree = "0.21.3"
+# A second EXIF reader, which Cerno doesn't use, to check the files Cerno exports. It has no
+# dependencies of its own.
+rexif = "0.7.6"
 
 [lints.rust]
 unsafe_code = "forbid"
