@@ -16,7 +16,8 @@
 //! links, the sidecars, the cache and the log go in folders under `target/`. There is no settings
 //! file and no trash, and nothing checks for updates.
 //! `CERNO_SOAK_MINUTES` sets the length, 60 by default. Run with
-//! `nice cargo test --release -p cerno-app --test soak -- --ignored --nocapture`.
+//! `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 nice cargo test --release -p
+//! cerno-app --test soak -- --ignored --nocapture`, on one line.
 //! Linux only, since the open files and the watches are counted in `/proc`.
 
 #![cfg(target_os = "linux")]
@@ -34,6 +35,7 @@ use cerno_app::app::App;
 use cerno_app::update::FOUND;
 use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Settings, Size, load_picture, scan_folder};
+use cerno_test_files::sample_folder;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -57,6 +59,14 @@ const MARKS: usize = 3;
 const _: () = assert!(MARKS % 2 == 1);
 /// How long a picture, a scan or a dialog may take. The machine may be busy with other work.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The settings that make glibc give freed memory back to the system. By default it keeps hundreds of
+/// MB of it for later, and the amount changes over an hour. That would count as memory in use, and
+/// it would hide a small leak. glibc reads them only as the program starts, so the test can't set
+/// them itself.
+const GIVE_MEMORY_BACK: [(&str, &str); 2] = [
+    ("MALLOC_MMAP_THRESHOLD_", "131072"),
+    ("MALLOC_TRIM_THRESHOLD_", "131072"),
+];
 /// The version the Update dialog offers. Nothing downloads it.
 const NEWER: &str = "99.0.0";
 
@@ -80,8 +90,7 @@ fn root() -> PathBuf {
 }
 
 fn shoot() -> Option<Shoot> {
-    let samples =
-        std::env::var_os("CERNO_SAMPLES").map_or_else(|| root().join("test-photos"), PathBuf::from);
+    let samples = sample_folder();
     let samples = match fs::canonicalize(&samples) {
         Ok(path) => path,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -579,6 +588,13 @@ fn an_hour_of_use_leaves_nothing_growing() {
     // Writes the log at its default level, as Cerno does (D-152).
     let _ = LogFile::start(soak.join("logs"), LevelFilter::Info, Homes::of_user(), None).install();
     let Some(shoot) = shoot() else { return };
+    for (name, value) in GIVE_MEMORY_BACK {
+        assert_eq!(
+            std::env::var(name).as_deref(),
+            Ok(value),
+            "run the test with {name}={value}, or freed memory counts as memory in use"
+        );
+    }
     let before = listing(&shoot.samples);
     let unchanged = || {
         assert_eq!(
