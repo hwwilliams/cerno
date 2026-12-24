@@ -1,0 +1,32 @@
+# cargo-mutants' settings (#157, D-170). The test plan's "Mutation tests" section says how to run it
+# and how to read the result.
+#
+# Run it with `--package cerno-core`. The app stays out for now, because its window tests draw the
+# whole window. That option isn't set here, since a list of files here would override `--file`.
+
+# Copies only what git keeps, so a copy of the repository leaves out the sample photos and the
+# spikes' build folders.
+gitignore = true
+
+# Builds from Cargo.lock as it is, as the other workflows do.
+additional_cargo_args = ["--locked"]
+
+# Line tables only, as on the desktop: each changed build links faster than with full debug info.
+profile = "mutants"
+
+# The tests take about 5 s alone. Several builds and test runs at once slow the tests that write
+# files, so the timeout leaves them room.
+minimum_test_timeout = 60
+
+# Changes that only the tests marked `#[ignore]` notice, since those need the sample photos. Each
+# was missed by `cargo test` and caught by the ignored test named above it.
+exclude_re = [
+    # export::tests::the_focus_point_stays_only_at_the_cameras_own_size
+    'export\.rs:.* replace != with == in made_picture$',
+    # export::tests::a_sample_raf_past_its_preview_exports_its_developed_raw
+    'develop\.rs:.* replace > with < in linear_light$',
+    # The same test. This is `MOST_RAF_BYTES`, and a change to a constant has no function's name.
+    'develop\.rs:[0-9:]+ replace << with >>$',
+    # maker_notes::tests::the_sample_maker_notes_lose_their_serial_number
+    'maker_notes\.rs:.* delete match arm 4 \| 9 \| 11 in value_size$',
+]

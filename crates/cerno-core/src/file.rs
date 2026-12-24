@@ -1115,6 +1115,7 @@ pub(crate) mod hooks {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::sidecar::tests::is_root;
 
     /// Runs the ignored test `test`, given by its full name, on a disk of 1 MB, which it finds with
     /// `small_disk`. The test runs in a namespace of its own, where the disk is mounted. It's
@@ -1153,6 +1154,10 @@ pub(crate) mod tests {
             println!("skipped: only the test that makes a small disk runs this one");
         }
         disk
+    }
+
+    pub(crate) fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[cfg(unix)]
@@ -1537,18 +1542,110 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_file_that_cant_be_deleted_is_named_in_the_error() {
+        if is_root() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let to = tmp.path().join("b");
         fs::write(&to, "mine").unwrap();
-        let mode = |mode| fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode));
         let refuse = || {
-            mode(0o500).unwrap();
+            set_mode(tmp.path(), 0o500);
             Err(io::Error::other("it's locked"))
         };
         let error = finish(refuse, &to, |_| Ok(true)).unwrap_err().to_string();
-        mode(0o700).unwrap();
+        set_mode(tmp.path(), 0o700);
         let left = format!("it's locked. {} is left there: ", to.display());
         assert!(error.starts_with(&left), "{error}");
+    }
+
+    #[test]
+    fn a_file_may_hold_the_most_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.xmp");
+        let file = File::create(&path).unwrap();
+        file.set_len(MOST_BYTES).unwrap();
+        let (bytes, _) = read(&path, "the sidecar").unwrap().unwrap();
+        assert_eq!(bytes.len() as u64, MOST_BYTES);
+    }
+
+    #[test]
+    fn a_path_that_cant_be_looked_at_isnt_taken_for_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        fs::write(at("a"), "a").unwrap();
+        exists(&at("a/b")).unwrap_err();
+        assert!(Target::of(&at("a/b"), "the sidecar").is_err());
+        std::os::unix::fs::symlink("round", at("round")).unwrap();
+        let error = Target::of(&at("round"), "the sidecar").err().unwrap();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    #[test]
+    fn a_file_is_held_open_and_a_link_isnt_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (file, link) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&file, "a").unwrap();
+        std::os::unix::fs::symlink("a", &link).unwrap();
+        assert!(hold_open(&file).is_some());
+        assert!(hold_open(&link).is_none());
+    }
+
+    #[test]
+    fn a_hidden_file_that_cant_be_deleted_is_an_error_that_names_it() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        // The only thing in the folder by then is the hidden one that the file went into.
+        let room = |folder: &Path| fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+        hooks::on_hide(move |path| set_mode(&room(folder_of(path)).path(), 0o500));
+        let error = remove_if(&file, |_| Ok(true)).unwrap_err().to_string();
+        let room = room(tmp.path()).path();
+        set_mode(&room, 0o700);
+        let hidden = room.join("a");
+        assert!(error.contains(hidden.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(hidden).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_hidden_file_that_is_gone_already_counts_as_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        let removed = remove_if(&file, |hidden| fs::remove_file(hidden).map(|()| true));
+        assert!(removed.unwrap());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_looked_at_after_its_copy_isnt_taken_for_gone() {
+        if is_root() {
+            return;
+        }
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = from.path().join("a");
+        fs::write(&file, "mine").unwrap();
+        hooks::on_read(move |read| set_mode(folder_of(read), 0));
+        let copied = copy_beside(&file, to.path());
+        set_mode(from.path(), 0o700);
+        let error = copied.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_dir(to.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_new_file_that_went_by_itself_isnt_said_to_be_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let to = tmp.path().join("b");
+        fs::write(&to, "mine").unwrap();
+        let refuse = || {
+            fs::remove_file(&to).unwrap();
+            Err(io::Error::other("it's locked"))
+        };
+        let error = finish(refuse, &to, |_| Ok(true)).unwrap_err();
+        assert_eq!(error.to_string(), "it's locked");
     }
 
     #[test]
@@ -1556,6 +1653,16 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         sync_names(&tmp.path().join("a")).unwrap();
         sync_names(&tmp.path().join("gone/a")).unwrap_err();
+    }
+
+    /// Linux can't sync the folders under `/proc`, as on some network disks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_cant_sync_a_folder_is_no_error() {
+        let folder = File::open("/proc").unwrap();
+        let error = rustix::fs::fsync(&folder).unwrap_err();
+        assert!(CANT_SYNC.contains(&error), "{error}");
+        sync_names(Path::new("/proc/version")).unwrap();
     }
 
     #[test]

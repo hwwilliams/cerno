@@ -175,10 +175,19 @@ name = "cerno-fuzz"
 version = "0.1.0"
 dependencies = [
  "cerno-core",
+ "cerno-test-files",
  "kamadak-exif",
  "libfuzzer-sys",
  "rexif",
  "roxmltree",
+ "turbojpeg",
+]
+
+[[package]]
+name = "cerno-test-files"
+version = "0.1.0"
+dependencies = [
+ "kamadak-exif",
  "turbojpeg",
 ]
 

@@ -1,4 +1,4 @@
-# Cerno's fuzz tests (#156), run with `cargo +nightly fuzz run <test>` from the repository's root.
+# Cerno's fuzz tests (#156), run with `fuzz/fuzz.sh run <test>`.
 # cargo-fuzz needs nightly Rust, so this crate stays out of the workspace, which builds on stable.
 [package]
 name = "cerno-fuzz"
@@ -14,8 +14,9 @@ cargo-fuzz = true
 [dependencies]
 cerno-core = { path = "../crates/cerno-core" }
 libfuzzer-sys = "0.4.10"
-# The seeds' EXIF and pictures, made as cerno-core's tests make theirs. The same versions as
-# cerno-core's.
+# The seeds' photo files.
+cerno-test-files = { path = "../crates/cerno-test-files" }
+# The export test reads back the files Cerno exports with these. The same versions as cerno-core's.
 kamadak-exif = "0.6.2"
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 # A second XML reader, which Cerno doesn't use, to check the sidecars Cerno writes.

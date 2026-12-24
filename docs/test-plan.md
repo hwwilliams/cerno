@@ -4,7 +4,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Sample files
 
-- `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. A test that writes, moves or deletes files works on a copy in a temp folder.
+- `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. They find the folder through `CERNO_SAMPLES`, or `test-photos/` at the repo root when it isn't set. So a worktree without the samples can point at another copy, by its full path. A test that writes, moves or deletes files works on a copy in a temp folder.
 - The set today is thirteen RAF+JPG photos from an X100VI, landscape and portrait. DSCF2446 has D-Range Priority on and Smooth Skin Weak. DSCF2453 has Smooth Skin Weak, and DSCF2460 has Smooth Skin Strong. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
 - Some cases need files the set doesn't have. Tests make them in a temp folder:
   - **RAF only and JPG only:** copy one file of a pair.
@@ -14,6 +14,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
 - `cargo run --release -p cerno-core --example thumb_speed -- test-photos <output folder>` times the thumbnails of the sample set, from each JPEG's preview and from each RAF's preview. It saves them in the output folder, to check by eye.
 - `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
+- `cargo test --release -p cerno-core --test develop_quality -- --ignored --nocapture` develops the raw of each of the thirteen sample pairs and compares it with its camera JPEG. Pairs added to the set later are left out, since the limits were worked out on these. It uses the two measures that tuned the tone curve (D-106) and the sharpening (D-108), as [Findings](product.md#findings-from-the-sample-files-x100vi) describes them. It prints each photo's numbers, so a failure shows which photo moved. It fails when the brightness sum rises more than 5% above 575, or when the median detail falls below 95%. Run it before taking a rawler update, and after a change to the develop code. It develops one raw at a time, since each takes up to 1.2 GB.
 - `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are copies of the sample set, made in `target/`.
@@ -54,6 +55,8 @@ Branch protection on `main` holds these rules (#26, #122). They apply to the rep
 - A pull request merges only when `check (ubuntu-22.04)` and `check (macos)` have passed. A Mac check skipped for want of the label counts as passed.
 - Every review conversation on the pull request has to be resolved before it merges.
 - The Audit check isn't required. It runs on a pull request only when the dependencies change, so GitHub would wait for it forever on every other pull request.
+- The Benchmarks check isn't required either, since its result is information only (D-168).
+- The Mutation tests check isn't required either, since its result is information only too (D-170).
 - GitHub refuses a force push to `main`. It also refuses to delete `main`.
 
 GitHub checks every pull request in a stack against these rules, as if each one targeted `main`. So when a stack merges, the chosen pull request and every one below it have to pass them.
@@ -92,7 +95,7 @@ Unit tests sit next to their code. They cover:
 
 - **Kills partway through a write:** each write that Cerno makes whole or not at all is killed thousands of times in the middle (#232). The [kill tests](#kill-tests) describe how.
 
-Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples. The long kill tests are marked `#[ignore]` too, and they run only when `CERNO_KILLS` is set.
+Tests that read the sample photos are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples. The long kill tests are marked `#[ignore]` too, and they run only when `CERNO_KILLS` is set.
 
 ### Kill tests
 
@@ -143,6 +146,34 @@ A power cut can also lose what the system hasn't written to the disk yet. A kill
   - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
   - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
 
+### Pictures of the window
+
+The window tests check labels, so a panel that moves or a color that changes still passes them. `crates/cerno-app/tests/pictures.rs` catches those changes, because it compares the window with saved pictures in `crates/cerno-app/tests/snapshots/` (#236). It has a picture of each of these:
+
+- the strip and the grid;
+- full view with clipped highlights on;
+- the Apply marks dialog, the export dialog and Settings;
+- the crash warning.
+
+Every picture has to come out the same on each run and on each computer:
+
+- The photos are made in code by `cerno-test-files`, so no picture holds anything from the sample photos (D-20).
+- The top bar shows the path of the open folder. So each test opens its shoot by a relative path, from a folder in cargo's temp folder for tests, and no picture names a temp folder or a user.
+- The window is 800 × 520 at a scale of 1. This keeps each picture at 130 KB or less, which matters because the pictures stay in git.
+- A test takes its picture once every thumbnail and the current photo show, and the marks and shot details are read. A dialog also has to stay in one place for 20 frames, because it moves while its content changes. So no picture depends on how fast the computer is.
+
+The saved pictures come from the desktop, which draws on an NVIDIA card. GitHub's Linux runner draws in software through Mesa, and the Mac draws through Metal. The tests compare all three with the same pictures, and allow the same difference on each (D-169).
+
+When a test fails, it leaves `<name>.new.png` and `<name>.diff.png` beside the saved picture, and git ignores both. On GitHub, the Checks and Mac workflows then keep the folder for seven days. It's on the run's page as `pictures-linux-<attempt>` or `pictures-macos-<attempt>`.
+
+After a change that's meant to change the window, update the pictures:
+
+```
+UPDATE_SNAPSHOTS=1 cargo test -p cerno-app --test pictures
+```
+
+This rewrites each picture that fails, and leaves the old one beside it as `<name>.old.png`. Look at each new picture before committing it. It should show no path outside the shoot, no user name and no date that changes. Then commit the pictures with the change.
+
 ### Property tests
 
 A property test makes many cases from a few rules, and checks what has to hold in every one of them (#231). The unit tests cover the cases someone thought of, so the property tests look for the rare ones. They use proptest, which runs in `cargo test` on stable Rust. A case that writes files makes only a few small ones, in a temp folder of its own, so the test stays quick while the disk is busy.
@@ -172,16 +203,60 @@ The fuzz tests feed Cerno's file readers thousands of damaged and unusual files 
 - **settings** opens any text as `settings.toml`, saves it and opens it again. The settings it saved have to load back the same.
 - **export** exports a damaged JPEG or RAF, alone and then paired with an intact file (#230). The first five bytes of the input pick whether the damaged file is a JPEG or a RAF, and whether a pair starts from its RAF. They pick the metadata to remove, the artist and copyright, the quality, a size limit and whether a developed raw is sharpened. They also pick the long side, which is at most 511 px so that the run doesn't spend its time developing big raws. Each exported file has to decode as a JPEG at the size Cerno gives. Then two EXIF readers read it: kamadak-exif, which Cerno uses, and rexif, which Cerno doesn't. Both have to find orientation 1 and the picture's width and height. Neither may find a tag that the choices remove, the names of faces, or a block of the photo's own, such as its FlashPix preview (D-12, D-136). The seeds carry a GPS location, serial numbers, an artist and copyright, and maker notes with face names and a serial number.
 
+On 2026-12-24, the export test ran for an hour on the desktop under `nice` (#230). It tried 180,675 inputs, about 50 a second, with no crash and no hang. It used at most 651 MB, and no input took a second. An earlier version of the test ran for an hour before that, with the same result over 138,793 inputs. When the code that removes the GPS location was taken out on a throwaway branch, the test failed on its first seed. The review of the test found one bug in Cerno, which copied tags that EXIF doesn't define for the GPS IFD (D-136). The runs found none.
+
+cargo-fuzz builds the tests with AddressSanitizer, which stops a test at any read or write outside a buffer. The sanitizer checks Cerno's Rust code and its dependencies, `unsafe` code included. It also checks the C code that the build compiles, which is libjpeg-turbo (D-66) and the SQLite that rusqlite bundles. The `fuzz/fuzz.sh` script builds that C code with clang and libFuzzer's coverage (#238). The fuzzer can then tell which of libjpeg-turbo's code an input reached, and it steers toward code that no input has reached yet. The sanitizer can't check libjpeg-turbo's SIMD assembly. This is why the script sets `JSIMD_FORCENONE=1`, which makes libjpeg-turbo run its C code in place of the assembly. The script changes only the fuzz build, so the normal and release builds still use the assembly.
+
+On 2026-12-24, each fuzz test but **sidecar** ran for an hour on GitHub's runners with libjpeg-turbo built this way, and none of them failed (#238). The **jpeg** test tried 864,861 inputs, the **raf** test 1,221,939 and the **export** test 489,593. None of the three used more than 688 MB. The **sidecar** test failed after about 6.6 million inputs, because it counted the text of an XML comment as part of a rating. Cerno was right to leave the comment out, so the fix was in the test. To see whether the sanitizer catches a bad read, a throwaway copy of libjpeg-turbo's decoder read one byte past a buffer. The **jpeg** test failed on it after 20,011 inputs. The same copy built without the script went through 805,637 inputs, and the test never reached the bad read.
+
 The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
 
-To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root. Add the test's limits from the Fuzz workflow after `--`:
+To run one, install nightly Rust, clang and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test through `fuzz/fuzz.sh`, which passes its arguments on to cargo-fuzz. Add the test's limits from the Fuzz workflow after `--`:
 
 ```
 cargo run --manifest-path fuzz/Cargo.toml --example seeds
-cargo +nightly fuzz run sidecar -- -max_total_time=600
+fuzz/fuzz.sh run sidecar -- -max_total_time=600
 ```
 
-The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds, up to an hour. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `fuzz/fuzz.sh run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+
+### Mutation tests
+
+cargo-mutants makes small changes to cerno-core's code and runs cerno-core's tests on each one (D-170). A change can flip a condition, swap an operator, delete a match arm, or make a function return a fixed value. A change that every test passes is missed, which means that no test checks what that line does. The settings are in `.cargo/mutants.toml`.
+
+The Mutation tests workflow (`.github/workflows/mutants.yml`) runs on each pull request that changes `crates/cerno-core`, the settings, the summary script or the workflow. It changes only the lines that the pull request touched, which it finds by comparing the pull request's merge commit with its base. A pull request that changes no line cargo-mutants can change still gets a summary, which says so. The run's summary gives the number of changes the tests caught, missed and timed out on, and the number that didn't build. It then lists each missed change and each timeout, with its file and line. cargo-mutants also marks the missed lines with warnings in the pull request's list of changed files. GitHub shows at most ten warnings from one step, so the summary is the full list.
+
+The result is information only. A missed change or a timeout doesn't fail the run. The run fails only when cerno-core's tests fail before any change is made, or when cargo-mutants itself fails. It stops after 100 minutes, and the summary then says that its lists may be short. cerno-app stays out for now, because its window tests draw the whole window.
+
+`cargo test` skips the tests marked `#[ignore]`, so a change to code that only those tests reach would show as missed on every pull request. The settings skip such a change with an entry in `exclude_re`, which names the change and its function, and says which ignored test catches it. Each entry was found the same way. `cargo test` missed the change, and then the ignored tests caught it on the desktop, which has the sample photos and the tools those tests need. An entry covers one kind of change, so the function's other changes still run. A new change that only an ignored test catches gets an entry too.
+
+The workflow runs on Linux, so code that only macOS or Windows builds isn't built there. A change to that code builds and passes every test, which shows as missed. Such a change can't have a test on Linux, so it needs none.
+
+To run it on a branch, install the version of cargo-mutants that the workflow names. Then write the branch's changes to a file and pass it to cargo-mutants:
+
+```
+cargo install cargo-mutants --locked --version <the version in mutants.yml>
+mkdir -p target
+git diff origin/main... > target/branch.diff
+cargo mutants --package cerno-core --in-diff target/branch.diff
+```
+
+`cargo mutants --package cerno-core --file sidecar.rs` changes one whole file instead. cargo-mutants copies the repository into the system's temp folder for each build, and each copy grows to about 2 GB with its build. On the desktop, `/tmp` is memory that every session shares, so set `TMPDIR` to a folder on disk. The tests' own temp folders still belong in `/tmp`, because the tests that sync files run far slower on disk. On 2026-12-24, cerno-core's tests took 5 s with their temp folders in `/tmp`, and 104 s with them on the desktop's disk. Two options to cargo give the tests `/tmp` back:
+
+```
+TMPDIR=~/.cache/mutants cargo mutants --package cerno-core --jobs 3 \
+  '--cargo-arg=--config=env.TMPDIR.value="/tmp"' --cargo-arg=--config=env.TMPDIR.force=true
+```
+
+A change can also make a test write files without end. On 2026-12-24, one change left 8 GB in `/tmp` after its test was stopped. Look for large `.tmp` folders there during and after a long run, and delete the ones the run left.
+
+cargo-mutants writes its results to `mutants.out/`, which git ignores:
+
+- `missed.txt`, `timeout.txt`, `caught.txt` and `unviable.txt` list each change by file, line and what it changed.
+- `diff/` holds each change as a patch. Its first line names the file, and `patch <that file> < <the patch>` puts the change in place to try it by hand. `patch -R` takes it out again.
+- `log/` holds each change's build and test output.
+
+A missed change needs a test that fails with it. A timed-out change is usually caught, because it made a loop endless. Still, a busy computer can time out on a change the tests would pass, so run the tests with the change by hand before counting it as caught. A change that didn't build counts for nothing.
 
 ### The dependency check
 
@@ -232,6 +307,36 @@ Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The 
 
 The measured decode times behind these targets are under [Findings](product.md#findings-from-the-sample-files-x100vi). A story that touches one of these paths records its numbers, with the date, in its pull request.
 
+### Benchmarks
+
+The benchmarks in `crates/cerno-core/benches/slow_paths.rs` count the instructions that the paths behind the speed targets run (D-168). Each benchmark has a name and a case:
+
+- **scan pairs:** a scan of 60 RAF+JPEG pairs in three subfolders, with each photo's sort time.
+- **thumbnail jpeg:** a thumbnail from a camera JPEG's 640 × 480 preview, which has black bars.
+- **thumbnail raf_preview:** a thumbnail from a RAF's 4416 × 2944 preview.
+- **details pair:** the shot details of a RAF+JPEG pair.
+- **sidecar new:** a new sidecar with a mark, read back, and then a change to the mark.
+- **develop sharpened:** a 600 × 400 px raw developed with sharpening.
+
+Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Each setup but the sidecar's then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The sidecar benchmark checks the mark it reads back instead, because a run in its setup would leave the sidecar it has to create. The count leaves out the setup and the deletion of the folder.
+
+Callgrind runs a program's threads one at a time. Threads that wait on each other make the count change from run to run, so each benchmark runs on one thread. Its work runs in a rayon pool built with `use_current_thread` and one thread, which makes the benchmark's own thread the pool's only worker. The develop, the colour conversion and rawler run their parallel loops in that pool. The scan's worker threads read the sort times in the app, and the benchmark calls the same function for one photo after another. None of this changes the app's code.
+
+gungraun counts only inside the functions whose names hold its wrapper module, `__gungraun_wrapper_mod`, which holds each benchmark. A closure written inside a benchmark puts that name into the generic functions it's passed to, such as rayon's, and the count then stops inside them. This is why a benchmark passes a named function to `Files::run`.
+
+The Benchmarks workflow (`.github/workflows/bench.yml`) runs them on each pull request that changes `crates/cerno-core`, `crates/cerno-test-files`, the summary script or the workflow. A pull request that changes only `Cargo.lock` starts no run. The workflow benchmarks the pull request's base first and then the pull request, on the same runner, so both counts come from the same computer. It then writes a table to the run's summary, with each benchmark's count on the base and on the pull request, and the change. Each side runs its own benchmarks and test files, so a change to a benchmark shows in its count too, and the summary says when one changed. A benchmark with no count on the base is new or renamed, or the base's run stopped before it, and the summary says so. A rise doesn't fail the run. It fails only when a benchmark on the pull request fails, or when Callgrind counts 0 instructions for one. The run uses the ubuntu-24.04 runner. The ubuntu-22.04 runner's Valgrind 3.18 can't read the v0 names that Rust now gives functions, so it counted nothing there (2026-12-23).
+
+To run them on a computer, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
+
+```
+cargo install gungraun-runner --locked --version "$(cargo pkgid gungraun-runner | sed 's/.*@//')"
+cargo bench -p cerno-core --bench slow_paths
+```
+
+Each run prints the counts and the change from the run before, and keeps its files in `target/gungraun/`. Two runs on the same commit on the desktop gave counts within 0.08% of each other (2026-12-23).
+
+Valgrind can't run AVX-512 instructions, and stops with an illegal instruction when a system library uses them. CachyOS's x86-64-v4 glibc does. On the desktop, the benchmarks ran against Arch's generic `glibc` and `libgcc` packages, unpacked under `target/`. The benchmark was linked to them with `-C link-arg=-Wl,--dynamic-linker=<folder>/ld-linux-x86-64.so.2` and `-C link-arg=-Wl,-rpath,<folder>` in `RUSTFLAGS`, and a `CARGO_TARGET_DIR` of its own.
+
 ## Checks by hand
 
 Run on Linux and on macOS (Apple Silicon, D-15) before each release:
@@ -255,7 +360,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 2. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 3. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 4. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-5. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
+5. The Release workflow runs the tests and builds both files. It signs the AppImage and the `.dmg` with the update key from the `UPDATE_SIGNING_KEY` secret (D-171). Then it attaches them to a draft release with their signatures and the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
 6. Install each file and run the checks by hand above, then publish the draft.
 
 A test build such as `v0.2.0-rc.1` calls itself 0.2.0, because Cerno's version has no suffix. So it never offers the 0.2.0 release. Test the update to a release from the release before it.

@@ -22,3 +22,8 @@ all = { level = "warn", priority = -1 }
 # markesteijn.rs). Checked for overflow, as in a debug build, no raw would develop.
 [profile.dev.package.rawler]
 overflow-checks = false
+
+# cargo-mutants builds each change with this profile (.cargo/mutants.toml, #157).
+[profile.mutants]
+inherits = "test"
+debug = "line-tables-only"
