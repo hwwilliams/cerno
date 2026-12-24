@@ -748,6 +748,7 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let was = fs::read(&path).unwrap();
         let before = write_mark_keeping(&a, None).unwrap();
+        assert_eq!(before.mark(), Some(&Mark::Delete));
         assert_eq!(read_sidecar(&a).unwrap(), (None, Some(6)));
         put_back(&a, &before).unwrap();
         assert_eq!(fs::read(&path).unwrap(), was);
@@ -914,6 +915,7 @@ pub(crate) mod tests {
         fs::remove_file(tmp.path().join("a.jpg")).unwrap();
         let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), "the photo isn't there any more");
         assert!(names(tmp.path()).is_empty());
     }
 
@@ -1286,14 +1288,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_write_gives_back_the_mark_it_replaced() {
-        let tmp = folder(&[("a.jpg", "")]);
-        write_mark(&photo(tmp.path(), "a"), Some(&Mark::Delete)).unwrap();
-        let before = write_mark_keeping(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
-        assert_eq!(before.mark(), Some(&Mark::Delete));
-    }
-
-    #[test]
     fn a_sidecar_another_app_makes_after_cerno_deleted_its_own_keeps_its_fields() {
         let tmp = folder(&[("a.jpg", "")]);
         write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
@@ -1310,15 +1304,5 @@ pub(crate) mod tests {
             text.contains("harbour") && text.contains(r#"xmp:Rating="3""#),
             "{text}"
         );
-    }
-
-    #[test]
-    fn a_photo_that_is_gone_says_so() {
-        let tmp = folder(&[("a.jpg", "")]);
-        let a = photo(tmp.path(), "a");
-        fs::remove_file(tmp.path().join("a.jpg")).unwrap();
-        let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert_eq!(err.to_string(), "the photo isn't there any more");
     }
 }

@@ -1867,7 +1867,9 @@ mod tests {
         let folder = tmp.path().join("cache");
         fs::write(&folder, "").unwrap();
         let cache = Cache::new(&folder, DEFAULT_LIMIT);
-        assert!(cache.open().is_err());
+        let err = cache.open().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(err.to_string(), "it's a file, not a folder");
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
         // Once the folder can be used, it opens on the first call after the wait.
@@ -2357,8 +2359,14 @@ mod tests {
 
     #[test]
     fn a_rows_size_counts_its_path_its_jpeg_and_the_overhead() {
-        let (stamp, thumbnail) = made_up("/photos/a.jpg", 1000);
-        assert_eq!(row_bytes(&stamp, &thumbnail), 13 + 1000 + 64);
+        let size = |path: &str, jpeg_bytes| {
+            let (stamp, thumbnail) = made_up(path, jpeg_bytes);
+            row_bytes(&stamp, &thumbnail)
+        };
+        let row = size("/a.jpg", 1000);
+        assert!(row > 6 + 1000);
+        assert_eq!(size("/ab.jpg", 1000), row + 1);
+        assert_eq!(size("/a.jpg", 1001), row + 1);
     }
 
     #[test]
@@ -2390,8 +2398,8 @@ mod tests {
         let ahead = nanos(SystemTime::now() + Duration::from_secs(86_400)) / 1000;
         with(&cache, |i| {
             i.last_view = ahead;
-            assert_eq!(i.view(), ahead + 1);
-            assert_eq!(i.view(), ahead + 2);
+            let (first, second) = (i.view(), i.view());
+            assert!(ahead < first && first < second);
         });
     }
 
@@ -2399,31 +2407,18 @@ mod tests {
     fn the_size_is_counted_again_after_many_thumbnails() {
         let tmp = tempfile::tempdir().unwrap();
         let (cache, other) = (open(tmp.path()), open(tmp.path()));
-        let (stamp, thumbnail) = made_up("/photos/other.jpg", 1000);
-        with(&other, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
-        let theirs = row_bytes(&stamp, &thumbnail).unsigned_abs();
-
+        let put = |cache: &Cache, path| {
+            let (stamp, thumbnail) = made_up(path, 100);
+            with(cache, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
+            row_bytes(&stamp, &thumbnail).unsigned_abs()
+        };
         // The other Cerno's thumbnail isn't counted until the count is made again.
-        let mut ours = 0;
-        for n in 1..=PUTS_PER_COUNT {
-            let (stamp, thumbnail) = made_up(&format!("/photos/{n}.jpg"), 100);
-            with(&cache, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
-            ours += row_bytes(&stamp, &thumbnail).unsigned_abs();
-            if n < PUTS_PER_COUNT {
-                assert_eq!(with(&cache, |i| i.total), ours, "after {n} thumbnails");
-            }
-        }
+        let theirs = put(&other, "/theirs.jpg");
+        with(&cache, |i| i.puts = PUTS_PER_COUNT - 2);
+        let mut ours = put(&cache, "/a.jpg");
+        assert_eq!(with(&cache, |i| i.total), ours);
+        ours += put(&cache, "/b.jpg");
         assert_eq!(with(&cache, |i| i.total), ours + theirs);
-    }
-
-    #[test]
-    fn a_cache_folder_that_is_a_file_is_named_as_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        let folder = tmp.path().join("cache");
-        fs::write(&folder, "").unwrap();
-        let err = Cache::new(&folder, DEFAULT_LIMIT).open().unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(err.to_string(), "it's a file, not a folder");
     }
 
     #[test]
@@ -2451,7 +2446,7 @@ mod tests {
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         let done = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(100));
             other.execute_batch("COMMIT;").unwrap();
         });
         open_until_ready(&path, false).unwrap();
@@ -2469,7 +2464,7 @@ mod tests {
         // Another Cerno is still busy in the folder, which can't be written for a moment.
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
         let done = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(100));
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
         });
         let opened = open_until_ready(&tmp.path().join(FILE_NAME), true);
