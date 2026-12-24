@@ -334,13 +334,13 @@ fn taken(shots: &[Shot], fates: &[Fate], mut count: u32, counted: bool) -> Vec<T
         let name = format!("p{i:03}");
         let frame = number.map(|number| Frame {
             number,
-            image_count: Some(count).filter(|_| counted),
+            image_count: counted.then_some(count),
         });
         count += 1;
         let photo = Taken {
             name: name.clone(),
             frame,
-            burst: Some(burst).filter(|_| number.is_some()),
+            burst: number.is_some().then_some(burst),
             raf: fate.raf(),
             duplicate: fate.duplicate(),
             read: !fate.unread(),
@@ -366,7 +366,7 @@ fn taken(shots: &[Shot], fates: &[Fate], mut count: u32, counted: bool) -> Vec<T
                 renamed += 1;
                 let frame = Frame {
                     number: number.unwrap_or(0) + 1,
-                    image_count: Some(far + count).filter(|_| counted),
+                    image_count: counted.then_some(far + count),
                 };
                 Some(added(format!("{name}-1"), Some(frame), Some(renamed)))
             }
@@ -471,7 +471,7 @@ fn runs(
 ) -> Result<Vec<(Group, bool)>, TestCaseError> {
     let known = |photo: &Photo| {
         let taken = camera.photo(photo);
-        Some(taken.frame).filter(|_| all_read || taken.read)
+        (all_read || taken.read).then_some(taken.frame)
     };
     let order: Vec<&Photo> = photos.iter().filter(|p| !p.is_duplicate()).collect();
     let place = |photo: &Photo| order.iter().position(|p| std::ptr::eq(*p, photo));
