@@ -166,8 +166,8 @@ struct Model {
     turns: Vec<u8>,
     filter: F,
     /// Whether each photo shows with the filter. It's settled when the filter is picked, and holds
-    /// until another is, so a photo whose mark changes stays in view. Undo shows the photo it goes
-    /// back to (D-127).
+    /// until another is, so a photo whose mark changes stays in view or out of it. Undo shows the
+    /// photo it goes back to (D-127).
     settled: Vec<bool>,
     current: Option<usize>,
     /// The last photo that was current, which a filter that shows no photo leaves out of view.
@@ -208,9 +208,9 @@ impl Model {
         self.marks.iter().map(|&m| self.filter.takes(m)).collect()
     }
 
-    /// Takes the step. Then a current photo that isn't shown gives way to the first one shown. The
-    /// docs don't say which one is current when photos come into view after none was shown. The
-    /// window takes the one current before, when it's shown.
+    /// Takes the step. Then a current photo that isn't shown gives way to the first one shown. When
+    /// photos come into view after none was shown, the one current before comes first, when it's
+    /// shown (docs/ui.md, "Show").
     fn step(&mut self, step: Step) {
         self.act(step);
         self.settle();
@@ -279,8 +279,8 @@ impl Model {
         }
     }
 
-    /// While the filter shows no photo, each photo shows when its mark fits the filter now. The docs
-    /// don't say so, but the window does it, so a photo whose mark changes can come into view.
+    /// While the filter shows no photo, each photo shows when its mark fits the filter now, so a photo
+    /// whose mark changes can come into view (docs/ui.md, "Show").
     fn settle(&mut self) {
         if !self.settled.contains(&true) {
             self.settled = self.fits();
