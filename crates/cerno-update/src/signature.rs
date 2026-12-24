@@ -150,6 +150,15 @@ pub(crate) mod tests {
         ));
     }
 
+    /// The release notes tell people how to check a file with the release key, so they have to
+    /// give the same key.
+    #[test]
+    fn the_release_notes_give_the_release_key() {
+        let notes = include_str!("../../../packaging/release-notes.md");
+        let key = RELEASE_KEY.lines().nth(1).unwrap();
+        assert!(notes.contains(&format!("minisign -V -P {key} ")), "{key}");
+    }
+
     #[test]
     fn a_changed_file_fails() {
         let keys = Keys::new();

@@ -19,7 +19,6 @@ use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
 use cerno_core::{Cache, Settings, Trash, settings};
 use cerno_update::Place;
-use cerno_update::signature::RELEASE_KEY;
 use log::LevelFilter;
 
 /// What the command line asks for.
@@ -103,7 +102,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let place = Place::of_this_copy();
-    let offer = Offer::at(&place, RELEASE_KEY);
+    let offer = Offer::at(&place);
     let restart = Restart::default();
     let asked = restart.clone();
     let ended = eframe::run_native(

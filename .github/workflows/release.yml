@@ -134,7 +134,7 @@ jobs:
             exit 1
           fi
           cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --retry 3 -o minisign.tar.gz "$MINISIGN_URL"
+          curl --proto =https --tlsv1.2 --fail --silent --show-error --location --retry 3 -o minisign.tar.gz "$MINISIGN_URL"
           echo "$MINISIGN_SHA256  minisign.tar.gz" | sha256sum --check --strict
           tar -xzf minisign.tar.gz minisign-linux/x86_64/minisign
           minisign=$RUNNER_TEMP/minisign-linux/x86_64/minisign
