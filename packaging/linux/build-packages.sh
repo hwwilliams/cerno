@@ -45,6 +45,7 @@ mkdir -p "$deb/DEBIAN"
 cp -a "$files/." "$deb"
 (cd "$deb" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"$deb/DEBIAN/md5sums"
 # Cerno links to libc6 and libgcc-s1, and opens the libraries in the others while it runs.
+# libegl1 can come without Mesa's OpenGL driver, so that one is recommended.
 cat >"$deb/DEBIAN/control" <<END
 Package: cerno
 Version: $package_version
@@ -52,7 +53,7 @@ Architecture: amd64
 Maintainer: $maker
 Installed-Size: $(du -sk --apparent-size "$files" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libdbus-1-3, libegl1, libfontconfig1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libxkbcommon0, hicolor-icon-theme
-Recommends: ca-certificates, xdg-desktop-portal, xdg-utils
+Recommends: ca-certificates, libgl1-mesa-dri, xdg-desktop-portal, xdg-utils
 Section: graphics
 Priority: optional
 Homepage: https://github.com/hwwilliams/cerno
