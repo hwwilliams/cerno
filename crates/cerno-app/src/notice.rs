@@ -111,11 +111,9 @@ impl Notice {
                 continue;
             }
             // The last message with the id may have had another size, so a new one is measured first.
-            let is_new = shown.slot.is_none();
-            let slot = *shown.slot.get_or_insert_with(|| free_slot(ctx, &taken));
-            if is_new {
-                taken.push(slot);
-            }
+            let slot = shown.slot.unwrap_or_else(|| free_slot(ctx, &taken));
+            let is_new = shown.slot.replace(slot).is_none();
+            taken.push(slot);
             let stays = if shown.warning { WARNING_STAYS } else { STAYS };
             let left = *shown.until.get_or_insert(now + stays) - now;
             // Over a dialog too, since a write can fail while one is open.

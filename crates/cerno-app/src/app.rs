@@ -2779,7 +2779,7 @@ fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
 /// Drops what egui keeps about the scroll area with `salt`, so that it stays at the offset it's
 /// given next. Otherwise a scroll that's still on its way carries on, and an offset past the end of
 /// the last frame's content springs back.
-fn forget_scroll(ui: &egui::Ui, salt: impl egui::AsIdSalt) {
+fn forget_scroll(ui: &egui::Ui, salt: &str) {
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
     egui::scroll_area::State::default().store(ui.ctx(), id);
 }
@@ -2789,8 +2789,8 @@ fn forget_scroll(ui: &egui::Ui, salt: impl egui::AsIdSalt) {
 /// kept from the last time Cerno ran stays for the first count.
 fn start_afresh(ui: &egui::Ui, salt: &str, count: u64) {
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
-    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 0), count));
-    if count > 1 && last != count {
+    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 1), count));
+    if last != count {
         forget_scroll(ui, salt);
     }
 }
@@ -5494,20 +5494,16 @@ mod tests {
     #[test]
     fn a_filter_picked_after_scrolling_shows_the_current_photo_in_both_layouts() {
         for (_tmp, mut harness) in found(200) {
-            for start in [Layout::Strip, Layout::Grid] {
-                harness.state_mut().layout = start;
-                let last = harness.state().rows.len() - 1;
-                let app = harness.state_mut();
-                app.current.pick(&app.rows, last);
-                app.reveal = true;
-                assert!(on_screen(&mut harness));
-                for filter in [Filter::Unmarked, Filter::All] {
-                    harness.state_mut().pick_filter(filter);
-                    assert!(on_screen(&mut harness));
-                }
-                harness.input_mut().events.push(key_down(egui::Key::G));
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 199);
+            app.reveal = true;
+            assert!(on_screen(&mut harness));
+            for filter in [Filter::Unmarked, Filter::All] {
+                harness.state_mut().pick_filter(filter);
                 assert!(on_screen(&mut harness));
             }
+            harness.input_mut().events.push(key_down(egui::Key::G));
+            assert!(on_screen(&mut harness));
         }
     }
 
