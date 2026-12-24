@@ -130,10 +130,11 @@ fn until<'a>(
 }
 
 /// Draws frames until every thumbnail in view and the current photo's picture show, and the marks
-/// are read. A photo marked for delete shows dimmed. The first photo is current.
+/// and shot details are read. A photo marked for delete shows dimmed. The first photo is current.
 fn settle(harness: &mut Harness<'_, App>, photos: &[Photo]) {
     wait_for_colours(harness, "the photos", |harness| {
         harness.query_by_label("1 to delete · 1 to move")?;
+        harness.state().has_all_details().then_some(())?;
         let dim = |c: u8| (u16::from(c) * u16::from(look::DIMMED.r()) / 255) as u8;
         let mut points: Vec<_> = photos
             .iter()
@@ -175,7 +176,9 @@ fn wait_for_colours(
         };
         let image = harness.render().unwrap();
         points.iter().all(|&(at, rgb)| {
-            let pixel = image.get_pixel_checked(at.x as u32, at.y as u32);
+            let pixel = (at.x >= 0.0 && at.y >= 0.0)
+                .then(|| image.get_pixel_checked(at.x as u32, at.y as u32))
+                .flatten();
             pixel.is_none_or(|pixel| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 30))
         })
     });
@@ -213,8 +216,9 @@ fn open_shoot(view: &str, set_up: impl FnOnce(App) -> App + 'static) -> Harness<
     let folder = shoot(view, &photos);
     let mut settings = cerno_core::Settings::default();
     settings.targets[0].folder = "./picks".into();
-    // Settings warns when it has nowhere to save.
+    // Settings reads the file each time it opens, and warns when it has nowhere to save.
     let file = Path::new(view).join("settings.toml");
+    settings.save(&file).unwrap();
     let places = cerno_app::run::Places {
         trash: Some(cerno_core::Trash::in_folder(Path::new(view).join("Trash"))),
         home: Some(Path::new(view).join("home")),
