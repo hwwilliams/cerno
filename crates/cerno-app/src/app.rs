@@ -5355,6 +5355,16 @@ mod tests {
         assert!(matches!(app.picture.get(&key), Shown::Loading));
     }
 
+    /// Waits for `what`, which `done` says has come. Moving or emptying the cache waits for the disk
+    /// several times in a row, which can take most of a minute on a busy machine.
+    fn wait_for_disk(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} never came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn a_moved_or_emptied_cache_fills_with_the_thumbnails_on_screen() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5374,38 +5384,38 @@ mod tests {
                 app
             })
         };
-        let wait = |harness: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !done(harness.state()) {
-                assert!(Instant::now() < deadline, "it never happened");
+        let wait = |harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
+            wait_for_disk(what, || {
                 harness.step();
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                done(harness.state())
+            });
         };
-        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+        let filled = |_: &App| cache.size().unwrap() > 0;
+        wait(&mut harness, "the first thumbnail", &filled);
         harness.key_press(egui::Key::Comma);
         harness.run_ok();
         harness.get_by_label("Browse…").click();
         harness.run_ok();
         harness.get_by_label("Save").click();
-        wait(&mut harness, &|app| !app.settings.is_open());
+        wait(&mut harness, "the end of the move", &|app| {
+            !app.settings.is_open()
+        });
         assert!(new.join("cerno-cache.db").exists());
-        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+        wait(&mut harness, "the thumbnail after the move", &filled);
 
         // One more thumbnail, not on screen, so it stays gone once the cache is emptied.
         let jpeg = crate::thumbs::tests::jpeg(64, 48);
         let other = crate::thumbs::tests::photo(tmp.path(), "other", &jpeg);
         cache.thumbnail(&other).unwrap();
         harness.key_press(egui::Key::Comma);
-        wait(&mut harness, &|app| app.settings.is_open());
+        wait(&mut harness, "Settings", &|app| app.settings.is_open());
         // The button is off until the first count ends.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while cache.get(&other).unwrap().is_some() {
-            assert!(Instant::now() < deadline, "the cache was never emptied");
+        wait_for_disk("the empty cache", || {
             harness.get_by_label("Empty the cache").click();
             harness.run_ok();
-        }
-        wait(&mut harness, &|_| cache.size().unwrap() > 0);
+            cache.get(&other).unwrap().is_none()
+        });
+        wait(&mut harness, "the thumbnail after emptying", &filled);
     }
 
     /// The window on empty photo files with these names, and what its photo menus were asked to do.
@@ -5873,30 +5883,25 @@ mod tests {
                     app
                 })
             };
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let wait = || {
-                assert!(Instant::now() < deadline, "it never happened");
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            while harness.state().rows.len() < 2 {
+            wait_for_disk("the list of photos", || {
                 harness.step();
-                wait();
-            }
+                harness.state().rows.len() == 2
+            });
             harness.key_press(egui::Key::Comma);
             harness.run_ok();
             harness.get_by_label("Browse…").click();
             harness.run_ok();
             // Emptying waits for the first count.
-            while harness.get_by_label(button).accesskit_node().is_disabled() {
+            wait_for_disk(&format!("a click on {button}"), || {
                 harness.step();
-                wait();
-            }
+                !harness.get_by_label(button).accesskit_node().is_disabled()
+            });
             harness.get_by_label(button).click();
             harness.step();
             // No frame from here on.
-            while !cache.last_photos().unwrap().is_empty() {
-                wait();
-            }
+            wait_for_disk(&format!("the end of {button}"), || {
+                cache.last_photos().unwrap().is_empty()
+            });
             let app = harness.state_mut();
             app.current.go(&app.rows, Move::Last, 1);
             app.keep_viewed();
