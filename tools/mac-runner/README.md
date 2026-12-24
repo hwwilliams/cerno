@@ -30,10 +30,11 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
    - Administration: Read and write. GitHub asks for it to register a runner.
    - Actions: Read-only, to see the waiting jobs.
 2. Give it an expiry date, and make a new one before that date.
-3. Add it to the login keychain. The command asks for the token.
+3. Add it to the login keychain. The command asks for the token. With `-U`, the same command replaces the old token when you renew it.
    ```sh
-   security add-generic-password -a "$USER" -s cerno-mac-runner -w
+   security add-generic-password -a "$USER" -s cerno-mac-runner -U -w
    ```
+4. `run.sh` reads the token when it starts, so restart it after a renewal.
 
 The Administration permission can change the repo's settings, so the token stays in the keychain. `run.sh` never passes it into the VM. The VM gets a one-job registration, which GitHub removes when the job ends.
 
@@ -47,10 +48,11 @@ The Administration permission can change the repo's settings, so the token stays
    ```sh
    tools/mac-runner/run.sh
    ```
-3. Send the Mac jobs to it. Under the repo's Settings › Secrets and variables › Actions › Variables, set `MAC_RUNNER` to `["self-hosted","cerno-mac"]`.
-4. Start a run of the Mac workflow on `main` from the Actions tab, and check that it passes.
+3. Check the repo's Settings › Actions › General. Under the approval for fork pull request workflows, **Require approval for all external contributors** has to be picked. [What keeps the MacBook safe](#what-keeps-the-macbook-safe) says why.
+4. Send the Mac jobs to it. Under the repo's Settings › Secrets and variables › Actions › Variables, set `MAC_RUNNER` to `["self-hosted","cerno-mac"]`.
+5. Start a run of the Mac workflow on `main` from the Actions tab, and check that it passes.
 
-The jobs wait while `run.sh` isn't running or the MacBook is asleep. `run.sh` keeps the Mac awake while it runs, but a closed lid on battery still puts it to sleep, so keep the MacBook plugged in. GitHub cancels a job that waits for a runner for 24 hours.
+The Mac workflow's runs go to the MacBook, and so do the Release workflow's Mac builds. That includes the builds for a pull request that changes the packaging or the logo, which run with or without the `mac` label. The jobs wait while `run.sh` isn't running or the MacBook is asleep. `run.sh` keeps the Mac awake while it runs, but a closed lid on battery still puts it to sleep, so keep the MacBook plugged in. GitHub cancels a job that waits for a runner for 24 hours.
 
 To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 
@@ -58,9 +60,11 @@ To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 
 GitHub refuses a runner that's too far behind its newest release. Run `build-image.sh` again when the runner has a new release, about once a month. That also brings in the base image's updates.
 
+`brew upgrade` installs a new Softnet without its root rights, so run the three commands under [What the MacBook needs](#what-the-macbook-needs) again after Softnet is upgraded. Until then, no VM starts, and `run.sh` says so.
+
 ## What keeps the MacBook safe
 
-- The repo makes a pull request from a first-time contributor wait for the maintainer's approval before any workflow runs. A fork's pull request could otherwise add a workflow that runs its own code on the MacBook. Never approve a run from a fork that changes `.github/`.
+- The repo makes a pull request from any outside contributor wait for the maintainer's approval before its workflows run. A pull request runs the workflow files from its own branch. A fork could otherwise change a workflow to run its own code on the MacBook, even when its author has had pull requests merged before. Approving a fork's run lets its code run on the MacBook, so read what it changes first, `.github/` above all.
 - Each job gets a new VM, and nothing from the MacBook is shared into it.
 - Softnet keeps the VM off the local network. The VM can still reach the internet, and the MacBook itself at the VM network's gateway address, which DHCP and DNS need.
 - The jobs get a token that can only read the repo. Publishing a release happens on GitHub's Ubuntu runner.
