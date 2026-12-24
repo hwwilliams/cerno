@@ -9,9 +9,10 @@ on:
     paths:
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
-      # Checks skips the fuzz crate, so a change to cerno-core or the version could break its build
-      # or its lock file unseen.
+      # Checks skips the fuzz crate, so a change to cerno-core, the seeds' photo files or the
+      # version could break its build or its lock file unseen.
       - "crates/cerno-core/**"
+      - "crates/cerno-test-files/**"
       - "Cargo.toml"
   # Mondays at 04:23 UTC.
   schedule:
