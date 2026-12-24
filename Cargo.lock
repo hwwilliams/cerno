@@ -680,6 +680,7 @@ version = "0.1.0"
 dependencies = [
  "cerno-core",
  "cerno-mac-open",
+ "cerno-test-files",
  "cerno-update",
  "eframe",
  "egui_kittest",
