@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_app::installing::{self, Offer, Restart};
+use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_app::update;
@@ -19,6 +19,7 @@ use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
 use cerno_core::{Cache, Settings, Trash, settings};
 use cerno_update::Place;
+use cerno_update::signature::RELEASE_KEY;
 use log::LevelFilter;
 
 /// What the command line asks for.
@@ -102,7 +103,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let place = Place::of_this_copy();
-    let offer = Offer::at(&place, installing::PUBLIC_KEY);
+    let offer = Offer::at(&place, RELEASE_KEY);
     let restart = Restart::default();
     let asked = restart.clone();
     let ended = eframe::run_native(

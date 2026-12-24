@@ -6,6 +6,10 @@ use minisign_verify::{PublicKey, Signature, StreamVerifier};
 
 use crate::Error;
 
+/// The public half of the key the Release workflow signs each file with (D-135). It's a minisign
+/// SLH-DSA key, and its private half is in the repository's secrets (D-171).
+pub const RELEASE_KEY: &str = include_str!("../../../packaging/update-key.pub");
+
 /// A signature, ready to check the bytes of a file as they arrive.
 pub struct Checker {
     key: PublicKey,
@@ -73,7 +77,12 @@ pub(crate) mod tests {
 
     impl Keys {
         pub(crate) fn new() -> Keys {
-            Keys(KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap())
+            Keys::of(KeyAlgorithm::Ed25519)
+        }
+
+        /// A key pair of the kind `algorithm`.
+        pub(crate) fn of(algorithm: KeyAlgorithm) -> Keys {
+            Keys(KeyPair::generate_unencrypted_keypair(algorithm).unwrap())
         }
 
         /// The public key, as the text of a minisign `.pub` file.
@@ -116,6 +125,29 @@ pub(crate) mod tests {
         let keys = Keys::new();
         let bytes = vec![7; 200_000];
         check(&bytes, &keys.sign(&bytes, NAME), &keys).unwrap();
+    }
+
+    #[test]
+    fn a_file_signed_with_an_slh_dsa_key_passes_and_fails_once_changed() {
+        let keys = Keys::of(KeyAlgorithm::SlhDsa);
+        let mut bytes = vec![7; 200_000];
+        let signature = keys.sign(&bytes, NAME);
+        check(&bytes, &signature, &keys).unwrap();
+        bytes[100_000] = 8;
+        assert_refused(check(&bytes, &signature, &keys));
+    }
+
+    /// The release key reads, and it's an SLH-DSA key (D-171): a signature of that kind from
+    /// another key passes the check of the kind, and fails only on the key's ID.
+    #[test]
+    fn the_release_key_is_an_slh_dsa_key() {
+        let key = PublicKey::decode(RELEASE_KEY).unwrap();
+        let other = Keys::of(KeyAlgorithm::SlhDsa).sign(b"Cerno", NAME);
+        let other = Signature::decode(&other).unwrap();
+        assert!(matches!(
+            key.verify_stream(&other).err(),
+            Some(minisign_verify::Error::UnexpectedKeyId)
+        ));
     }
 
     #[test]

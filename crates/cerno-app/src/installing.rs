@@ -12,10 +12,6 @@ use eframe::egui;
 
 use crate::task::Task;
 
-/// The public half of the key the Release workflow signs each file with (D-135). None until the
-/// builds are signed, so until then no copy installs anything and each is offered the release page.
-pub const PUBLIC_KEY: Option<&str> = None;
-
 /// Downloads `release`'s file for this system, checks its signature and puts it in place of this
 /// copy. It stops when the flag is set, until the file starts going in place. It tells each step.
 pub type Installer =
@@ -44,13 +40,11 @@ pub enum Offer {
 
 impl Offer {
     /// What the copy at `place` can offer, with `key` to check downloads against.
-    pub fn at(place: &Place, key: Option<&'static str>) -> Offer {
-        match (place, key) {
-            (Place::AppImage(_) | Place::App(_), Some(key)) => {
-                Offer::Install(installer(place.clone(), key))
-            }
-            (Place::MoveToApplications, Some(_)) => Offer::MoveToApplications,
-            _ => Offer::ReleasePage,
+    pub fn at(place: &Place, key: &'static str) -> Offer {
+        match place {
+            Place::AppImage(_) | Place::App(_) => Offer::Install(installer(place.clone(), key)),
+            Place::MoveToApplications => Offer::MoveToApplications,
+            Place::Elsewhere => Offer::ReleasePage,
         }
     }
 }
@@ -400,21 +394,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_copy_that_can_replace_itself_and_has_the_key_is_offered_install() {
+    fn only_a_copy_that_can_replace_itself_is_offered_install() {
         let appimage = Place::AppImage("/opt/Cerno.AppImage".into());
-        assert!(matches!(
-            Offer::at(&appimage, Some("key")),
-            Offer::Install(_)
-        ));
-        assert!(matches!(Offer::at(&appimage, None), Offer::ReleasePage));
+        assert!(matches!(Offer::at(&appimage, "key"), Offer::Install(_)));
         let app = Place::App("/Applications/Cerno.app".into());
-        assert!(matches!(Offer::at(&app, Some("key")), Offer::Install(_)));
+        assert!(matches!(Offer::at(&app, "key"), Offer::Install(_)));
         assert!(matches!(
-            Offer::at(&Place::MoveToApplications, Some("key")),
+            Offer::at(&Place::MoveToApplications, "key"),
             Offer::MoveToApplications
         ));
         assert!(matches!(
-            Offer::at(&Place::Elsewhere, Some("key")),
+            Offer::at(&Place::Elsewhere, "key"),
             Offer::ReleasePage
         ));
     }
