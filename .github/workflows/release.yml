@@ -88,7 +88,7 @@ jobs:
 
   macos:
     needs: version
-    # Apple Silicon (D-15). The same runner as mac.yml (D-165).
+    # Apple Silicon (D-15). The same runner as mac.yml (D-166).
     runs-on: ${{ vars.MAC_RUNNER && fromJSON(vars.MAC_RUNNER) || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7
