@@ -1,6 +1,8 @@
 //! The Apply marks dialog: what will be moved and trashed, before anything is (D-21, D-28). Apply
 //! carries it out, and the dialog stays open until that's done.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::mpsc;
@@ -41,6 +43,9 @@ pub struct ApplyDialog {
 #[derive(Default)]
 struct Open {
     live: LivePlan,
+    /// Whether each photo in the open folder had a mark when that was last known, by its row's key. A
+    /// mark that's being read again isn't known for a moment.
+    marked: HashMap<OsString, bool>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
     /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
@@ -62,9 +67,9 @@ pub struct LivePlan {
 }
 
 impl LivePlan {
-    /// Makes the plan again when the window's photos, the marks or `with_others` changed since. Asks for
-    /// the marks of every photo in the open folder.
-    pub fn update(&mut self, window: &mut Window) {
+    /// Makes the plan again when the window's photos, the marks or `with_others` changed since, and gives
+    /// whether it did. Asks for the marks of every photo in the open folder.
+    pub fn update(&mut self, window: &mut Window) -> bool {
         let marks = &mut *window.marks;
         if self.built_at != window.built_at || self.made_from.is_none() {
             self.all = (window.all)();
@@ -73,16 +78,18 @@ impl LivePlan {
             marks.want(&self.all);
         }
         let from = (marks.version(), self.with_others);
-        if self.made_from.replace(from) != Some(from) {
-            self.plan.update(&Source {
-                shown: window.shown,
-                in_view: window.in_view,
-                all: &self.all,
-                marks,
-                targets: window.targets,
-                with_others: self.with_others,
-            });
+        if self.made_from.replace(from) == Some(from) {
+            return false;
         }
+        self.plan.update(&Source {
+            shown: window.shown,
+            in_view: window.in_view,
+            all: &self.all,
+            marks,
+            targets: window.targets,
+            with_others: self.with_others,
+        });
+        true
     }
 
     /// Whether the plan can still change by itself, as photos are found and marks are read. `looking`
@@ -202,8 +209,8 @@ impl ApplyDialog {
         }
         dialog::only_new_presses(ctx);
         // While it runs, the plan stays as it was applied.
-        if open.run.is_none() {
-            open.live.update(&mut window);
+        if open.run.is_none() && open.live.update(&mut window) {
+            open.keep_marked(window.marks);
         }
         let marks = window.marks;
         let look = Look {
@@ -252,17 +259,38 @@ struct Look<'a> {
     filter: Option<String>,
 }
 
+/// Whether the photo with this row's key has a mark. None while that isn't known.
+fn is_marked(marks: &Marks, key: &Path) -> Option<bool> {
+    Some(matches!(marks.known(key)?, Ok(Some(_))))
+}
+
 impl Open {
+    /// Keeps which photos have a mark, as far as that's known now.
+    fn keep_marked(&mut self, marks: &Marks) {
+        for Row { key, .. } in &self.live.all {
+            let Some(marked) = is_marked(marks, key) else {
+                continue;
+            };
+            match self.marked.get_mut(key.as_os_str()) {
+                Some(before) => *before = marked,
+                None => _ = self.marked.insert(key.into(), marked),
+            }
+        }
+    }
+
     /// How many of the photos that stayed have a mark. It goes by those the plan was made from, since one
     /// that was moved may be found in its new folder by now, with its mark not read yet. None are counted
-    /// while a mark in another folder is still being read.
+    /// while a mark in another folder hasn't been read for the first time.
     fn still_marked(&self, outcome: &Outcome, marks: &Marks) -> usize {
         let stayed = self
             .live
             .all
             .iter()
             .filter(|row| !outcome.gone.contains(&row.key));
-        let known = stayed.map(|row| Some(matches!(marks.known(&row.key)?, Ok(Some(_)))));
+        let known = stayed.map(|row| {
+            let before = || self.marked.get(row.key.as_os_str()).copied();
+            is_marked(marks, &row.key).or_else(before)
+        });
         let marked: Option<Vec<bool>> = known.collect();
         (marked.unwrap_or_default().into_iter())
             .filter(|on| *on)
