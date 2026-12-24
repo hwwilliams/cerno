@@ -2457,4 +2457,23 @@ mod tests {
         open_until_ready(&path, false).unwrap();
         done.join().unwrap();
     }
+
+    #[test]
+    fn an_open_just_after_a_removal_tries_again_while_the_file_cant_be_made() {
+        if is_root() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_owned();
+        // Another Cerno is still busy in the folder, which can't be written for a moment.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        });
+        let opened = open_until_ready(&tmp.path().join(FILE_NAME), true);
+        done.join().unwrap();
+        opened.unwrap();
+    }
 }
