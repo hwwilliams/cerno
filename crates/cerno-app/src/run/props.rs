@@ -4,6 +4,7 @@
 //! afterwards, no file was written over, and each sidecar went with its photo.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -158,13 +159,28 @@ fn trashed(trash: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     for (note, text) in notes {
         let text = String::from_utf8(text).unwrap();
         let from = text.lines().find_map(|line| line.strip_prefix("Path="));
-        let from = from.expect("the note says where the file was");
-        // The temp folder's path has no byte that the note would write with `%`.
-        assert!(!from.contains('%'), "{from}");
+        let from = unescape(from.expect("the note says where the file was"));
         let file = trash.join("files").join(note.file_stem().unwrap());
-        found.insert(PathBuf::from(from), kept[&file].clone());
+        found.insert(from, kept[&file].clone());
     }
     found
+}
+
+/// A path as the trash's note writes it, with `%` and two hex digits for some bytes.
+fn unescape(text: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = text.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'%' => {
+                let hex = [bytes.next().unwrap(), bytes.next().unwrap()];
+                u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap()
+            }
+            b => b,
+        });
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 /// The mark of a spec's photo, with the folders of the temp folder `root`.
@@ -184,6 +200,23 @@ fn target_of(mark: Option<&Mark>, from: &Path, home: &Path) -> Option<PathBuf> {
         Some(Mark::Move(to)) => target_folder(to, from, Some(home)).ok(),
         _ => None,
     }
+}
+
+/// Whether the disk that holds `root` ignores letter case, as a Mac's does.
+fn ignores_case(root: &Path) -> bool {
+    root.join("SHOOT").exists()
+}
+
+/// Whether a photo with the base name `base` couldn't go to `folder`, since the folder had a file that
+/// would pair with it or be its sidecar. That file was there before Apply, or came during it. One
+/// that was there before may have gone to the trash or a target since.
+fn is_blocked(folder: &Path, base: &OsStr, root: &Path, applied: &Applied) -> bool {
+    let same = |stem: &OsStr| match ignores_case(root) {
+        true => stem.eq_ignore_ascii_case(base),
+        false => stem == base,
+    };
+    let mut files = applied.before.keys().chain(applied.after.keys());
+    files.any(|file| file.parent() == Some(folder) && file.file_stem().is_some_and(same))
 }
 
 /// Makes the case's files under `root`, and gives each photo's mark.
@@ -225,11 +258,16 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
         let photo = photos[spec.shoot]
             .iter()
             .find(|p| p.base() == spec.base && !p.is_duplicate());
-        // A disk that ignores letter case may give the sidecar to another photo (D-93).
-        if let Some(photo) = photo
-            && write_mark(photo, Some(&mark)).is_ok()
-        {
-            marks.insert(photo.key().unwrap().to_owned(), mark);
+        let Some(photo) = photo else {
+            continue;
+        };
+        match write_mark(photo, Some(&mark)) {
+            Ok(_) => {
+                marks.insert(photo.key().unwrap().to_owned(), mark);
+            }
+            // A disk that ignores letter case gives both the sidecar of the one before (D-93).
+            Err(_) if ignores_case(root) => {}
+            Err(e) => panic!("{}: {e}", photo.base().display()),
         }
     }
     marks
@@ -408,6 +446,15 @@ fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
         );
         let gone = applied.outcome.gone.contains(&row.key);
         prop_assert_eq!(gone, fate != Fate::Stayed, "{} {:?}", key, fate);
+        // A planned photo stays only when a file in its target is in the way. Nothing stops the trash.
+        if in_plan && fate == Fate::Stayed {
+            let from = row.key.parent().unwrap();
+            let target = target_of(mark, from, &root.join("home"));
+            let base = row.photo.base();
+            let blocked =
+                target.is_some_and(|t| t != from && is_blocked(&t, base, &root, &applied));
+            prop_assert!(blocked, "{key} stayed with {mark:?}");
+        }
         for file in row.photo.files() {
             owned.insert(file.to_owned());
             match &fate {
@@ -423,6 +470,13 @@ fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
             }
         }
     }
+    let outcome = &applied.outcome;
+    let done = outcome.gone.len() + outcome.failed.len();
+    prop_assert_eq!(
+        done,
+        applied.planned.len(),
+        "each planned photo went or failed"
+    );
     // Files that are no photo's stay as they were.
     for (path, text) in before {
         if !owned.contains(path) {
