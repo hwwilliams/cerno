@@ -1,6 +1,6 @@
 [package]
 name = "cerno-test-files"
-description = "Small photo files made in code, for Cerno's benchmarks and fuzz tests (D-20)."
+description = "Small photo files made in code, and the folder of the sample photos, for Cerno's tests (D-20)."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true

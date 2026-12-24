@@ -89,7 +89,7 @@ hwwilliams/captare
 
 A fork starts with Actions turned off, so turn them on in its Settings › Actions first. Runs in the original repo never reach the runner, because the runner is registered to the fork.
 
-The image holds what Cerno's jobs need. A repo whose jobs need more tools gets them in `provision.sh`, and then a new image from `build-image.sh`.
+The image holds what Cerno's jobs need, and the tools captare's jobs need on top: `tesseract` and `librsvg`. A repo whose jobs need more tools gets them in `provision.sh`, and then a new image from `build-image.sh`.
 
 ## Keeping it up to date
 

@@ -4,7 +4,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 ## Sample files
 
-- `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. A test that writes, moves or deletes files works on a copy in a temp folder.
+- `test-photos/` holds the owner's real shoots, and git ignores it (D-20). Tests read these files and never change them. They find the folder through `CERNO_SAMPLES`, or `test-photos/` at the repo root when it isn't set. So a worktree without the samples can point at another copy, by its full path. A test that writes, moves or deletes files works on a copy in a temp folder.
 - The set today is thirteen RAF+JPG photos from an X100VI, landscape and portrait. DSCF2446 has D-Range Priority on and Smooth Skin Weak. DSCF2453 has Smooth Skin Weak, and DSCF2460 has Smooth Skin Strong. [Findings](product.md#findings-from-the-sample-files-x100vi) describes them.
 - Some cases need files the set doesn't have. Tests make them in a temp folder:
   - **RAF only and JPG only:** copy one file of a pair.
@@ -14,6 +14,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - **Mixed-case extensions:** rename copies to `.RAF` and `.JPG`.
 - `cargo run --release -p cerno-core --example thumb_speed -- test-photos <output folder>` times the thumbnails of the sample set, from each JPEG's preview and from each RAF's preview. It saves them in the output folder, to check by eye.
 - `cargo run --release -p cerno-core --example develop_speed -- test-photos <output folder>` times developing the raws of the sample set at full size, without sharpening and with it. It saves both in the output folder, to compare with the camera JPEGs at 100%.
+- `cargo test --release -p cerno-core --test develop_quality -- --ignored --nocapture` develops the raw of each of the thirteen sample pairs and compares it with its camera JPEG. Pairs added to the set later are left out, since the limits were worked out on these. It uses the two measures that tuned the tone curve (D-106) and the sharpening (D-108), as [Findings](product.md#findings-from-the-sample-files-x100vi) describes them. It prints each photo's numbers, so a failure shows which photo moved. It fails when the brightness sum rises more than 5% above 575, or when the median detail falls below 95%. Run it before taking a rawler update, and after a change to the develop code. It develops one raw at a time, since each takes up to 1.2 GB.
 - `cargo test --release -p cerno-app --test open_speed -- --ignored --nocapture` times opening a folder of 3,000 photos made from the sample set. It gives the time to the first screen of thumbnails and to the last photo's shot details, with the cache empty and filled. It writes 800 MB under `target/` and deletes it at the end. The run with the files on the disk needs Linux.
 - `cargo test --release -p cerno-app --test step_speed -- --ignored --nocapture` times stepping through 3,000 photos linked to the sample set, at fit and at 100%, with clipped highlights off and on. It also gives the most memory the pictures took. It takes about three minutes.
 - `cargo test --release -p cerno-app --test copy_speed -- --ignored --nocapture` times each frame while 3,000 RAF+JPG photos are copied into the open folder, in the strip and in the grid. The photos are copies of the sample set, made in `target/`.
@@ -86,7 +87,7 @@ Unit tests sit next to their code. They cover:
 
 - **Kills partway through a write:** each write that Cerno makes whole or not at all is killed thousands of times in the middle (#232). The [kill tests](#kill-tests) describe how.
 
-Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples. The long kill tests are marked `#[ignore]` too, and they run only when `CERNO_KILLS` is set.
+Tests that read the sample photos are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples. The long kill tests are marked `#[ignore]` too, and they run only when `CERNO_KILLS` is set.
 
 ### Kill tests
 
