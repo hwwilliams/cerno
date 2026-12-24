@@ -134,14 +134,15 @@ fn frame_number(name: &str) -> usize {
         .unwrap_or_else(|| panic!("{name} isn't a frame's name"))
 }
 
-/// The name, size and time of each file in `folder`, to check that the run changed none of them.
+/// The name, size and time of each file in `folder`, to check that the run changed none of them. A
+/// link counts as the file it leads to.
 fn listing(folder: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut files: Vec<_> = fs::read_dir(folder)
         .unwrap()
         .map(|entry| {
-            let entry = entry.unwrap();
-            let meta = entry.metadata().unwrap();
-            (entry.path(), meta.len(), meta.modified().unwrap())
+            let path = entry.unwrap().path();
+            let meta = fs::metadata(&path).unwrap();
+            (path, meta.len(), meta.modified().unwrap())
         })
         .collect();
     files.sort();
@@ -729,5 +730,17 @@ mod growth_check {
         let grown = growths(&samples, 60.0);
         assert_eq!(grown.len(), 1, "{grown:?}");
         assert!(grown[0].starts_with("watched folders"), "{grown:?}");
+    }
+
+    #[test]
+    fn a_change_to_a_linked_sample_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (photo, links) = (tmp.path().join("a.jpg"), tmp.path().join("links"));
+        fs::write(&photo, "whole").unwrap();
+        fs::create_dir(&links).unwrap();
+        symlink(&photo, links.join("a.jpg")).unwrap();
+        let before = listing(&links);
+        fs::write(&photo, "changed").unwrap();
+        assert_ne!(listing(&links), before);
     }
 }
