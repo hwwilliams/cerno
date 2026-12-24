@@ -294,3 +294,5 @@ To build a file on your own machine, run `packaging/linux/build-appimage.sh` on 
 - **A warning from `cargo-about`:** a licence file named in `packaging/notices/about.toml` has changed or moved. Read the new one, then correct its path and checksum there.
 
 The script can't tell when a new dependency holds a font, a C library or code under another licence. Look through the source of a new dependency for these, and add a file to `extra/` for each. A font or other file that Cerno itself ships needs one too. The top of the script shows the shape of such a file.
+
+Throwaway line for #233. Never merged.
