@@ -13,7 +13,7 @@ formula=openai/tools/softnet
 
 require_tools brew
 # Pinned again even when the upgrade fails.
-trap 'brew pin softnet' EXIT
+trap 'brew list --versions softnet >/dev/null 2>&1 && brew pin softnet' EXIT
 if brew list --versions softnet >/dev/null; then
     brew unpin softnet 2>/dev/null || true
     brew upgrade "$formula"
@@ -28,4 +28,5 @@ if ! softnet_ready; then
     echo "Softnet still lacks its root rights." >&2
     exit 1
 fi
-echo "$(brew list --versions softnet) has its root rights, and stays pinned."
+brew pin softnet
+echo "$(brew list --versions softnet) has its root rights, and is pinned."

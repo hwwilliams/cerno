@@ -44,7 +44,7 @@ if ! tart get "$image" >/dev/null 2>&1; then
     echo "There's no $image image yet. Run tools/mac-runner/build-image.sh first." >&2
     exit 1
 fi
-if ! security find-generic-password -s "$service" >/dev/null 2>&1; then
+if ! security find-generic-password -s "$service" -w >/dev/null 2>&1; then
     echo "No token in the keychain. tools/mac-runner/README.md says how to add it." >&2
     exit 1
 fi
@@ -76,13 +76,20 @@ tart list --format json | jq -r '.[] | select(.Source == "local") | .Name' |
 curl_args=("${curl_safe[@]}" --max-time 60 -fsS
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
 
-# The token goes to curl through a file descriptor, so it never shows in the process list.
-auth() {
-    printf 'header = "Authorization: Bearer %s"\n' "$(security find-generic-password -s "$service" -w 2>/dev/null)"
+# Reads the token from the keychain for each request, so a renewed one needs no restart.
+read_token() {
+    token=$(security find-generic-password -s "$service" -w 2>/dev/null) && [[ -n $token ]]
 }
 
+# The token goes to curl through a file descriptor, so it never shows in the process list.
+auth() {
+    printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+
+# Without the token it makes no request. check_token says why.
 github() {
-    local method=$1 path=$2 body=${3:-}
+    local method=$1 path=$2 body=${3:-} token
+    read_token || return 1
     local args=(-X "$method")
     if [[ -n $body ]]; then
         args+=(--data "$body")
@@ -91,7 +98,7 @@ github() {
 }
 
 # Prints the response headers of a GET, then a line with its HTTP status, which is 000 when GitHub
-# couldn't be reached.
+# couldn't be reached. Needs $token.
 github_headers() {
     curl "${curl_args[@]}" -o /dev/null -D - -w '\n%{http_code}' -K <(auth) "$api$1" || true
 }
@@ -116,7 +123,12 @@ expiry_notified=""
 # Notifies when GitHub refuses the token, or when it expires within 14 days. /rate_limit costs
 # nothing against the token's limit.
 check_token() {
-    local headers status expires days
+    local headers status expires days token
+    if ! read_token; then
+        warn keychain "Couldn't read the runner's token from the login keychain. Check that it's unlocked and has the cerno-mac-runner item."
+        return
+    fi
+    clear_warning keychain
     headers=$(github_headers /rate_limit)
     status=${headers##*$'\n'}
     if [[ $status == 401 ]]; then
@@ -143,20 +155,31 @@ check_softnet() {
         clear_warning softnet
         return 0
     fi
-    warn softnet "Softnet has lost its root rights, so no VM can start. Run tools/mac-runner/update-softnet.sh."
+    if command -v softnet >/dev/null; then
+        warn softnet "Softnet has lost its root rights, so no VM can start. Run tools/mac-runner/update-softnet.sh."
+    else
+        warn softnet "Softnet isn't installed, so no VM can start. Run tools/mac-runner/update-softnet.sh."
+    fi
     return 1
 }
 
 build_pid=""
+# A build that takes longer is stopped. One usually takes minutes, or about 30 with a new base image.
+build_limit=$((3 * 3600))
 
 # Builds the image again when the runner has a new release, or the image is 30 days old or has no
 # recorded runner version. The jobs wait while it builds. A failed build leaves the old image.
+# Returns 1 when it couldn't tell, so the check comes again sooner.
 update_image() {
-    local latest current built=0
+    local latest current built=0 started
+    if live_pid "$build_lock" build-image.sh >/dev/null; then
+        log "build-image.sh is running already, so the image check waits."
+        return 1
+    fi
     latest=$(github GET /repos/actions/runner/releases/latest 2>/dev/null | jq -r .tag_name) || true
     if [[ ! $latest =~ ^v[0-9.]+$ ]]; then
         log "Couldn't get the runner's newest release from GitHub."
-        return
+        return 1
     fi
     if [[ -f $image_runner_file ]]; then
         current=$(cat "$image_runner_file")
@@ -168,6 +191,17 @@ update_image() {
     log "Building the image again, for runner $latest. $build_log shows how it goes."
     "$here/build-image.sh" >"$build_log" 2>&1 &
     build_pid=$!
+    started=$(date +%s)
+    while kill -0 "$build_pid" 2>/dev/null; do
+        if (($(date +%s) - started > build_limit)); then
+            stop_process "$build_pid"
+            build_pid=""
+            warn image "Building the runner's image took over $((build_limit / 3600)) hours, so it was stopped. Jobs still use the old image. $build_log shows where it got to."
+            return 0
+        fi
+        sleep 10 &
+        wait $! || true
+    done
     if wait "$build_pid"; then
         log "Built the image again."
         clear_warning image
@@ -180,7 +214,8 @@ update_image() {
 token_checked=0
 image_checked=0
 
-# The checks for the time between jobs: the token every hour, the image every day.
+# The checks between jobs: the token every hour, and the image every day, or after an hour when
+# the last check couldn't tell.
 maintain() {
     local now
     now=$(date +%s)
@@ -190,7 +225,9 @@ maintain() {
     fi
     if ((now - image_checked >= 86400)); then
         image_checked=$now
-        update_image
+        if ! update_image; then
+            image_checked=$((now - 86400 + 3600))
+        fi
     fi
 }
 
@@ -251,8 +288,7 @@ got_job=no
 cleanup() {
     # build-image.sh deletes its own VM when it stops.
     if [[ -n $build_pid ]]; then
-        kill "$build_pid" 2>/dev/null || true
-        wait "$build_pid" 2>/dev/null || true
+        stop_process "$build_pid"
         build_pid=""
     fi
     if [[ -n $runner_pid ]]; then
@@ -267,6 +303,7 @@ cleanup() {
     if [[ -n $vm ]]; then
         remove_vm "$vm" "$vm_pid"
     fi
+    rm -f "$busy_file"
     vm="" vm_pid="" runner="" runner_pid=""
 }
 trap 'cleanup; rm -f "$lock"' EXIT
@@ -276,6 +313,8 @@ trap 'exit 130' INT TERM
 run_one_job() {
     local name registration started now last_check busy
     name=$label-$(date +%Y%m%d-%H%M%S)
+    # update.sh waits while this file names a running run.sh. cleanup removes it.
+    echo $$ >"$busy_file"
 
     # A just-in-time registration lets the runner take one job, after which GitHub removes it.
     if ! registration=$(github POST "/repos/$1/actions/runners/generate-jitconfig" "$(jq -nc --arg name "$name" \
@@ -344,6 +383,8 @@ caffeinate -i -w $$ &
 log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
     got_job=no
+    # Here as well as between jobs, so a steady queue of jobs doesn't put the checks off.
+    maintain
     read_repos
     # No VM can start without Softnet's root rights, so no repo is looked at until it has them.
     if ! check_softnet; then
@@ -378,7 +419,6 @@ while true; do
     # After a job, the next look comes at once, because another job may be waiting. The sleep runs
     # in the background, so a stop from Ctrl+C or launchd ends it at once.
     if [[ $got_job == no ]]; then
-        maintain
         sleep "$poll_seconds" &
         wait $! || true
     fi

@@ -14,7 +14,7 @@ The runner can serve the maintainer's other repos too, as [Serving other repos](
 ## What the MacBook needs
 
 - macOS 26 or newer. The image runs macOS 26, and a VM can't run a newer macOS than the Mac it runs on. Softnet needs macOS 26 too.
-- Enough room for the VM, which gets 4 cores and 6 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs.
+- Enough room for the VM, which gets 4 cores and 6 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs, and later builds, `run.sh`'s included, keep the new size.
 - About 60 GB of free disk. The base image alone is 25 GB.
 - Tart and jq:
   ```sh
@@ -99,17 +99,17 @@ The image holds what Cerno's jobs need, and the tools captare's jobs need on top
 
 ## Keeping it up to date
 
-- **The image:** GitHub refuses a runner that's too far behind its newest release. Between jobs, `run.sh` checks once a day for a new release of the runner, and builds the image again when there is one, or when the image is 30 days old. That also brings in the base image's updates and new Homebrew packages. Jobs wait while it builds. The build writes to `~/Library/Logs/cerno-mac-runner-build.log`. A build that fails leaves the old image, and `run.sh` tries again the next day.
+- **The image:** GitHub refuses a runner that's too far behind its newest release. Between jobs, `run.sh` checks once a day for a new release of the runner, and builds the image again when there is one, or when the image is 30 days old. That also brings in the base image's updates and new Homebrew packages. Jobs wait while it builds. The build writes to `~/Library/Logs/cerno-mac-runner-build.log`. A build that fails, or takes over 3 hours, leaves the old image, and `run.sh` tries again the next day. Only one build runs at a time, so `build-image.sh` run by hand stops at once while `run.sh` is building.
 - **Softnet:** `brew upgrade` would install a new Softnet without its root rights, so `update-softnet.sh` pins it. To upgrade it, run `update-softnet.sh` again, which asks for your password once.
-- **The scripts:** after a change to them is merged, run `update.sh`. It copies `tools/mac-runner` from `main` into this folder and restarts the login item, after waiting for a running job to end. `run.sh` never updates itself, because whatever is merged to `main` would then run on the MacBook outside the VM.
+- **The scripts:** after a change to them is merged, run `update.sh`. Once no job or image build is running, it copies `tools/mac-runner` from `main` into this folder, removes the scripts `main` no longer has, and restarts the login item. `run.sh` never updates itself, because whatever is merged to `main` would then run on the MacBook outside the VM.
   ```sh
   tools/mac-runner/update.sh
   ```
 
 `run.sh` shows a macOS notification when it needs you, and writes the same line to its log:
-- GitHub refuses the token, or it expires within 14 days.
-- Softnet has lost its root rights, so no VM can start.
-- A build of the image failed.
+- GitHub refuses the token, or it expires within 14 days, or it can't be read from the keychain.
+- Softnet isn't installed or has lost its root rights, so no VM can start.
+- A build of the image failed or took over 3 hours.
 
 ## What keeps the MacBook safe
 
