@@ -156,30 +156,24 @@ impl Open {
         ui.set_width(room.x.min(WIDTH));
         ui.heading("Keys");
         ui.separator();
-        // In a window too short for all of it, the list scrolls and Done stays in view.
-        let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
-        let above = ui.cursor().top() - top;
-        egui::ScrollArea::vertical()
-            .max_height((room.y - above - foot).max(0.0))
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                dialog::scroll_with_keys(ui, true);
-                let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
-                let columns = if ui.available_width() < TWO_COLUMNS {
-                    vec![&groups[..]]
-                } else {
-                    let (left, right) = groups.split_at(balance(&groups));
-                    vec![left, right]
-                };
-                ui.columns(columns.len(), |uis| {
-                    for (ui, groups) in uis.iter_mut().zip(columns) {
-                        for group in groups {
-                            show_group(ui, group);
-                        }
+        let height = dialog::list_height(ui, room, top);
+        dialog::list_area(height).show(ui, |ui| {
+            dialog::scroll_with_keys(ui, true);
+            let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
+            let columns = if ui.available_width() < TWO_COLUMNS {
+                vec![&groups[..]]
+            } else {
+                let (left, right) = groups.split_at(balance(&groups));
+                vec![left, right]
+            };
+            ui.columns(columns.len(), |uis| {
+                for (ui, groups) in uis.iter_mut().zip(columns) {
+                    for group in groups {
+                        show_group(ui, group);
                     }
-                });
+                }
             });
+        });
         ui.separator();
         let done = |ui: &mut egui::Ui| {
             let done = ui.add(look::finish_button("Done"));

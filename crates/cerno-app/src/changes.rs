@@ -20,11 +20,8 @@ pub struct Part {
 /// Draws `parts`, up to `height` high, and `end` after them. A longer list scrolls, also with Page
 /// Up, Page Down, Home and End.
 pub fn show(ui: &mut egui::Ui, height: f32, parts: &[Part], end: impl FnOnce(&mut egui::Ui)) {
-    egui::ScrollArea::vertical()
+    dialog::list_area(height.min(HEIGHT))
         .id_salt("changes")
-        .max_height(height.clamp(0.0, HEIGHT))
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
         .show(ui, |ui| {
             dialog::scroll_with_keys(ui, false);
             for (i, part) in parts.iter().enumerate() {

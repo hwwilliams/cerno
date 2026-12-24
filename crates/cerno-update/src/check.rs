@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::changes::Changes;
 use crate::http::{self, Client};
 use crate::{Error, Newer, Release, Version};
 
@@ -52,15 +53,15 @@ pub fn check(client: &Client, releases: &str, current: Version) -> Result<Checke
     if release.version <= current {
         return Ok(Checked::UpToDate);
     }
-    Ok(Checked::Newer(match list(client, releases, current) {
-        Ok((others, whole)) => Newer::new(release, others, whole, current),
-        Err(_) => Newer::from(release),
-    }))
+    // An error gives no other version, and says that the list isn't whole.
+    let (others, whole) = list(client, releases, current).unwrap_or_default();
+    let newer = Newer::new(release, others, whole, current);
+    Ok(Checked::Newer(newer))
 }
 
-/// The newest releases at `releases`, and whether they go back as far as `current`. A draft, a
-/// pre-release and a release that can't be read are left out.
-fn list(client: &Client, releases: &str, current: Version) -> Result<(Vec<Release>, bool), Error> {
+/// The changes in the newest releases at `releases`, and whether they go back as far as `current`.
+/// A draft, a pre-release and a release that can't be read are left out.
+fn list(client: &Client, releases: &str, current: Version) -> Result<(Vec<Changes>, bool), Error> {
     let url = format!("{releases}?per_page={LISTED}");
     let mut response = client
         .get(&url, ACCEPT, Some(LIST_TOTAL))?
@@ -68,12 +69,16 @@ fn list(client: &Client, releases: &str, current: Version) -> Result<(Vec<Releas
     let json = http::read_small(&mut response, MOST_LISTED)?;
     let listed: Vec<Value> =
         serde_json::from_slice(&json).map_err(|e| Error::Answer(e.to_string()))?;
-    let releases: Vec<Release> = listed
+    let changes: Vec<Changes> = listed
         .iter()
         .filter_map(|value| Release::from_value(value).ok())
+        .map(|release| Changes {
+            version: release.version,
+            text: release.changes,
+        })
         .collect();
-    let whole = listed.len() < LISTED || releases.iter().any(|r| r.version <= current);
-    Ok((releases, whole))
+    let whole = listed.len() < LISTED || changes.iter().any(|c| c.version <= current);
+    Ok((changes, whole))
 }
 
 #[cfg(test)]
@@ -138,8 +143,9 @@ mod tests {
         let Checked::Newer(newer) = checked else {
             panic!("{checked:?}");
         };
-        let changes = |r: &Release| (r.version.to_string(), r.changes.clone());
-        (newer.releases().map(changes).collect(), newer.whole)
+        let versions = newer.versions();
+        let versions = versions.map(|(version, text)| (version.to_string(), text.to_owned()));
+        (versions.collect(), newer.whole)
     }
 
     fn change(version: &str, change: &str) -> (String, String) {

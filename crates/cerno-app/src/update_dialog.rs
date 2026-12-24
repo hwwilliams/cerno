@@ -55,9 +55,11 @@ pub struct UpdateDialog {
 }
 
 struct Open {
-    newer: Newer,
+    release: Release,
     /// The changes of each version that lists any, newest first.
     changes: Vec<Part>,
+    /// Whether those are all the changes, as far as Cerno knows.
+    whole: bool,
 }
 
 impl UpdateDialog {
@@ -66,20 +68,21 @@ impl UpdateDialog {
     }
 
     pub fn open(&mut self, newer: Newer) {
-        let changes = newer
-            .releases()
-            .map(|release| Part {
-                heading: Some(release.version.to_string()),
-                lines: lines(&release.changes),
-            })
-            .filter(|part| !part.lines.is_empty())
-            .collect();
-        self.open = Some(Open { newer, changes });
+        let parts = newer.versions().map(|(version, changes)| Part {
+            heading: Some(version.to_string()),
+            lines: lines(changes),
+        });
+        let changes = parts.filter(|part| !part.lines.is_empty()).collect();
+        self.open = Some(Open {
+            changes,
+            whole: newer.whole,
+            release: newer.release,
+        });
     }
 
     /// The release the dialog is open for.
     pub fn release(&self) -> Option<&Release> {
-        self.open.as_ref().map(|open| &open.newer.release)
+        self.open.as_ref().map(|open| &open.release)
     }
 
     /// Draws the dialog when it's open, with what `offer` allows and the install as `state` has
@@ -101,7 +104,7 @@ impl UpdateDialog {
         match modal.inner {
             Some(Click::NotNow) => self.open = None,
             Some(Click::OpenPage) => {
-                ctx.open_url(egui::OpenUrl::new_tab(&open.newer.release.page));
+                ctx.open_url(egui::OpenUrl::new_tab(&open.release.page));
                 self.open = None;
             }
             Some(Click::Install) => return Some(Asked::Install),
@@ -121,7 +124,7 @@ fn contents(
     offer: &Offer,
     state: State<'_>,
 ) -> Option<Click> {
-    let release = &open.newer.release;
+    let release = &open.release;
     let top = ui.cursor().top();
     ui.set_width(room.x.min(WIDTH));
     ui.heading(format!("Cerno {} is out", release.version));
@@ -172,11 +175,9 @@ fn contents(
     }
     if !open.changes.is_empty() {
         ui.separator();
-        // In a window too short for all of it, the changes scroll and the buttons stay in view.
-        let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
-        let above = ui.cursor().top() - top;
-        changes::show(ui, room.y - above - foot, &open.changes, |ui| {
-            if !open.newer.whole {
+        let height = dialog::list_height(ui, room, top);
+        changes::show(ui, height, &open.changes, |ui| {
+            if !open.whole {
                 ui.add_space(12.0);
                 ui.weak(NOT_WHOLE);
                 ui.hyperlink_to(CHANGELOG, CHANGELOG_PAGE);
@@ -255,6 +256,7 @@ fn megabytes(bytes: u64) -> String {
 mod tests {
     use std::sync::Arc;
 
+    use cerno_update::changes::Changes;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -300,6 +302,13 @@ mod tests {
             page: format!("https://example.com/v{version}"),
             changes: changes.into(),
             files: Vec::new(),
+        }
+    }
+
+    fn changes(version: &str, text: &str) -> Changes {
+        Changes {
+            version: Version::parse(version).unwrap(),
+            text: text.into(),
         }
     }
 
@@ -370,8 +379,8 @@ mod tests {
                 "### Added\n\n- A [link](https://example.com).\n\nText.",
             ),
             between: vec![
-                release("98.1.0", ""),
-                release("98.0.0", "- An older change."),
+                changes("98.1.0", ""),
+                changes("98.0.0", "- An older change."),
             ],
             whole: true,
         };
@@ -405,7 +414,7 @@ mod tests {
         let long = format!("- First.\n{}- Last.", "- Another.\n".repeat(150));
         let newer = Newer {
             release: release("99.0.0", &long),
-            between: vec![release("98.0.0", &"x".repeat(16_000))],
+            between: vec![changes("98.0.0", &"x".repeat(16_000))],
             whole: true,
         };
         for size in [[700.0, 500.0], [300.0, 260.0]] {

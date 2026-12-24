@@ -1,11 +1,10 @@
 //! What changed in a version, from the Markdown of its release's notes (D-172). The notes come
 //! from the network, so they're cleaned and cut before they're kept or shown.
 
-/// The most bytes of one version's changes that are kept.
-const MOST_BYTES: usize = 16 * 1024;
+use crate::Version;
 
-/// The most lines of one version's changes that are kept.
-const MOST_LINES: usize = 200;
+/// The most rows of one version's changes that are kept.
+const MOST_ROWS: usize = 250;
 
 /// The last line of changes that were cut.
 const CUT: &str = "…";
@@ -18,32 +17,38 @@ pub enum Line {
     Text(String),
 }
 
+/// What changed in one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    pub version: Version,
+    /// The changes in Markdown, as `lines` reads them. Empty when the version lists none.
+    pub text: String,
+}
+
 /// The changes at the top of `notes`, a release's description. They end at the first `## `
 /// heading, where the install steps start. Characters that a reader can't see, or that turn the
 /// text round, are left out, and long changes are cut.
 pub(crate) fn of_release(notes: &str) -> String {
     let mut kept = String::new();
-    // Every line is counted, so a flood of empty ones ends too.
-    for (i, line) in notes.lines().enumerate() {
-        if line.starts_with("## ") {
-            break;
-        }
+    let mut room = MOST_ROWS;
+    for line in notes.lines().take_while(|line| !line.starts_with("## ")) {
         let line = clean(line);
-        // Room for the line's end, and for the mark that says the rest is cut.
-        let room = (MOST_BYTES - kept.len()).saturating_sub(CUT.len() + 1);
-        if i == MOST_LINES || line.len() > room {
-            let part = &line[..line.floor_char_boundary(room)];
-            if i < MOST_LINES && !part.is_empty() {
-                kept.push_str(part);
-                kept.push('\n');
-            }
+        let rows = rows(&line);
+        if rows > room {
             kept.push_str(CUT);
             break;
         }
+        room -= rows;
         kept.push_str(&line);
         kept.push('\n');
     }
     kept.trim().to_owned()
+}
+
+/// How long `text` is, in rows of 80 bytes. Each line starts a row, so a flood of short lines
+/// counts as well as one line without end.
+pub(crate) fn rows(text: &str) -> usize {
+    text.split('\n').map(|line| 1 + line.len() / 80).sum()
 }
 
 /// `line` with a space for each tab, and without the other characters that a reader can't see or
@@ -178,14 +183,13 @@ After the list";
 
     #[test]
     fn long_changes_are_cut_and_say_so() {
-        let one_line = "é".repeat(MOST_BYTES);
+        let one_line = "é".repeat(100_000);
         let long_items = format!("- {}\n", "x".repeat(300)).repeat(500);
-        let many_items = "- x\n".repeat(MOST_LINES + 1);
+        let many_items = "- x\n".repeat(MOST_ROWS + 1);
         let empty_lines = format!("- x{}- y", "\n".repeat(1_000_000));
         for notes in [one_line, long_items, many_items, empty_lines] {
             let changes = of_release(&notes);
-            assert!(changes.len() <= MOST_BYTES, "{}", changes.len());
-            assert!(changes.lines().count() <= MOST_LINES + 1);
+            assert!(rows(&changes) <= MOST_ROWS + 1, "{}", rows(&changes));
             assert_eq!(lines(&changes).last(), Some(&text(CUT)));
             // What's kept reads back the same.
             assert_eq!(of_release(&changes), changes);
@@ -194,7 +198,7 @@ After the list";
 
     #[test]
     fn changes_at_the_limit_are_whole() {
-        let items = "- x\n".repeat(MOST_LINES);
+        let items = "- x\n".repeat(MOST_ROWS);
         assert_eq!(of_release(&items), items.trim());
     }
 }

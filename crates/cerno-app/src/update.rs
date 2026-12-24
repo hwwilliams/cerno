@@ -13,7 +13,7 @@ use crate::task::Task;
 pub const CHECKED_AT: &str = "update_checked_at";
 
 /// The changelog on GitHub, for a person to read (D-172).
-pub const CHANGELOG_PAGE: &str = "https://github.com/hwwilliams/cerno/blob/main/CHANGELOG.md";
+pub const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 
 /// The storage key for the newer release that check found and the changes up to it, as JSON.
 pub const FOUND: &str = "update_found";
