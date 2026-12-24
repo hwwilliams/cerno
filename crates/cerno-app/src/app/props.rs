@@ -3,8 +3,9 @@
 //! and Clear all through the Clear marks dialog. After each step, the marks, the photos shown and
 //! the current photo are those of a small model written from the docs (D-18, D-28, D-30, D-127,
 //! D-132, docs/ui.md, "Marking" and "Show"). When undo takes back a Clear all, each sidecar it
-//! changed is as it was, byte for byte, unless the photo was marked or turned since (D-132). At the
-//! end, each sidecar holds the photo's mark, its turn and another app's rating (docs/xmp.md).
+//! changed is as it was, byte for byte (D-132). The docs don't say what a turn since does to those
+//! bytes, so the test leaves out a photo turned since. At the end, each sidecar holds the photo's
+//! mark, its turn and another app's rating (docs/xmp.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -39,7 +40,7 @@ enum Start {
     None,
     /// Another app's, with a rating of 3, which isn't a mark.
     Rated,
-    /// Another app's, with a rating of -1, which shows as a delete mark (D-87).
+    /// Another app's, with a rating of -1, which shows as a delete mark (docs/xmp.md, "What it holds").
     Rejected,
     /// Cerno's, with this mark.
     Marked(M),
@@ -256,7 +257,8 @@ impl Model {
 
     /// X marks the current photo for delete, and 1 or 2 for a move target. The key for the mark it
     /// has clears it, and so does 0. After a mark, the next photo shown becomes current when
-    /// Settings say so (D-18). Clearing a mark stays on the photo (D-28).
+    /// Settings say so (D-18). Clearing a mark stays on the photo (docs/ui.md, "Marking"). The docs
+    /// don't say where a mark on the last photo shown goes, and Cerno stays on it.
     fn press(&mut self, key: MarkKey) {
         let Some(p) = self.current else {
             return;
@@ -456,8 +458,8 @@ struct Clearing {
     was: BTreeMap<PathBuf, Vec<u8>>,
     /// The photos it cleared.
     cleared: Vec<usize>,
-    /// The photos marked or turned since.
-    touched: BTreeSet<usize>,
+    /// The photos turned since.
+    turned: BTreeSet<usize>,
 }
 
 fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
@@ -470,9 +472,9 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let sidecar = |p: usize| root.join(format!("{}.xmp", NAMES[p]));
     let mut clearings: Vec<Clearing> = Vec::new();
     for &step in &case.steps {
-        if let (Step::Key(_) | Step::Turn(_), Some(p)) = (step, model.current) {
+        if let (Step::Turn(_), Some(p)) = (step, model.current) {
             for clearing in &mut clearings {
-                clearing.touched.insert(p);
+                clearing.turned.insert(p);
             }
         }
         let was = matches!(step, Step::ClearAll).then(|| {
@@ -491,20 +493,20 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
             clearings.push(Clearing {
                 was,
                 cleared: cleared.iter().map(|&(p, _)| p).collect(),
-                touched: BTreeSet::new(),
+                turned: BTreeSet::new(),
             });
         }
-        // Undo puts back each sidecar that a Clear all changed, byte for byte, unless the photo was
-        // marked or turned since (D-132).
+        // Undo puts back each sidecar that a Clear all changed, byte for byte (D-132). The docs don't
+        // say what a turn since does to those bytes, so a photo turned since is left out.
         if clearing_on_top && model.undo.len() < depth {
             let Clearing {
                 was,
                 cleared,
-                touched,
+                turned,
             } = clearings.pop().expect("a Clear all to take back");
             written(&mut app);
             let now = sidecars(&[&root]);
-            for p in cleared.into_iter().filter(|p| !touched.contains(p)) {
+            for p in cleared.into_iter().filter(|p| !turned.contains(p)) {
                 let path = sidecar(p);
                 prop_assert_eq!(
                     now.get(&path),
@@ -563,10 +565,14 @@ fn fields_hold(
     };
     let has = |field: &str| text.contains(field);
     match mark {
-        Some(M::Delete) => prop_assert!(has(r#"xmp:Rating="-1""#), "{text}"),
+        // A photo has at most one mark, so setting one clears the other (D-87).
+        Some(M::Delete) => prop_assert!(
+            has(r#"xmp:Rating="-1""#) && !has("cerno:MoveTarget"),
+            "{text}"
+        ),
         Some(M::Move(i)) => {
             let field = format!(r#"cerno:MoveTarget="{}""#, TARGETS[i]);
-            prop_assert!(has(&field), "{text}");
+            prop_assert!(has(&field) && !has(r#"xmp:Rating="-1""#), "{text}");
         }
         None => {
             prop_assert!(
