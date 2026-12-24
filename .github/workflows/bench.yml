@@ -68,4 +68,6 @@ jobs:
           if ! git diff --quiet HEAD^1 HEAD -- crates/cerno-core/benches crates/cerno-test-files; then
             changed=(--benchmarks-changed)
           fi
-          python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "${changed[@]}" >> "$GITHUB_STEP_SUMMARY"
+          # Into the log too, where the counts can be read back later.
+          python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "${changed[@]}" |
+            tee -a "$GITHUB_STEP_SUMMARY"
