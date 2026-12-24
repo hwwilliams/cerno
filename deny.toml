@@ -19,7 +19,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0371" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0372" },
-    # cerno-core's dates and rawler both use chrono, and cerno-core's tests use chrono-tz.
     { id = "RUSTSEC-2026-0543", reason = "chrono: cerno-core and rawler use it. https://github.com/hwwilliams/cerno/issues/245" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz: cerno-core's tests use it. https://github.com/hwwilliams/cerno/issues/245" },
 ]
@@ -33,4 +32,3 @@ multiple-versions = "warn"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []

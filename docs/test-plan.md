@@ -122,7 +122,7 @@ When the run fails:
 - **An advisory:** if a fixed version exists, update to it with `cargo update -p <crate>`. When none does, `cargo tree -i <crate>` shows what brings the crate in. A crate that egui, eframe, wgpu or rawler brings in has to wait for them. So add its advisory's ID to the `ignore` list in `deny.toml`, with the reason and a link to the advisory. A crate that Cerno itself chose gets an issue, and its entry links to that issue. Ask the owner before adding a vulnerability to the list.
 - **A git dependency or another registry:** use the crate's release on crates.io.
 
-cargo-deny warns about an `ignore` entry whose advisory isn't in the lock file it checks. So the fuzz crate's run always warns about the entries for crates that only the workspace has. Remove an entry once neither lock file has its crate.
+cargo-deny warns about an `ignore` entry whose advisory isn't in `Cargo.lock`. Remove the entry once neither lock file has its crate.
 
 To run the check here, install it with `cargo install cargo-deny --locked`. Then run `cargo deny check advisories bans sources` from the repository's root. For the fuzz crate, add `--manifest-path fuzz/Cargo.toml` after `cargo deny`.
 
