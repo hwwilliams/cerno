@@ -5,6 +5,8 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
 - `build-image.sh` makes the VM image, named `cerno-runner`. It runs `provision.sh` inside the VM to add what the jobs need.
 - `run.sh` waits for a job and runs it in a new VM made from that image.
 - `install-login-item.sh` makes `run.sh` start when you log in.
+- `update.sh` brings the scripts up to date with Cerno's `main`.
+- `update-softnet.sh` installs or upgrades Softnet and gives it its root rights.
 - `common.sh` holds what the scripts share.
 
 The runner can serve the maintainer's other repos too, as [Serving other repos](#serving-other-repos) says.
@@ -14,15 +16,19 @@ The runner can serve the maintainer's other repos too, as [Serving other repos](
 - macOS 26 or newer. The image runs macOS 26, and a VM can't run a newer macOS than the Mac it runs on. Softnet needs macOS 26 too.
 - Enough room for the VM, which gets 4 cores and 6 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs.
 - About 60 GB of free disk. The base image alone is 25 GB.
-- Tart, Softnet and jq:
+- Tart and jq:
   ```sh
-  brew install openai/tools/tart openai/tools/softnet jq
+  brew install openai/tools/tart jq
   ```
-- Root rights for Softnet, which needs them to set up the VM's network. It drops them once the network is up.
+- A copy of the scripts, kept apart from any Cerno checkout. This puts them in `~/cerno-mac-runner/tools/mac-runner`, and the commands below run from `~/cerno-mac-runner`:
   ```sh
-  softnet=$(realpath "$(command -v softnet)")
-  sudo chown root "$softnet"
-  sudo chmod u+s "$softnet"
+  mkdir -p ~/cerno-mac-runner
+  curl -fsSL https://codeload.github.com/hwwilliams/cerno/tar.gz/main |
+      tar -xz -C ~/cerno-mac-runner --strip-components=1 cerno-main/tools/mac-runner
+  ```
+- Softnet, with root rights, which it needs to set up the VM's network. It drops them once the network is up. This script installs it, gives it those rights, and pins it in Homebrew. sudo asks for your password.
+  ```sh
+  tools/mac-runner/update-softnet.sh
   ```
 
 ## The GitHub token
@@ -37,7 +43,7 @@ The runner can serve the maintainer's other repos too, as [Serving other repos](
    ```sh
    security add-generic-password -a "$USER" -s cerno-mac-runner -U -w
    ```
-4. `run.sh` reads the token when it starts, so restart it after a renewal.
+4. When GitHub refuses the old token, `run.sh` reads the new one from the keychain, so a renewal needs no restart. It shows a notification each day from 14 days before the token expires, and when GitHub refuses the token.
 
 The Administration permission can change the repo's settings, so the token stays in the keychain. `run.sh` never passes it into the VM. The VM gets a one-job registration, which GitHub removes when the job ends.
 
@@ -67,7 +73,7 @@ To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 tools/mac-runner/install-login-item.sh
 ```
 
-Run it again after moving that folder, or after changing the scripts. `install-login-item.sh --uninstall` stops `run.sh` and removes the login item. Stopping `run.sh` this way deletes its VM and its runner, as Ctrl+C does.
+Run it again after moving that folder. `update.sh` runs it after updating the scripts. `install-login-item.sh --uninstall` stops `run.sh` and removes the login item. Stopping `run.sh` this way deletes its VM and its runner, as Ctrl+C does.
 
 The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both. A second copy of `run.sh` stops at once, and says which process is running already. When that copy is the login item's, it stays stopped until you log in again or run `install-login-item.sh` again.
 
@@ -89,13 +95,21 @@ hwwilliams/captare
 
 A fork starts with Actions turned off, so turn them on in its Settings › Actions first. Runs in the original repo never reach the runner, because the runner is registered to the fork.
 
-The image holds what Cerno's jobs need, and the tools captare's jobs need on top: `tesseract` and `librsvg`. A repo whose jobs need more tools gets them in `provision.sh`, and then a new image from `build-image.sh`.
+The image holds what Cerno's jobs need, and the tools captare's jobs need on top: `tesseract` and `librsvg`. A repo whose jobs need more tools gets them in `provision.sh`. Then run `update.sh` and `build-image.sh` on the MacBook, so the image has them before the next job.
 
 ## Keeping it up to date
 
-GitHub refuses a runner that's too far behind its newest release. Run `build-image.sh` again when the runner has a new release, about once a month. That also brings in the base image's updates.
+- **The image:** GitHub refuses a runner that's too far behind its newest release. Between jobs, `run.sh` checks once a day for a new release of the runner, and builds the image again when there is one, or when the image is 30 days old. That also brings in the base image's updates and new Homebrew packages. Jobs wait while it builds. The build writes to `~/Library/Logs/cerno-mac-runner-build.log`. A build that fails leaves the old image, and `run.sh` tries again the next day.
+- **Softnet:** `brew upgrade` would install a new Softnet without its root rights, so `update-softnet.sh` pins it. To upgrade it, run `update-softnet.sh` again, which asks for your password once.
+- **The scripts:** after a change to them is merged, run `update.sh`. It copies `tools/mac-runner` from `main` into this folder and restarts the login item, after waiting for a running job to end. `run.sh` never updates itself, because whatever is merged to `main` would then run on the MacBook outside the VM.
+  ```sh
+  tools/mac-runner/update.sh
+  ```
 
-`brew upgrade` installs a new Softnet without its root rights, so run the three commands under [What the MacBook needs](#what-the-macbook-needs) again after Softnet is upgraded. Until then, no VM starts, and `run.sh` says so.
+`run.sh` shows a macOS notification when it needs you, and writes the same line to its log:
+- GitHub refuses the token, or it expires within 14 days.
+- Softnet has lost its root rights, so no VM can start.
+- A build of the image failed.
 
 ## What keeps the MacBook safe
 
