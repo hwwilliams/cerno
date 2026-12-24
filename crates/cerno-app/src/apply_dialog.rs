@@ -288,8 +288,7 @@ impl Open {
             .iter()
             .filter(|row| !outcome.gone.contains(&row.key));
         let known = stayed.map(|row| {
-            let before = || self.marked.get(row.key.as_os_str()).copied();
-            is_marked(marks, &row.key).or_else(before)
+            is_marked(marks, &row.key).or_else(|| self.marked.get(row.key.as_os_str()).copied())
         });
         let marked: Option<Vec<bool>> = known.collect();
         (marked.unwrap_or_default().into_iter())
