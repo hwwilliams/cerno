@@ -13,14 +13,14 @@ pub fn sample_pairs() -> Vec<Photo> {
         .and_then(|path| scan_folder(&path))
         .unwrap_or_else(|err| {
             panic!(
-                "could not read samples at {}: {err}. Set CERNO_SAMPLES to their folder.",
+                "could not read samples at {}: {err}. Set CERNO_SAMPLES to their folder's full path.",
                 folder.display()
             )
         });
     photos.retain(|photo| photo.kind() == Kind::RafJpg);
     assert!(
         !photos.is_empty(),
-        "no RAF+JPG sample pairs at {}. Set CERNO_SAMPLES to their folder.",
+        "no RAF+JPG sample pairs at {}. Set CERNO_SAMPLES to their folder's full path.",
         folder.display()
     );
     photos
