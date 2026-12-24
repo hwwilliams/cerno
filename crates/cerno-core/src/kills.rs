@@ -5,6 +5,7 @@
 //! A power cut can also lose what the system hasn't written to the disk yet, which a kill can't. So
 //! these tests can't check that Cerno syncs its files.
 
+mod settings;
 mod sidecars;
 
 use std::collections::{BTreeMap, BTreeSet};
