@@ -24,17 +24,17 @@ use crate::selection::Selection;
 use crate::show::Show;
 use crate::thumbs::tests::jpeg;
 
-/// The base names photos may have. Two differ only in letter case, and one is a name that a number
-/// added to `a` would give.
-const BASES: [&str; 5] = ["a", "A", "b", "ab", "a_2"];
+/// The base names photos may have. Two differ only in letter case, and `a_2` is a name that a number
+/// added to `a` would give. `24-mp` is what `{preset}` gives for the first preset, which the dialog
+/// starts with, and `001` is what `{n}` gives the first photo.
+const BASES: [&str; 6] = ["a", "A", "b", "a_2", "24-mp", "001"];
 /// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72).
 const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
 /// The folders the photos are in, under the temp folder.
 const SHOOTS: [&str; 2] = ["shoot", "shoot/sub"];
-/// The parts a name pattern is made of. Some are a photo's base name, or the default preset's name in
-/// the case `{preset}` gives it.
+/// The parts a name pattern is made of. Some text makes a photo's base name.
 const PARTS: [&str; 10] = [
-    "{name}", "{n}", "{preset}", "{date}", "a", "A", "b", "_2", "-", "share",
+    "{name}", "{n}", "{preset}", "{date}", "a", "A", "b", "_2", "-", "24-mp",
 ];
 /// The output folders. `./` is each photo's own folder, `./export` is the export folder that
 /// Settings has by default, and `./sub` holds photos. `./alias` is a link to `sub` from the shoot's
@@ -171,7 +171,9 @@ fn make(case: &Case, root: &Path) {
     for &(folder, base, ext) in &case.filled {
         let folder = root.join(folder);
         fs::create_dir_all(&folder).unwrap();
-        put(&folder.join(format!("{base}.{ext}")), &image(ext));
+        // Smaller than the photos' JPEGs, so an export never holds the same bytes.
+        let bytes = if ext == "raf" { image(ext) } else { jpeg(8, 8) };
+        put(&folder.join(format!("{base}.{ext}")), &bytes);
     }
     for spec in &case.specs {
         let folder = root.join(SHOOTS[spec.shoot]);
@@ -218,9 +220,9 @@ fn name_key(file: &Path) -> (PathBuf, String) {
 }
 
 /// The rows of the photos in view, outside the export folder (D-31), and what an export of all of
-/// them would do once the dialog has filled in the names. None when Settings keep Export off, as for a
-/// pattern that gives two photos one name.
-fn export_order(case: &Case, root: &Path) -> Option<(Vec<Row>, Order)> {
+/// them would do once the dialog has filled in the names. An error when Settings keep Export off, as for a
+/// pattern that gives two photos one name, and then the problems the dialog says.
+fn export_order(case: &Case, root: &Path) -> Result<(Vec<Row>, Order), Vec<String>> {
     let shoot = root.join("shoot");
     let mut scan = Scan::start(shoot.clone(), || {});
     while scan.wait() {}
@@ -267,8 +269,9 @@ fn export_order(case: &Case, root: &Path) -> Option<(Vec<Row>, Order)> {
         ..Picked::new(&window)
     };
     let plan = Plan::new(&picked, &window, &mut NameCache::default());
-    let order = plan.order(&picked, &window)?;
-    Some((rows, order))
+    let problems = plan.problems.clone();
+    let order = plan.order(&picked, &window).ok_or(problems)?;
+    Ok((rows, order))
 }
 
 /// The paths of `files`, by their `name_key`.
@@ -286,9 +289,18 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
     make(case, &root);
-    let order = export_order(case, &root);
-    prop_assume!(order.is_some(), "Settings keep Export off");
-    let (rows, order) = order.unwrap();
+    let (rows, order) = match export_order(case, &root) {
+        Ok(ready) => ready,
+        // Only two photos with one name keep Export off, and only with numbering off in Settings.
+        Err(problems) => {
+            let repeats = |problem: &String| problem.contains("would repeat a name");
+            prop_assert!(
+                !case.numbered && problems.iter().all(repeats),
+                "{problems:?}"
+            );
+            return Ok(());
+        }
+    };
     let jobs = order.jobs.len();
     let before = files(&root);
     let photos_before = photos(&root);
@@ -299,12 +311,29 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
 
     let done = outcome.exported + outcome.skipped + outcome.failed.len();
     prop_assert_eq!(done, jobs, "each photo was exported, skipped or failed");
-    // Each photo with a JPEG to start from has a name it can take, unless Skip or Replace says
-    // otherwise.
-    if case.if_exists == IfExists::Number {
-        let readable = rows.iter().filter(|row| row.photo.jpg().is_some()).count();
-        prop_assert_eq!(outcome.exported, readable, "{:?}", outcome.failed);
+    // Each photo with a JPEG to start from has a name it can take. Skip may leave it out, and Replace
+    // fails it on a photo's name. One with only a RAF that can't be read fails.
+    let readable = rows.iter().filter(|row| row.photo.jpg().is_some()).count();
+    let unreadable = jobs - readable;
+    let photos_name = |e: &io::Error| e.to_string().contains("name of a photo");
+    let failed_on_name = outcome
+        .failed
+        .iter()
+        .filter(|(_, e)| photos_name(e))
+        .count();
+    match case.if_exists {
+        IfExists::Number => prop_assert_eq!(outcome.exported, readable, "{:?}", outcome.failed),
+        IfExists::Skip => prop_assert!(outcome.failed.len() <= unreadable, "{:?}", outcome.failed),
+        IfExists::Replace => {
+            let others = outcome.failed.len() - failed_on_name;
+            prop_assert!(others <= unreadable, "{:?}", outcome.failed);
+        }
     }
+    // Each export is a file of its own, so none took the place of another from the same run.
+    let made = after
+        .iter()
+        .filter(|(path, text)| before.get(*path) != Some(*text));
+    prop_assert_eq!(made.count(), outcome.exported, "the files the export made");
     // The photos' own files stay as they were.
     for row in &rows {
         for file in row.photo.files() {
@@ -349,11 +378,9 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
 proptest! {
     // Each try at a smaller case writes its files again, so a long hunt would take minutes.
     // `PROPTEST_CASES` gives another number of cases.
-    // About one case in eight has Export off and is made again, also in a long run.
     #![proptest_config(ProptestConfig {
         cases: 128,
         max_shrink_iters: 512,
-        max_global_rejects: 1_000_000,
         ..ProptestConfig::default()
     })]
 
