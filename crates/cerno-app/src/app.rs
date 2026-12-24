@@ -45,6 +45,7 @@ use crate::task::Task;
 use crate::thumbs::{Thumb, Thumbs};
 use crate::update::{Checker, Updates};
 use crate::update_dialog::{Asked, UpdateDialog};
+use crate::updated::Updated;
 use crate::zoom::Zoom;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
@@ -302,6 +303,7 @@ pub struct App {
     offer: Offer,
     installing: Installing,
     update_dialog: UpdateDialog,
+    updated: Updated,
     restart: Restart,
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
@@ -417,6 +419,7 @@ impl App {
             offer: Offer::ReleasePage,
             installing: Installing::default(),
             update_dialog: UpdateDialog::default(),
+            updated: Updated::default(),
             restart: Restart::default(),
             requests: Mailbox::default(),
             waiting: None,
@@ -463,6 +466,12 @@ impl App {
     pub fn with_install(mut self, offer: Offer, restart: Restart) -> App {
         self.offer = offer;
         self.restart = restart;
+        self
+    }
+
+    /// Says that Cerno was updated, for the first start after that (D-174).
+    pub fn after_update(mut self) -> App {
+        self.updated = Updated::new();
         self
     }
 
@@ -1660,6 +1669,7 @@ impl App {
             || self.export.is_open()
             || self.menu.is_open()
             || self.update_dialog.is_open()
+            || self.updated.is_dialog_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -2116,14 +2126,19 @@ impl App {
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
         self.show_update_dialog(ctx);
+        self.updated.show_dialog(ctx);
         self.show_mark_dialogs(ctx);
         self.show_export(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
             self.other_apps.start(ctx, action, file);
         }
-        let (report, room) = self.crash_warning.show(ctx);
+        let (report, mut room) = self.crash_warning.show(ctx);
         if let Some(report) = report {
             self.other_apps.start(ctx, Action::ShowInFolder, report);
+        }
+        // The two never show at once, so a small window has room for the one there is.
+        if room == 0.0 {
+            room = self.updated.show_message(ctx);
         }
         self.notice.show(ctx, room);
     }
@@ -2451,6 +2466,7 @@ impl App {
         self.apply.close();
         self.clear.close();
         self.export.close();
+        self.updated.close_dialog();
         self.menu.close();
     }
 }
@@ -6575,6 +6591,65 @@ mod tests {
         harness.get_by_label(crate::crash_warning::CLOSE).click();
         harness.run();
         assert!(!harness.state().crash_warning.is_open());
+    }
+
+    #[test]
+    fn the_first_start_after_an_update_says_so_once_a_crash_warning_is_closed() {
+        let ending = Ending::HitError(PathBuf::from("crash.txt"));
+        let app = App::new(&egui::Context::default(), None, None)
+            .with_crashes(Some(ending), None)
+            .after_update();
+        let mut harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .with_max_steps(30)
+            .build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let message = format!("Updated to {}", cerno_update::Version::current());
+        assert!(harness.query_by_label(&message).is_none());
+        harness.get_by_label(crate::crash_warning::CLOSE).click();
+        harness.run();
+        harness.get_by_label(&message);
+        harness.get_by_label(crate::updated::CLOSE).click();
+        harness.run();
+        assert!(harness.query_by_label(&message).is_none());
+        assert!(!harness.state().updated.is_dialog_open());
+    }
+
+    #[test]
+    fn whats_new_has_the_keys_until_it_or_a_later_folder_closes_it() {
+        let (first, second) = (shoot(&["a.jpg", "b.jpg"]), shoot(&["c.jpg"]));
+        let version = cerno_update::Version::current();
+        let changelog = format!("## {version} – 2027-01-10\n\n- A change.\n");
+        let mut app = App::new(&egui::Context::default(), Some(first.path().into()), None);
+        app.updated = Updated::with(&changelog);
+        let (mailbox, mut harness) = taking_requests(app);
+        assert_eq!(harness.state().current.index(), Some(0));
+        harness.get_by_label(crate::updated::WHATS_NEW).click();
+        harness.run_steps(4);
+        harness.get_by_label("A change.");
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(4);
+        assert_eq!(harness.state().current.index(), Some(0));
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+        assert!(harness.query_by_label("A change.").is_none());
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(4);
+        assert_eq!(harness.state().current.index(), Some(1));
+
+        // A folder from a later start closes the dialog, and leaves the message.
+        harness.state_mut().updated = Updated::with(&changelog);
+        harness.run_steps(4);
+        mailbox.put(Request::Open(second.path().into()));
+        harness.run_steps(4);
+        assert!(is_open_on(&harness, second.path()));
+        harness.get_by_label(crate::updated::WHATS_NEW).click();
+        harness.run_steps(4);
+        assert!(harness.state().updated.is_dialog_open());
+        mailbox.put(Request::Open(first.path().into()));
+        harness.run_steps(4);
+        assert!(is_open_on(&harness, first.path()));
+        assert!(!harness.state().updated.is_dialog_open());
     }
 
     #[test]

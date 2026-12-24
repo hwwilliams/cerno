@@ -1,11 +1,13 @@
-//! Finds a newer release of Cerno, downloads it and puts it in place (D-134, D-135). Each step is a
-//! piece of its own with no UI, so the window can show it however it likes.
+//! Finds a newer release of Cerno, downloads it and puts it in place (D-134, D-135), and tells the
+//! first start after that (D-174). Each step is a piece of its own with no UI, so the window can
+//! show it however it likes.
 
 use std::{fmt, io};
 
 pub mod changes;
 pub mod check;
 pub mod download;
+mod first_start;
 mod http;
 pub mod install;
 mod newer;
@@ -15,6 +17,7 @@ mod version;
 
 pub use check::{Checked, RELEASES, check};
 pub use download::fetch;
+pub use first_start::first_start_after_update;
 pub use http::Client;
 pub use install::Place;
 pub use newer::Newer;

@@ -15,6 +15,9 @@ pub const CHECKED_AT: &str = "update_checked_at";
 /// The changelog on GitHub, for a person to read (D-172).
 pub const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 
+/// What a dialog's link to it says.
+pub(crate) const CHANGELOG_LINK: &str = "See the changelog on GitHub";
+
 /// The storage key for the newer release that check found and the changes up to it, as JSON.
 pub const FOUND: &str = "update_found";
 

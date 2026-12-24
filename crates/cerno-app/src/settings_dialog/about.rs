@@ -1,12 +1,12 @@
-//! The About section of the Settings dialog: the version of Cerno in use, a button that opens the
-//! log folder (D-147), one that copies the details for a bug report (D-162), and the check for a
-//! newer version (D-134).
+//! The About section of the Settings dialog: the version of Cerno in use, a link to the changelog
+//! (D-172), a button that opens the log folder (D-147), one that copies the details for a bug
+//! report (D-162), and the check for a newer version (D-134).
 
 use eframe::egui;
 
 use super::Open;
 use crate::look;
-use crate::update::Line;
+use crate::update::{CHANGELOG_PAGE, Line};
 
 /// The button that opens the log folder.
 const SHOW_LOGS: &str = "Show logs";
@@ -16,6 +16,9 @@ const COPY_SYSTEM_INFO: &str = "Copy system info";
 
 /// The version of Cerno in use.
 const VERSION: &str = concat!("Cerno ", env!("CARGO_PKG_VERSION"));
+
+/// The link to the changelog on GitHub.
+const WHATS_NEW: &str = "What's new";
 
 /// The switch for the check at start.
 const SWITCH: &str = "Check for a newer version when Cerno starts";
@@ -44,8 +47,9 @@ impl Open {
         line: Option<&Line>,
     ) -> Option<Click> {
         let clicked = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 ui.label(look::bold_text(VERSION));
+                ui.hyperlink_to(WHATS_NEW, CHANGELOG_PAGE);
                 ui.add_space(8.0);
                 let mut show_logs = ui.add_enabled(self.has_logs, egui::Button::new(SHOW_LOGS));
                 // While a save runs, the button is off for that reason instead.
@@ -121,6 +125,21 @@ mod tests {
         let (_tmp, _file, harness) = open_at(Section::About, "");
         harness.get_by_label(VERSION);
         assert!(VERSION.ends_with(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn whats_new_opens_the_changelog_on_github() {
+        let (_tmp, _file, mut harness) = open_at(Section::About, "");
+        harness.get_by_label(WHATS_NEW).click();
+        // The page is asked for in the frame that has the click.
+        let asked = (0..10).any(|_| {
+            harness.step();
+            let commands = &harness.output().platform_output.commands;
+            commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == CHANGELOG_PAGE)
+            })
+        });
+        assert!(asked);
     }
 
     #[test]
