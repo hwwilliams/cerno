@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5d92297d4ae9a07b6327a89026dd8c743d3e9229822cdd3e0d0f4e35d2182279 # shrinks to case = Case { specs: [Spec { shoot: 0, base: "ab", images: ["jpg"], theirs: Some("XMP"), mark: Some(None), left_out: false }, Spec { shoot: 1, base: "ab", images: ["RAF"], theirs: Some("XMP"), mark: Some(Some(5)), left_out: false }], filled: [] }
