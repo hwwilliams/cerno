@@ -23,10 +23,10 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
 fi
 
 # Builds Cerno, and puts its files in the folder $1 as they go on a system. The AppImage and the
-# packages hold the same files. Sets `notices` to the licence notices.
+# packages hold the same files. CERNO_NOTICES, when set, names licence notices that are made already.
 stage() {
-    local files=$1 share=$1/usr/share size
-    notices=$(packaging/notices/build-notices.sh)
+    local files=$1 share=$1/usr/share notices size
+    notices=${CERNO_NOTICES:-$(packaging/notices/build-notices.sh)}
     cargo build --release --locked -p cerno-app
     rm -rf "$files"
     install -D -m 755 "$(jq -r .target_directory <<<"$metadata")/release/cerno" "$files/usr/bin/cerno"

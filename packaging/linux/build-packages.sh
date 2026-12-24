@@ -20,6 +20,7 @@ arch_image=docker.io/library/archlinux:base-devel@sha256:754e5935939a70ad97ee245
 # Each package names Cerno and its page as its maker, and holds no name of a person or a computer.
 maker='Cerno <https://github.com/hwwilliams/cerno>'
 name=Cerno-$version-x86_64
+# Each version has its own, so two can be built at once.
 work=$PWD/target/packages/$version
 files=$work/files
 # The time of the commit, so two builds of it have the same times.
@@ -28,16 +29,14 @@ export SOURCE_DATE_EPOCH
 
 # A test build such as 0.2.0-rc.1 sorts before 0.2.0. The .deb and the .rpm mark that with a `~`,
 # and Arch with a letter right after the number. A second `-` would start the package's own number.
-base=${version%%-*}
-suffix=
-if [[ $version == *-* ]]; then
-    suffix=${version#*-}
-    suffix=${suffix//-/.}
-fi
+package_version=${version/-/\~}
+package_version=${package_version//-/.}
 
 rm -rf "$work"
 mkdir -p "$out"
 stage "$files"
+# The newest glibc that the program asks for, such as 2.35. rpmbuild finds it by itself.
+glibc=$(objdump -T "$files/usr/bin/cerno" | grep -oP 'GLIBC_\K[0-9.]+' | sort -V | tail -n 1)
 
 deb=$work/deb
 mkdir -p "$deb/DEBIAN"
@@ -46,11 +45,11 @@ cp -a "$files/." "$deb"
 # Cerno links to libc6 and libgcc-s1, and opens the libraries in the others while it runs.
 cat >"$deb/DEBIAN/control" <<END
 Package: cerno
-Version: $base${suffix:+~$suffix}
+Version: $package_version
 Architecture: amd64
 Maintainer: $maker
 Installed-Size: $(du -sk --apparent-size "$files" | cut -f1)
-Depends: libc6 (>= 2.35), libgcc-s1, libdbus-1-3, libegl1, libfontconfig1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libxkbcommon0, hicolor-icon-theme
+Depends: libc6 (>= $glibc), libgcc-s1, libdbus-1-3, libegl1, libfontconfig1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libxkbcommon0, hicolor-icon-theme
 Recommends: ca-certificates, xdg-desktop-portal, xdg-utils
 Section: graphics
 Priority: optional
@@ -64,7 +63,8 @@ dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/$name.deb"
 
 rpmbuild -bb --target x86_64 packaging/linux/cerno.spec \
     --define "_topdir $work/rpm" \
-    --define "cerno_version $base${suffix:+~$suffix}" \
+    --define "cerno_version $package_version" \
+    --define "packager $maker" \
     --define "cerno_files $files" \
     --define "_buildhost cerno" \
     --define "use_source_date_epoch_as_buildtime 1" \
@@ -77,7 +77,7 @@ mkdir "$work/arch"
 "${CONTAINER:-docker}" run --rm --network none \
     --volume "$work:/work" --volume "$PWD/packaging/linux/PKGBUILD:/PKGBUILD:ro" \
     --env SOURCE_DATE_EPOCH --env PACKAGER="$maker" \
-    --env CERNO_ARCH_VERSION="$base$suffix" --env CERNO_FILES=/work/files \
+    --env CERNO_ARCH_VERSION="${package_version/\~/}" --env CERNO_FILES=/work/files \
     "$arch_image" bash -euc '
         install -d -o nobody /build
         cp /PKGBUILD /build
