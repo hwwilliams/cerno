@@ -15,7 +15,10 @@ mod hook;
 mod marker;
 mod signals;
 
-/// The child copies of the test binary that the crash tests run in, which other tests use too.
+/// The way the panic hook adds to a report, and the child copies of the test binary that the crash tests
+/// run in. Other tests use them too.
+#[cfg(test)]
+pub(crate) use hook::append;
 #[cfg(test)]
 pub(crate) use hook::tests::{child_command, child_folder, no_spawns};
 pub use hook::{Reports, WAIT};
