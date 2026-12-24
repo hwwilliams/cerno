@@ -23,20 +23,24 @@ pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     c.compress_to_vec(image).expect("the picture encodes")
 }
 
-/// A small JPEG as a Fujifilm camera writes one, 48 × 32 px. `camera_jpeg_of` describes it.
+/// A small JPEG as a Fujifilm camera writes one, 48 × 32 px with a 24 × 16 px preview.
+/// `camera_jpeg_of` describes it.
 pub fn camera_jpeg() -> Vec<u8> {
-    camera_jpeg_of(48, 32)
+    camera_jpeg_of(48, 32, Some((24, 16)))
 }
 
-/// A JPEG of `width` × `height` px as a Fujifilm camera writes one: EXIF with the shot details and
-/// maker notes first, then FlashPix blocks holding a preview half the size, then the picture. The
-/// EXIF turns it a quarter turn clockwise.
-pub fn camera_jpeg_of(width: usize, height: usize) -> Vec<u8> {
+/// A JPEG of `width` × `height` px as a Fujifilm camera writes one. EXIF with the shot details and
+/// maker notes comes first. Then come FlashPix blocks holding a `preview` px picture, when there is
+/// one, and then the photo. The EXIF turns it a quarter turn clockwise. An X100VI's camera JPEG
+/// holds a 640 × 480 preview, and the JPEG inside its RAF holds none.
+pub fn camera_jpeg_of(width: usize, height: usize, preview: Option<(usize, usize)>) -> Vec<u8> {
     let colour = [40, 120, 200];
     with_blocks(&solid_jpeg(width, height, colour), |out| {
         let fields = camera_fields(u32_of(width), u32_of(height), 6);
         segment(out, 0xE1, &exif_block(&fields));
-        flashpix(out, &solid_jpeg(width / 2, height / 2, colour));
+        if let Some((w, h)) = preview {
+            flashpix(out, &solid_jpeg(w, h, colour));
+        }
     })
 }
 
@@ -76,7 +80,8 @@ pub fn developable_raf() -> Vec<u8> {
 
 /// A RAF from an X-T5 that rawler develops, with a raw of `width` × `height` px: a header
 /// directory with the raw's size and white balance, and 16-bit raw data that isn't compressed. The
-/// raw has to be over 120 px wide and 12 px high, for the part rawler cuts off.
+/// raw has to be over 120 px wide and 12 px high, for the part rawler cuts off. The smallest size
+/// known to develop is the 168 × 60 px of `developable_raf`.
 pub fn developable_raf_of(width: u16, height: u16) -> Vec<u8> {
     assert!(width > 120 && height > 12, "the raw keeps some pixels");
     // The EXIF has to come right after the start of the preview, where rawler looks for it.
@@ -192,7 +197,7 @@ fn flashpix(out: &mut Vec<u8>, preview: &[u8]) {
     list.push(0);
     list.extend(utf16("/FUJIFILM"));
     list.extend([0x9B; 16]);
-    list.extend((stream.len() as u32).to_be_bytes());
+    list.extend(u32_of(stream.len()).to_be_bytes());
     list.push(0);
     list.extend(utf16("/FUJIFILM/Preview"));
     segment(out, 0xE2, &[b"FPXR\0".as_slice(), &list].concat());
@@ -200,7 +205,7 @@ fn flashpix(out: &mut Vec<u8>, preview: &[u8]) {
     for (n, chunk) in stream.chunks(part).enumerate() {
         let mut block = b"FPXR\0".to_vec();
         block.extend([0, 2, 0, 1]);
-        block.extend(((n * part) as u32).to_be_bytes());
+        block.extend(u32_of(n * part).to_be_bytes());
         block.extend(chunk);
         segment(out, 0xE2, &block);
     }
@@ -220,7 +225,8 @@ fn raf_directory(entries: &[(u16, &[u16])]) -> Vec<u8> {
 /// A JPEG block with this marker and contents.
 fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
     out.extend([0xFF, marker]);
-    out.extend(((body.len() + 2) as u16).to_be_bytes());
+    let length = u16::try_from(body.len() + 2).expect("the block fits in a JPEG segment");
+    out.extend(length.to_be_bytes());
     out.extend(body);
 }
 
