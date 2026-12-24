@@ -254,8 +254,9 @@ pub struct App {
     window_title: String,
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
-    /// Counts the folders opened, and the folders and filters picked. Each one gets a new scroll
-    /// area id, so it doesn't open scrolled to where it was left.
+    /// Counts the folders opened, and the folders and filters picked. The scroll areas start afresh
+    /// when theirs goes up, so none opens scrolled to where it was left. The first folder after a start
+    /// keeps what egui saved.
     opens: u64,
     picks: u64,
     /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
@@ -430,6 +431,9 @@ impl App {
             copying: None,
             _closing: Closing,
         };
+        // eframe saves a layer for each message, hint and tooltip that egui ever drew, and nothing here
+        // needs them after a start (#296).
+        ctx.memory_mut(egui::Memory::reset_areas);
         if let Some(folder) = folder {
             app.open(folder);
         }
@@ -1010,8 +1014,9 @@ impl App {
             return;
         };
         let mut picked = None;
+        start_afresh(ui, "tree", self.opens);
         egui::ScrollArea::vertical()
-            .id_salt(("tree", self.opens))
+            .id_salt("tree")
             // Never taller than its space, so it stays off the preview under it.
             .min_scrolled_height(0.0)
             .show(ui, |ui| {
@@ -1517,7 +1522,8 @@ impl App {
         let in_view = &mut self.in_view;
         // The mouse wheel scrolls the strip sideways, without Shift.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let salt = ("strip", self.picks);
+        let salt = "strip";
+        start_afresh(ui, salt, self.picks);
         let mut area = egui::ScrollArea::horizontal()
             .id_salt(salt)
             .auto_shrink(false);
@@ -1595,7 +1601,8 @@ impl App {
         let selection = &self.selection;
         let in_view = &mut self.in_view;
         let lines = rows.len().div_ceil(columns);
-        let salt = ("grid", self.picks);
+        let salt = "grid";
+        start_afresh(ui, salt, self.picks);
         let mut area = egui::ScrollArea::vertical()
             .id_salt(salt)
             .auto_shrink(false);
@@ -2401,7 +2408,8 @@ impl App {
             self.hint = None;
             return;
         };
-        if self.hint.as_ref().is_none_or(|(was, _)| *was != path) {
+        let is_new = self.hint.as_ref().is_none_or(|(was, _)| *was != path);
+        if is_new {
             let folder = folder_of_file(&path).unwrap_or(&path);
             let text = format!("Drop to open {}", display_name(folder));
             self.hint = Some((path, text));
@@ -2412,8 +2420,9 @@ impl App {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
         ctx.layer_painter(layer)
             .rect_filled(ctx.content_rect(), 0.0, look::BEHIND_DIALOG);
-        // An area keeps the size it had, so each text gets its own.
-        egui::Area::new(egui::Id::unique("drop hint text").with(text))
+        // An area keeps the size it had, so a new text is measured first.
+        egui::Area::new(egui::Id::unique("drop hint text"))
+            .sizing_pass(is_new)
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .interactable(false)
@@ -2774,9 +2783,20 @@ fn cell_height(ui: &egui::Ui, thumb_height: f32) -> f32 {
 /// Drops what egui keeps about the scroll area with `salt`, so that it stays at the offset it's
 /// given next. Otherwise a scroll that's still on its way carries on, and an offset past the end of
 /// the last frame's content springs back.
-fn forget_scroll(ui: &egui::Ui, salt: impl egui::AsIdSalt) {
+fn forget_scroll(ui: &egui::Ui, salt: &str) {
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
     egui::scroll_area::State::default().store(ui.ctx(), id);
+}
+
+/// Drops what egui keeps about the scroll area with `salt` when `count` went up since the area was last
+/// drawn. A new id for each count would do the same, but egui keeps each id until Cerno closes. What it
+/// kept from the last time Cerno ran stays for the first count.
+fn start_afresh(ui: &egui::Ui, salt: &str, count: u64) {
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 1), count));
+    if last != count {
+        forget_scroll(ui, salt);
+    }
 }
 
 /// Whether the view still shows the current photo, or is on its way to it. `was` is the answer for
@@ -4269,10 +4289,19 @@ mod tests {
         harness.run_steps(2);
         let hint = format!("Drop to open {}", display_name(long.path()));
         assert_eq!(harness.get_by_label(&hint).rect().height(), one_line);
+        // egui keeps nothing more for each name (#296).
+        let layers = |h: &Harness<'_, App>| h.ctx.memory(|memory| memory.layer_ids().len());
+        let before = layers(&harness);
+        for name in ["Another", "And another"] {
+            harness.input_mut().hovered_files[0].path = Some(long.path().join(name));
+            harness.run_steps(2);
+        }
+        assert_eq!(layers(&harness), before);
+        harness.get_by_label("Drop to open And another");
         // It goes when the drag leaves the window.
         harness.input_mut().hovered_files.clear();
         harness.run_steps(2);
-        assert!(harness.query_by_label(&hint).is_none());
+        assert!(harness.query_by_label_contains("Drop to open").is_none());
     }
 
     /// The process may take a while to end after the window, and a later start waits for it (D-141).
@@ -5291,6 +5320,13 @@ mod tests {
             .is_some_and(|cell| window.contains_rect(cell.rect()))
     }
 
+    /// Has the next frame rebuild the rows from the scan. Otherwise the rebuild waits its turn after
+    /// the last one, and a test's frames can all be drawn before that.
+    fn rebuild_next(harness: &mut Harness<'_, App>) {
+        let app = harness.state_mut();
+        (app.stale, app.rebuild_after) = (true, Duration::ZERO);
+    }
+
     #[test]
     fn the_view_stays_with_the_current_photo_as_rows_move_unless_scrolled_away() {
         for scrolled_away in [false, true] {
@@ -5313,7 +5349,7 @@ mod tests {
                     });
                     assert!(!on_screen(&mut harness));
                 }
-                harness.state_mut().stale = true;
+                rebuild_next(&mut harness);
                 assert_eq!(on_screen(&mut harness), !scrolled_away);
                 assert_eq!(harness.state().current.index(), Some(159));
             }
@@ -5335,7 +5371,7 @@ mod tests {
             while harness.state().current.index() != Some(1) {
                 harness.step();
             }
-            harness.state_mut().stale = true;
+            rebuild_next(&mut harness);
             assert!(on_screen(&mut harness));
             assert_eq!(harness.state().current.index(), Some(198));
         }
@@ -5368,11 +5404,146 @@ mod tests {
                 assert!(on_screen(&mut harness));
                 harness.input_mut().events.push(key_down(egui::Key::End));
                 harness.run_steps(frames);
-                harness.state_mut().stale = true;
+                rebuild_next(&mut harness);
                 assert!(on_screen(&mut harness), "after {frames}");
                 assert_eq!(harness.state().current.index(), Some(0));
             }
         }
+    }
+
+    /// How many scroll positions egui keeps, and how much it keeps by an id in all.
+    fn kept(harness: &Harness<'_, App>) -> (usize, usize) {
+        let ctx = &harness.ctx;
+        ctx.data(|data| (data.count::<egui::scroll_area::State>(), data.len()))
+    }
+
+    /// The window with no folder open.
+    fn empty_window(size: [f32; 2]) -> Harness<'static, App> {
+        let app = App::new(&egui::Context::default(), None, None);
+        Harness::builder()
+            .with_size(size)
+            .build_eframe(|cc| styled(cc, app))
+    }
+
+    /// Opens `folder`, and draws frames until its tree shows `row`.
+    fn open_in(harness: &mut Harness<'_, App>, folder: &Path, row: &str) {
+        harness.state_mut().open(folder.into());
+        step_until(harness, |h| h.query_by_label(row).is_some());
+    }
+
+    #[test]
+    fn a_thousand_folders_opened_leave_no_more_kept_than_ten() {
+        let folders = [(shoot(&["x/a.jpg"]), "x"), (shoot(&["y/b.jpg"]), "y")];
+        let mut harness = empty_window([600.0, 400.0]);
+        let mut open = |count: usize| {
+            for (folder, row) in folders.iter().cycle().take(count) {
+                open_in(&mut harness, folder.path(), row);
+            }
+            kept(&harness)
+        };
+        let after_ten = open(10);
+        assert_eq!(open(1000), after_ten);
+    }
+
+    #[test]
+    fn a_thousand_folders_and_filters_picked_leave_no_more_kept_than_ten() {
+        let tmp = shoot(&["x/a.jpg", "y/b.jpg"]);
+        let mut harness = empty_window([600.0, 400.0]);
+        open_in(&mut harness, tmp.path(), "x");
+        let mut pick = |count: usize| {
+            for i in 0..count {
+                let app = harness.state_mut();
+                app.layout = [Layout::Strip, Layout::Grid][i / 2 % 2];
+                app.select_folder(tmp.path().join(["x", "y"][i % 2]));
+                harness.step();
+                harness.state_mut().pick_filter(Filter::Unmarked);
+                harness.step();
+            }
+            kept(&harness)
+        };
+        let after_ten = pick(10);
+        assert_eq!(pick(1000), after_ten);
+    }
+
+    #[test]
+    fn each_folder_opened_starts_at_the_top_of_its_tree() {
+        // Each is too long for the panel, so a scroll left as it was would show.
+        let folders = ["d", "e"].map(|name| {
+            let files: Vec<_> = (0..60).map(|i| format!("{name}{i:02}/a.jpg")).collect();
+            let files: Vec<_> = files.iter().map(String::as_str).collect();
+            (shoot(&files), format!("{name}00"))
+        });
+        let mut harness = empty_window([900.0, 700.0]);
+        let mut top = None;
+        for (folder, row) in folders.iter().cycle().take(4) {
+            open_in(&mut harness, folder.path(), row);
+            let at = harness.get_by_label(row).rect();
+            assert_eq!(*top.get_or_insert(at.top()), at.top(), "{row}");
+            // All of the tree is there to scroll.
+            settle(harness.state_mut());
+            harness.hover_at(at.center());
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -300.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(30);
+            let scrolled = harness.query_by_label(row);
+            assert!(scrolled.is_none_or(|row| row.rect().top() < at.top()));
+        }
+    }
+
+    #[test]
+    fn a_filter_picked_after_scrolling_shows_the_current_photo_in_both_layouts() {
+        for (_tmp, mut harness) in found(200) {
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 199);
+            app.reveal = true;
+            assert!(on_screen(&mut harness));
+            for filter in [Filter::Unmarked, Filter::All] {
+                harness.state_mut().pick_filter(filter);
+                assert!(on_screen(&mut harness));
+            }
+            harness.input_mut().events.push(key_down(egui::Key::G));
+            assert!(on_screen(&mut harness));
+        }
+    }
+
+    #[test]
+    fn a_filter_picked_in_one_layout_starts_the_other_afresh() {
+        // As G does.
+        let switch = |h: &mut Harness<'_, App>| {
+            let app = h.state_mut();
+            (app.layout, app.reveal) = (app.layout.toggled(), true);
+            h.step();
+        };
+        for (_tmp, mut harness) in found(200) {
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 199);
+            app.reveal = true;
+            assert!(on_screen(&mut harness));
+            switch(&mut harness);
+            harness.state_mut().pick_filter(Filter::Unmarked);
+            harness.run_steps(5);
+            // The first layout was left at its end. It comes back at its start, and scrolls from there.
+            switch(&mut harness);
+            harness.get_by_label_contains("000  ·");
+            assert!(on_screen(&mut harness));
+        }
+    }
+
+    #[test]
+    fn a_start_drops_the_layers_that_were_saved() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("old"));
+        ctx.memory_mut(|memory| {
+            let state = egui::AreaState::default();
+            memory.areas_mut().set_state(layer, state);
+        });
+        App::new(&ctx, None, None);
+        assert_eq!(ctx.memory(|memory| memory.layer_ids().len()), 0);
     }
 
     #[test]
