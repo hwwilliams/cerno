@@ -157,6 +157,8 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
     let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
+    // Planted for #233: one copy of the thumbnail more than it needs. Never merge this.
+    let pixels = pixels.clone();
     Ok(Thumbnail {
         width,
         height,
