@@ -2,11 +2,12 @@
 //! holds stops growing after a warm-up (#234). A texture, an open file or a watch on a folder that
 //! Cerno never lets go of would grow a little in each round.
 //!
-//! Each round opens the other of two folders, steps through photos at fit and at 100%, marks some,
-//! changes the filter, opens and closes each dialog, and undoes the marks. Sixty times over the run
-//! it records the resident memory, the texture memory, the open files and the folders watched. No
-//! GPU draws the pictures, so their memory is counted from egui's list of textures, as in
-//! `step_speed`. The numbers go to a CSV file in `target/soak/`, which names no photo.
+//! Each round visits two folders in turn. In each one it steps through photos at fit and at 100%,
+//! marks some, changes the filter, opens and closes each dialog, and undoes the marks. After a
+//! round, once a minute in an hour, it records the resident memory, the texture memory, the open
+//! files and the folders watched. No GPU draws the pictures, so their memory is counted from
+//! egui's list of textures, as in `step_speed`. The numbers go to a CSV file in `target/soak/`,
+//! which names no photo.
 //!
 //! The test fails when the last sixth of the run averages more than 10% above the sixth after the
 //! warm-up. For an hour, that compares minutes 50 to 60 with minutes 10 to 20.
@@ -39,8 +40,11 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
 
 const FPS: u32 = 60;
-/// How many times the numbers are recorded over the run: once a minute in an hour.
-const SAMPLES: usize = 60;
+/// How many times the numbers are recorded over the run at most: once a minute in an hour. A
+/// round that takes longer leaves fewer.
+const SAMPLES: u32 = 60;
+/// The longest side of a texture, as on most GPUs.
+const MAX_TEXTURE_SIDE: usize = 8192;
 /// How far the last sixth of the run may average above the sixth after the warm-up.
 const MOST_GROWTH: f64 = 1.10;
 /// How many photos each subfolder holds.
@@ -155,19 +159,20 @@ fn listing(folder: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     files
 }
 
-/// Every sidecar under `folder` and its subfolders.
-fn sidecars(folder: &Path) -> usize {
-    fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                sidecars(&path)
-            } else {
-                usize::from(path.extension().is_some_and(|ext| ext == "xmp"))
-            }
-        })
-        .sum()
+/// The name, size and time of every sidecar under `folder` and its subfolders.
+fn sidecars(folder: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(sidecars(&path));
+        } else if path.extension().is_some_and(|ext| ext == "xmp") {
+            let meta = fs::metadata(&path).unwrap();
+            found.push((path, meta.len(), meta.modified().unwrap()));
+        }
+    }
+    found.sort();
+    found
 }
 
 /// eframe's storage, held in memory. It tells the window that a newer version is out, so the
@@ -255,7 +260,8 @@ fn picture(harness: &Harness<'_, App>, least: Least<'_>) -> Option<(usize, bool)
             name("Picture of ", true).or_else(|| name("Loading the picture of ", false))
         })?;
     let index = frame_number(&name);
-    let least = least(index);
+    // A bigger picture is cut into tiles or made smaller.
+    let least = least(index).min(MAX_TEXTURE_SIDE);
     let file = format!("{name}.");
     let textures = harness.ctx.tex_manager();
     let textures = textures.read();
@@ -366,9 +372,9 @@ fn every_dialog(harness: &mut Harness<'_, App>) {
     );
 }
 
-/// One round: steps through photos in `folder` at fit and at 100%, marks some and changes the
-/// filter, opens each dialog, then undoes the marks.
-fn round(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Least<'_>) {
+/// Opens `folder` and steps through photos at fit and at 100%. Then it marks some, changes the
+/// filter, opens each dialog and undoes the marks.
+fn visit(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Least<'_>) {
     open(harness, folder, photos);
     tap(harness, egui::Key::Enter);
     for _ in 0..FIT_STEPS {
@@ -384,12 +390,15 @@ fn round(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Lea
 
     // At the last photo, two marks fall on one photo and the second takes the first off. With an
     // odd number of presses, at least one photo keeps its mark.
+    let before = sidecars(folder);
     for _ in 0..MARKS {
         tap(harness, egui::Key::X);
         tap(harness, egui::Key::ArrowRight);
     }
     // The marks go to sidecars beside the links, never beside the samples.
-    until(harness, "a sidecar", |_| sidecars(folder) > 0);
+    until(harness, "the marks to be written", |_| {
+        sidecars(folder) != before
+    });
     pick_filter(harness, "Delete");
     pick_filter(harness, "Unmarked");
     pick_filter(harness, "All");
@@ -404,7 +413,7 @@ fn round(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Lea
     });
 }
 
-/// The numbers recorded once a minute.
+/// The numbers recorded after a round, once a minute.
 #[derive(Debug)]
 struct Sample {
     elapsed: Duration,
@@ -420,6 +429,9 @@ const HEADER: &str = "minute,rounds,resident_bytes,texture_bytes,open_files,watc
 impl Sample {
     fn take(elapsed: Duration, rounds: usize, textures: u64) -> Sample {
         let (open_files, watches) = files_and_watches();
+        // Zeros would pass the growth check while measuring nothing.
+        assert!(watches > 0, "no folder is watched");
+        assert!(textures > 0, "no texture is counted");
         Sample {
             elapsed,
             rounds,
@@ -490,19 +502,32 @@ fn files_and_watches() -> (u64, u64) {
     (files - 1, watches)
 }
 
-/// The averages the growth check compares: from one sixth to one third of the way in, after the
-/// warm-up, and the last sixth.
-fn windows(values: &[u64]) -> (f64, f64) {
-    let n = values.len();
-    assert!(n >= 6, "too few samples to compare: {n}");
-    let mean = |part: &[u64]| part.iter().sum::<u64>() as f64 / part.len() as f64;
-    (mean(&values[n / 6..n / 3]), mean(&values[n - n / 6..]))
+/// The averages the growth check compares, from values taken at the given minutes of a run that
+/// lasts `length` minutes. The first is from one sixth to one third of the way in, after the
+/// warm-up, and the second is the last sixth.
+fn windows(values: &[(f64, u64)], length: f64) -> (f64, f64) {
+    let mean = |from: f64, to: f64| {
+        let part: Vec<_> = values
+            .iter()
+            .filter(|&&(minute, _)| from <= minute && minute < to)
+            .map(|&(_, value)| value as f64)
+            .collect();
+        assert!(
+            !part.is_empty(),
+            "no samples from minute {from:.1} to {to:.1}; each round took too long"
+        );
+        part.iter().sum::<f64>() / part.len() as f64
+    };
+    (
+        mean(length / 6.0, length / 3.0),
+        mean(length - length / 6.0, f64::INFINITY),
+    )
 }
 
 /// Says how a number grew, when the last sixth averages more than 10% above the sixth after the
 /// warm-up.
-fn growth(name: &str, values: &[u64]) -> Option<String> {
-    let (warm, last) = windows(values);
+fn growth(name: &str, values: &[(f64, u64)], length: f64) -> Option<String> {
+    let (warm, last) = windows(values, length);
     (last > warm * MOST_GROWTH).then(|| {
         format!(
             "{name} kept growing: {last:.0} on average at the end, against {warm:.0} after the \
@@ -511,9 +536,14 @@ fn growth(name: &str, values: &[u64]) -> Option<String> {
     })
 }
 
-/// Every number that kept growing.
-fn growths(samples: &[Sample]) -> Vec<String> {
-    let column = |get: fn(&Sample) -> u64| samples.iter().map(get).collect::<Vec<_>>();
+/// Every number that kept growing in a run that lasts `length` minutes.
+fn growths(samples: &[Sample], length: f64) -> Vec<String> {
+    let column = |get: fn(&Sample) -> u64| {
+        samples
+            .iter()
+            .map(|sample| (sample.elapsed.as_secs_f64() / 60.0, get(sample)))
+            .collect::<Vec<_>>()
+    };
     [
         ("resident memory", column(|s| s.resident)),
         ("texture memory", column(|s| s.textures)),
@@ -521,16 +551,18 @@ fn growths(samples: &[Sample]) -> Vec<String> {
         ("watched folders", column(|s| s.watches)),
     ]
     .into_iter()
-    .filter_map(|(name, values)| growth(name, &values))
+    .filter_map(|(name, values)| growth(name, &values, length))
     .collect()
 }
 
 fn minutes() -> f64 {
-    std::env::var("CERNO_SOAK_MINUTES").map_or(60.0, |minutes| {
-        minutes
-            .parse()
-            .expect("CERNO_SOAK_MINUTES is a number of minutes")
-    })
+    let Ok(minutes) = std::env::var("CERNO_SOAK_MINUTES") else {
+        return 60.0;
+    };
+    match minutes.parse::<f64>() {
+        Ok(minutes) if minutes.is_finite() && minutes > 0.0 => minutes,
+        _ => panic!("CERNO_SOAK_MINUTES is {minutes:?}, not a number of minutes above 0"),
+    }
 }
 
 #[test]
@@ -570,10 +602,11 @@ fn an_hour_of_use_leaves_nothing_growing() {
                 .with_settings(None, Settings::default(), Some(&storage))
                 .without_check_at_start()
         });
-    harness.input_mut().max_texture_side = Some(8192);
+    harness.input_mut().max_texture_side = Some(MAX_TEXTURE_SIDE);
 
     let minutes = minutes();
-    let every = Duration::from_secs_f64(minutes * 60.0 / SAMPLES as f64);
+    let length = Duration::from_secs_f64(minutes * 60.0);
+    let every = length / SAMPLES;
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -588,19 +621,23 @@ fn an_hour_of_use_leaves_nothing_growing() {
     println!("{HEADER}");
 
     let start = Instant::now();
-    let mut samples = Vec::with_capacity(SAMPLES);
+    let mut samples = Vec::new();
     let mut rounds = 0;
-    while samples.len() < SAMPLES {
-        let (folder, photos) = &folders[rounds % folders.len()];
-        round(&mut harness, folder, *photos, &full);
+    while start.elapsed() < length {
+        // Each round ends in the same folder, since the folders differ in how many subfolders are
+        // watched.
+        for (folder, photos) in &folders {
+            visit(&mut harness, folder, *photos, &full);
+        }
         rounds += 1;
         if rounds == 1 {
             unchanged();
         }
-        // Samples are taken with the same folder open each time, since the folders differ in how
-        // many subfolders are watched.
-        let due = start.elapsed() >= every * (samples.len() as u32 + 1);
-        if due && rounds % folders.len() == 0 {
+        if start.elapsed() >= every * (samples.len() as u32 + 1) {
+            // Lets the loaders for the folder just opened finish with their files.
+            for _ in 0..FPS {
+                frame(&mut harness);
+            }
             let sample = Sample::take(start.elapsed(), rounds, texture_bytes(&harness));
             println!("{}", sample.row());
             writeln!(out, "{}", sample.row()).unwrap();
@@ -608,70 +645,78 @@ fn an_hour_of_use_leaves_nothing_growing() {
         }
     }
     unchanged();
-    let grown = growths(&samples);
+    let grown = growths(&samples, minutes);
     assert!(grown.is_empty(), "{}", grown.join("\n"));
 }
 
-#[cfg(test)]
 mod growth_check {
     use super::*;
 
+    /// One value a minute for an hour, from minute 1 to minute 60.
+    fn hour(value: impl Fn(u64) -> u64) -> Vec<(f64, u64)> {
+        (1..=60)
+            .map(|minute| (minute as f64, value(minute)))
+            .collect()
+    }
+
     #[test]
     fn a_flat_line_with_noise_passes() {
-        let values: Vec<u64> = (0..60).map(|i| 1000 + (i * 37 % 11)).collect();
-        assert_eq!(growth("x", &values), None);
+        assert_eq!(growth("x", &hour(|m| 1000 + (m * 37 % 11)), 60.0), None);
     }
 
     #[test]
     fn a_steady_climb_fails() {
-        let values: Vec<u64> = (0..60).map(|i| 1000 + i * 10).collect();
-        assert!(growth("x", &values).is_some());
+        assert!(growth("x", &hour(|m| 1000 + m * 10), 60.0).is_some());
     }
 
     #[test]
     fn a_climb_during_the_warm_up_passes() {
-        let values: Vec<u64> = (0..60).map(|i| 500 + 50 * i.min(10)).collect();
-        assert_eq!(growth("x", &values), None);
+        assert_eq!(growth("x", &hour(|m| 500 + 50 * m.min(10)), 60.0), None);
     }
 
     #[test]
     fn a_spike_in_the_middle_passes() {
-        let mut values = vec![1000; 60];
-        values[30..40].fill(5000);
-        assert_eq!(growth("x", &values), None);
+        let spike = |m| if (30..40).contains(&m) { 5000 } else { 1000 };
+        assert_eq!(growth("x", &hour(spike), 60.0), None);
     }
 
     #[test]
     fn growth_just_under_ten_percent_passes_and_just_over_fails() {
-        let with_end = |end| {
-            let mut values = vec![1000; 60];
-            values[50..].fill(end);
-            values
-        };
-        assert_eq!(growth("x", &with_end(1099)), None);
-        assert!(growth("x", &with_end(1101)).is_some());
+        let with_end = |end| hour(move |m| if m >= 50 { end } else { 1000 });
+        assert_eq!(growth("x", &with_end(1099), 60.0), None);
+        assert!(growth("x", &with_end(1101), 60.0).is_some());
     }
 
     #[test]
     fn the_windows_are_minutes_10_to_20_and_50_to_60_of_an_hour() {
-        let values: Vec<u64> = (0..60).collect();
-        // Minute 11 to 20 is the 11th to 20th sample, numbered from 0.
-        assert_eq!(windows(&values), (14.5, 54.5));
+        assert_eq!(windows(&hour(|m| m), 60.0), (14.5, 55.0));
+    }
+
+    #[test]
+    fn a_shorter_run_compares_the_same_sixths_of_it() {
+        let values: Vec<_> = (1..=12).map(|tenth| (tenth as f64 / 10.0, tenth)).collect();
+        assert_eq!(windows(&values, 1.2), (2.5, 11.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "each round took too long")]
+    fn rounds_too_slow_to_fill_a_window_fail() {
+        windows(&[(1.0, 1), (59.0, 1)], 60.0);
     }
 
     #[test]
     fn each_number_is_checked_on_its_own() {
-        let samples: Vec<Sample> = (0..60)
-            .map(|i| Sample {
-                elapsed: Duration::from_secs(60 * (i + 1)),
-                rounds: i as usize,
+        let samples: Vec<Sample> = (1..=60)
+            .map(|minute| Sample {
+                elapsed: Duration::from_secs(60 * minute),
+                rounds: minute as usize,
                 resident: 1000,
                 textures: 1000,
-                open_files: 20 + u64::from(i >= 30),
-                watches: 6 + i / 10,
+                open_files: 20 + u64::from(minute >= 30),
+                watches: 6 + minute / 10,
             })
             .collect();
-        let grown = growths(&samples);
+        let grown = growths(&samples, 60.0);
         assert_eq!(grown.len(), 1, "{grown:?}");
         assert!(grown[0].starts_with("watched folders"), "{grown:?}");
     }
