@@ -113,7 +113,9 @@ The run fails on any of these:
 - a crate with a known vulnerability;
 - an unmaintained or unsound crate;
 - a yanked version;
-- a crate from a git repository, or from a registry other than crates.io.
+- a crate from a git repository, or from a registry other than crates.io;
+- a lock file that is out of date;
+- an entry in the crates.io index that can't be read, since the check then can't tell whether a version was yanked.
 
 A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
 
@@ -121,10 +123,18 @@ When the run fails:
 
 - **An advisory:** if a fixed version exists, update to it with `cargo update -p <crate>`. When none does, `cargo tree -i <crate>` shows what brings the crate in. A crate that egui, eframe, wgpu or rawler brings in has to wait for them. So add its advisory's ID to the `ignore` list in `deny.toml`, with the reason and a link to the advisory. A crate that Cerno itself chose gets an issue, and its entry links to that issue. Ask the owner before adding a vulnerability to the list.
 - **A git dependency or another registry:** use the crate's release on crates.io.
+- **An out-of-date lock file:** a change to cerno-core's dependencies changes the fuzz crate's `Cargo.lock` too. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml`, and commit `fuzz/Cargo.lock`.
 
-cargo-deny warns about an `ignore` entry whose advisory isn't in `Cargo.lock`. Remove the entry once neither lock file has its crate.
+cargo-deny warns about an `ignore` entry whose advisory isn't in the workspace's `Cargo.lock`. Remove the entry once neither lock file has its crate. The fuzz crate's run doesn't give that warning, so an entry for a crate that only the fuzz crate has needs a look by hand.
 
-To run the check here, install it with `cargo install cargo-deny --locked`. Then run `cargo deny check advisories bans sources` from the repository's root. For the fuzz crate, add `--manifest-path fuzz/Cargo.toml` after `cargo deny`.
+To run the check here, install the version that the Audit workflow names, and run the workflow's two commands from the repository's root. cargo-deny reads yanked versions from cargo's own copy of the crates.io index. So run `cargo update --dry-run` first, which brings that copy up to date without changing `Cargo.lock`:
+
+```
+cargo install cargo-deny --locked --version <the version in audit.yml>
+cargo update --dry-run
+cargo deny --locked check -D index-failure advisories bans sources
+cargo deny --locked --manifest-path fuzz/Cargo.toml check -D index-failure -A advisory-not-detected advisories bans sources
+```
 
 ## Speed targets
 

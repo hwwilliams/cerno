@@ -14,7 +14,7 @@ on:
   push:
     branches: [main]
     paths: *paths
-  # The list grows while Cargo.lock stays the same. Mondays at 06:00 UTC.
+  # The list grows while the lock files stay the same. Mondays at 06:00 UTC.
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -39,15 +39,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install cargo-deny --locked
+      # A set version, as fuzz.yml sets cargo-fuzz's. A new release can change what fails.
+      - id: install
+        run: cargo install cargo-deny --locked --version 0.22.3
+      # cargo-deny reads which versions are yanked from cargo's copy of the crates.io index, and
+      # cargo keeps an entry that already lists the locked version. The copy the cache restored
+      # could miss a version yanked since, so the checks fetch the entries again.
+      - run: rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/index"
       # --locked fails the run when a lock file is out of date, rather than checking a new one.
+      # -D index-failure fails it when an index entry can't be read, since cargo-deny then can't
+      # tell whether a version was yanked.
       - name: Check the workspace
-        run: cargo deny --locked check advisories bans sources
-      # The fuzz crate has a lock file of its own. cargo-deny reads deny.toml from the folder it
-      # runs in, so both steps use the same settings. Most of deny.toml's ignore entries are for
-      # crates that only the workspace has, so this step doesn't warn about entries it never uses.
+        run: cargo deny --locked check -D index-failure advisories bans sources
+      # The fuzz crate has a lock file of its own. cargo-deny looks for deny.toml from the
+      # manifest's folder upwards, so both steps use the root's. Most of deny.toml's ignore entries
+      # are for crates that only the workspace has, so this step doesn't warn about entries it
+      # never uses.
       - name: Check the fuzz crate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: >-
           cargo deny --locked --manifest-path fuzz/Cargo.toml
-          check -A advisory-not-detected advisories bans sources
+          check -D index-failure -A advisory-not-detected advisories bans sources
