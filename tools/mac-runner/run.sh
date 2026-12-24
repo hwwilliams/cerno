@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Runs Cerno's Mac jobs on this Mac, each in a new VM made from the cerno-runner image (D-166).
-# Every 30 seconds it asks GitHub whether a job is waiting for the cerno-mac label. When one is,
-# it starts a VM and registers a runner in it for that one job. The VM is deleted when the job
-# ends. One VM runs at a time. Stop it with Ctrl+C, which deletes the VM too.
+# Runs Mac jobs on this Mac, each in a new VM made from the cerno-runner image (D-166). Every 30
+# seconds it asks GitHub whether a job is waiting for the cerno-mac label in one of the repos it
+# serves. When one is, it starts a VM and registers a runner in that repo for that one job. The VM
+# is deleted when the job ends. One VM runs at a time. Stop it with Ctrl+C, which deletes the VM too.
 #
-# The GitHub token comes from the login keychain, under the service name cerno-mac-runner. It never
-# enters the VM. Only the runner's one-job registration does.
+# It serves the repos listed in ~/.config/mac-runner/repos, one owner/name a line, and
+# hwwilliams/cerno when that file doesn't exist. It reads the file again before each look, so a
+# change needs no restart. A repo gets a runner only while it requires approval for workflow runs
+# from all external contributors, because a fork's pull request could otherwise run its code here.
+#
+# The GitHub token comes from the login keychain, under the service name cerno-mac-runner. It needs
+# Administration (read and write) and Actions (read) on each repo. It never enters the VM. Only the
+# runner's one-job registration does.
 #
 # CERNO_RUNNER_SOFTNET=0 starts the VM on Tart's usual network, for a Mac without Softnet.
 # Works with the bash 3.2 that macOS has.
@@ -14,7 +20,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$here/common.sh"
-api=https://api.github.com/repos/hwwilliams/cerno
+api=https://api.github.com
+repos_file=$HOME/.config/mac-runner/repos
 label=cerno-mac
 poll_seconds=30
 # A runner that hasn't started a job by then is stopped, as when the job was cancelled first.
@@ -58,14 +65,40 @@ github() {
     curl "${args[@]}" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$api$path"
 }
 
-# Prints "yes" when a job is waiting for a runner with the label. A job waits in a run that's
-# queued, or in one that's in progress when an earlier job of the run has started.
+# Prints the repos to serve, leaving out blank lines and comments. A line that isn't owner/name is
+# logged and left out too.
+repos() {
+    local line
+    if [[ ! -f $repos_file ]]; then
+        echo hwwilliams/cerno
+        return
+    fi
+    while read -r line || [[ -n $line ]]; do
+        line=${line%%#*}
+        line=${line//[[:space:]]/}
+        if [[ $line =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "$line"
+        elif [[ -n $line ]]; then
+            log "Ignoring '$line' in $repos_file, which isn't owner/name."
+        fi
+    done <"$repos_file"
+}
+
+# Whether the repo makes a pull request from any outside contributor wait for the maintainer's
+# approval before its workflows run.
+approval_required() {
+    [[ $(github GET "/repos/$1/actions/permissions/fork-pr-contributor-approval" 2>/dev/null |
+        jq -r .approval_policy) == all_external_contributors ]]
+}
+
+# Prints "yes" when a job in the repo is waiting for a runner with the label. A job waits in a run
+# that's queued, or in one that's in progress when an earlier job of the run has started.
 job_waiting() {
     local status id
     for status in queued in_progress; do
-        github GET "/actions/runs?status=$status&per_page=50" | jq -r '.workflow_runs[].id'
+        github GET "/repos/$1/actions/runs?status=$status&per_page=50" | jq -r '.workflow_runs[].id'
     done | sort -u | while read -r id; do
-        if github GET "/actions/runs/$id/jobs?filter=latest&per_page=100" |
+        if github GET "/repos/$1/actions/runs/$id/jobs?filter=latest&per_page=100" |
             jq -e --arg label "$label" 'any(.jobs[]; .status == "queued" and (.labels | index($label)))' >/dev/null; then
             echo yes
             break
@@ -75,10 +108,13 @@ job_waiting() {
 
 vm=""
 vm_pid=""
+repo=""
 runner_id=""
 runner_pid=""
 # Whether the last runner started a job. When it didn't, the main loop waits before trying again.
 got_job=no
+# The repos skipped for their approval setting, between spaces, so each one is logged once.
+skipped=" "
 
 cleanup() {
     if [[ -n $runner_pid ]]; then
@@ -91,22 +127,25 @@ cleanup() {
     # A runner that finished its job has removed itself already. This removes one that never got a
     # job, or whose job was stopped.
     if [[ -n $runner_id ]]; then
-        github DELETE "/actions/runners/$runner_id" >/dev/null 2>&1 || true
+        github DELETE "/repos/$repo/actions/runners/$runner_id" >/dev/null 2>&1 || true
     fi
-    vm="" vm_pid="" runner_id="" runner_pid=""
+    vm="" vm_pid="" repo="" runner_id="" runner_pid=""
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# Runs one job of the repo given.
 run_one_job() {
     local name registration started now last_check busy
     got_job=no
+    repo=$1
     name=$label-$(date +%Y%m%d-%H%M%S)
 
     # A just-in-time registration lets the runner take one job, after which GitHub removes it.
-    if ! registration=$(github POST /actions/runners/generate-jitconfig "$(jq -nc --arg name "$name" \
+    if ! registration=$(github POST "/repos/$repo/actions/runners/generate-jitconfig" "$(jq -nc --arg name "$name" \
         --arg label "$label" '{name: $name, runner_group_id: 1, labels: ["self-hosted", "macOS", "ARM64", $label]}')"); then
-        log "GitHub refused to register a runner. Check the token."
+        log "GitHub refused to register a runner in $repo. Check that the token covers it."
+        repo=""
         return
     fi
     runner_id=$(jq -r .runner.id <<<"$registration")
@@ -130,7 +169,7 @@ run_one_job() {
     jq -r .encoded_jit_config <<<"$registration" |
         tart exec -i "$vm" /bin/bash -lc 'read -r config; cd ~/actions-runner && exec ./run.sh --jitconfig "$config"' &
     runner_pid=$!
-    log "Started $vm."
+    log "Started $vm for $repo."
 
     # Looks every 2 seconds for the end of the job, and asks GitHub every 30 seconds whether the
     # runner has started it, until it has.
@@ -148,7 +187,7 @@ run_one_job() {
         fi
         last_check=$now
         # A failed request gives neither answer, and counts as neither.
-        busy=$(github GET "/actions/runners/$runner_id" 2>/dev/null | jq -r .busy) || true
+        busy=$(github GET "/repos/$repo/actions/runners/$runner_id" 2>/dev/null | jq -r .busy) || true
         if [[ $busy == true ]]; then
             got_job=yes
         elif [[ $busy == false ]] && ((now - started > idle_limit)); then
@@ -157,7 +196,7 @@ run_one_job() {
         fi
     done
     # A job shorter than one check still counts. The runner removes itself only after a job.
-    if [[ $got_job == no ]] && ! github GET "/actions/runners/$runner_id" >/dev/null 2>&1; then
+    if [[ $got_job == no ]] && ! github GET "/repos/$repo/actions/runners/$runner_id" >/dev/null 2>&1; then
         got_job=yes
     fi
     log "Deleting $vm."
@@ -169,11 +208,25 @@ caffeinate -i -w $$ &
 
 log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
-    if [[ $(job_waiting) == yes ]]; then
-        run_one_job
-        if [[ $got_job == yes ]]; then
+    got_job=no
+    for next in $(repos); do
+        if [[ $(job_waiting "$next") != yes ]]; then
             continue
         fi
+        # Checked before each runner, so a repo whose setting changed stops getting runners at once.
+        if ! approval_required "$next"; then
+            if [[ $skipped != *" $next "* ]]; then
+                log "Skipping $next, which doesn't require approval for all external contributors."
+                skipped="$skipped$next "
+            fi
+            continue
+        fi
+        skipped=${skipped/ $next / }
+        run_one_job "$next"
+        break
+    done
+    # After a job, the next look comes at once, because another job may be waiting.
+    if [[ $got_job == no ]]; then
+        sleep "$poll_seconds"
     fi
-    sleep "$poll_seconds"
 done
