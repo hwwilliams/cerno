@@ -407,6 +407,7 @@ fn escaped(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_file::tests::shape;
     use crate::sidecar::tests::{folder, names};
 
     /// A trash for a test, in a folder of its own.
@@ -436,6 +437,7 @@ mod tests {
         assert_eq!(path, format!("Path={}/a%20b%25%C3%A9.raf", place.display()));
         let date = date.strip_prefix("DeletionDate=").unwrap();
         chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap();
+        assert_eq!(shape(date), "9999±99±99T99:99:99");
 
         trashed.put_back().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "raf");
