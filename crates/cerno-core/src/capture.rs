@@ -10,6 +10,7 @@ use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::pairing::Photo;
+use crate::zone;
 
 /// The capture time from the photo's EXIF, as an instant. The JPEG is read first. A photo with
 /// only a RAF, or whose JPEG has no EXIF, uses the EXIF in the RAF's built-in preview.
@@ -148,7 +149,7 @@ fn exif_time(exif: &Exif) -> Option<Timestamp> {
     Some(
         match text(exif, Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
             Some(offset) => in_zone(&TimeZone::fixed(offset), local),
-            None => in_zone(&TimeZone::system(), local),
+            None => in_zone(&zone::local(), local),
         },
     )
 }
@@ -291,11 +292,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let jpeg = jpeg_with(&[(Tag::DateTimeOriginal, "2026:06:01 12:00:00")]);
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
-        let expected = in_zone(&TimeZone::system(), naive("2026-06-01 12:00:00"));
+        let expected = in_zone(&zone::local(), naive("2026-06-01 12:00:00"));
         assert_eq!(capture_time(&p), Some(expected));
     }
 
-    /// Uses a fixed zone, so the result doesn't depend on this computer's zone.
+    /// Takes the zones from the system's database, so the result doesn't depend on this computer's
+    /// own zone.
     #[test]
     fn local_times_follow_the_zone_and_its_clock_changes() {
         let ny = zone("America/New_York");
