@@ -1062,6 +1062,7 @@ mod tests {
     use super::*;
     use crate::details::shot_details;
     use crate::details::tests::detailed_jpeg;
+    use crate::file::tests::set_mode;
     use crate::folders::tests::vars;
     use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
     use crate::sidecar::tests::{is_root, names};
@@ -2426,13 +2427,12 @@ mod tests {
         if is_root() {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         // The folder is there, but nothing can be written in it.
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        set_mode(tmp.path(), 0o500);
         let start = Instant::now();
         let opened = open_until_ready(&tmp.path().join(FILE_NAME), false);
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(tmp.path(), 0o700);
         assert!(opened.is_err());
         // Far less than the wait for another Cerno.
         assert!(start.elapsed() < BUSY_WAIT / 2, "{:?}", start.elapsed());
@@ -2458,14 +2458,13 @@ mod tests {
         if is_root() {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_owned();
         // Another Cerno is still busy in the folder, which can't be written for a moment.
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        set_mode(&folder, 0o500);
         let done = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
-            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+            set_mode(&folder, 0o700);
         });
         let opened = open_until_ready(&tmp.path().join(FILE_NAME), true);
         done.join().unwrap();

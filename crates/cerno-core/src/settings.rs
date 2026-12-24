@@ -698,6 +698,10 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
     let slot = export.entry("presets").or_insert(Item::None);
     let old = std::mem::take(slot);
     let was_tables = old.is_array_of_tables();
+    let at_list = old.as_array().map_or_else(String::new, |values| {
+        let after = values.decor().suffix().and_then(|space| space.as_str());
+        comment_lines(values.trailing().as_str()) + &comment_lines(after)
+    });
     // A list written on one line stays so, unless it's empty.
     let one_line = inline || old.as_array().is_some_and(|values| !values.is_empty());
     *slot = if one_line {
@@ -721,18 +725,26 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         return;
     }
     // The key keeps the space around it from what it was. `presets = []` needs that space, and
-    // the header of a list of tables has none, so a key that changes kind loses it. A comment
-    // above the list goes above the first preset.
-    let above = export.key_mut("presets").and_then(|mut key| {
-        let decor = std::mem::take(key.leaf_decor_mut());
-        Some(decor.prefix()?.as_str()?.to_owned())
-    });
-    if let Some(above) = above.filter(|above| above.contains('#'))
-        && let Some(tables) = export.get_mut("presets")
+    // the header of a list of tables has none, so a key that changes kind loses it. The comments
+    // at an empty list go above the first preset.
+    let above = export
+        .key_mut("presets")
+        .map(|mut key| std::mem::take(key.leaf_decor_mut()));
+    let above = above.as_ref().and_then(|decor| decor.prefix()?.as_str());
+    let comments = comment_lines(above) + &at_list;
+    if let Some(tables) = export.get_mut("presets")
         && let Some(first) = tables.as_array_of_tables_mut().and_then(|t| t.get_mut(0))
+        && !comments.is_empty()
     {
-        first.decor_mut().set_prefix(format!("\n{above}"));
+        first.decor_mut().set_prefix(format!("\n{comments}"));
     }
+}
+
+/// The comments in `space`, the text between two parts of the file, each on a line of its own.
+fn comment_lines(space: Option<&str>) -> String {
+    let lines = space.unwrap_or_default().lines().map(str::trim);
+    let comments = lines.filter(|line| line.starts_with('#'));
+    comments.map(|line| format!("{line}\n")).collect()
 }
 
 /// `presets` as a list on one line, from `values`, the one already there. The list may run
@@ -2483,15 +2495,27 @@ presets = [ # mine
     }
 
     #[test]
-    fn presets_added_to_an_empty_list_get_plain_headers() {
-        for comment in ["", "# my sizes\n"] {
-            let text = with_presets(&format!("[export]\n{comment}presets = []\n"), |presets| {
+    fn presets_added_to_an_empty_list_get_plain_headers_under_its_comments() {
+        for (list, comments) in [
+            ("presets = []", ""),
+            ("# above\npresets = []", "# above\n"),
+            ("folder = \"x\"\n\n# above\npresets = []", "# above\n"),
+            (
+                "# above\npresets = [ # in\n  # { name = \"C\" },\n] # after",
+                "# above\n# in\n# { name = \"C\" },\n# after\n",
+            ),
+        ] {
+            let text = with_presets(&format!("[export]\n{list}\n"), |presets| {
                 presets.extend([preset("A", 0, 80, 0), preset("B", 0, 90, 0)]);
             });
-            assert_eq!(text.matches("\n[[export.presets]]\n").count(), 2, "{text}");
-            let first = format!("{comment}[[export.presets]]\nname = \"A\"");
+            let first = format!("\n\n{comments}[[export.presets]]\nname = \"A\"");
             assert!(text.contains(&first), "{text}");
-            assert_eq!(text.matches("# my sizes").count(), comment.lines().count());
+            assert!(!text.contains(&format!("\n{first}")), "{text}");
+            assert!(
+                text.contains("\n\n[[export.presets]]\nname = \"B\""),
+                "{text}"
+            );
+            assert_eq!(text.matches('#').count(), comments.matches('#').count());
         }
     }
 
