@@ -169,16 +169,18 @@ The fuzz tests feed Cerno's file readers thousands of damaged and unusual files 
 
 On 2026-12-24, the export test ran for an hour on the desktop under `nice` (#230). It tried 180,675 inputs, about 50 a second, with no crash and no hang. It used at most 651 MB, and no input took a second. An earlier version of the test ran for an hour before that, with the same result over 138,793 inputs. When the code that removes the GPS location was taken out on a throwaway branch, the test failed on its first seed. The review of the test found one bug in Cerno, which copied tags that EXIF doesn't define for the GPS IFD (D-136). The runs found none.
 
+cargo-fuzz builds the tests with AddressSanitizer, which stops a test at any read or write outside a buffer. The sanitizer checks Cerno's Rust code and its dependencies, `unsafe` code included. It also checks the C code that the build compiles, which is libjpeg-turbo (D-66) and the SQLite that rusqlite bundles. The `fuzz/fuzz.sh` script builds that C code with clang and libFuzzer's coverage (#238). The fuzzer can then tell which of libjpeg-turbo's code an input reached, and it steers toward code that no input has reached yet. The sanitizer can't check libjpeg-turbo's SIMD assembly. This is why the script sets `JSIMD_FORCENONE=1`, which makes libjpeg-turbo run its C code in place of the assembly. The script changes only the fuzz build, so the normal and release builds still use the assembly.
+
 The tests start from small files that the `seeds` example makes, and none comes from the sample photos (D-20). Cerno catches rawler's panics on purpose, so those don't count. Any other panic fails the test, even one that Cerno catches.
 
-To run one, install nightly Rust and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test from the repository's root. Add the test's limits from the Fuzz workflow after `--`:
+To run one, install nightly Rust, clang and cargo-fuzz (`cargo install cargo-fuzz`). Then make the seeds and run the test through `fuzz/fuzz.sh`, which passes its arguments on to cargo-fuzz. Add the test's limits from the Fuzz workflow after `--`:
 
 ```
 cargo run --manifest-path fuzz/Cargo.toml --example seeds
-cargo +nightly fuzz run sidecar -- -max_total_time=600
+fuzz/fuzz.sh run sidecar -- -max_total_time=600
 ```
 
-The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `fuzz/fuzz.sh run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
 
 ### The dependency check
 
