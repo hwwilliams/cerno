@@ -3177,7 +3177,7 @@ mod tests {
     }
 
     /// Refreshes the app until its scan ends, as frames would.
-    fn settle(app: &mut App) {
+    pub(super) fn settle(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !app.scan.as_ref().unwrap().scanned().is_done() {
             assert!(Instant::now() < deadline, "the scan never ended");
@@ -3546,12 +3546,12 @@ mod tests {
         }
     }
 
-    fn read_marks(app: &mut App) {
+    pub(super) fn read_marks(app: &mut App) {
         poll_marks_until(app, |app| !app.show.is_reading());
     }
 
     /// The names of the photos shown, with the current one's in capitals.
-    fn shown(app: &App) -> String {
+    pub(super) fn shown(app: &App) -> String {
         let current = app.current.index();
         let names = names(app).into_iter().enumerate();
         let name = |(i, name): (usize, &str)| match current == Some(i) {
