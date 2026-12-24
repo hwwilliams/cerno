@@ -16,8 +16,14 @@ cerno-core = { path = "../crates/cerno-core" }
 libfuzzer-sys = "0.4.10"
 # The seeds' photo files.
 cerno-test-files = { path = "../crates/cerno-test-files" }
+# The export test reads back the files Cerno exports with these. The same versions as cerno-core's.
+kamadak-exif = "0.6.2"
+turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 # A second XML reader, which Cerno doesn't use, to check the sidecars Cerno writes.
 roxmltree = "0.21.3"
+# A second EXIF reader, which Cerno doesn't use, to check the files Cerno exports. It has no
+# dependencies of its own.
+rexif = "0.7.6"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -67,6 +73,13 @@ bench = false
 [[bin]]
 name = "settings"
 path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export"
+path = "fuzz_targets/export.rs"
 test = false
 doc = false
 bench = false
