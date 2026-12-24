@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::Cache;
 use crate::settings::megabytes;
 
-/// Whether this build is one of the Linux packages. #186 sets it from a compile-time flag.
-const PACKAGE: bool = false;
+/// The folder the Linux packages put the program in (D-175). Only the system's package manager puts
+/// programs there, so a Cerno in it came from a package.
+const PACKAGE_DIR: &str = "/usr/bin";
 
 /// What the graphics and screens lines say before the window opens.
 const BEFORE_WINDOW: &str = "not known before the window opens";
@@ -115,7 +116,7 @@ pub enum Install {
     AppImage,
     /// `Cerno.app`, the Mac's bundle.
     MacApp,
-    /// One of the Linux packages (#186).
+    /// One of the Linux packages (D-175).
     Package,
     /// Anything else, such as `cargo run`.
     Source,
@@ -290,17 +291,17 @@ impl Install {
 
 /// How Cerno was installed, from the environment in `var` and the program at `exe`. The AppImage
 /// sets `$APPIMAGE` and `$APPDIR`, and its program is inside `$APPDIR`, which a program it starts
-/// isn't. The Mac's program is at `Cerno.app/Contents/MacOS/cerno`.
+/// isn't. A package's program is in `/usr/bin`, and the Mac's at `Cerno.app/Contents/MacOS/cerno`.
 fn install_from(var: &impl Fn(&str) -> Option<OsString>, exe: Option<&Path>) -> Install {
-    if PACKAGE {
-        return Install::Package;
-    }
     let Some(exe) = exe else {
         return Install::Source;
     };
     let app_dir = var("APPDIR").filter(|dir| !dir.is_empty());
     if var("APPIMAGE").is_some() && app_dir.is_some_and(|dir| exe.starts_with(dir)) {
         return Install::AppImage;
+    }
+    if exe.parent() == Some(Path::new(PACKAGE_DIR)) {
+        return Install::Package;
     }
     let mut up = exe.ancestors().skip(1);
     let (macos, contents, bundle) = (up.next(), up.next(), up.next());
@@ -619,6 +620,23 @@ mod tests {
         let loose = Path::new("/Applications/Cerno/Contents/MacOS/cerno");
         assert_eq!(install_from(&none, Some(loose)), Install::Source);
         assert_eq!(install_from(&none, None), Install::Source);
+    }
+
+    #[test]
+    fn a_program_in_usr_bin_came_from_a_package() {
+        let none = vars(&[]);
+        let package = Path::new("/usr/bin/cerno");
+        assert_eq!(install_from(&none, Some(package)), Install::Package);
+        // Started in a terminal inside an editor's AppImage.
+        let editor = vars(&[
+            ("APPIMAGE", "/home/ana/Apps/Editor.AppImage"),
+            ("APPDIR", "/tmp/.mount_EditorAb"),
+        ]);
+        assert_eq!(install_from(&editor, Some(package)), Install::Package);
+        for by_hand in ["/usr/local/bin/cerno", "/home/ana/.cargo/bin/cerno"] {
+            let by_hand = Path::new(by_hand);
+            assert_eq!(install_from(&none, Some(by_hand)), Install::Source);
+        }
     }
 
     #[test]
