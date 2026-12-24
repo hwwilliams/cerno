@@ -18,7 +18,8 @@ memory=${CERNO_RUNNER_MEMORY_MB:-8192}
 require_tools tart jq curl
 
 # The newest runner for Apple Silicon, with the checksum GitHub keeps for the download.
-release=$(curl --proto '=https' --tlsv1.2 -fsSL https://api.github.com/repos/actions/runner/releases/latest)
+release=$(curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsSL \
+    https://api.github.com/repos/actions/runner/releases/latest)
 asset=$(jq -c '.assets[] | select(.name | test("^actions-runner-osx-arm64-[0-9.]+\\.tar\\.gz$"))' <<<"$release")
 url=$(jq -r .browser_download_url <<<"$asset")
 sha=$(jq -r '.digest // "" | sub("^sha256:"; "")' <<<"$asset")
@@ -30,6 +31,8 @@ echo "Runner $(jq -r .tag_name <<<"$release")"
 
 # A copy left by a run that failed part way.
 tart delete "$new" 2>/dev/null || true
+# tart clone uses a cached copy of the base image when it has one, so this fetches its updates.
+tart pull "$base"
 tart clone "$base" "$new"
 tart set "$new" --cpu "$cpus" --memory "$memory"
 
@@ -37,11 +40,24 @@ tart run --no-graphics "$new" &
 vm_pid=$!
 trap 'remove_vm "$new" "$vm_pid"' EXIT
 
-wait_for_vm "$new"
-tart exec -i "$new" /bin/bash -s -- "$url" "$sha" <"$here/provision.sh"
+wait_for_vm "$new" "$vm_pid"
+# provision.sh runs from a file in the VM, so no command in it can read the rest of it from stdin.
+tart exec -i "$new" /bin/bash -c 'cat >/tmp/provision.sh' <"$here/provision.sh"
+tart exec "$new" /bin/bash /tmp/provision.sh "$url" "$sha"
 
-tart stop "$new"
-wait "$vm_pid"
+# tart stop turns the VM off without a shutdown, which could lose files not yet written to disk.
+# A shutdown in the guest writes them first.
+tart exec "$new" sudo -n shutdown -h now >/dev/null 2>&1 || true
+tries=0
+while kill -0 "$vm_pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    if ((tries > 120)); then
+        echo "The VM didn't shut down within 2 minutes." >&2
+        exit 1
+    fi
+    sleep 1
+done
+wait "$vm_pid" || true
 trap - EXIT
 tart delete "$image" 2>/dev/null || true
 tart rename "$new" "$image"

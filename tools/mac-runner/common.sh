@@ -20,10 +20,15 @@ require_tools() {
 }
 
 # Waits up to 2 minutes for the VM to answer. tart exec reaches it through the Tart Guest Agent,
-# which the base image starts at login.
+# which the base image starts at login. Takes the VM's name and the PID of its tart run process,
+# and gives up at once when that process has ended.
 wait_for_vm() {
     local tries=0
     until tart exec "$1" true 2>/dev/null; do
+        if ! kill -0 "$2" 2>/dev/null; then
+            log "tart run ended before $1 started. After a Softnet upgrade, set its root rights again (README.md)."
+            return 1
+        fi
         tries=$((tries + 1))
         if ((tries > 60)); then
             log "$1 didn't start within 2 minutes."

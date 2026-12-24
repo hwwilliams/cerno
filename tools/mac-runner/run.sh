@@ -37,10 +37,20 @@ if ! token=$(security find-generic-password -s cerno-mac-runner -w); then
     exit 1
 fi
 
+# VMs left by a run of this script that was killed, or by a Mac that lost power.
+tart list --format json | jq -r '.[] | select(.Source == "local") | .Name' |
+    while read -r old; do
+        if [[ $old == "$label"-* ]]; then
+            log "Deleting $old, which an earlier run left."
+            tart stop "$old" >/dev/null 2>&1 || true
+            tart delete "$old" || true
+        fi
+    done
+
 # The token goes to curl through a file descriptor, so it never shows in the process list.
 github() {
     local method=$1 path=$2 body=${3:-}
-    local args=(--proto '=https' --tlsv1.2 -fsS -X "$method"
+    local args=(--proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsS -X "$method"
         -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
     if [[ -n $body ]]; then
         args+=(--data "$body")
@@ -67,6 +77,8 @@ vm=""
 vm_pid=""
 runner_id=""
 runner_pid=""
+# Whether the last runner started a job. When it didn't, the main loop waits before trying again.
+got_job=no
 
 cleanup() {
     if [[ -n $runner_pid ]]; then
@@ -76,7 +88,8 @@ cleanup() {
     if [[ -n $vm ]]; then
         remove_vm "$vm" "$vm_pid"
     fi
-    # A runner that took its job removes itself. This removes one that never got a job.
+    # A runner that finished its job has removed itself already. This removes one that never got a
+    # job, or whose job was stopped.
     if [[ -n $runner_id ]]; then
         github DELETE "/actions/runners/$runner_id" >/dev/null 2>&1 || true
     fi
@@ -86,23 +99,27 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 run_one_job() {
-    local name registration started now last_check
+    local name registration started now last_check busy
+    got_job=no
     name=$label-$(date +%Y%m%d-%H%M%S)
 
     # A just-in-time registration lets the runner take one job, after which GitHub removes it.
     if ! registration=$(github POST /actions/runners/generate-jitconfig "$(jq -nc --arg name "$name" \
         --arg label "$label" '{name: $name, runner_group_id: 1, labels: ["self-hosted", "macOS", "ARM64", $label]}')"); then
         log "GitHub refused to register a runner. Check the token."
-        sleep "$poll_seconds"
         return
     fi
     runner_id=$(jq -r .runner.id <<<"$registration")
 
+    if ! tart clone "$image" "$name"; then
+        log "Couldn't make $name from the $image image."
+        cleanup
+        return
+    fi
     vm=$name
-    tart clone "$image" "$vm"
     tart run --no-graphics ${net[@]+"${net[@]}"} "$vm" &
     vm_pid=$!
-    if ! wait_for_vm "$vm"; then
+    if ! wait_for_vm "$vm" "$vm_pid"; then
         cleanup
         return
     fi
@@ -114,7 +131,7 @@ run_one_job() {
     log "Started $vm."
 
     # Looks every 2 seconds for the end of the job, and asks GitHub every 30 seconds whether the
-    # runner has started it. Once it has, the runner removes itself when the job ends.
+    # runner has started it, until it has.
     started=$(date +%s)
     last_check=$started
     while kill -0 "$runner_pid" 2>/dev/null; do
@@ -124,17 +141,23 @@ run_one_job() {
             log "$vm ran for over $((job_limit / 3600)) hours."
             break
         fi
-        if [[ -z $runner_id ]] || ((now - last_check < poll_seconds)); then
+        if [[ $got_job == yes ]] || ((now - last_check < poll_seconds)); then
             continue
         fi
         last_check=$now
-        if [[ $(github GET "/actions/runners/$runner_id" 2>/dev/null | jq -r .busy) == true ]]; then
-            runner_id=""
-        elif ((now - started > idle_limit)); then
+        # A failed request gives neither answer, and counts as neither.
+        busy=$(github GET "/actions/runners/$runner_id" 2>/dev/null | jq -r .busy) || true
+        if [[ $busy == true ]]; then
+            got_job=yes
+        elif [[ $busy == false ]] && ((now - started > idle_limit)); then
             log "$vm got no job in $((idle_limit / 60)) minutes."
             break
         fi
     done
+    # A job shorter than one check still counts. The runner removes itself only after a job.
+    if [[ $got_job == no ]] && ! github GET "/actions/runners/$runner_id" >/dev/null 2>&1; then
+        got_job=yes
+    fi
     log "Deleting $vm."
     cleanup
 }
@@ -146,7 +169,9 @@ log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
     if [[ $(job_waiting) == yes ]]; then
         run_one_job
-    else
-        sleep "$poll_seconds"
+        if [[ $got_job == yes ]]; then
+            continue
+        fi
     fi
+    sleep "$poll_seconds"
 done
