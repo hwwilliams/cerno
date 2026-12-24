@@ -2,7 +2,8 @@
 //!
 //! The first makes file names in two folders, with every extension spelled in more than one letter
 //! case. The photos that `pair` makes are those the pairing decisions give (D-01, D-70 to D-73), in
-//! any order of the files and any letter case of their extensions.
+//! their order and with their sidecars (docs/xmp.md), for any order of the files and any letter case
+//! of their extensions.
 //!
 //! The second makes the photos of a folder as a camera takes them, then deletes some, adds edited
 //! copies and renamed photos, and leaves some unread. The bursts that `bursts` finds are those the
@@ -22,8 +23,7 @@ use crate::pairing::{Kind, pair};
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
 const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
-/// The spellings of a sidecar's extension. A photo has one at most, since the docs don't say which
-/// of two would be its sidecar.
+/// The spellings of a sidecar's extension.
 const SIDECARS: [&str; 2] = ["xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
 const OTHERS: [&str; 4] = ["a.txt", "a.raf.bak", "._a.jpg", ".b.raf"];
@@ -99,11 +99,11 @@ struct Shoot {
     mix: Mix,
 }
 
-/// The extensions of one base name's files: a sidecar, or photo files, or both.
+/// The extensions of one base name's files: sidecars, or photo files, or both.
 fn extensions() -> impl Strategy<Value = Vec<&'static str>> {
-    let sidecar = prop::option::of(select(&SIDECARS[..]));
-    (subsequence(&IMAGES[..], 0..=3), sidecar).prop_map(|(mut extensions, sidecar)| {
-        extensions.extend(sidecar);
+    let sidecars = subsequence(&SIDECARS[..], 0..=2);
+    (subsequence(&IMAGES[..], 0..=3), sidecars).prop_map(|(mut extensions, sidecars)| {
+        extensions.extend(sidecars);
         if extensions.is_empty() {
             extensions.push(SIDECARS[0]);
         }
@@ -207,25 +207,13 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     seen
 }
 
-/// The photos in the order `pair` gives them, by folder and then base name. The docs don't say how
-/// the photos of one base name are ordered, so they're sorted here.
-fn by_photo(mut seen: Vec<Seen>) -> Vec<Seen> {
-    for photos in seen.chunk_by_mut(|a, b| (&a.0, &a.1) == (&b.0, &b.1)) {
-        photos.sort_by(|a, b| (a.3, &a.4, &a.5, &a.6).cmp(&(b.3, &b.4, &b.5, &b.6)));
-    }
-    seen
-}
-
 fn pairs_hold(shoot: &Shoot) -> Result<(), TestCaseError> {
     let files = shoot.files();
     let mixed = shoot.mix.apply(&files);
+    prop_assert_eq!(seen(&pair(files.clone())), expected(shoot, &files));
     prop_assert_eq!(
-        by_photo(seen(&pair(files.clone()))),
-        by_photo(expected(shoot, &files))
-    );
-    prop_assert_eq!(
-        by_photo(seen(&pair(mixed.clone()))),
-        by_photo(expected(shoot, &mixed)),
+        seen(&pair(mixed.clone())),
+        expected(shoot, &mixed),
         "in another order and case"
     );
     Ok(())
@@ -293,6 +281,10 @@ impl Fate {
     }
     fn raf(self) -> bool {
         self.0 >> 12 & 1 == 1
+    }
+    /// A renamed photo has the frame's own number, and another image count.
+    fn same_number(self) -> bool {
+        self.0 >> 13 & 1 == 1
     }
 }
 
@@ -364,8 +356,12 @@ fn taken(shots: &[Shot], fates: &[Fate], mut count: u32, counted: bool) -> Vec<T
             7 => {
                 let far = 1500 + 500 * (renamed - shots.len()) as u32;
                 renamed += 1;
+                let number = match number {
+                    Some(number) if fate.same_number() => number,
+                    _ => number.unwrap_or(0) + 1,
+                };
                 let frame = Frame {
-                    number: number.unwrap_or(0) + 1,
+                    number,
                     image_count: counted.then_some(far + count),
                 };
                 Some(added(format!("{name}-1"), Some(frame), Some(renamed)))
@@ -415,7 +411,8 @@ impl Camera {
     }
 
     /// The bursts that the rules in docs/ui.md give once every photo is read (D-99, D-131). A copy is
-    /// named after the frame before it, and has its number or none. It doesn't end a burst. The next
+    /// named after the frame before it, and has its number or none. When both have the camera's
+    /// count, it's the same too. A copy doesn't end a burst. The next
     /// frame joins the burst when its number is higher, and the camera's count shows it's from the
     /// same burst. Any other photo with no number ends the burst. One frame isn't a burst, even with
     /// a copy. Duplicates aren't in `photos`.
@@ -432,9 +429,14 @@ impl Camera {
         let mut last: Option<&Taken> = None;
         for photo in &self.photos {
             let is_copy = original.is_some_and(|original| {
-                let number = original.frame.map(|frame| frame.number);
                 is_named_after(&photo.name, &original.name)
-                    && photo.frame.is_none_or(|frame| number == Some(frame.number))
+                    && photo.frame.is_none_or(|frame| {
+                        original.frame.is_some_and(|of| {
+                            let counts = [of.image_count, frame.image_count];
+                            of.number == frame.number
+                                && (counts.contains(&None) || counts[0] == counts[1])
+                        })
+                    })
             });
             if is_copy {
                 group.push((photo.name.clone(), true));
@@ -520,7 +522,7 @@ fn bursts_hold(camera: &Camera) -> Result<(), TestCaseError> {
         let end = start + group.len();
         let mut from = start.saturating_sub(1);
         // The photo before may be an edited copy, and the burst would then go on from the frame before
-        // it (D-131). So that frame has to be read too, which the docs leave out.
+        // it (D-131). So that frame has to be read too.
         if from > 0 && is_named_after(&order[from].name, &order[from - 1].name) {
             from -= 1;
         }
