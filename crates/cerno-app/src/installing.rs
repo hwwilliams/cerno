@@ -265,7 +265,7 @@ mod tests {
         Release {
             version,
             page: "https://example.com/release".into(),
-            notes: String::new(),
+            changes: String::new(),
             files,
         }
     }

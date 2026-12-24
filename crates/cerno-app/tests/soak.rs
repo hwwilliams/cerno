@@ -206,10 +206,13 @@ fn newer_found() -> Memory {
     let release = cerno_update::Release {
         version: cerno_update::Version::parse(NEWER).unwrap(),
         page: "https://example.com/release".into(),
-        notes: String::new(),
+        changes: String::new(),
         files: Vec::new(),
     };
-    Memory(HashMap::from([(FOUND.to_owned(), release.to_json())]))
+    Memory(HashMap::from([(
+        FOUND.to_owned(),
+        cerno_update::Newer::from(release).to_json(),
+    )]))
 }
 
 fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {

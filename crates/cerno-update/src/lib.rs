@@ -3,18 +3,21 @@
 
 use std::{fmt, io};
 
+pub mod changes;
 pub mod check;
 pub mod download;
 mod http;
 pub mod install;
+mod newer;
 pub mod release;
 pub mod signature;
 mod version;
 
-pub use check::{Checked, LATEST, check};
+pub use check::{Checked, RELEASES, check};
 pub use download::fetch;
 pub use http::Client;
 pub use install::Place;
+pub use newer::Newer;
 pub use release::{Asset, Download, Release, System};
 pub use version::Version;
 
