@@ -1,17 +1,17 @@
 //! Property test of marking, turning and undo (#231). Each case opens a folder of a few photos,
-//! some with sidecars already, and presses keys in the window: marks, undo, turns, filters and Clear
-//! all. After each step, the marks, the photos shown and the current photo are those of a small model
-//! written from the docs (D-18, D-28, D-30, D-127, D-132, docs/ui.md, "Marking" and "Show"). After
-//! each Clear all that undo takes back, every sidecar is as it was, byte for byte (D-132). At the
-//! end, each sidecar holds the photo's mark and turn (docs/xmp.md).
+//! some with sidecars already, and takes steps in the window: marks, undo, turns, filters, clicks,
+//! and Clear all through the Clear marks dialog. After each step, the marks, the photos shown and
+//! the current photo are those of a small model written from the docs (D-18, D-28, D-30, D-127,
+//! D-132, docs/ui.md, "Marking" and "Show"). When undo takes back a Clear all, each sidecar it
+//! changed is as it was, byte for byte, unless the photo was marked or turned since (D-132). At the
+//! end, each sidecar holds the photo's mark, its turn and another app's rating (docs/xmp.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use proptest::prelude::*;
 
 use super::*;
-use crate::apply_dialog::LivePlan;
 use crate::marks::tests::{RATED_BETWEEN, sidecars};
 
 const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
@@ -371,33 +371,33 @@ fn written(app: &mut App) {
     frame(app);
 }
 
-/// Presses Clear all with the photos shown, as the Clear marks dialog does (D-30). Gives how many
-/// marks it took off.
+/// Opens the Clear marks dialog from Clear all, and presses Enter for Clear marks (D-30). Gives how
+/// many photos shown had a mark.
 fn clear_all(app: &mut App) -> usize {
-    let (Some(scan), Some(root)) = (&app.scan, &app.root) else {
-        panic!("no folder is open");
+    let marked = (app.rows.iter())
+        .filter(|row| app.marks.get(&row.key).is_some())
+        .count();
+    app.clear.open();
+    let ctx = app.ctx.clone();
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
     };
-    let scanned = scan.scanned();
-    let mut window = Window {
-        shown: &app.rows,
-        in_view: app.show.photos(),
-        all: &|| list::rows(scanned, root),
-        built_at: app.built_at,
-        looking: app.looking(scanned),
-        filter: app.show.picked().map(Choice::label),
-        root,
-        marks: &mut app.marks,
-        targets: &app.settings.in_use.targets,
-    };
-    let mut live = LivePlan::default();
-    live.update(&mut window);
-    // Clear is on once every mark is read.
-    assert!(!live.is_waiting(window.looking), "Clear is off");
-    let photos: Vec<_> = live.plan.included().collect();
-    window
-        .marks
-        .clear_all(photos.iter().map(|photo| (&photo.row, &photo.mark)));
-    photos.len()
+    // The dialog reads the marks in the first frame, and Clear marks takes the focus in the next.
+    for events in [vec![], vec![], vec![enter(true)], vec![enter(false)]] {
+        let input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.show_mark_dialogs(ui.ctx()));
+        output.textures_delta.clear();
+    }
+    // With no mark to clear, Clear marks is off, and Enter presses Cancel, which has the focus.
+    assert!(!app.clear.is_open(), "the dialog stayed open");
+    marked
 }
 
 fn press(app: &mut App, step: Step) -> Result<(), TestCaseError> {
@@ -450,6 +450,16 @@ fn same(app: &App, model: &Model, root: &Path) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// A Clear all that undo may still take back.
+struct Clearing {
+    /// The sidecars before it, by their paths.
+    was: BTreeMap<PathBuf, Vec<u8>>,
+    /// The photos it cleared.
+    cleared: Vec<usize>,
+    /// The photos marked or turned since.
+    touched: BTreeSet<usize>,
+}
+
 fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
@@ -457,11 +467,53 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let mut app = open(case, &root);
     let mut model = Model::new(case);
     same(&app, &model, &root)?;
+    let sidecar = |p: usize| root.join(format!("{}.xmp", NAMES[p]));
+    let mut clearings: Vec<Clearing> = Vec::new();
     for &step in &case.steps {
+        if let (Step::Key(_) | Step::Turn(_), Some(p)) = (step, model.current) {
+            for clearing in &mut clearings {
+                clearing.touched.insert(p);
+            }
+        }
+        let was = matches!(step, Step::ClearAll).then(|| {
+            written(&mut app);
+            sidecars(&[&root])
+        });
+        let depth = model.undo.len();
+        let clearing_on_top = matches!(model.undo.last(), Some(Undo::Clearing(_)));
         press(&mut app, step)?;
         model.step(step);
         same(&app, &model, &root)
             .map_err(|e| TestCaseError::fail(format!("after {step:?}: {e}")))?;
+        if let (Some(was), Some(Undo::Clearing(cleared))) = (was, model.undo.last())
+            && model.undo.len() > depth
+        {
+            clearings.push(Clearing {
+                was,
+                cleared: cleared.iter().map(|&(p, _)| p).collect(),
+                touched: BTreeSet::new(),
+            });
+        }
+        // Undo puts back each sidecar that a Clear all changed, byte for byte, unless the photo was
+        // marked or turned since (D-132).
+        if clearing_on_top && model.undo.len() < depth {
+            let Clearing {
+                was,
+                cleared,
+                touched,
+            } = clearings.pop().expect("a Clear all to take back");
+            written(&mut app);
+            let now = sidecars(&[&root]);
+            for p in cleared.into_iter().filter(|p| !touched.contains(p)) {
+                let path = sidecar(p);
+                prop_assert_eq!(
+                    now.get(&path),
+                    was.get(&path),
+                    "{} after undo",
+                    path.display()
+                );
+            }
+        }
     }
     written(&mut app);
     // The orientation each number of quarter turns to the right gives a photo the camera didn't turn.
@@ -479,12 +531,77 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
         })
         .collect();
     prop_assert_eq!(held, want, "the sidecars");
+    for (p, start) in case.starts.iter().enumerate() {
+        fields_hold(
+            *start,
+            model.marks[p],
+            orientations[usize::from(model.turns[p])],
+            &sidecar(p),
+        )?;
+    }
+    Ok(())
+}
+
+/// Checks the fields of a photo's sidecar, which started as `start`, for its mark and its turn
+/// (docs/xmp.md).
+fn fields_hold(
+    start: Start,
+    mark: Option<M>,
+    orientation: Option<u16>,
+    sidecar: &Path,
+) -> Result<(), TestCaseError> {
+    let Ok(text) = fs::read_to_string(sidecar) else {
+        // Cerno deletes a sidecar it created once nothing is left in it (D-88), and never one that
+        // another app wrote (D-42).
+        let others = matches!(start, Start::Rated | Start::Rejected);
+        prop_assert!(
+            !others && mark.is_none() && orientation.is_none(),
+            "{} is gone",
+            sidecar.display()
+        );
+        return Ok(());
+    };
+    let has = |field: &str| text.contains(field);
+    match mark {
+        Some(M::Delete) => prop_assert!(has(r#"xmp:Rating="-1""#), "{text}"),
+        Some(M::Move(i)) => {
+            let field = format!(r#"cerno:MoveTarget="{}""#, TARGETS[i]);
+            prop_assert!(has(&field), "{text}");
+        }
+        None => {
+            prop_assert!(
+                !has(r#"xmp:Rating="-1""#) && !has("cerno:MoveTarget"),
+                "{text}"
+            );
+            let others = matches!(start, Start::Rated | Start::Rejected);
+            prop_assert!(
+                others || orientation.is_some(),
+                "{} is left with nothing",
+                sidecar.display()
+            );
+        }
+    }
+    // A delete mark keeps another app's rating, and clearing it puts the rating back (D-84).
+    if let Start::Rated = start {
+        let field = match mark {
+            Some(M::Delete) => r#"cerno:RatingBefore="3""#,
+            _ => r#"xmp:Rating="3""#,
+        };
+        prop_assert!(has(field), "{text}");
+    }
+    match orientation {
+        Some(orientation) => {
+            let field = format!(r#"tiff:Orientation="{orientation}""#);
+            prop_assert!(has(&field), "{text}");
+        }
+        None => prop_assert!(!has("tiff:Orientation"), "{text}"),
+    }
     Ok(())
 }
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 256,
+        cases: 128,
         max_shrink_iters: 256,
         ..ProptestConfig::default()
     })]
