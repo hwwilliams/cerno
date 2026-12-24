@@ -1,0 +1,67 @@
+# Counts the instructions of cerno-core's slow paths on a pull request and on its base, and writes
+# each benchmark's change to the run's summary (#233, D-168). The result is information only. A rise
+# doesn't fail the run, and the check isn't one that a merge needs. The test plan's "Benchmarks"
+# section says what each benchmark does.
+name: Benchmarks
+
+on:
+  pull_request:
+    paths:
+      - "crates/cerno-core/**"
+      - "crates/cerno-test-files/**"
+      - "tools/bench-summary.py"
+      - ".github/workflows/bench.yml"
+
+permissions:
+  contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it.
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      # The pull request's merge commit, and its first parent, which is the base. Both counts then
+      # come from the same runner.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. As in checks.yml,
+      # a stuck download is dropped and tried again.
+      - run: |
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm valgrind
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # No cache: only a push to main may save one (checks.yml), and this workflow never runs there.
+      # A base with no benchmarks, or with ones that fail, leaves the pull request's counts with
+      # nothing to compare, and the summary says so.
+      - name: Benchmark the base and the pull request
+        id: bench
+        run: |
+          # gungraun's runner has to be the version of the gungraun in Cargo.lock.
+          install_runner() {
+            local version
+            version=$(awk '$0 == "name = \"gungraun-runner\"" { getline; gsub(/"/, "", $3); print $3 }' Cargo.lock)
+            cargo install gungraun-runner --version "$version" --locked --root "$HOME/gungraun/$version" ||
+              return
+            export PATH="$HOME/gungraun/$version/bin:$PATH"
+          }
+          bench() {
+            cargo bench -p cerno-core --bench slow_paths --locked -- "$@"
+          }
+          git checkout --quiet HEAD^1
+          if install_runner && bench --save-baseline=base; then
+            echo "base=success" >> "$GITHUB_OUTPUT"
+          fi
+          git checkout --quiet "$GITHUB_SHA"
+          install_runner
+          bench --baseline=base --output-format=json > "$RUNNER_TEMP/bench.json"
+      - name: Write the summary
+        env:
+          BASE: ${{ steps.bench.outputs.base }}
+        run: python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "$BASE" >> "$GITHUB_STEP_SUMMARY"
