@@ -149,12 +149,18 @@ const RAW_SIZE: (u16, u16) = (168, 60);
 /// A RAF from an X-T5 that rawler develops: a header directory with the raw's size and white
 /// balance, and 16-bit raw data that isn't compressed.
 fn developable_raf() -> Vec<u8> {
-    let (width, height) = RAW_SIZE;
     // The EXIF has to come right after the start of the preview, where rawler looks for it.
     let preview = with_blocks(&solid_jpeg(36, 24, [120, 120, 120]), |out| {
         segment(out, 0xE1, &exif_block(&camera_fields(36, 24, 1)));
     });
-    let mut raf = raf(&preview, None);
+    raf_with_raw(&preview)
+}
+
+/// A RAF from an X-T5 holding `preview` and a raw that rawler develops, as in `developable_raf`.
+/// The preview's EXIF has to name the camera.
+fn raf_with_raw(preview: &[u8]) -> Vec<u8> {
+    let (width, height) = RAW_SIZE;
+    let mut raf = raf(preview, None);
     let directory = raf_directory(&[
         (0x100, &[height, width]),
         // The part the camera keeps: its top and left, then its height and width.
@@ -175,9 +181,13 @@ fn developable_raf() -> Vec<u8> {
 /// The EXIF fields of a photo `width` × `height` from an X-T5, turned by `orientation`, with the
 /// shot details Cerno shows and the maker notes it reads.
 fn camera_fields(width: u32, height: u32, orientation: u16) -> Vec<Field> {
-    let ascii = |text: &str| Value::Ascii(vec![text.as_bytes().to_vec()]);
-    let rational = |num, denom| Value::Rational(vec![Rational { num, denom }]);
-    let fields = [
+    let fields = camera_values(width, height, orientation, maker_notes());
+    fields.into_iter().map(field).collect()
+}
+
+/// The tags and values of `camera_fields`, with `notes` as the maker notes.
+fn camera_values(width: u32, height: u32, orientation: u16, notes: Vec<u8>) -> Vec<(Tag, Value)> {
+    vec![
         (Tag::Make, ascii("FUJIFILM")),
         (Tag::Model, ascii("X-T5")),
         (Tag::Orientation, Value::Short(vec![orientation])),
@@ -190,44 +200,129 @@ fn camera_fields(width: u32, height: u32, orientation: u16) -> Vec<Field> {
         (Tag::LensModel, ascii("XF23mmF1.4 R LM WR")),
         (Tag::PixelXDimension, Value::Long(vec![width])),
         (Tag::PixelYDimension, Value::Long(vec![height])),
-        (Tag::MakerNote, Value::Undefined(maker_notes(), 0)),
-    ];
-    let field = |(tag, value)| Field {
+        (Tag::MakerNote, Value::Undefined(notes, 0)),
+    ]
+}
+
+fn ascii(text: &str) -> Value {
+    Value::Ascii(vec![text.as_bytes().to_vec()])
+}
+
+fn rational(num: u32, denom: u32) -> Value {
+    Value::Rational(vec![Rational { num, denom }])
+}
+
+/// A field of the EXIF's main IFD, or of the IFD that the tag belongs in under it.
+fn field((tag, value): (Tag, Value)) -> Field {
+    Field {
         tag,
         ifd_num: In::PRIMARY,
         value,
+    }
+}
+
+/// The fields of a photo `width` × `height` from an X-T5 that carries everything an export can
+/// remove: `camera_fields`, a GPS location and its time, the serial numbers, the camera's artist
+/// and copyright, and a focus point. Its maker notes hold a serial number, the camera, the lens,
+/// the names of faces and a focus point as well.
+fn private_fields(width: u32, height: u32) -> Vec<Field> {
+    let notes = notes(&[
+        (0x0010, 2, b"FF02B4SECRET0001 Y0001\0"),
+        (0x1003, 3, &0u16.to_le_bytes()),
+        (0x1023, 3, &[20, 0, 12, 0]),
+        (0x1401, 3, &0x600u16.to_le_bytes()),
+        (0x1404, 5, &[23, 0, 0, 0, 1, 0, 0, 0]),
+        (0x1447, 2, b"X-T5\0"),
+        (0x4282, 7, b"Ada Lovelace 1815-12-10"),
+    ]);
+    let rationals = |values: [(u32, u32); 3]| {
+        Value::Rational(values.map(|(num, denom)| Rational { num, denom }).to_vec())
     };
-    fields.into_iter().map(field).collect()
+    let mut values = camera_values(width, height, 1, notes);
+    values.extend([
+        (Tag::Software, ascii("Digital Camera X-T5 Ver5.00")),
+        (Tag::Artist, ascii("Camera Owner")),
+        (Tag::Copyright, ascii("Camera Owner's copyright")),
+        (Tag::BodySerialNumber, ascii("BODYSECRET0001")),
+        (Tag::LensSerialNumber, ascii("LENSSECRET0001")),
+        (Tag::LensMake, ascii("FUJIFILM")),
+        (Tag::SubjectArea, Value::Short(vec![24, 16, 8, 8])),
+        (Tag::GPSLatitudeRef, ascii("N")),
+        (Tag::GPSLatitude, rationals([(51, 1), (30, 1), (2604, 100)])),
+        (Tag::GPSLongitudeRef, ascii("W")),
+        (Tag::GPSLongitude, rationals([(0, 1), (7, 1), (3972, 100)])),
+        (Tag::GPSAltitude, rational(35, 1)),
+        (Tag::GPSDateStamp, ascii("2026:12:20")),
+        (Tag::GPSTimeStamp, rationals([(12, 1), (25, 1), (48, 1)])),
+    ]);
+    values.into_iter().map(field).collect()
+}
+
+/// A JPEG `width` × `height` whose EXIF holds `private_fields`. With `preview`, FlashPix blocks
+/// after the EXIF hold a smaller preview, as a camera JPEG has them.
+pub fn private_jpeg(width: u32, height: u32, preview: bool) -> Vec<u8> {
+    let rgb = [200, 80, 60];
+    let size = |n: u32| n as usize;
+    with_blocks(&solid_jpeg(size(width), size(height), rgb), |out| {
+        segment(out, 0xE1, &exif_block(&private_fields(width, height)));
+        if preview {
+            flashpix(out, &solid_jpeg(size(width / 2), size(height / 2), rgb));
+        }
+    })
+}
+
+/// A RAF from an X-T5 with a raw that rawler develops, as in `developable_raf`. Its preview is a
+/// `private_jpeg` that's smaller than the raw.
+pub fn private_raf() -> Vec<u8> {
+    raf_with_raw(&private_jpeg(36, 24, false))
 }
 
 /// Fujifilm maker notes with the details Cerno reads from them: the film simulation, the focus
 /// point, the frame of a burst and the dynamic range.
 fn maker_notes() -> Vec<u8> {
-    let tags: &[(u16, &[u16])] = &[
+    let short = |n: u16| n.to_le_bytes();
+    notes(&[
         // Saturation, then the film simulation: Classic Chrome.
-        (0x1003, &[0]),
-        (0x1401, &[0x600]),
+        (0x1003, 3, &short(0)),
+        (0x1401, 3, &short(0x600)),
         // The focus point, as a pixel.
-        (0x1023, &[20, 12]),
+        (0x1023, 3, &[20, 0, 12, 0]),
         // The frame of a burst, and the camera's count of photos.
-        (0x1101, &[2]),
-        (0x1438, &[1234]),
+        (0x1101, 3, &short(2)),
+        (0x1438, 3, &short(1234)),
         // The dynamic range: DR200, set by hand.
-        (0x140b, &[0]),
-        (0x1403, &[200]),
-    ];
+        (0x140b, 3, &short(0)),
+        (0x1403, 3, &short(200)),
+    ])
+}
+
+/// Fujifilm maker notes holding `entries`: each a tag, a TIFF type and the values' bytes. A value
+/// of up to 4 bytes goes in its entry, padded with zeros. A longer one goes after the IFD.
+fn notes(entries: &[(u16, u16, &[u8])]) -> Vec<u8> {
+    let size = |kind| match kind {
+        3 => 2,
+        5 => 8,
+        _ => 1,
+    };
     let mut note = b"FUJIFILM".to_vec();
     note.extend(12u32.to_le_bytes());
-    note.extend((tags.len() as u16).to_le_bytes());
-    for &(tag, values) in tags {
+    note.extend((entries.len() as u16).to_le_bytes());
+    let data_start = note.len() + 12 * entries.len() + 4;
+    let mut data: Vec<u8> = Vec::new();
+    for &(tag, kind, value) in entries {
         note.extend(tag.to_le_bytes());
-        note.extend(3u16.to_le_bytes());
-        note.extend((values.len() as u32).to_le_bytes());
-        for i in 0..2 {
-            note.extend(values.get(i).unwrap_or(&0).to_le_bytes());
+        note.extend(kind.to_le_bytes());
+        note.extend(((value.len() / size(kind)) as u32).to_le_bytes());
+        if value.len() <= 4 {
+            note.extend(value);
+            note.extend(vec![0; 4 - value.len()]);
+        } else {
+            note.extend(((data_start + data.len()) as u32).to_le_bytes());
+            data.extend(value);
         }
     }
     note.extend(0u32.to_le_bytes());
+    note.extend(data);
     note
 }
 
