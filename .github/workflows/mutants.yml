@@ -23,8 +23,8 @@ concurrency:
 
 jobs:
   mutants:
-    # The runner of the required check, where cerno-core's tests are known to pass.
-    runs-on: ubuntu-22.04
+    # Not the 22.04 runner that checks.yml uses: cargo-mutants' own build needs glibc 2.39.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       # The pull request's merge commit, and its first parent, which is the base. The difference
@@ -39,15 +39,26 @@ jobs:
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y nasm
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo install cargo-mutants --version 27.1.0 --locked
-      # No cache: only a push to main may save one (checks.yml), and this workflow never runs there.
-      # .cargo/mutants.toml holds the other settings. The run stops after 100 minutes, so the
-      # summary can still list what it found by then.
+      # The release's own build, which takes seconds where building it takes minutes. Its hash is
+      # checked, since the release publishes none of its own.
+      - name: Install cargo-mutants
+        run: |
+          version=27.1.0
+          sha256=dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
+          release=https://github.com/sourcefrog/cargo-mutants/releases/download/v$version
+          archive=$RUNNER_TEMP/cargo-mutants.tar.gz
+          curl -fsSL --retry 3 -o "$archive" \
+            "$release/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$sha256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-mutants
+      # No cache: rust-cache keeps one for each job, and only a push to main may save one
+      # (checks.yml). This workflow never runs there. .cargo/mutants.toml holds the other settings.
+      # The run stops after 100 minutes, so the summary can still list what it found by then.
       - name: Test each change to the lines the pull request touched
         run: |
           git diff HEAD^1 HEAD > "$RUNNER_TEMP/pull-request.diff"
           status=0
-          timeout --signal=INT 100m cargo mutants --package cerno-core --cargo-arg=--locked \
+          timeout --signal=INT 100m cargo mutants --package cerno-core \
             --in-diff "$RUNNER_TEMP/pull-request.diff" --jobs 2 --output "$RUNNER_TEMP" ||
             status=$?
           # 2 means a change was missed, 3 that one timed out, and 124 that the run ran out of
