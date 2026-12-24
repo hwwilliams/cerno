@@ -740,7 +740,8 @@ fn until<'a>(
     while !there(harness) {
         assert!(
             Instant::now() < deadline,
-            "{what:?} never showed. The window shows: {harness:#?}"
+            "{what:?} never showed. The window shows: {:#?}",
+            harness.root()
         );
         harness.step();
         std::thread::sleep(Duration::from_millis(5));
