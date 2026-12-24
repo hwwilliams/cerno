@@ -26,7 +26,7 @@ jobs:
     # The release workflow's Linux runner.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. The runner has
       # cmake already. It has no GPU, so the window tests that draw use Mesa's software Vulkan
       # driver.
@@ -56,7 +56,7 @@ jobs:
       # Keeps the compiled dependencies between runs. Only a push to main saves them, and pull
       # requests start from there. Copies from pull requests would fill GitHub's 10 GB limit and
       # push main's out.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
