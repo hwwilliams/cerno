@@ -67,8 +67,13 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "linux")]
     let (requests, waker) = (one_window.mailbox(), one_window.waker());
-    #[cfg(not(target_os = "linux"))]
-    let requests = cerno_core::instance::Mailbox::default();
+    #[cfg(target_os = "macos")]
+    let (requests, waker) = mac_open();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let (requests, waker) = (
+        cerno_core::instance::Mailbox::default(),
+        Arc::<std::sync::OnceLock<egui::Context>>::default(),
+    );
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
@@ -116,13 +121,15 @@ fn main() -> eframe::Result {
             if let Some(cache) = &cache {
                 count_cache(&details, cache.clone());
             }
+            // A folder the Mac sent with Cerno's start, as from the Dock, opens in the last one's
+            // place, and the window takes it from the mailbox (D-160).
+            let last = last.filter(|_| !requests.holds_folder());
             let folder = given.or(last);
             match &folder {
                 Some(folder) => log::info!("Opening {}", folder.display()),
                 None => log::info!("No folder to open"),
             }
             let app = App::new(&cc.egui_ctx, folder, cache);
-            #[cfg(target_os = "linux")]
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
@@ -171,6 +178,34 @@ fn main() -> eframe::Result {
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     ended
+}
+
+/// Hands the window what the Mac asks Cerno to open, as a later start does on Linux (D-160). Gives
+/// the window's mailbox, and the place for the window to leave its context, so a request wakes it.
+#[cfg(target_os = "macos")]
+fn mac_open() -> (
+    cerno_core::instance::Mailbox,
+    Arc<std::sync::OnceLock<egui::Context>>,
+) {
+    use cerno_core::instance::{Mailbox, Request};
+    let requests = Mailbox::default();
+    let waker = Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let (mailbox, wake) = (requests.clone(), waker.clone());
+    cerno_mac_open::listen(move |paths| {
+        // Of several, only the first opens, as on the window (D-161).
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        log::info!("The system asks to open {}", path.display());
+        // The context isn't there yet while Cerno starts, and the window takes the request once it
+        // opens.
+        if mailbox.put(Request::Open(path))
+            && let Some(ctx) = wake.get()
+        {
+            ctx.request_repaint();
+        }
+    });
+    (requests, waker)
 }
 
 /// Hands this start's folder to a Cerno that's already open, or listens for later starts (D-140).

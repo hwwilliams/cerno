@@ -45,6 +45,8 @@ eframe = { version = "0.38", default-features = false, features = [
     "system_fonts",
     "wgpu_no_default_features",
 ] }
+# Takes the folders dropped on the Dock icon (D-160).
+cerno-mac-open = { path = "../cerno-mac-open" }
 # The menu bar.
 muda = { version = "0.22.3", default-features = false }
 # Gives eframe its Metal backend, so it has to be the version of wgpu that eframe uses.
