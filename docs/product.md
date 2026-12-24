@@ -261,11 +261,13 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - With the DR brightness and sRGB gamma alone, the developed raws have lighter shadows and darker highlights than the JPEGs, and the sum is 1355 levels.
   - An S-curve that leaves 0.5 in place hardly helps, at best 1344. Leaving 0.175 in place brings it to 582.
   - More brightness on top of the DR stops helps little. The best, 0.75 stops more, brings it to 575.
+  - On 2026-12-24 the `develop_quality` test measured the sum again on Cerno's develop, with the curve at 0.175 and no extra stops. It came to 565.
   - The camera's DR setting is read from `DevelopmentDynamicRange` when set by hand, as on DSCF2460 (400). On Auto it's in `AutoDynamicRange` (200 or 100 on the samples). DSCF2446, with D-Range Priority Strong, has neither.
-- **Sharpness of a developed raw** (D-108): measured on 2026-12-22 against all thirteen sample pairs at 100%. The measure is how much fine detail the most detailed 400 px square of each photo holds, as a share of the same square in its camera JPEG. The numbers are medians.
+- **Sharpness of a developed raw** (D-108): measured on 2026-12-22 against all thirteen sample pairs at 100%. The measure is how much fine detail the most detailed 400 px square of each photo holds, as a share of the same square in its camera JPEG. The numbers are medians. They were measured on copies of the developed raws saved as JPEG at quality 95.
   - rawler's own develop steps fill in the X-Trans colours with a bilinear filter. The picture holds 20% of the JPEG's finest detail. Patterns such as the weave of a cloth are gone, and sharpening doesn't bring them back.
   - rawler's Markesteijn filter with one pass brings that to 78%. Three passes take about 0.85 s longer and look the same. The white balance has to come before the filter, or coloured specks show along bright edges.
   - Sharpening brings it to 104%. It adds the detail that a 1 px blur takes away, and keeps each pixel between the darkest and the lightest of its neighbours. That leaves no bright or dark lines along edges.
+  - On the develop's own pixels, the `develop_quality` test measured 77% without sharpening and 98% with it on 2026-12-24. Saving as JPEG adds noise that counts as fine detail, which is why the copies came out higher.
   - The camera JPEGs have less grain, since the camera removes noise. Cerno doesn't. Sharpening adds about a third to the finest grain in plain areas.
   - Developing at full size takes about 0.9 s, against 0.57 s with the bilinear filter. Sharpening is 0.05 s of that. It peaks at 1.2 GB of memory (the `develop_speed` example, samples already in memory).
 - **Thumbnails with every core busy** (16 threads, same spike): 110 a second from the full camera JPEG at 1/8 size, which is 27 s for 3,000 photos. From the RAF preview: 513 a second, or 5.8 s for 3,000 photos. One thread manages 9 and 43 a second.
