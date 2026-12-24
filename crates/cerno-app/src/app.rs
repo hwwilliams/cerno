@@ -2404,7 +2404,8 @@ impl App {
             self.hint = None;
             return;
         };
-        if self.hint.as_ref().is_none_or(|(was, _)| *was != path) {
+        let is_new = self.hint.as_ref().is_none_or(|(was, _)| *was != path);
+        if is_new {
             let folder = folder_of_file(&path).unwrap_or(&path);
             let text = format!("Drop to open {}", display_name(folder));
             self.hint = Some((path, text));
@@ -2415,8 +2416,9 @@ impl App {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint"));
         ctx.layer_painter(layer)
             .rect_filled(ctx.content_rect(), 0.0, look::BEHIND_DIALOG);
-        // An area keeps the size it had, so each text gets its own.
-        egui::Area::new(egui::Id::unique("drop hint text").with(text))
+        // An area keeps the size it had, so a new text is measured first.
+        egui::Area::new(egui::Id::unique("drop hint text"))
+            .sizing_pass(is_new)
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .interactable(false)
@@ -4283,10 +4285,19 @@ mod tests {
         harness.run_steps(2);
         let hint = format!("Drop to open {}", display_name(long.path()));
         assert_eq!(harness.get_by_label(&hint).rect().height(), one_line);
+        // egui keeps nothing more for each name (#296).
+        let layers = |h: &Harness<'_, App>| h.ctx.memory(|memory| memory.layer_ids().len());
+        let before = layers(&harness);
+        for name in ["Another", "And another"] {
+            harness.input_mut().hovered_files[0].path = Some(long.path().join(name));
+            harness.run_steps(2);
+        }
+        assert_eq!(layers(&harness), before);
+        harness.get_by_label("Drop to open And another");
         // It goes when the drag leaves the window.
         harness.input_mut().hovered_files.clear();
         harness.run_steps(2);
-        assert!(harness.query_by_label(&hint).is_none());
+        assert!(harness.query_by_label_contains("Drop to open").is_none());
     }
 
     /// The process may take a while to end after the window, and a later start waits for it (D-141).
