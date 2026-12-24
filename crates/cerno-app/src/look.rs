@@ -24,7 +24,7 @@ pub const CROSS_EDGE: Color32 = FILM;
 pub const DIMMED: Color32 = Color32::from_gray(100);
 
 /// A photo marked for a move. What's drawn on it is `ON_MOVE`.
-pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xc2, 0x33);
+pub const MOVE: Color32 = Color32::from_rgb(0xf0, 0xb8, 0x33);
 pub const ON_MOVE: Color32 = Color32::from_rgb(0x1d, 0x16, 0x00);
 
 /// A pixel of the picture at full brightness, while H shows them (D-100).
