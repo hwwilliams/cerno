@@ -9,7 +9,7 @@ pub fn show() {
     match build() {
         // The menu bar lasts as long as the app does.
         Ok(menu) => std::mem::forget(menu),
-        Err(e) => eprintln!("cerno: can't make the menu bar: {e}"),
+        Err(e) => log::warn!("Can't make the menu bar: {e}"),
     }
 }
 

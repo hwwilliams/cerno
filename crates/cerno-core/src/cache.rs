@@ -655,6 +655,10 @@ impl Inner {
         save_views(&tx, &self.views)?;
         tx.commit()?;
         self.views.clear();
+        log::debug!(
+            "The cache added the thumbnail of {}, {bytes} bytes",
+            String::from_utf8_lossy(&stamp.path)
+        );
         let old = old.and_then(|b| u64::try_from(b).ok()).unwrap_or(0);
         self.total = self
             .total
@@ -674,6 +678,12 @@ impl Inner {
             .prepare_cached("DELETE FROM thumbs WHERE path = ?1 RETURNING bytes")?
             .query_row([path], |r| r.get(0))
             .optional()?;
+        if let Some(bytes) = bytes {
+            log::debug!(
+                "The cache dropped the thumbnail of {}, {bytes} bytes",
+                String::from_utf8_lossy(path)
+            );
+        }
         let bytes = bytes.and_then(|b| u64::try_from(b).ok()).unwrap_or(0);
         self.total = self.total.saturating_sub(bytes);
         Ok(())
@@ -787,6 +797,7 @@ impl Inner {
             "DELETE FROM thumbs; DELETE FROM views; DELETE FROM details_4; DELETE FROM last_photos;",
         )?;
         tx.commit()?;
+        log::debug!("The cache dropped everything it held");
         self.shrink()
     }
 
@@ -798,7 +809,7 @@ impl Inner {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         save_views(&tx, &self.views)?;
-        tx.execute(
+        let dropped = tx.execute(
             "DELETE FROM thumbs WHERE path IN (
                  SELECT path FROM (
                      SELECT t.path, SUM(t.bytes) OVER (
@@ -816,6 +827,9 @@ impl Inner {
         )?;
         tx.commit()?;
         self.views.clear();
+        log::debug!(
+            "The cache dropped {dropped} thumbnails viewed longest ago, to keep under {target} bytes"
+        );
         self.shrink()
     }
 

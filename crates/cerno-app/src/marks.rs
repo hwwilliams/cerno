@@ -821,9 +821,9 @@ impl Drop for Marks {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        // The window is gone, so it can't say so.
+        // The window is gone, so only the log can say so.
         for failed in self.poll() {
-            eprintln!("cerno: {failed}");
+            log::warn!("{failed}");
         }
     }
 }

@@ -132,6 +132,10 @@ impl KeyList {
         self.open.get_or_insert_default();
     }
 
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
     /// Draws the list when it's open. Call it last in the frame, so it's over everything else.
     pub fn show(&mut self, ctx: &egui::Context) {
         let Some(open) = &mut self.open else {
