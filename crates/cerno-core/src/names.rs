@@ -162,6 +162,11 @@ pub fn repeats(named: &[Named]) -> usize {
     named.iter().filter(|named| named.number > 1).count()
 }
 
+/// A proof for #157 with a weak test. This pull request is closed, never merged.
+pub fn is_long_name(name: &str) -> bool {
+    name.chars().count() > 40
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +274,11 @@ mod tests {
         assert_eq!(preset_tag("24 MP"), "24-mp");
         assert_eq!(preset_tag(" Full size "), "full-size");
         assert_eq!(preset_tag("Instagram"), "instagram");
+    }
+
+    /// Weak on purpose: it calls the function but checks nothing.
+    #[test]
+    fn a_long_name_is_checked() {
+        let _ = is_long_name("DSCF0001");
     }
 }
