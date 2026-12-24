@@ -5,6 +5,7 @@
 //! A power cut can also lose what the system hasn't written to the disk yet, which a kill can't. So
 //! these tests can't check that Cerno syncs its files.
 
+mod apply;
 mod clear;
 mod settings;
 mod sidecars;
@@ -39,6 +40,12 @@ const SAMPLE: usize = 100;
 /// The folder in a kill's temp folder that the write works in.
 const RUN: &str = "run";
 
+/// The link in a run to a folder on another disk, for a write that needs one.
+const DISK: &str = "disk";
+
+/// Where the folder on another disk goes.
+const SHM: &str = "/dev/shm";
+
 /// What the child prints on a line of its own just before it starts to write.
 const GO: &str = "cerno kill test: go";
 
@@ -64,6 +71,12 @@ trait Write {
     /// None for anything else, which fails the test. A hidden temp file never gets here.
     fn leftover(&self, _run: &Path, _file: &Path) -> Option<&'static str> {
         None
+    }
+
+    /// Whether the write needs a folder on another disk than the run's. It's `run/disk`, a link to a temp
+    /// folder in `/dev/shm`, which is held in memory.
+    fn other_disk(&self) -> bool {
+        false
     }
 
     /// Checks the files in `run` together, once each has passed alone. Panics when they're wrong.
@@ -110,13 +123,16 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         return;
     }
     let base = base_folder(kills);
+    if write.other_disk() && !has_other_disk(base.path()) {
+        println!("skipped: there is no {SHM} on another disk than the temp folders");
+        return;
+    }
     let states = record(write, base.path());
     let window = window().unwrap_or_else(|| {
         // How long the writes take in a child, which runs alone. Some kills come once the writes have
         // ended, which is also a time a kill can come.
         let tmp = tempfile::tempdir_in(base.path()).unwrap();
-        fs::create_dir(tmp.path().join(RUN)).unwrap();
-        write.setup(&tmp.path().join(RUN));
+        let _disk = new_run(write, tmp.path());
         kill_after(module, test, tmp.path(), None).1 * 3 / 2
     });
     let seed = seed();
@@ -132,9 +148,9 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         let tmp = tempfile::tempdir_in(base.path()).unwrap();
         let run = tmp.path().join(RUN);
         let delay = window.mul_f64(random.fraction());
+        let mut disk = None;
         let checked = panic::catch_unwind(AssertUnwindSafe(|| {
-            fs::create_dir(&run).unwrap();
-            write.setup(&run);
+            disk = new_run(write, tmp.path());
             let writing = kill_after(module, test, tmp.path(), Some(delay)).0;
             let mut left = states.check(write, &run);
             scan_tree(&run).expect("the next scan opens the folder");
@@ -152,6 +168,7 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
                 let kept = tmp.keep();
                 // The kept folder is in it.
                 let _ = base.keep();
+                let _ = disk.map(TempDir::keep);
                 eprintln!(
                     "{test}: kill {n} failed, {delay:?} after the writes started. Run it again with {again}. The files are in {}",
                     kept.display()
@@ -171,6 +188,27 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
             "only {during} kills came during the writes"
         );
     }
+}
+
+/// Makes the folder `run` in `tmp`, and the files the write starts from in it. Gives the folder on
+/// another disk that `run/disk` links to, when the write needs one.
+fn new_run(write: &impl Write, tmp: &Path) -> Option<TempDir> {
+    let run = tmp.join(RUN);
+    fs::create_dir(&run).unwrap();
+    let disk = write.other_disk().then(|| {
+        let disk = tempfile::tempdir_in(SHM).unwrap();
+        std::os::unix::fs::symlink(disk.path(), run.join(DISK)).unwrap();
+        disk
+    });
+    write.setup(&run);
+    disk
+}
+
+/// Whether there is a `/dev/shm`, on another disk than `base`.
+fn has_other_disk(base: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
+    disk(Path::new(SHM)).is_some_and(|shm| Some(shm) != disk(base))
 }
 
 /// How many kills an ignored test runs: as many as `CERNO_KILLS` says. Without it, the test is skipped,
@@ -332,9 +370,8 @@ struct States(Vec<BTreeMap<PathBuf, Vec<u8>>>);
 /// Runs `write` in a folder in `base` without a kill, and gives the states its files passed through.
 fn record(write: &impl Write, base: &Path) -> States {
     let tmp = tempfile::tempdir_in(base).unwrap();
+    let _disk = new_run(write, tmp.path());
     let run = tmp.path().join(RUN);
-    fs::create_dir(&run).unwrap();
-    write.setup(&run);
     let mut seen = vec![files(write, &run)];
     write.work(&run, &mut || seen.push(files(write, &run)));
     States(seen)
