@@ -24,7 +24,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
   - The sidecars, the cache and the log go in folders under `target/`. The test has no settings file and no trash, and it never checks for updates.
   - After a round, once a minute in an hour, the test records the resident memory, the texture memory, the open files and the watched folders. It writes them to a CSV file in `target/soak/` to chart. No GPU draws the pictures, so the texture memory is counted from egui's list of textures.
   - The test fails when any of the four keeps growing. For an hour, that means the average of minutes 50 to 60 is more than 10% above the average of minutes 10 to 20.
-  - `CERNO_SOAK_MINUTES` sets a shorter run, and the two averages then cover the same sixths of it. A run under about ten minutes ends before the memory settles, so it fails. Developing raws at full size takes up to 1.2 GB at a time, so the run needs that much memory to spare.
+  - `CERNO_SOAK_MINUTES` sets a shorter run, and the two averages then cover the same sixths of it. On the desktop the resident memory settles after about a minute, so a two-minute run fails because it is still warming up. Developing raws at full size takes up to 1.2 GB at a time, so the run needs that much memory to spare.
 - Still to collect:
   - A photo with GPS, to test removing it at export.
   - A RAF+JPG pair shot in Adobe RGB, to check that its export looks the same in another app as the camera JPEG (D-51).
