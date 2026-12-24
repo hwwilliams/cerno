@@ -50,6 +50,12 @@ jobs:
             version=$cargo_version
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
+      # Before anything is built, since a release needs its changes listed (D-172).
+      - if: github.ref_type == 'tag'
+        name: Check the changelog
+        run: packaging/release/changelog-part.sh "$VERSION"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
 
   linux:
     needs: version
@@ -150,8 +156,10 @@ jobs:
             "$minisign" -V -p "$GITHUB_WORKSPACE/packaging/update-key.pub" -x "$file.minisig" -m "$file"
           done
       # A draft, published by hand after trying the files. A tag with a suffix, such as
-      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the draft
-      # the first run made, but never on a published release, whose files people may have.
+      # v0.1.0-rc.1, is marked as a pre-release. The notes start with the version's part of the
+      # changelog. The update dialog shows them up to the first `## ` heading, which is the one
+      # that release-notes.md starts with (D-172). A rerun replaces the files on the draft the
+      # first run made, but never on a published release, whose files people may have.
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,7 +173,10 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" --clobber dist/*
             exit
           fi
-          flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file packaging/release-notes.md)
+          notes=$RUNNER_TEMP/release-notes.md
+          packaging/release/changelog-part.sh "$VERSION" >"$notes"
+          { echo; cat packaging/release-notes.md; } >>"$notes"
+          flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file "$notes")
           if [[ $VERSION == *-* ]]; then
             flags+=(--prerelease)
           fi
