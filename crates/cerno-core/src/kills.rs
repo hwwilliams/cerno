@@ -133,7 +133,7 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
     }
     let base = base_folder(kills);
     if write.other_disk() && !has_other_disk(base.path()) {
-        println!("skipped: there is no {SHM} on another disk than the temp folders");
+        println!("skipped: no folder can be made in {SHM} on another disk than the temp folders");
         return;
     }
     let states = write.compares_states().then(|| record(write, base.path()));
@@ -178,9 +178,12 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
                 let kept = tmp.keep();
                 // The kept folder is in it.
                 let _ = base.keep();
-                let _ = disk.map(TempDir::keep);
+                let disk = disk.map(TempDir::keep);
+                let disk = disk.map_or(String::new(), |disk| {
+                    format!(", and those on the other disk in {}", disk.display())
+                });
                 eprintln!(
-                    "{test}: kill {n} failed, {delay:?} after the writes started. Run it again with {again}. The files are in {}",
+                    "{test}: kill {n} failed, {delay:?} after the writes started. Run it again with {again}. The files are in {}{disk}",
                     kept.display()
                 );
                 panic::resume_unwind(e);
@@ -214,11 +217,12 @@ fn new_run(write: &impl Write, tmp: &Path) -> Option<TempDir> {
     disk
 }
 
-/// Whether there is a `/dev/shm`, on another disk than `base`.
+/// Whether a folder can be made in `/dev/shm`, on another disk than `base`.
 fn has_other_disk(base: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
-    disk(Path::new(SHM)).is_some_and(|shm| Some(shm) != disk(base))
+    let made = tempfile::tempdir_in(SHM);
+    made.is_ok_and(|shm| disk(shm.path()) != disk(base))
 }
 
 /// How many kills an ignored test runs: as many as `CERNO_KILLS` says. Without it, the test is skipped,

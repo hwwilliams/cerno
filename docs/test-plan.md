@@ -89,7 +89,7 @@ Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold th
 
 ### Kill tests
 
-The kill tests stop Cerno partway through a write, as `kill -9` does (#232). They live in `crates/cerno-core/src/kills.rs` and the folder beside it. Each write runs in a child copy of the test binary, which the crash report tests start too. The test kills that child with SIGKILL after a random delay, by its own process ID. Then it checks the files. A run without a kill records every state that each file passes through, so after a kill each file has to hold one of those states. A sidecar, `settings.toml` or exported JPEG left half-written under its own name fails the test. Each kill also checks that every photo's files are still in its folder, its move target or the trash. Then the next scan has to open the folder, and the next write has to work.
+The kill tests stop Cerno partway through a write, as `kill -9` does (#232). They live in `crates/cerno-core/src/kills.rs` and the folder beside it. Each write runs in a child copy of the test binary, which the crash report tests start too. The test kills that child with SIGKILL after a random delay, by its own process ID. Then it checks the files. A run without a kill records every state that each file passes through, so after a kill each file has to hold one of those states. A sidecar, `settings.toml` or exported JPEG left half-written under its own name fails the test, and so does a photo's file that has gone. In the Apply tests, each photo's files also have to be in its folder, its move target or the trash. Then the next scan has to open the folder, and the next write has to work.
 
 The tests cover these writes:
 
@@ -102,22 +102,22 @@ The tests cover these writes:
 
 The log, the marker and the crash report hold the time and the process ID. So their test checks only that the next start reads them, without comparing states.
 
-For "another disk", the test uses a folder in `/dev/shm`, which the system holds in memory. It needs no root. Where there is no `/dev/shm`, as on a Mac, that test is skipped.
+For "another disk", the test uses a folder in `/dev/shm`, which the system holds in memory. It needs no root. The test is skipped when no folder can be made in `/dev/shm` on another disk than the temp folders, as on a Mac.
 
 `cargo test` runs six kills of each write in temp folders. The ignored `many_killed_*` tests run as many as `CERNO_KILLS` says, with their temp folders under `target/kills`, since `/tmp` may be held in memory. Run them one write at a time, such as:
 
 ```
-CERNO_KILLS=10000 nice cargo test -p cerno-core --lib kills::apply::many_killed_applies -- --ignored --nocapture
+CERNO_KILLS=10000 nice cargo test -p cerno-core --lib kills::apply::many_killed_applies -- --exact --ignored --nocapture
 ```
 
-Each test prints its seed and its window, which `CERNO_KILL_SEED` and `CERNO_KILL_WINDOW` take to run the same delays again. It also prints how many kills came during the writes, and counts what the kills left. A failed kill keeps its files under `target/kills` and prints where they are.
+Each test prints its seed and its window, which `CERNO_KILL_SEED` and `CERNO_KILL_WINDOW` take to run the same delays again. It also prints how many kills came during the writes, and counts what the kills left. A failed kill keeps its files under `target/kills`, and those on the other disk in `/dev/shm`, and prints where they are.
 
 A kill can leave these behind. None of them loses a photo or stops the next scan:
 
 - **A hidden temp file:** a write puts its contents in a hidden file in the same folder before the file gets its name (D-73).
 - **A file in a hidden folder:** a file Cerno deletes first goes into a hidden folder, where it's checked before it goes.
-- **A pair split between two folders, or a file in both:** a move to another folder takes one file at a time. A move to another disk copies each file before it deletes the original.
-- **A sidecar without its photo:** it goes last, so its mark stays with whatever files are left.
+- **A pair split between two folders, or a file in both:** a move to another folder takes one file at a time. A move to another disk copies each file before it deletes the original. The next Apply refuses to move that photo, since the target already has some of its files.
+- **A sidecar without its photo:** the old sidecar goes last, so its mark stays with whatever files are left. The new one comes first, so a moved file never arrives without its turn. While that new sidecar is in the move target alone, the next Apply refuses to move the photo there.
 - **A note in the trash without its file:** the note is written before the file goes to the trash, and it may also be cut short. The next file with that name gets a number in the trash.
 - **A cut-off copy of a damaged `settings.toml`:** the damaged file stays as it was, and the next save makes a whole copy beside it.
 - **A cut-off line at the end of the log:** the next start's first line follows it on the same line.

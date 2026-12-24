@@ -7,13 +7,19 @@ use std::path::{Path, PathBuf};
 use super::{DISK, Write, kill_tests, tiny_jpeg};
 use crate::preview::tests::raf_with;
 use crate::sidecar::tests::photo;
-use crate::{Mark, Trash, move_photo, read_mark, scan_folder, trash_photo, write_mark};
+use crate::{
+    Mark, Trash, Turn, move_photo, read_mark, scan_folder, trash_photo, turn_photo, write_mark,
+};
 
 /// The photos that are moved, those sent to the trash, and one with no mark, by their base names.
 const MOVED: [&str; 3] = ["m1", "m2", "m3"];
 const TRASHED: [&str; 3] = ["d1", "d2", "d3"];
 const KEPT: &str = "k1";
 const ALL: [&str; 7] = ["m1", "m2", "m3", "d1", "d2", "d3", KEPT];
+
+/// A moved photo that is also turned, so its sidecar moves with it. The others' sidecars hold only the
+/// move mark, so they're deleted once it's taken out (D-42).
+const TURNED: &str = "m1";
 
 /// The folder the photos are in.
 const SHOOT: &str = "shoot";
@@ -94,18 +100,21 @@ impl Apply {
             if base == KEPT {
                 continue;
             }
-            // The sidecar goes last, so a file still in the photo's folder keeps its mark. A moved photo
-            // may have no sidecar, since nothing is left in the one Cerno made (D-42).
+            // The sidecar goes last, so a file still in the photo's folder keeps its mark. The new
+            // sidecar comes first, so a file in the move target has the turn.
             let sidecars = found("xmp");
-            let shoot = &places[0];
+            let (shoot, picks) = (&places[0], &places[1]);
             if raf.contains(&shoot) || jpg.contains(&shoot) {
                 assert!(sidecars.contains(&shoot), "{base} has lost its mark");
+            }
+            if base == TURNED && (raf.contains(&picks) || jpg.contains(&picks)) {
+                assert!(sidecars.contains(&picks), "{base} has lost its turn");
             }
             if sidecars
                 .iter()
                 .any(|place| !raf.contains(place) && !jpg.contains(place))
             {
-                left.push("a sidecar left without its photo");
+                left.push("a sidecar without its photo");
             }
         }
         left
@@ -149,6 +158,7 @@ impl Write for Apply {
         for base in TRASHED {
             write_mark(&photo(&shoot, base), Some(&Mark::Delete)).unwrap();
         }
+        turn_photo(&photo(&shoot, TURNED), Turn::Right).unwrap();
     }
 
     fn work(&self, run: &Path, step: &mut dyn FnMut()) {
@@ -156,15 +166,25 @@ impl Write for Apply {
     }
 
     fn normal(&self, file: &Path, bytes: Vec<u8>) -> Vec<u8> {
-        // A note in the trash holds the time the file went there.
-        let is_note = file.extension().is_some_and(|ext| ext == "trashinfo");
-        let at = bytes
-            .windows(NOTE_TIME.len())
-            .position(|part| part == NOTE_TIME);
-        match at {
-            Some(at) if is_note => [&bytes[..at + NOTE_TIME.len()], b"<time>\n"].concat(),
-            _ => bytes,
+        if file.extension().is_none_or(|ext| ext != "trashinfo") {
+            return bytes;
         }
+        // A note in the trash holds the time the file went there, and where it was. That path may have
+        // escaped letters in it, which `files` doesn't take out.
+        let from = format!("/{SHOOT}/");
+        let text = String::from_utf8_lossy(&bytes);
+        let lines = text.split_inclusive('\n').map(|line| {
+            let whole = line.ends_with('\n');
+            match line.split_once('=') {
+                Some(("DeletionDate", _)) if whole => "DeletionDate=<time>\n".to_owned(),
+                Some(("Path", path)) if whole => match path.rsplit_once(&from) {
+                    Some((_, name)) => format!("Path=<run>{from}{name}"),
+                    None => line.to_owned(),
+                },
+                _ => line.to_owned(),
+            }
+        });
+        lines.collect::<String>().into_bytes()
     }
 
     fn leftover(&self, run: &Path, file: &Path) -> Option<&'static str> {
@@ -202,9 +222,26 @@ impl Write for Apply {
                 left.push("a note in the trash without its file");
             }
         }
-        // Applying again loses no file, whatever the kill left. A photo that can't go stays.
+        // Applying again loses no file, whatever the kill left. Each photo that the kill left whole in
+        // its folder goes, and only one that it left in two places may stay.
+        let picks = &self.places(run)[1];
+        let trashed = self.trashed(run);
+        let shoot = run.join(SHOOT);
+        let whole: Vec<&str> = (MOVED.iter().chain(&TRASHED).copied())
+            .filter(|base| {
+                let names = ["raf", "jpg", "xmp"].map(|ext| format!("{base}.{ext}"));
+                names.iter().all(|name| shoot.join(name).exists())
+                    && !names
+                        .iter()
+                        .any(|name| picks.join(name).exists() || trashed.contains(name))
+            })
+            .collect();
         self.apply(run, &mut |_| {}, &mut || {});
         self.find_all(run);
+        for base in whole {
+            let file = shoot.join(format!("{base}.jpg"));
+            assert!(!file.exists(), "{base} wasn't applied again");
+        }
         left
     }
 
