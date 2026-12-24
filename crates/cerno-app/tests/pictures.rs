@@ -181,6 +181,27 @@ fn compare(harness: &mut Harness<'_, App>, name: &str) {
     harness.snapshot_options(name, &options);
 }
 
+/// Draws frames until a node labelled `label` shows and has stayed in its place for 20 frames. A
+/// dialog moves while its content changes.
+fn hold(harness: &mut Harness<'_, App>, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut place, mut still) = (egui::Rect::NOTHING, 0);
+    while still < 20 {
+        assert!(Instant::now() < deadline, "{label:?} never held still");
+        harness.step();
+        let now = harness
+            .query_by_label(label)
+            .map_or(egui::Rect::NOTHING, |node| node.rect());
+        still = if now != egui::Rect::NOTHING && now == place {
+            still + 1
+        } else {
+            0
+        };
+        place = now;
+    }
+    harness.run();
+}
+
 /// The window on the shoot for `view`, with `./picks` as the first target, once every thumbnail
 /// shows.
 fn open_shoot(view: &str, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
@@ -229,4 +250,36 @@ fn full_view_with_clipped_highlights() {
         Some(vec![(picture.rect().center(), [255, 0, 0])])
     });
     compare(&mut harness, "full-view-clipped");
+}
+
+#[test]
+fn the_apply_marks_dialog() {
+    let mut harness = open_shoot("apply", |app| app);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    hold(&mut harness, "Apply 2 marks");
+    compare(&mut harness, "apply-marks");
+}
+
+#[test]
+fn the_export_dialog() {
+    let mut harness = open_shoot("export", |app| app);
+    harness.key_press(egui::Key::E);
+    hold(&mut harness, "Export 1 photo");
+    compare(&mut harness, "export");
+}
+
+#[test]
+fn settings() {
+    let mut harness = open_shoot("settings", |app| app);
+    harness.key_press(egui::Key::Comma);
+    hold(&mut harness, "Save");
+    compare(&mut harness, "settings");
+}
+
+#[test]
+fn the_crash_warning() {
+    let ending = cerno_core::crash::Ending::NotClosed;
+    let mut harness = open_shoot("crash", move |app| app.with_crashes(Some(ending), None));
+    hold(&mut harness, "Close");
+    compare(&mut harness, "crash-warning");
 }
