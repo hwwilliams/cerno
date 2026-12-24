@@ -77,13 +77,9 @@ pub fn preset_tag(name: &str) -> String {
 /// The day `photo` was taken, by the camera's clock when its EXIF has `taken`. Otherwise it's the
 /// day its file was saved, by this computer's clock, as a view sorts it (D-76).
 pub fn date_of(taken: Option<DateTime>, photo: &Photo) -> Option<Date> {
-    taken.map(|taken| taken.date()).or_else(|| {
-        Some(
-            modified(photo)?
-                .to_zoned_datetime(TimeZone::system())
-                .date(),
-        )
-    })
+    taken
+        .map(|taken| taken.date())
+        .or_else(|| modified(photo).map(|at| at.to_zoned_datetime(TimeZone::system()).date()))
 }
 
 /// The file name for `stem` with `number`: `stem.jpg` for 1, and `stem_2.jpg` and so on after it.
@@ -170,6 +166,8 @@ pub fn repeats(named: &[Named]) -> usize {
 mod tests {
     use super::*;
     use crate::preview::tests::{photo, solid_jpeg};
+    use jiff::civil::date;
+    use jiff::{SignedDuration, Timestamp};
 
     fn day(text: &str) -> Option<Date> {
         Some(Date::strptime("%Y-%m-%d", text).unwrap())
@@ -253,14 +251,14 @@ mod tests {
     fn a_photo_without_a_capture_time_takes_its_files_date() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(8, 8, [0; 3]))]);
-        let saved = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(40 * 24);
+        let saved = Timestamp::now() - SignedDuration::from_hours(40 * 24);
         std::fs::File::options()
             .write(true)
             .open(p.jpg().unwrap())
             .unwrap()
             .set_modified(saved.try_into().unwrap())
             .unwrap();
-        let taken = Some(jiff::civil::date(2026, 1, 2).at(23, 59, 0, 0));
+        let taken = Some(date(2026, 1, 2).at(23, 59, 0, 0));
         assert_eq!(date_of(taken, &p), day("2026-01-02"));
         let local = saved.to_zoned_datetime(TimeZone::system());
         assert_eq!(date_of(None, &p), Some(local.date()));
