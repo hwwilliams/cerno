@@ -11,13 +11,12 @@
 #
 # The GitHub token comes from the login keychain, under the service name cerno-mac-runner. It needs
 # Administration (read and write) and Actions (read) on each repo. It never enters the VM. Only the
-# runner's one-job registration does. When GitHub refuses it, run.sh reads it from the keychain
-# again, so a renewed token needs no restart.
+# runner's one-job registration does. run.sh reads it from the keychain for each request, so a
+# renewed token needs no restart.
 #
 # Between jobs, it checks once a day whether the Actions runner has a new release or the image is
 # 30 days old, and builds the image again if so. It shows a macOS notification when it needs the
-# maintainer: the token is refused or expires within 14 days, Softnet has lost its root rights, or
-# an image build failed.
+# maintainer. README.md lists when.
 #
 # CERNO_RUNNER_SOFTNET=0 starts the VM on Tart's usual network, for a Mac without Softnet.
 # Works with the bash 3.2 that macOS has.
@@ -28,7 +27,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/common.sh"
 api=https://api.github.com
 repos_file=$state_dir/repos
-label=cerno-mac
 poll_seconds=30
 build_log=$HOME/Library/Logs/$service-build.log
 # A runner that hasn't started a job by then is stopped, as when the job was cancelled first.
@@ -46,7 +44,7 @@ if ! tart get "$image" >/dev/null 2>&1; then
     echo "There's no $image image yet. Run tools/mac-runner/build-image.sh first." >&2
     exit 1
 fi
-if ! token=$(security find-generic-password -s "$service" -w); then
+if ! security find-generic-password -s "$service" >/dev/null 2>&1; then
     echo "No token in the keychain. tools/mac-runner/README.md says how to add it." >&2
     exit 1
 fi
@@ -54,9 +52,8 @@ fi
 mkdir -p "$state_dir"
 # One copy at a time, since each one deletes the VMs it finds at its start, the other's included.
 # It exits with 0 here, so the login item doesn't start it again every minute.
-lock=$state_dir/run.pid
-if [[ -f $lock && $(ps -p "$(cat "$lock")" -o command= 2>/dev/null) == *run.sh* ]]; then
-    echo "run.sh is running already, as process $(cat "$lock")." >&2
+if other=$(running_runner); then
+    echo "run.sh is running already, as process $other." >&2
     exit 0
 fi
 echo $$ >"$lock"
@@ -76,12 +73,12 @@ tart list --format json | jq -r '.[] | select(.Source == "local") | .Name' |
         fi
     done
 
-curl_args=(--proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsS
+curl_args=("${curl_safe[@]}" --max-time 60 -fsS
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
 
 # The token goes to curl through a file descriptor, so it never shows in the process list.
 auth() {
-    printf 'header = "Authorization: Bearer %s"\n' "$token"
+    printf 'header = "Authorization: Bearer %s"\n' "$(security find-generic-password -s "$service" -w 2>/dev/null)"
 }
 
 github() {
@@ -93,9 +90,10 @@ github() {
     curl "${curl_args[@]}" "${args[@]}" -K <(auth) "$api$path"
 }
 
-# Prints the response headers of a GET. curl's exit status 22 means GitHub answered with an error.
+# Prints the response headers of a GET, then a line with its HTTP status, which is 000 when GitHub
+# couldn't be reached.
 github_headers() {
-    curl "${curl_args[@]}" -o /dev/null -D - -K <(auth) "$api$1"
+    curl "${curl_args[@]}" -o /dev/null -D - -w '\n%{http_code}' -K <(auth) "$api$1" || true
 }
 
 # What has been notified, between spaces, so each problem is notified once until it's fixed.
@@ -112,24 +110,20 @@ clear_warning() {
     warned=${warned/ $1 / }
 }
 
+# The day the token's expiry was last notified, so it's notified once a day.
+expiry_notified=""
+
 # Notifies when GitHub refuses the token, or when it expires within 14 days. /rate_limit costs
 # nothing against the token's limit.
 check_token() {
-    local headers status=0 expires days
-    headers=$(github_headers /rate_limit) || status=$?
-    if ((status == 22)); then
-        token=$(security find-generic-password -s "$service" -w 2>/dev/null) || true
-        status=0
-        headers=$(github_headers /rate_limit) || status=$?
-        if ((status == 0)); then
-            log "GitHub refused the token, so it was read from the keychain again. The new one works."
-        fi
-    fi
-    if ((status == 22)); then
+    local headers status expires days
+    headers=$(github_headers /rate_limit)
+    status=${headers##*$'\n'}
+    if [[ $status == 401 ]]; then
         warn token "GitHub refused the runner's token. Make a new one, as tools/mac-runner/README.md says."
         return
-    elif ((status != 0)); then
-        log "Couldn't reach GitHub to check the token."
+    elif [[ $status != 200 ]]; then
+        log "Couldn't check the token: GitHub answered $status."
         return
     fi
     clear_warning token
@@ -137,9 +131,9 @@ check_token() {
     expires=$(awk -F': ' 'tolower($1) == "github-authentication-token-expiration" { print substr($2, 1, 10) }' <<<"$headers")
     if [[ $expires =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
         days=$((($(date -j -f %Y-%m-%d "$expires" +%s) - $(date +%s)) / 86400))
-        if ((days <= 14)); then
-            # Once a day, since the warning names the date.
-            warn "expiry-$(date +%F)" "The runner's token expires on $expires. Make a new one, as tools/mac-runner/README.md says."
+        if ((days <= 14)) && [[ $expiry_notified != "$(date +%F)" ]]; then
+            notify "The runner's token expires on $expires. Make a new one, as tools/mac-runner/README.md says."
+            expiry_notified=$(date +%F)
         fi
     fi
 }
@@ -186,14 +180,13 @@ update_image() {
 token_checked=0
 image_checked=0
 
-# The checks for the time between jobs: the token and Softnet every hour, the image every day.
+# The checks for the time between jobs: the token every hour, the image every day.
 maintain() {
     local now
     now=$(date +%s)
     if ((now - token_checked >= 3600)); then
         token_checked=$now
         check_token
-        check_softnet || true
     fi
     if ((now - image_checked >= 86400)); then
         image_checked=$now
@@ -352,6 +345,10 @@ log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
     got_job=no
     read_repos
+    # No VM can start without Softnet's root rights, so no repo is looked at until it has them.
+    if ! check_softnet; then
+        repos=" "
+    fi
     for next in $repos; do
         # A skipped repo costs one call until its setting is right. Its jobs aren't looked at.
         if [[ $skipped == *" $next "* && $(approval_policy "$next") != all_external_contributors ]]; then
@@ -372,10 +369,6 @@ while true; do
             continue
         fi
         skipped=${skipped/ $next / }
-        # No VM can start without Softnet's root rights, so no repo gets a runner until it has them.
-        if ! check_softnet; then
-            break
-        fi
         run_one_job "$next"
         # A runner that got no job goes on to the next repo, so one repo can't hold up the rest.
         if [[ $got_job == yes ]]; then

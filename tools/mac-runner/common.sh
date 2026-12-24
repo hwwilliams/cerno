@@ -12,6 +12,31 @@ service=cerno-mac-runner
 state_dir=$HOME/.config/mac-runner
 # shellcheck disable=SC2034
 image_runner_file=$state_dir/image-runner
+# Holds the process ID of the run.sh that's running.
+lock=$state_dir/run.pid
+# The runner's label, which also starts the name of each job's VM.
+label=cerno-mac
+# The login item's launchd label and file.
+agent=local.$service
+# shellcheck disable=SC2034
+plist=$HOME/Library/LaunchAgents/$agent.plist
+# The curl options for every download: HTTPS only, and a time limit on connecting.
+# shellcheck disable=SC2034
+curl_safe=(--proto '=https' --tlsv1.2 --connect-timeout 10)
+
+# Prints the process ID of the run.sh that's running, if one is.
+running_runner() {
+    local pid
+    pid=$(cat "$lock" 2>/dev/null) || return 1
+    [[ $(ps -p "$pid" -o command= 2>/dev/null) == *run.sh* ]] && echo "$pid"
+}
+
+# Whether a job's VM, or the VM that build-image.sh makes, is running.
+vm_busy() {
+    tart list --format json | jq -e --arg label "$label" --arg new "$image-new" \
+        'any(.[]; .Source == "local" and (.State == "running" or .Running == true)
+            and ((.Name | startswith($label + "-")) or .Name == $new))' >/dev/null
+}
 
 log() {
     echo "$(date '+%H:%M:%S') $*" >&2
@@ -24,10 +49,15 @@ notify() {
         -e 'end run' "$*" >/dev/null 2>&1 || true
 }
 
+# Prints where Softnet's program is, following Homebrew's links.
+softnet_path() {
+    realpath "$(command -v softnet)" 2>/dev/null
+}
+
 # Whether Softnet has the root rights it needs to start a VM's network. brew upgrade drops them.
 softnet_ready() {
     local path
-    path=$(realpath "$(command -v softnet)" 2>/dev/null) || return 1
+    path=$(softnet_path) || return 1
     [[ -u $path && $(stat -f %Su "$path") == root ]]
 }
 
@@ -48,7 +78,7 @@ wait_for_vm() {
     local tries=0
     until tart exec "$1" true 2>/dev/null; do
         if ! kill -0 "$2" 2>/dev/null; then
-            log "tart run ended before $1 started. After a Softnet upgrade, run update-softnet.sh."
+            log "tart run ended before $1 started."
             return 1
         fi
         tries=$((tries + 1))

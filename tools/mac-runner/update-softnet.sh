@@ -12,17 +12,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 formula=openai/tools/softnet
 
 require_tools brew
+# Pinned again even when the upgrade fails.
+trap 'brew pin softnet' EXIT
 if brew list --versions softnet >/dev/null; then
     brew unpin softnet 2>/dev/null || true
-    # Pinned again even when the upgrade fails.
-    trap 'brew pin softnet' EXIT
     brew upgrade "$formula"
 else
-    trap 'brew pin softnet' EXIT
     brew install "$formula"
 fi
 
-softnet=$(realpath "$(command -v softnet)")
+softnet=$(softnet_path)
 sudo chown root "$softnet"
 sudo chmod u+s "$softnet"
 if ! softnet_ready; then
