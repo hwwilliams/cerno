@@ -114,6 +114,18 @@ mod tests {
     }
 
     #[test]
+    fn green_looks_brightest_and_blue_darkest() {
+        for (pixel, looks) in [
+            ([100, 0, 0], 29.9),
+            ([0, 100, 0], 58.7),
+            ([0, 0, 100], 11.4),
+            ([100; 3], 100.0),
+        ] {
+            assert!((brightness(&pixel) - looks).abs() < 0.01, "{pixel:?}");
+        }
+    }
+
+    #[test]
     fn the_colours_keep_their_distance() {
         let mut sharp: Vec<u8> = EDGE
             .repeat(9)

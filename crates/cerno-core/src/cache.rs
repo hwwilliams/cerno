@@ -1062,6 +1062,7 @@ mod tests {
     use super::*;
     use crate::details::shot_details;
     use crate::details::tests::detailed_jpeg;
+    use crate::file::tests::set_mode;
     use crate::folders::tests::vars;
     use crate::preview::tests::{camera_jpeg, photo, raf_with, solid_jpeg};
     use crate::sidecar::tests::{is_root, names};
@@ -1867,7 +1868,9 @@ mod tests {
         let folder = tmp.path().join("cache");
         fs::write(&folder, "").unwrap();
         let cache = Cache::new(&folder, DEFAULT_LIMIT);
-        assert!(cache.open().is_err());
+        let err = cache.open().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(err.to_string(), "it's a file, not a folder");
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
         assert_eq!(cache.thumbnail(&p).unwrap().width, 64);
         // Once the folder can be used, it opens on the first call after the wait.
@@ -2336,5 +2339,135 @@ mod tests {
         let cache = open(&old);
         assert_eq!(cache.get(&photos[2]).unwrap(), Some(made));
         assert_eq!(rows(&cache), 2);
+    }
+
+    /// A stamp and a thumbnail for `path`, which needs no file.
+    fn made_up(path: &str, jpeg_bytes: usize) -> (Stamp, Thumbnail) {
+        let stamp = Stamp {
+            path: path.as_bytes().to_vec(),
+            size: 1,
+            modified: 1,
+            turned: None,
+            raf: None,
+        };
+        let thumbnail = Thumbnail {
+            width: 1,
+            height: 1,
+            jpeg: vec![0; jpeg_bytes],
+        };
+        (stamp, thumbnail)
+    }
+
+    #[test]
+    fn a_rows_size_counts_its_path_its_jpeg_and_the_overhead() {
+        let size = |path: &str, jpeg_bytes| {
+            let (stamp, thumbnail) = made_up(path, jpeg_bytes);
+            row_bytes(&stamp, &thumbnail)
+        };
+        let row = size("/a.jpg", 1000);
+        assert!(row > 6 + 1000);
+        assert_eq!(size("/ab.jpg", 1000), row + 1);
+        assert_eq!(size("/a.jpg", 1001), row + 1);
+    }
+
+    #[test]
+    fn times_before_1970_are_negative() {
+        let second = Duration::from_secs(1);
+        assert_eq!(nanos(UNIX_EPOCH + second), 1_000_000_000);
+        assert_eq!(nanos(UNIX_EPOCH - second), -1_000_000_000);
+    }
+
+    #[test]
+    fn views_are_written_once_a_batch_is_full() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        cache.thumbnail(&p).unwrap();
+        for _ in 1..VIEWS_PER_WRITE {
+            cache.get(&p).unwrap();
+        }
+        assert_eq!(with(&cache, |i| i.views.len()), VIEWS_PER_WRITE - 1);
+        cache.get(&p).unwrap();
+        assert_eq!(with(&cache, |i| i.views.len()), 0);
+    }
+
+    #[test]
+    fn views_go_on_counting_when_the_clock_goes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        // A view from a clock that was a day ahead.
+        let ahead = nanos(SystemTime::now() + Duration::from_secs(86_400)) / 1000;
+        with(&cache, |i| {
+            i.last_view = ahead;
+            let (first, second) = (i.view(), i.view());
+            assert!(ahead < first && first < second);
+        });
+    }
+
+    #[test]
+    fn the_size_is_counted_again_after_many_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, other) = (open(tmp.path()), open(tmp.path()));
+        let put = |cache: &Cache, path| {
+            let (stamp, thumbnail) = made_up(path, 100);
+            with(cache, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
+            row_bytes(&stamp, &thumbnail).unsigned_abs()
+        };
+        // The other Cerno's thumbnail isn't counted until the count is made again.
+        let theirs = put(&other, "/theirs.jpg");
+        with(&cache, |i| i.puts = PUTS_PER_COUNT - 2);
+        let mut ours = put(&cache, "/a.jpg");
+        assert_eq!(with(&cache, |i| i.total), ours);
+        ours += put(&cache, "/b.jpg");
+        assert_eq!(with(&cache, |i| i.total), ours + theirs);
+    }
+
+    #[test]
+    fn a_cache_that_cant_be_made_fails_at_once() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // The folder is there, but nothing can be written in it.
+        set_mode(tmp.path(), 0o500);
+        let start = Instant::now();
+        let opened = open_until_ready(&tmp.path().join(FILE_NAME), false);
+        set_mode(tmp.path(), 0o700);
+        assert!(opened.is_err());
+        // Far less than the wait for another Cerno.
+        assert!(start.elapsed() < BUSY_WAIT / 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_open_waits_while_another_cerno_lays_out_a_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        // Another Cerno holds the new file's lock for a moment.
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            other.execute_batch("COMMIT;").unwrap();
+        });
+        open_until_ready(&path, false).unwrap();
+        done.join().unwrap();
+    }
+
+    #[test]
+    fn an_open_just_after_a_removal_tries_again_while_the_file_cant_be_made() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_owned();
+        // Another Cerno is still busy in the folder, which can't be written for a moment.
+        set_mode(&folder, 0o500);
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            set_mode(&folder, 0o700);
+        });
+        let opened = open_until_ready(&tmp.path().join(FILE_NAME), true);
+        done.join().unwrap();
+        opened.unwrap();
     }
 }

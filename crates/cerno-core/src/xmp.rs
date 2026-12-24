@@ -969,6 +969,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_starts_with_a_colon_is_an_error() {
+        // roxmltree takes such a name, so Cerno's own check has to refuse it.
+        let attribute = wrap(r#":Rating="3""#, "");
+        let element = wrap("", "<:Rating>3</:Rating>");
+        for xml in [attribute, element] {
+            assert!(roxmltree::Document::parse(&xml).is_ok(), "{xml}");
+            let err = mark(&xml).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+        }
+    }
+
+    #[test]
     fn a_reserved_prefix_or_namespace_is_an_error() {
         // Cerno wrote a move mark as `xmlns:MoveTarget`, which reads as a declaration (#215).
         let xmlns = wrap(r#"xmlns:xmlns="https://example.com/a/""#, "");
@@ -1425,5 +1437,26 @@ mod tests {
         let back = turned(&shared, None).unwrap();
         assert!(back.contains("xmlns:tiff") && back.contains("tiff:Make"));
         assert!(!back.contains("cerno"), "{back}");
+    }
+
+    #[test]
+    fn an_element_without_a_prefix_takes_the_default_namespace() {
+        let xml = wrap("", &format!(r#"<Rating xmlns="{XMP_NS}">-1</Rating>"#));
+        assert_eq!(mark_of(&xml), Some(Mark::Delete));
+    }
+
+    #[test]
+    fn an_attribute_without_a_prefix_has_no_namespace() {
+        // A default namespace doesn't reach attributes, so this isn't xmp:Rating.
+        let xml = wrap(&format!(r#"xmlns="{XMP_NS}" Rating="-1""#), "");
+        assert_eq!(mark_of(&xml), None);
+    }
+
+    #[test]
+    fn a_delete_mark_written_with_spaces_stays_as_it_is() {
+        let xml = wrap(r#"xmp:Rating=" -1 ""#, "");
+        assert_eq!(mark_of(&xml), Some(Mark::Delete));
+        let again = set(&xml, Some(Mark::Delete)).unwrap();
+        assert!(again.contains(r#"xmp:Rating=" -1 ""#), "{again}");
     }
 }
