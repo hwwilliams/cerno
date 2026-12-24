@@ -26,7 +26,6 @@ use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -70,12 +69,6 @@ struct Shoot {
     tmp: tempfile::TempDir,
     full: HashMap<usize, usize>,
     samples: PathBuf,
-}
-
-impl Shoot {
-    fn folder(&self, name: &str) -> PathBuf {
-        self.tmp.path().join(name)
-    }
 }
 
 fn root() -> PathBuf {
@@ -202,9 +195,7 @@ fn newer_found() -> Memory {
         notes: String::new(),
         files: Vec::new(),
     };
-    let mut storage = Memory::default();
-    eframe::Storage::set_string(&mut storage, FOUND, release.to_json());
-    storage
+    Memory(HashMap::from([(FOUND.to_owned(), release.to_json())]))
 }
 
 fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
@@ -256,21 +247,21 @@ fn any_size(_: usize) -> usize {
 /// its long side.
 fn picture(harness: &Harness<'_, App>, least: Least<'_>) -> Option<(usize, bool)> {
     // The focus point is an image too (D-98), so the picture is found by its label.
-    let (number, shown) = harness
+    let (name, shown) = harness
         .query_all_by_role(egui::accesskit::Role::Image)
         .filter_map(|image| image.accesskit_node().label())
         .find_map(|label| {
-            let number = |prefix, shown| Some((label.strip_prefix(prefix)?.to_owned(), shown));
-            number("Picture of frame-", true)
-                .or_else(|| number("Loading the picture of frame-", false))
+            let name = |prefix, shown| Some((label.strip_prefix(prefix)?.to_owned(), shown));
+            name("Picture of ", true).or_else(|| name("Loading the picture of ", false))
         })?;
-    let index = frame_number(&format!("frame-{number}"));
+    let index = frame_number(&name);
     let least = least(index);
+    let file = format!("{name}.");
     let textures = harness.ctx.tex_manager();
     let textures = textures.read();
     let big_enough = textures.allocated().any(|(_, texture)| {
         texture.name.starts_with("picture ")
-            && texture.name.contains(&format!("frame-{number}."))
+            && texture.name.contains(&file)
             && texture.resolution.into_iter().max() >= Some(least)
     });
     Some((index, shown && big_enough))
@@ -414,7 +405,7 @@ fn round(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Lea
 }
 
 /// The numbers recorded once a minute.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Sample {
     elapsed: Duration,
     rounds: usize,
@@ -450,6 +441,16 @@ impl Sample {
             self.watches
         )
     }
+}
+
+/// The memory the pictures and thumbnails would take on a GPU.
+fn texture_bytes(harness: &Harness<'_, App>) -> u64 {
+    let textures = harness.ctx.tex_manager();
+    let textures = textures.read();
+    textures
+        .allocated()
+        .map(|(_, t)| t.bytes_used() as u64)
+        .sum()
 }
 
 /// The memory this process has in RAM now.
@@ -541,16 +542,20 @@ fn an_hour_of_use_leaves_nothing_growing() {
     let _ = LogFile::start(soak.join("logs"), LevelFilter::Info, Homes::of_user(), None).install();
     let Some(shoot) = shoot() else { return };
     let before = listing(&shoot.samples);
+    let unchanged = || {
+        assert_eq!(
+            listing(&shoot.samples),
+            before,
+            "the run changed the samples"
+        )
+    };
     let folders: Vec<_> = FOLDERS
         .iter()
-        .map(|&(name, kinds)| (shoot.folder(name), kinds.len() * PER_FOLDER))
+        .map(|&(name, kinds)| (shoot.tmp.path().join(name), kinds.len() * PER_FOLDER))
         .collect();
     let full = |frame| shoot.full[&frame];
 
-    let textures = Arc::new(AtomicUsize::new(0));
-    let count = textures.clone();
     let cache = Arc::new(Cache::new(&shoot.tmp.path().join("cache"), DEFAULT_LIMIT));
-    let first = folders[0].0.clone();
     let mut harness = Harness::builder()
         .with_size([1920.0, 1080.0])
         .with_step_dt(1.0 / FPS as f32)
@@ -558,16 +563,10 @@ fn an_hour_of_use_leaves_nothing_growing() {
             // The lazy renderer otherwise keeps every texture upload until it renders.
             cc.egui_ctx.on_end_pass(
                 "discard texture uploads",
-                Arc::new(move |ctx| {
-                    let textures = ctx.tex_manager();
-                    let mut textures = textures.write();
-                    textures.take_delta().clear();
-                    let bytes = textures.allocated().map(|(_, t)| t.bytes_used()).sum();
-                    count.store(bytes, Ordering::Relaxed);
-                }),
+                Arc::new(|ctx| ctx.tex_manager().write().take_delta().clear()),
             );
             let storage = newer_found();
-            App::new(&cc.egui_ctx, Some(first), Some(cache))
+            App::new(&cc.egui_ctx, None, Some(cache))
                 .with_settings(None, Settings::default(), Some(&storage))
                 .without_check_at_start()
         });
@@ -596,28 +595,19 @@ fn an_hour_of_use_leaves_nothing_growing() {
         round(&mut harness, folder, *photos, &full);
         rounds += 1;
         if rounds == 1 {
-            assert_eq!(
-                listing(&shoot.samples),
-                before,
-                "the run changed the samples"
-            );
+            unchanged();
         }
         // Samples are taken with the same folder open each time, since the folders differ in how
         // many subfolders are watched.
         let due = start.elapsed() >= every * (samples.len() as u32 + 1);
         if due && rounds % folders.len() == 0 {
-            let bytes = textures.load(Ordering::Relaxed) as u64;
-            let sample = Sample::take(start.elapsed(), rounds, bytes);
+            let sample = Sample::take(start.elapsed(), rounds, texture_bytes(&harness));
             println!("{}", sample.row());
             writeln!(out, "{}", sample.row()).unwrap();
             samples.push(sample);
         }
     }
-    assert_eq!(
-        listing(&shoot.samples),
-        before,
-        "the run changed the samples"
-    );
+    unchanged();
     let grown = growths(&samples);
     assert!(grown.is_empty(), "{}", grown.join("\n"));
 }
