@@ -4,7 +4,7 @@
 # runs on, so it runs only as root in a throwaway container, such as:
 #
 #   docker run --rm --volume "$PWD:/cerno:ro" ubuntu:22.04 /cerno/packaging/linux/test-package.sh \
-#       /cerno/target/older/Cerno-0.1.0-a-x86_64.deb /cerno/target/dist/Cerno-0.1.0-x86_64.deb
+#       /cerno/target/older/Cerno-0.0.0-x86_64.deb /cerno/target/dist/Cerno-0.1.0-x86_64.deb
 #
 # Usage: packaging/linux/test-package.sh <older package> <package>
 set -euo pipefail
@@ -26,12 +26,14 @@ step() {
     echo "== $*"
 }
 
-# The install commands are those in packaging/release-notes.md, with the answer yes. The tools
-# are for the test alone.
+# install_package has the command from packaging/release-notes.md, with the answer yes. The older
+# package comes in without the packages that it only recommends, because those bring libraries of
+# their own and would hide one that the package forgot to name. The tools are for the test alone.
 case $package in
     *.deb)
         export DEBIAN_FRONTEND=noninteractive
         apt-get -qq update
+        install_alone() { apt install -y --no-install-recommends "$1"; }
         install_package() { apt install -y "$1"; }
         remove_package() { apt remove -y cerno; }
         list_files() { dpkg -L cerno; }
@@ -42,10 +44,14 @@ case $package in
         list_files() { rpm -ql cerno; }
         installed_version() { rpm -q --qf '%{VERSION}' cerno; }
         if command -v dnf >/dev/null; then
+            install_alone() { dnf install -y --setopt=install_weak_deps=False "$1"; }
             install_package() { dnf install -y "$1"; }
             remove_package() { dnf remove -y cerno; }
             install_tools() { dnf install -y desktop-file-utils findutils xorg-x11-server-Xvfb; }
         else
+            install_alone() {
+                zypper --non-interactive install --no-recommends --allow-unsigned-rpm "$1"
+            }
             install_package() { zypper --non-interactive install --allow-unsigned-rpm "$1"; }
             remove_package() { zypper --non-interactive remove cerno; }
             install_tools() {
@@ -59,6 +65,8 @@ case $package in
         pacman -Sy --noconfirm archlinux-keyring
         pacman -Su --noconfirm
         install_package() { pacman -U --noconfirm "$1"; }
+        # pacman only names the optional packages.
+        install_alone() { install_package "$1"; }
         remove_package() { pacman -R --noconfirm cerno; }
         list_files() { pacman -Qlq cerno; }
         installed_version() { pacman -Q cerno | cut -d' ' -f2; }
@@ -68,17 +76,11 @@ case $package in
 esac
 
 step "Install the older version"
-install_package "$older"
+install_alone "$older"
 was=$(installed_version)
 
-step "Upgrade"
-install_package "$package"
-now=$(installed_version)
-[[ $now != "$was" ]] || fail "still $was after the upgrade"
-echo "From $was to $now"
-
-# Before the tools come in, since they bring libraries too. The program names every library it can
-# open while it runs, and ldd lists the rest.
+# Before anything else comes in, since that brings libraries too. The program names every library
+# it can open while it runs, and ldd lists the rest.
 step "Find the libraries"
 libraries=$(grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' /usr/bin/cerno | sort -u)
 [[ $libraries == *libvulkan.so.1* ]] || fail "the program names no libvulkan.so.1"
@@ -88,6 +90,12 @@ for library in $libraries; do
     echo "$library"
 done
 if ldd /usr/bin/cerno | grep "not found"; then fail "a linked library is missing"; fi
+
+step "Upgrade"
+install_package "$package"
+now=$(installed_version)
+[[ $now != "$was" ]] || fail "still $was after the upgrade"
+echo "From $was to $now"
 
 step "Check the files"
 install_tools
@@ -110,7 +118,12 @@ grep -qx "Exec=cerno %f" "$desktop" || fail "the desktop entry has another comma
 useradd --create-home tester
 state=/home/tester/.local/state/cerno
 mkdir /tmp/shoot
-Xvfb :99 -screen 0 1280x800x24 2>/dev/null &
+Xvfb :99 -screen 0 1280x800x24 &
+for _ in {1..20}; do
+    if [[ -S /tmp/.X11-unix/X99 ]]; then break; fi
+    sleep 0.5
+done
+[[ -S /tmp/.X11-unix/X99 ]] || fail "the virtual screen didn't start"
 runuser -u tester -- env HOME=/home/tester DISPLAY=:99 cerno /tmp/shoot &
 cerno=$!
 # Cerno writes the file as its window opens, and logs what the window draws with.
@@ -129,7 +142,7 @@ fi
 kill $cerno
 log=$(cat "$state"/logs/*)
 echo "$log"
-grep -q '^Installed: package$' <<<"$log" || fail "the log doesn't say that a package installed Cerno"
+grep -qx ' *Installed: package' <<<"$log" || fail "the log doesn't say that a package installed Cerno"
 
 step "Uninstall"
 remove_package

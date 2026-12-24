@@ -88,13 +88,12 @@ jobs:
         env:
           CERNO_NOTICES: target/notices/notices.txt
           CERNO_VERSION: ${{ needs.version.outputs.version }}
-      # For the upgrade in the packages job. The version 0.1.0-a sorts before every test build of
-      # 0.1.0.
+      # For the upgrade in the packages job.
       - name: Build older packages to upgrade from
-        run: CERNO_VERSION=${VERSION%%-*}-a packaging/linux/build-packages.sh target/older
+        run: packaging/linux/build-packages.sh target/older
         env:
           CERNO_NOTICES: target/notices/notices.txt
-          VERSION: ${{ needs.version.outputs.version }}
+          CERNO_VERSION: 0.0.0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-packages
@@ -111,7 +110,7 @@ jobs:
           path: target/older/
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux
@@ -153,9 +152,10 @@ jobs:
           pattern: "*-packages"
       - name: Test the package
         run: |
+          older=(target/older-packages/*."$TYPE")
+          package=(target/release-packages/*."$TYPE")
           docker run --rm --volume "$PWD:/cerno:ro" "$IMAGE" \
-            /cerno/packaging/linux/test-package.sh \
-            /cerno/target/older-packages/*."$TYPE" /cerno/target/release-packages/*."$TYPE"
+            /cerno/packaging/linux/test-package.sh "/cerno/${older[0]}" "/cerno/${package[0]}"
         env:
           IMAGE: ${{ matrix.image }}
           TYPE: ${{ matrix.type }}
