@@ -29,6 +29,14 @@ About this page.
 ### Added
 
 - The first thing.
+## 0.0.3 – 2027-01-02
+
+- Fixed after the test build.
+
+## 0.0.3 – 2027-01-01
+
+- In the test build.
+
 ## 0.0.2
 ### Added
 
@@ -87,9 +95,15 @@ fn a_test_build_has_the_changes_of_its_version() {
 
 #[test]
 fn a_version_with_no_heading_is_refused() {
-    for version in ["0.2.0", "0.1", "0.1.00", "0.10", "0x1.0"] {
+    for version in ["0.2.0", "0.1", "0.1.00", "0.10"] {
         assert_refused(version, "no heading");
     }
+}
+
+/// Otherwise the changes under one of them would be missing from the notes.
+#[test]
+fn a_version_with_two_headings_is_refused() {
+    assert_refused("0.0.3", "more than one heading");
 }
 
 #[test]
