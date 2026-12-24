@@ -506,8 +506,8 @@ impl<'a> Follower<'a> {
 
         // The times first, so each photo goes straight to its place.
         self.send_times()
-            && (updates.into_iter()).all(|folder| self.out.send(Update::Folder(folder)))
-            && (changes.is_empty() || self.out.send(Update::Changed(changes)))
+            && (updates.is_empty() && changes.is_empty()
+                || self.out.send(Update::Changed(updates, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
     }
@@ -1069,7 +1069,7 @@ mod tests {
     /// The photos that the updates sent so far say changed, by their base names.
     fn changed(sent: &Receiver<Update>) -> Vec<String> {
         let changes = sent.try_iter().filter_map(|update| match update {
-            Update::Changed(changes) => Some(changes),
+            Update::Changed(_, changes) => Some(changes),
             _ => None,
         });
         let changes = changes.flatten().inspect(|change| assert!(change.files));
@@ -1110,7 +1110,7 @@ mod tests {
                 follower.hear(message);
                 assert!(follower.pass());
                 let changes = sent.try_iter().filter_map(|update| match update {
-                    Update::Changed(changes) => Some(changes),
+                    Update::Changed(_, changes) => Some(changes),
                     _ => None,
                 });
                 let change = |c: Change| (c.photo.sidecar().is_some(), c.photo.kind(), c.files);
@@ -1205,7 +1205,7 @@ mod tests {
                 |u| matches!(u, Update::Times(times) if times.len() == 1)
             ));
             assert!(has(
-                |u| matches!(u, Update::Changed(changes) if changes.len() == 1)
+                |u| matches!(u, Update::Changed(_, changes) if changes.len() == 1)
             ));
         });
     }
