@@ -6,7 +6,7 @@ use cerno_update::changes::lines;
 use cerno_update::{Newer, Release, Version};
 use eframe::egui;
 
-use crate::changes::{self, Part};
+use crate::changes::{List, Part};
 use crate::dialog;
 use crate::installing::{Offer, State};
 use crate::look;
@@ -34,9 +34,8 @@ pub const OPEN_PAGE: &str = "Open the release page";
 /// The link to the release page.
 const RELEASE_PAGE: &str = "Release page on GitHub";
 
-/// What the list of changes says at its end when Cerno may not have them all, with a link to the
-/// changelog.
-const NOT_WHOLE: &str = "This list may not have every change.";
+/// What the dialog says when Cerno may not have every change, with a link to the changelog.
+const NOT_WHOLE: &str = "Some changes may be missing here.";
 const CHANGELOG: &str = "See the changelog on GitHub";
 
 /// What the dialog asks the window to do.
@@ -57,7 +56,7 @@ pub struct UpdateDialog {
 struct Open {
     release: Release,
     /// The changes of each version that lists any, newest first.
-    changes: Vec<Part>,
+    changes: List,
     /// Whether those are all the changes, as far as Cerno knows.
     whole: bool,
 }
@@ -72,9 +71,8 @@ impl UpdateDialog {
             heading: Some(version.to_string()),
             lines: lines(changes),
         });
-        let changes = parts.filter(|part| !part.lines.is_empty()).collect();
         self.open = Some(Open {
-            changes,
+            changes: List::new(parts),
             whole: newer.whole,
             release: newer.release,
         });
@@ -90,7 +88,7 @@ impl UpdateDialog {
     /// the status bar says the rest.
     #[must_use]
     pub fn show(&mut self, ctx: &egui::Context, offer: &Offer, state: State<'_>) -> Option<Asked> {
-        let Some(open) = &self.open else {
+        let Some(open) = &mut self.open else {
             return None;
         };
         if state == State::Done {
@@ -120,7 +118,7 @@ impl UpdateDialog {
 fn contents(
     ui: &mut egui::Ui,
     room: egui::Vec2,
-    open: &Open,
+    open: &mut Open,
     offer: &Offer,
     state: State<'_>,
 ) -> Option<Click> {
@@ -130,6 +128,12 @@ fn contents(
     ui.heading(format!("Cerno {} is out", release.version));
     ui.label(format!("You have Cerno {}.", Version::current()));
     ui.hyperlink_to(RELEASE_PAGE, &release.page);
+    if !open.whole {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(NOT_WHOLE);
+            ui.hyperlink_to(CHANGELOG, CHANGELOG_PAGE);
+        });
+    }
     ui.add_space(8.0);
     match offer {
         Offer::Install(_) => {}
@@ -176,13 +180,7 @@ fn contents(
     if !open.changes.is_empty() {
         ui.separator();
         let height = dialog::list_height(ui, room, top);
-        changes::show(ui, height, &open.changes, |ui| {
-            if !open.whole {
-                ui.add_space(12.0);
-                ui.weak(NOT_WHOLE);
-                ui.hyperlink_to(CHANGELOG, CHANGELOG_PAGE);
-            }
-        });
+        open.changes.show(ui, height);
     }
     ui.separator();
     foot(ui, offer, state)
@@ -368,7 +366,6 @@ mod tests {
         assert_eq!(harness.state().opened, ["https://example.com/v99.0.0"]);
         // This release lists no change.
         assert!(harness.query_by_label("99.0.0").is_none());
-        assert!(harness.query_by_label(NOT_WHOLE).is_none());
     }
 
     #[test]
@@ -402,11 +399,29 @@ mod tests {
 
     #[test]
     fn a_list_that_may_miss_changes_says_so_and_links_to_the_changelog() {
-        let newer = release("99.0.0", "- A change.").into();
-        let mut harness = shown_for(newer, install(), Owned::Idle);
-        harness.get_by_label(NOT_WHOLE);
-        click(&mut harness, CHANGELOG);
-        assert_eq!(harness.state().opened, [CHANGELOG_PAGE]);
+        for changes in ["- A change.", ""] {
+            let newer = release("99.0.0", changes).into();
+            let mut harness = shown_for(newer, install(), Owned::Idle);
+            harness.get_by_label(NOT_WHOLE);
+            click(&mut harness, CHANGELOG);
+            assert_eq!(harness.state().opened, [CHANGELOG_PAGE]);
+        }
+    }
+
+    #[test]
+    fn the_list_starts_at_its_top_each_time_the_dialog_opens() {
+        let long = format!("- First.\n{}", "- Another.\n".repeat(150));
+        let newer = Newer::from(release("99.0.0", &long));
+        let mut harness = shown_for(newer.clone(), install(), Owned::Idle);
+        let top = |harness: &Harness<'_, Shown>| harness.get_by_label("First.").rect().top();
+        let first = top(&harness);
+        harness.key_press(egui::Key::End);
+        harness.run_ok();
+        assert!(top(&harness) < first);
+        click(&mut harness, NOT_NOW);
+        harness.state_mut().dialog.open(newer);
+        harness.run_ok();
+        assert_eq!(top(&harness), first);
     }
 
     #[test]

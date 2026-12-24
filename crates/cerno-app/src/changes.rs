@@ -17,35 +17,65 @@ pub struct Part {
     pub lines: Vec<Line>,
 }
 
-/// Draws `parts`, up to `height` high, and `end` after them. A longer list scrolls, also with Page
-/// Up, Page Down, Home and End.
-pub fn show(ui: &mut egui::Ui, height: f32, parts: &[Part], end: impl FnOnce(&mut egui::Ui)) {
-    dialog::list_area(height.min(HEIGHT))
-        .id_salt("changes")
-        .show(ui, |ui| {
+/// The list, in a dialog that has just opened or was drawn before.
+pub struct List {
+    parts: Vec<Part>,
+    /// It has been drawn, so it stays where it's scrolled to.
+    drawn: bool,
+}
+
+impl List {
+    /// A list of the `parts` that have any lines. It starts at its top.
+    pub fn new(parts: impl IntoIterator<Item = Part>) -> List {
+        let parts = parts.into_iter().filter(|part| !part.lines.is_empty());
+        List {
+            parts: parts.collect(),
+            drawn: false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// Draws the list, up to `height` high. A longer one scrolls, also with Page Up, Page Down,
+    /// Home and End.
+    pub fn show(&mut self, ui: &mut egui::Ui, height: f32) {
+        let mut area = dialog::list_area(height.min(HEIGHT)).id_salt("changes");
+        // egui keeps where the last dialog's list was scrolled to, also between starts.
+        if !std::mem::replace(&mut self.drawn, true) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
             dialog::scroll_with_keys(ui, false);
-            for (i, part) in parts.iter().enumerate() {
+            for (i, part) in self.parts.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(12.0);
                 }
-                if let Some(heading) = &part.heading {
-                    ui.heading(heading);
+                part.show(ui);
+            }
+        });
+    }
+}
+
+impl Part {
+    fn show(&self, ui: &mut egui::Ui) {
+        if let Some(heading) = &self.heading {
+            ui.heading(heading);
+        }
+        for line in &self.lines {
+            match line {
+                Line::Heading(text) => {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(look::bold_text(text)).wrap());
                 }
-                for line in &part.lines {
-                    match line {
-                        Line::Heading(text) => {
-                            ui.add_space(4.0);
-                            ui.add(egui::Label::new(look::bold_text(text)).wrap());
-                        }
-                        Line::Item(text) => item(ui, text),
-                        Line::Text(text) => {
-                            ui.add(egui::Label::new(text).wrap());
-                        }
-                    }
+                Line::Item(text) => item(ui, text),
+                Line::Text(text) => {
+                    ui.add(egui::Label::new(text).wrap());
                 }
             }
-            end(ui);
-        });
+        }
+    }
 }
 
 /// Draws a list item, with a dot before it. The dot is a shape, so a screen reader reads only the
