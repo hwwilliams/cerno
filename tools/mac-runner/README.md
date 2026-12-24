@@ -4,7 +4,10 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
 
 - `build-image.sh` makes the VM image, named `cerno-runner`. It runs `provision.sh` inside the VM to add what the jobs need.
 - `run.sh` waits for a job and runs it in a new VM made from that image.
-- `common.sh` holds what the two scripts share.
+- `install-login-item.sh` makes `run.sh` start when you log in.
+- `common.sh` holds what the scripts share.
+
+The runner can serve the maintainer's other repos too, as [Serving other repos](#serving-other-repos) says.
 
 ## What the MacBook needs
 
@@ -26,7 +29,7 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
 
 `run.sh` uses a token to see which jobs are waiting, and to register a runner for each job.
 
-1. On GitHub, make a fine-grained personal access token under Settings › Developer settings. Give it access to `hwwilliams/cerno` only, with these permissions:
+1. On GitHub, make a fine-grained personal access token under Settings › Developer settings. Give it access to the repos `run.sh` serves and no others, with these permissions:
    - Administration: Read and write. GitHub asks for it to register a runner.
    - Actions: Read-only, to see the waiting jobs.
 2. Give it an expiry date, and make a new one before that date.
@@ -44,7 +47,7 @@ The Administration permission can change the repo's settings, so the token stays
    ```sh
    tools/mac-runner/build-image.sh
    ```
-2. Start the runner in a Terminal window, and leave it open.
+2. Start the runner. Either install it as a login item, as [Starting at login](#starting-at-login) says, or run it in a Terminal window and leave the window open.
    ```sh
    tools/mac-runner/run.sh
    ```
@@ -56,6 +59,38 @@ The Mac workflow's runs go to the MacBook, and so do the Release workflow's Mac 
 
 To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 
+## Starting at login
+
+`install-login-item.sh` makes macOS start `run.sh` when you log in, through a launchd agent. The agent starts `run.sh` again when it stops, and writes its output to `~/Library/Logs/cerno-mac-runner.log`. Run it from the copy of the scripts you keep on the MacBook, because the agent runs the `run.sh` next to it.
+
+```sh
+tools/mac-runner/install-login-item.sh
+```
+
+Run it again after moving that folder, or after changing the scripts. `install-login-item.sh --uninstall` stops `run.sh` and removes the login item. Stopping `run.sh` this way deletes its VM and its runner, as Ctrl+C does.
+
+The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both, because two copies of `run.sh` would each start VMs.
+
+## Serving other repos
+
+`run.sh` serves the repos listed in `~/.config/mac-runner/repos`, one `owner/name` a line. A `#` starts a comment. Without the file, it serves `hwwilliams/cerno` alone, so list Cerno in the file too.
+
+```
+hwwilliams/cerno
+hwwilliams/captare
+```
+
+`run.sh` reads the file again before each look for jobs, so a change takes effect without a restart. To add a repo:
+
+1. Add it to the file.
+2. On GitHub, add it to the token's repos, with the same two permissions.
+3. In the repo's Settings › Actions › General, pick **Require approval for all external contributors**. `run.sh` checks this before each runner it registers, and skips a repo without it. It says so in its output once.
+4. Name the runner's labels in the repo's workflows, as `runs-on: [self-hosted, cerno-mac]`.
+
+A fork starts with Actions turned off, so turn them on in its Settings › Actions first. Runs in the original repo never reach the runner, because the runner is registered to the fork.
+
+The image holds what Cerno's jobs need. A repo whose jobs need more tools gets them in `provision.sh`, and then a new image from `build-image.sh`.
+
 ## Keeping it up to date
 
 GitHub refuses a runner that's too far behind its newest release. Run `build-image.sh` again when the runner has a new release, about once a month. That also brings in the base image's updates.
@@ -64,7 +99,7 @@ GitHub refuses a runner that's too far behind its newest release. Run `build-ima
 
 ## What keeps the MacBook safe
 
-- The repo makes a pull request from any outside contributor wait for the maintainer's approval before its workflows run. A pull request runs the workflow files from its own branch. A fork could otherwise change a workflow to run its own code on the MacBook, even when its author has had pull requests merged before. Approving a fork's run lets its code run on the MacBook, so read what it changes first, `.github/` above all.
+- Each repo the runner serves makes a pull request from any outside contributor wait for the maintainer's approval before its workflows run. A pull request runs the workflow files from its own branch. A fork could otherwise change a workflow to run its own code on the MacBook, even when its author has had pull requests merged before. `run.sh` registers no runner in a repo without this setting. Approving a fork's run lets its code run on the MacBook, so read what it changes first, `.github/` above all.
 - Each job gets a new VM, and nothing from the MacBook is shared into it.
 - Softnet keeps the VM off the local network. The VM can still reach the internet, and the MacBook itself at the VM network's gateway address, which DHCP and DNS need.
-- The jobs get a token that can only read the repo. Publishing a release happens on GitHub's Ubuntu runner.
+- Cerno's jobs get a token that can only read the repo, and Cerno publishes its releases from GitHub's Ubuntu runner. Another repo's workflows set their own token rights, so read them before adding the repo.
