@@ -4,8 +4,6 @@ pub mod app;
 pub mod apply_dialog;
 pub mod browse;
 pub mod bursts;
-#[cfg(test)]
-mod cases;
 pub mod clear_dialog;
 pub mod clipped;
 pub mod crash_warning;

@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
 
 use super::*;
-use crate::cases;
+use crate::list::Row;
 use crate::marks::Marks;
 use crate::plan::Source;
 
@@ -21,6 +21,8 @@ use crate::plan::Source;
 const BASES: [&str; 4] = ["a", "A", "b", "ab"];
 /// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72).
 const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
+/// The extensions of the files already in a target folder.
+const FILLED_WITH: [&str; 6] = ["raf", "RAF", "jpg", "JPG", "jpeg", "xmp"];
 /// The folders the photos are in, under the temp folder.
 const SHOOTS: [&str; 2] = ["shoot", "shoot/sub"];
 /// What a mark moves a photo to. `./picks/` is `./picks` written another way, and `./sub` holds
@@ -55,6 +57,12 @@ fn theirs(file: &Path) -> String {
     THEIRS.replace("TAG", &file.display().to_string())
 }
 
+/// Whether a sidecar was written by another app, and so keeps its file without its mark.
+fn is_theirs(text: &[u8]) -> bool {
+    let tag = b"dc:subject";
+    text.windows(tag.len()).any(|w| w == tag)
+}
+
 /// The files of one base name in one folder.
 #[derive(Debug, Clone)]
 struct Spec {
@@ -71,6 +79,7 @@ struct Spec {
 
 #[derive(Debug, Clone)]
 struct Case {
+    /// One for each base name in each folder.
     specs: Vec<Spec>,
     /// Files put in a target folder before Apply. Each is by a spec's index, and goes in the folder
     /// that the spec's mark moves its photo to. It takes the photo's base name, or the one given, and
@@ -101,13 +110,17 @@ fn case() -> impl Strategy<Value = Case> {
     let filled = (
         0..8usize,
         prop::option::of(select(&BASES[..])),
-        select(&["raf", "RAF", "jpg", "JPG", "jpeg", "xmp"][..]),
+        select(&FILLED_WITH[..]),
     );
     (
         prop::collection::vec(spec(), 1..8),
         prop::collection::vec(filled, 0..6),
     )
-        .prop_map(|(specs, filled)| Case { specs, filled })
+        .prop_map(|(mut specs, filled)| {
+            let mut seen = BTreeSet::new();
+            specs.retain(|s| seen.insert((s.shoot, s.base)));
+            Case { specs, filled }
+        })
 }
 
 /// Writes a file that isn't there yet. A disk that ignores letter case may have it under another
@@ -120,80 +133,38 @@ fn put(path: &Path, text: &str) {
     }
 }
 
-/// Every file under `folder`, by its full path, and what it holds. Hidden ones too, so a temp file
-/// left behind shows.
-fn files(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+/// Every file under `folder`, apart from those in `skip`, by its full path, and what it holds. Hidden
+/// ones too, so a temp file left behind shows.
+fn files(folder: &Path, skip: Option<&Path>) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
     for entry in fs::read_dir(folder).into_iter().flatten() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files(&path, found);
-        } else {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if !entry.file_type().unwrap().is_dir() {
             found.insert(path.clone(), fs::read(&path).unwrap());
+        } else if Some(path.as_path()) != skip {
+            found.extend(files(&path, skip));
         }
     }
+    found
 }
 
 /// The files in the trash, by where each one was, and what it holds now.
 fn trashed(trash: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut notes = BTreeMap::new();
-    files(&trash.join("info"), &mut notes);
-    let mut kept = BTreeMap::new();
-    files(&trash.join("files"), &mut kept);
+    let notes = files(&trash.join("info"), None);
+    let kept = files(&trash.join("files"), None);
     assert_eq!(notes.len(), kept.len(), "each file in the trash has a note");
     let mut found = BTreeMap::new();
     for (note, text) in notes {
         let text = String::from_utf8(text).unwrap();
         let from = text.lines().find_map(|line| line.strip_prefix("Path="));
-        let from = unescape(from.expect("the note says where the file was"));
-        let name = note.file_stem().unwrap();
-        let file = trash.join("files").join(name);
-        found.insert(from, kept[&file].clone());
+        let from = from.expect("the note says where the file was");
+        // The temp folder's path has no byte that the note would write with `%`.
+        assert!(!from.contains('%'), "{from}");
+        let file = trash.join("files").join(note.file_stem().unwrap());
+        found.insert(PathBuf::from(from), kept[&file].clone());
     }
     found
-}
-
-/// A path as the trash's note writes it, with `%` and two hex digits for some bytes.
-fn unescape(text: &str) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
-            out.push(u8::from_str_radix(hex, 16).unwrap());
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    PathBuf::from(std::ffi::OsString::from_vec(out))
-}
-
-/// Whether a sidecar was written by another app, and so keeps its file without its mark.
-fn is_theirs(text: &[u8]) -> bool {
-    text.windows(10).any(|w| w == b"dc:subject")
-}
-
-/// Where a photo's files are after Apply.
-#[derive(Debug, PartialEq)]
-enum Fate {
-    Stayed,
-    /// Moved to this folder. For its own folder, only the mark came out of its sidecar.
-    Moved(PathBuf),
-    Trashed,
-}
-
-/// Says that the file at `path` should hold `text` after Apply. Two files can't be in one place.
-fn claim(
-    expected: &mut BTreeMap<PathBuf, Vec<u8>>,
-    path: &Path,
-    text: Vec<u8>,
-) -> Result<(), TestCaseError> {
-    let had = expected.insert(path.to_owned(), text);
-    prop_assert!(had.is_none(), "two files went to {}", path.display());
-    Ok(())
 }
 
 /// The mark of a spec's photo, with the folders of the temp folder `root`.
@@ -207,6 +178,14 @@ fn mark_of(spec: &Spec, root: &Path) -> Option<Mark> {
     Some(Mark::Move(to))
 }
 
+/// The folder a photo in `from` goes to for `mark`, when it's a move that can be made.
+fn target_of(mark: Option<&Mark>, from: &Path, home: &Path) -> Option<PathBuf> {
+    match mark {
+        Some(Mark::Move(to)) => target_folder(to, from, Some(home)).ok(),
+        _ => None,
+    }
+}
+
 /// Makes the case's files under `root`, and gives each photo's mark.
 fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
     let home = root.join("home");
@@ -216,11 +195,8 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
     for &(i, base, ext) in &case.filled {
         let spec = &case.specs[i % case.specs.len()];
         let from = root.join(SHOOTS[spec.shoot]);
-        let folder = match mark_of(spec, root) {
-            Some(Mark::Move(to)) => target_folder(&to, &from, Some(&home)).ok(),
-            _ => None,
-        };
-        let folder = folder.unwrap_or_else(|| root.join(FILLED[i % FILLED.len()]));
+        let folder = target_of(mark_of(spec, root).as_ref(), &from, &home)
+            .unwrap_or_else(|| root.join(FILLED[i % FILLED.len()]));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(format!("{}.{ext}", base.unwrap_or(spec.base)));
         let text = match ext {
@@ -229,10 +205,7 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
         };
         put(&file, &text);
     }
-    let mut seen = BTreeSet::new();
-    let specs = case.specs.iter().filter(|s| seen.insert((s.shoot, s.base)));
-    let specs: Vec<&Spec> = specs.collect();
-    for spec in &specs {
+    for spec in &case.specs {
         let folder = root.join(SHOOTS[spec.shoot]);
         for ext in &spec.images {
             let file = folder.join(format!("{}.{ext}", spec.base));
@@ -243,14 +216,13 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
             put(&file, &theirs(&file));
         }
     }
+    let photos = SHOOTS.map(|shoot| scan_folder(&root.join(shoot)).unwrap());
     let mut marks = BTreeMap::new();
-    for spec in specs {
+    for spec in &case.specs {
         let Some(mark) = mark_of(spec, root) else {
             continue;
         };
-        let folder = root.join(SHOOTS[spec.shoot]);
-        let photos = scan_folder(&folder).unwrap();
-        let photo = photos
+        let photo = photos[spec.shoot]
             .iter()
             .find(|p| p.base() == spec.base && !p.is_duplicate());
         // A disk that ignores letter case may give the sidecar to another photo (D-93).
@@ -263,17 +235,30 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
     marks
 }
 
-fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(tmp.path()).unwrap();
-    let home = root.join("home");
-    let made = make(case, &root);
+/// A case after Apply.
+struct Applied {
+    rows: Vec<Row>,
+    /// Each photo's mark, by its row's key.
+    marks: BTreeMap<PathBuf, Mark>,
+    /// The rows in the plan, by their keys.
+    planned: BTreeSet<PathBuf>,
+    /// Every file before Apply, and what it held.
+    before: BTreeMap<PathBuf, Vec<u8>>,
+    /// Every file outside the trash after Apply.
+    after: BTreeMap<PathBuf, Vec<u8>>,
+    /// The files in the trash, by where they were.
+    in_trash: BTreeMap<PathBuf, Vec<u8>>,
+    outcome: Outcome,
+}
+
+/// Makes the case's files under `root`, and applies the marks as the window does.
+fn apply(case: &Case, root: &Path) -> Applied {
+    let made = make(case, root);
     let shoot = root.join("shoot");
     let mut scan = Scan::start(shoot.clone(), || {});
     while scan.wait() {}
     let rows = list::rows(scan.scanned(), &shoot);
-    let mut before = BTreeMap::new();
-    files(&root, &mut before);
+    let before = files(root, None);
 
     let ctx = egui::Context::default();
     let mut marks = Marks::new(&ctx);
@@ -293,128 +278,164 @@ fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
         targets: &targets,
         with_others: true,
     });
-    let left_out: BTreeSet<&str> = (case.specs.iter())
+    let left_out: BTreeSet<(PathBuf, &str)> = (case.specs.iter())
         .filter(|s| s.left_out)
-        .map(|s| s.base)
+        .map(|s| (root.join(SHOOTS[s.shoot]), s.base))
         .collect();
     for row in &rows {
-        if left_out.contains(row.name.as_str()) && plan.included().any(|p| p.row.key == row.key) {
+        let spec = (row.key.parent().unwrap().to_owned(), row.name.as_str());
+        if left_out.contains(&spec) && plan.included().any(|p| p.row.key == row.key) {
             plan.toggle(&row.key);
         }
     }
-    let planned: BTreeSet<PathBuf> = plan.included().map(|p| p.row.key.clone()).collect();
+    let planned = plan.included().map(|p| p.row.key.clone()).collect();
     let places = Places {
         trash: Some(Trash::in_folder(root.join("Trash"))),
-        home: Some(home.clone()),
+        home: Some(root.join("home")),
     };
     let mut run = Run::start(&ctx, &plan, places, marks.when_written());
     let outcome = run.task.wait().unwrap().unwrap();
-    drop(marks);
+    Applied {
+        rows,
+        marks: made,
+        planned,
+        before,
+        after: files(root, Some(&root.join("Trash"))),
+        in_trash: trashed(&root.join("Trash")),
+        outcome,
+    }
+}
 
-    let mut after = BTreeMap::new();
-    files(&root, &mut after);
-    after.retain(|path, _| !path.starts_with(root.join("Trash")));
-    let in_trash = trashed(&root.join("Trash"));
+/// Where a photo's files are after Apply.
+#[derive(Debug, PartialEq)]
+enum Fate {
+    Stayed,
+    /// Moved to this folder. For its own folder, only the mark came out of its sidecar.
+    Moved(PathBuf),
+    Trashed,
+}
 
-    // What each original file should be now, by where it is.
-    let mut expected: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+/// What the photo's `file` holds once the photo has moved, or None when it should be gone. Its own
+/// files are as they were. Cerno's own sidecar holds nothing more once the mark is out, so it goes
+/// (D-42). Another app's is as it was before Cerno marked the photo.
+fn after_move(file: &Path, photo: &Photo, before: &BTreeMap<PathBuf, Vec<u8>>) -> Option<Vec<u8>> {
+    match Some(file) == photo.sidecar() {
+        false => Some(before[file].clone()),
+        true => is_theirs(&before[file]).then(|| theirs(file).into_bytes()),
+    }
+}
+
+/// The name `file` has in `folder`.
+fn moved(folder: &Path, file: &Path) -> PathBuf {
+    folder.join(file.file_name().unwrap())
+}
+
+/// Where the row's photo went. An error when its files are split up or changed.
+fn fate_of(row: &Row, applied: &Applied, home: &Path) -> Result<Fate, TestCaseError> {
+    let Applied {
+        before,
+        after,
+        in_trash,
+        ..
+    } = applied;
+    let files: Vec<&Path> = row.photo.files().collect();
+    let from = row.key.parent().unwrap();
+    let same =
+        |now: &BTreeMap<PathBuf, Vec<u8>>| files.iter().all(|f| now.get(*f) == Some(&before[*f]));
+    // Another photo may have come to its place since.
+    let gone_from_here = files.iter().all(|f| after.get(*f) != Some(&before[*f]));
+    let moved_to = |folder: &Path| {
+        let now = |f: &Path| after.get(&moved(folder, f)).cloned();
+        files
+            .iter()
+            .all(|f| now(f) == after_move(f, &row.photo, before))
+    };
+    if same(after) {
+        return Ok(Fate::Stayed);
+    }
+    if same(in_trash) && gone_from_here {
+        return Ok(Fate::Trashed);
+    }
+    match target_of(applied.marks.get(&row.key), from, home) {
+        Some(folder) if (folder == from || gone_from_here) && moved_to(&folder) => {
+            Ok(Fate::Moved(folder))
+        }
+        _ => {
+            let now: Vec<_> = (files.iter())
+                .map(|f| (f, after.contains_key(*f), in_trash.contains_key(*f)))
+                .collect();
+            let key = row.key.display();
+            Err(TestCaseError::fail(format!(
+                "{key} is split up or changed: {now:?}"
+            )))
+        }
+    }
+}
+
+/// Says that the file at `path` should hold `text` after Apply. Two files can't be in one place.
+fn claim(
+    expected: &mut BTreeMap<PathBuf, Vec<u8>>,
+    path: &Path,
+    text: Vec<u8>,
+) -> Result<(), TestCaseError> {
+    let had = expected.insert(path.to_owned(), text);
+    prop_assert!(had.is_none(), "two files went to {}", path.display());
+    Ok(())
+}
+
+fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let applied = apply(case, &root);
+    let Applied { before, after, .. } = &applied;
+
+    // What each file should hold after Apply, by where it should be.
+    let mut expected = BTreeMap::new();
     let mut expected_trash = BTreeSet::new();
     let mut owned = BTreeSet::new();
-    for row in &rows {
-        let photo = &row.photo;
-        let files: Vec<&Path> = photo.files().collect();
-        owned.extend(files.iter().map(|f| f.to_path_buf()));
-        let sidecar = photo.sidecar();
-        let from = row.key.parent().unwrap();
-        let mark = made.get(&row.key);
-        let at = |folder: &Path, file: &Path| folder.join(file.file_name().unwrap());
-        let moved_to = |folder: &Path| {
-            files.iter().all(|f| {
-                let there = after.get(&at(folder, f));
-                match Some(*f) == sidecar {
-                    // Cerno's own holds nothing more once the mark is out, so it goes (D-42).
-                    // Another app's keeps the rest.
-                    true => there.is_some() == is_theirs(&before[*f]),
-                    false => there == Some(&before[*f]),
-                }
-            })
-        };
-        // Another photo may have come to its place since.
-        let gone_from_here = files.iter().all(|f| after.get(*f) != Some(&before[*f]));
-        let fate = if files.iter().all(|f| after.get(*f) == Some(&before[*f])) {
-            Fate::Stayed
-        } else if files.iter().all(|f| in_trash.get(*f) == Some(&before[*f])) && gone_from_here {
-            Fate::Trashed
-        } else {
-            let target = match mark {
-                Some(Mark::Move(to)) => target_folder(to, from, Some(&home)).ok(),
-                _ => None,
-            };
-            match target {
-                Some(folder) if folder == from && moved_to(&folder) => Fate::Moved(folder),
-                Some(folder) if gone_from_here && moved_to(&folder) => Fate::Moved(folder),
-                _ => {
-                    let now: Vec<_> = (files.iter())
-                        .map(|f| (f, after.contains_key(*f), in_trash.contains_key(*f)))
-                        .collect();
-                    return Err(TestCaseError::fail(format!(
-                        "{} is split up or changed: {now:?}",
-                        row.key.display()
-                    )));
-                }
-            }
-        };
-        let in_plan = planned.contains(&row.key);
-        let allowed = match (&fate, mark) {
-            (Fate::Stayed, _) => true,
-            (_, _) if !in_plan || row.duplicate => false,
-            (Fate::Trashed, Some(Mark::Delete)) => true,
-            (Fate::Moved(_), Some(Mark::Move(_))) => true,
-            _ => false,
-        };
-        prop_assert!(allowed, "{} was {fate:?} with {mark:?}", row.key.display());
-        prop_assert_eq!(
-            outcome.gone.contains(&row.key),
-            fate != Fate::Stayed,
-            "{} {:?}",
-            row.key.display(),
-            fate
+    for row in &applied.rows {
+        let fate = fate_of(row, &applied, &root.join("home"))?;
+        let mark = applied.marks.get(&row.key);
+        let in_plan = applied.planned.contains(&row.key) && !row.duplicate;
+        let went = matches!(
+            (&fate, mark),
+            (Fate::Trashed, Some(Mark::Delete)) | (Fate::Moved(_), Some(Mark::Move(_)))
         );
-        for file in &files {
+        let key = row.key.display();
+        prop_assert!(
+            fate == Fate::Stayed || (in_plan && went),
+            "{key} was {fate:?} with {mark:?}"
+        );
+        let gone = applied.outcome.gone.contains(&row.key);
+        prop_assert_eq!(gone, fate != Fate::Stayed, "{} {:?}", key, fate);
+        for file in row.photo.files() {
+            owned.insert(file.to_owned());
             match &fate {
-                Fate::Stayed => {
-                    claim(&mut expected, file, before[*file].clone())?;
-                }
+                Fate::Stayed => claim(&mut expected, file, before[file].clone())?,
                 Fate::Trashed => {
-                    expected_trash.insert(file.to_path_buf());
+                    expected_trash.insert(file.to_owned());
                 }
                 Fate::Moved(folder) => {
-                    let there = at(folder, file);
-                    // Another app's sidecar is as it was before Cerno marked the photo.
-                    let text = match Some(*file) == sidecar {
-                        true => theirs(file).into_bytes(),
-                        false => before[*file].clone(),
-                    };
-                    if after.contains_key(&there) {
-                        claim(&mut expected, &there, text)?;
+                    if let Some(text) = after_move(file, &row.photo, before) {
+                        claim(&mut expected, &moved(folder, file), text)?;
                     }
                 }
             }
         }
     }
     // Files that are no photo's stay as they were.
-    for (path, text) in &before {
+    for (path, text) in before {
         if !owned.contains(path) {
             claim(&mut expected, path, text.clone())?;
         }
     }
-    let now: BTreeSet<&PathBuf> = after.keys().collect();
-    let want: BTreeSet<&PathBuf> = expected.keys().collect();
+    let (now, want): (BTreeSet<_>, BTreeSet<_>) =
+        (after.keys().collect(), expected.keys().collect());
     prop_assert_eq!(now, want, "the files after Apply");
     for (path, text) in &expected {
         prop_assert_eq!(&after[path], text, "{} changed", path.display());
     }
-    let trash: BTreeSet<&PathBuf> = in_trash.keys().collect();
+    let trash: BTreeSet<&PathBuf> = applied.in_trash.keys().collect();
     prop_assert_eq!(
         trash,
         expected_trash.iter().collect(),
@@ -424,7 +445,13 @@ fn apply_keeps_every_file(case: &Case) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(cases::config(256))]
+    // Each try at a smaller case writes its files again, so a long hunt would take minutes.
+    // `PROPTEST_CASES` gives another number of cases.
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        max_shrink_iters: 512,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn apply_puts_each_file_in_one_place_and_writes_over_none(case in case()) {
