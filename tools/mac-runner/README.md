@@ -61,7 +61,7 @@ To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
 
 ## Starting at login
 
-`install-login-item.sh` makes macOS start `run.sh` when you log in, through a launchd agent. The agent starts `run.sh` again when it stops, and writes its output to `~/Library/Logs/cerno-mac-runner.log`. Run it from the copy of the scripts you keep on the MacBook, because the agent runs the `run.sh` next to it.
+`install-login-item.sh` makes macOS start `run.sh` when you log in, through a launchd agent. The agent starts `run.sh` again a minute after it fails, for example while the image or the token is missing, and writes its output to `~/Library/Logs/cerno-mac-runner.log`. Run it from the copy of the scripts you keep on the MacBook, because the agent runs the `run.sh` next to it.
 
 ```sh
 tools/mac-runner/install-login-item.sh
@@ -69,7 +69,7 @@ tools/mac-runner/install-login-item.sh
 
 Run it again after moving that folder, or after changing the scripts. `install-login-item.sh --uninstall` stops `run.sh` and removes the login item. Stopping `run.sh` this way deletes its VM and its runner, as Ctrl+C does.
 
-The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both. A second copy of `run.sh` stops at once, and says which process is running already.
+The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both. A second copy of `run.sh` stops at once, and says which process is running already. When that copy is the login item's, it stays stopped until you log in again or run `install-login-item.sh` again.
 
 ## Serving other repos
 
@@ -84,7 +84,7 @@ hwwilliams/captare
 
 1. Add it to the file.
 2. On GitHub, add it to the token's repos, with the same two permissions.
-3. In the repo's Settings › Actions › General, pick **Require approval for all external contributors**. `run.sh` checks this before each runner it registers, and skips a repo without it. It says so in its output once.
+3. In the repo's Settings › Actions › General, pick **Require approval for all external contributors**. `run.sh` checks this before each runner it registers, and skips a repo without it. It says so in its output once, and says too when GitHub didn't give the setting, as when the token doesn't cover the repo. Only public repos have been tried.
 4. Name the runner's labels in the repo's workflows, as `runs-on: [self-hosted, cerno-mac]`.
 
 A fork starts with Actions turned off, so turn them on in its Settings › Actions first. Runs in the original repo never reach the runner, because the runner is registered to the fork.
