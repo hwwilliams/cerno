@@ -327,7 +327,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 - The list has the changes of every version newer than the running one, with the newest first (D-173). Each version's changes are under its number, as in the [changelog](../CHANGELOG.md). A long list scrolls with the mouse, Page Up, Page Down, Home and End, and the buttons stay in view. The list starts at its top each time the dialog opens. When changes may be missing, a line above the list says so and links to the changelog on GitHub. A release that lists no change shows no list.
 - While the download runs, a bar shows how much has arrived, and Stop ends it. Esc and a click outside leave the dialog open, so a download never goes on unseen. Once the file is checked, Cerno puts it in place, which can't be stopped.
 - When the download fails, its signature doesn't match, the disk is full or Cerno can't write the file, the running version stays as it is. A warning says why.
-- On Linux only an AppImage in a folder Cerno can write to can update itself. Any other Cerno on Linux, such as one built from source, has a button that opens the release page in place of Install.
+- On Linux only an AppImage in a folder Cerno can write to can update itself. Any other Cerno on Linux, such as one from a package or built from source, has a button that opens the release page in place of Install (D-175).
 - On a Mac, Cerno can't replace itself while it runs from the `.dmg` or another place it can't write to. The dialog then asks you to move Cerno to Applications first.
 - A check at start that can't reach GitHub shows nothing.
 
