@@ -90,9 +90,10 @@ impl Write for Start {
             let (start, end) = text.split_at(text.len().min(whole.len()));
             assert!(whole.as_bytes().starts_with(start));
             if end.is_empty() {
-                left.push(match start.len() < whole.len() {
-                    true => "a crash report cut short",
-                    false => "a crash report without the end of the log",
+                left.push(if start.len() < whole.len() {
+                    "a crash report cut short"
+                } else {
+                    "a crash report without the end of the log"
                 });
             } else if !end.starts_with(b"\nThe last ") || !end.ends_with(b"\n") {
                 left.push("a crash report with the end of the log cut short");
@@ -105,9 +106,8 @@ impl Write for Start {
         }
         // The next start reads how this one ended. A marker that no one holds is deleted, and a
         // half-made one is left until it's a minute old.
-        match last_ending(&crashes) {
-            None | Some(Ending::NotClosed) | Some(Ending::HitError(_)) => {}
-            Some(Ending::ClosedOnError(report)) => assert!(found.contains(&report)),
+        if let Some(Ending::ClosedOnError(report)) = last_ending(&crashes) {
+            assert!(found.contains(&report));
         }
         assert!(
             !names(&crashes)
