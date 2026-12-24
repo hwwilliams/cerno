@@ -2491,4 +2491,15 @@ presets = [ \n  { name = \"A\", quality = 80 }, \n\n  { name = \"B\", quality = 
         assert_eq!(text.matches("\n[[export.presets]]\n").count(), 2, "{text}");
         assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
     }
+
+    #[test]
+    fn a_preset_added_to_a_list_on_one_line_follows_a_space() {
+        let (_tmp, path) = file("[export]\npresets = [{ name = \"A\", quality = 80 }]\n");
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.push(preset("B", 0, 90, 0));
+        settings.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(" }, { name = \"B\""), "{text}");
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+    }
 }
