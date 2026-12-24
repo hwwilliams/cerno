@@ -3,8 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::sidecars::tiny_jpeg;
-use super::{FEW, Write, kill_often, many};
+use super::{Write, kill_tests, tiny_jpeg};
 use crate::preview::tests::raf_with;
 use crate::sidecar::tests::{OTHER_APP, photo};
 use crate::{
@@ -58,14 +57,9 @@ impl Write for Clear {
     }
 }
 
-#[test]
-fn a_killed_clear_or_undo_leaves_each_sidecar_as_it_was_or_cleared() {
-    let test = "a_killed_clear_or_undo_leaves_each_sidecar_as_it_was_or_cleared";
-    kill_often(&Clear, module_path!(), test, FEW);
-}
-
-#[test]
-#[ignore = "kills Clear marks and its undo 10,000 times, or as many as CERNO_KILLS says"]
-fn many_killed_clears() {
-    kill_often(&Clear, module_path!(), "many_killed_clears", many());
-}
+kill_tests!(
+    Clear,
+    a_killed_clear_or_undo_leaves_each_sidecar_as_it_was_or_cleared,
+    many_killed_clears,
+    "kills Clear marks and its undo 10,000 times, or as many as CERNO_KILLS says"
+);
