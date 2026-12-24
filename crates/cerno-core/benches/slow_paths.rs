@@ -21,8 +21,8 @@ mod linux {
     use std::path::{Path, PathBuf};
 
     use cerno_core::{
-        Folder, Mark, Photo, Picture, Size, develop_picture, make_thumbnail, pair, read_sidecar,
-        scan_tree, shot_details, sort_time, write_mark,
+        Folder, Mark, Photo, Picture, Size, THUMBNAIL_SIZE, Thumbnail, develop_picture,
+        make_thumbnail, pair, read_sidecar, scan_tree, shot_details, sort_time, write_mark,
     };
     use cerno_test_files::{camera_jpeg, camera_jpeg_of, camera_raf, developable_raf_of, raf};
     use gungraun::prelude::*;
@@ -35,9 +35,12 @@ mod linux {
     const FOLDERS: usize = 3;
     const PHOTOS_EACH: usize = 20;
 
-    /// The camera JPEG's size. Its FlashPix preview is half as big, which is close to an X100VI's
-    /// 1,280 px preview, so the thumbnail is scaled down as for a real photo.
-    const JPEG_SIZE: (usize, usize) = (2400, 1600);
+    /// The size of an X100VI's 640 × 480 preview in its camera JPEG, and of the preview in its RAF.
+    const JPEG_PREVIEW: (usize, usize) = (640, 480);
+    const RAF_PREVIEW: (usize, usize) = (4416, 2944);
+
+    /// The time in the made EXIF, 2026-12-20 13:25:48 at UTC+1.
+    const TAKEN: &str = "2026-12-20T12:25:48Z";
 
     /// The raw that the develop benchmark develops. rawler cuts it to 600 × 400 px, which keeps a
     /// run under Callgrind to a few seconds.
@@ -87,6 +90,14 @@ mod linux {
         drop(files);
     }
 
+    /// Runs `work` once, uncounted, and has `check` look at what it gave, so that a benchmark
+    /// can't pass by taking another path, such as a fallback. The run also does the work that a
+    /// running app has already done once, such as rawler loading its list of cameras.
+    fn warmed<T: Sync, R: Send>(files: Files<T>, work: fn(&T) -> R, check: fn(R)) -> Files<T> {
+        check(files.run(work));
+        files
+    }
+
     fn tree() -> Files<PathBuf> {
         let (jpeg, raf) = (camera_jpeg(), camera_raf());
         let (jpeg, raf) = (jpeg.as_slice(), raf.as_slice());
@@ -96,19 +107,31 @@ mod linux {
                 [(format!("{base}.JPG"), jpeg), (format!("{base}.RAF"), raf)]
             })
         });
-        files(names, |dir, _| dir.to_owned())
+        let tree = files(names, |dir, _| dir.to_owned());
+        warmed(tree, scan_and_read_times, |times| {
+            let taken: Timestamp = TAKEN.parse().expect("the time parses");
+            assert_eq!(times.len(), FOLDERS * PHOTOS_EACH);
+            assert!(times.iter().all(|&t| t == taken), "each time is the EXIF's");
+        })
     }
 
+    /// A camera JPEG with its preview. The photo itself is 96 × 64 px, so a thumbnail made from
+    /// it in place of the preview would be smaller than a full one.
     fn jpeg() -> Files<Photo> {
-        let (w, h) = JPEG_SIZE;
-        photo(&[("DSCF0001.JPG", &camera_jpeg_of(w, h))])
+        let jpeg = camera_jpeg_of(96, 64, Some(JPEG_PREVIEW));
+        warmed(photo(&[("DSCF0001.JPG", &jpeg)]), make_thumbnail, full_size)
     }
 
-    /// A RAF whose preview is the camera JPEG, as an X100VI writes one.
+    /// A RAF whose preview is a camera JPEG with no preview of its own, as in an X100VI's RAF.
     fn raf_with_preview() -> Files<Photo> {
-        let (w, h) = JPEG_SIZE;
-        let raf = raf(&camera_jpeg_of(w, h), Some((6240, 4160)));
-        photo(&[("DSCF0001.RAF", &raf)])
+        let (w, h) = RAF_PREVIEW;
+        let raf = raf(&camera_jpeg_of(w, h, None), Some((6240, 4160)));
+        warmed(photo(&[("DSCF0001.RAF", &raf)]), make_thumbnail, full_size)
+    }
+
+    fn full_size(made: io::Result<Thumbnail>) {
+        let made = made.expect("the thumbnail is made");
+        assert_eq!(made.width.max(made.height), THUMBNAIL_SIZE);
     }
 
     fn pair_of_files() -> Files<Photo> {
@@ -118,9 +141,20 @@ mod linux {
         ])
     }
 
+    fn pair_with_details() -> Files<Photo> {
+        warmed(pair_of_files(), shot_details, |read| {
+            let film = read.expect("the details are read").film_simulation;
+            assert_eq!(film.as_deref(), Some("Classic Chrome"));
+        })
+    }
+
     fn developable() -> Files<Photo> {
         let (w, h) = RAW_SIZE;
-        photo(&[("DSCF0001.RAF", &developable_raf_of(w, h))])
+        let raf = photo(&[("DSCF0001.RAF", &developable_raf_of(w, h))]);
+        warmed(raf, develop_sharpened, |picture| {
+            let picture = picture.expect("the raw develops");
+            assert_eq!(picture.rgb.width.max(picture.rgb.height), 600);
+        })
     }
 
     // gungraun counts the instructions run inside any function whose name holds
@@ -132,8 +166,7 @@ mod linux {
     #[library_benchmark]
     #[bench::pairs(setup = tree, teardown = teardown)]
     fn scan(files: Files<PathBuf>) -> Files<PathBuf> {
-        let times = black_box(files.run(scan_and_sort));
-        assert_eq!(times.len(), FOLDERS * PHOTOS_EACH);
+        black_box(files.run(scan_and_read_times));
         files
     }
 
@@ -146,7 +179,7 @@ mod linux {
     }
 
     #[library_benchmark]
-    #[bench::pair(setup = pair_of_files, teardown = teardown)]
+    #[bench::pair(setup = pair_with_details, teardown = teardown)]
     fn details(files: Files<Photo>) -> Files<Photo> {
         black_box(files.run(shot_details)).expect("the details are read");
         files
@@ -183,7 +216,7 @@ mod linux {
         clippy::ptr_arg,
         reason = "`Files::run` hands over the folder as it holds it"
     )]
-    fn scan_and_sort(root: &PathBuf) -> Vec<Timestamp> {
+    fn scan_and_read_times(root: &PathBuf) -> Vec<Timestamp> {
         let tree = scan_tree(root).expect("the tree is read");
         let mut photos = Vec::new();
         all_photos(&tree, &mut photos);
