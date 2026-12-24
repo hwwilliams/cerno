@@ -10,13 +10,12 @@ use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use chrono::Local;
-
 use super::{
     Marker, Panic, backtrace_section, keep_newest, log_section, report_text, write_report,
 };
 use crate::log_file::{self, Homes};
 use crate::system_info::Latest;
+use crate::zone;
 
 /// How long the failing thread waits for its report (D-155).
 pub const WAIT: Duration = Duration::from_secs(2);
@@ -120,9 +119,9 @@ impl Hook {
     /// waits for the log's thread to write it (D-155). The last lines of the log go at the end.
     fn write(&self, panic: &Panic, backtrace: &Backtrace) {
         let reports = &self.reports;
-        let now = Local::now();
-        let text = report_text(&reports.system.text(), panic, now, &reports.homes);
-        let path = match write_report(&reports.folder, now.naive_local(), &text) {
+        let now = zone::now();
+        let text = report_text(&reports.system.text(), panic, &now, &reports.homes);
+        let path = match write_report(&reports.folder, now.datetime(), &text) {
             Ok(path) => path,
             Err(e) => return eprintln!("cerno: can't write a crash report: {e}"),
         };
@@ -444,7 +443,7 @@ pub(crate) mod tests {
             let crashes = folder.join("crashes");
             let old = SystemTime::now() - Duration::from_secs(3600);
             for n in 0..KEEP as u64 {
-                let at = Local::now().naive_local() - chrono::Duration::hours(1);
+                let at = zone::now().datetime() - jiff::SignedDuration::from_hours(1);
                 let path = write_report(&crashes, at, "old").unwrap();
                 let file = fs::File::options().write(true).open(&path).unwrap();
                 file.set_modified(old + Duration::from_secs(n)).unwrap();

@@ -10,11 +10,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
-
 use crate::file::{
     Exact, Renamed, Went, exists, folder_of, move_new, move_only, sync_names, write_new,
 };
+use crate::zone;
 
 /// Where deleted photos go.
 #[derive(Debug, Clone)]
@@ -313,7 +312,7 @@ fn put_in(trash: &Path, top: Option<&Path>, from: PathBuf) -> io::Result<Trashed
     let text = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         escaped(place),
-        Local::now().format("%Y-%m-%dT%H:%M:%S")
+        zone::now().strftime("%Y-%m-%dT%H:%M:%S")
     );
     let name = from.file_name().expect("a file's name");
     for n in 1..=u32::MAX {
@@ -436,7 +435,7 @@ mod tests {
         let place = fs::canonicalize(tmp.path()).unwrap();
         assert_eq!(path, format!("Path={}/a%20b%25%C3%A9.raf", place.display()));
         let date = date.strip_prefix("DeletionDate=").unwrap();
-        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap();
+        jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", date).unwrap();
         assert_eq!(shape(date), "9999±99±99T99:99:99");
 
         trashed.put_back().unwrap();
