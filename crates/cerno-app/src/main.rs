@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
+use cerno_app::installing::{self, Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_app::update;
@@ -17,6 +18,7 @@ use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
 use cerno_core::{Cache, Settings, Trash, settings};
+use cerno_update::Place;
 use log::LevelFilter;
 
 /// What the command line asks for.
@@ -99,6 +101,10 @@ fn main() -> eframe::Result {
             .with_inner_size([1200.0, 800.0]),
         ..Default::default()
     };
+    let place = Place::of_this_copy();
+    let offer = Offer::at(&place, installing::PUBLIC_KEY);
+    let restart = Restart::default();
+    let asked = restart.clone();
     let ended = eframe::run_native(
         "Cerno",
         options,
@@ -127,7 +133,9 @@ fn main() -> eframe::Result {
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
-            let mut app = app.with_checker(update::github());
+            let mut app = app
+                .with_checker(update::github())
+                .with_install(offer, asked);
             if !check_at_start {
                 app = app.without_check_at_start();
             }
@@ -158,6 +166,15 @@ fn main() -> eframe::Result {
     // Later starts reach this Cerno until its window closes.
     #[cfg(target_os = "linux")]
     drop(one_window);
+    // Once the window has closed and its files are saved, the new version opens on the same folder
+    // (D-135). This comes after the socket closes, so the new version doesn't hand its folder to
+    // this one, and after the marker is finished, so it doesn't report a crash.
+    if ended.is_ok()
+        && let Some(folder) = restart.take()
+        && let Err(e) = place.relaunch(folder.as_deref())
+    {
+        log::error!("Can't start the new version: {e}");
+    }
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     ended

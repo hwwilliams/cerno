@@ -17,6 +17,7 @@ pub mod focus;
 mod generations;
 #[cfg(test)]
 mod graphics_turn;
+pub mod installing;
 pub mod key_list;
 pub mod last_photos;
 pub mod list;
@@ -40,4 +41,5 @@ pub mod system_info;
 pub mod task;
 pub mod thumbs;
 pub mod update;
+pub mod update_dialog;
 pub mod zoom;
