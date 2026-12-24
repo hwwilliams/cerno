@@ -4,6 +4,7 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
 
 - `build-image.sh` makes the VM image, named `cerno-runner`. It runs `provision.sh` inside the VM to add what the jobs need.
 - `run.sh` waits for a job and runs it in a new VM made from that image.
+- `common.sh` holds what the two scripts share.
 
 ## What the MacBook needs
 

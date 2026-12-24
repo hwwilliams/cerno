@@ -33,7 +33,7 @@ jobs:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mac')
     # Apple Silicon (D-15). The tests that draw use Metal. MAC_RUNNER, when set, names the runner's
     # labels as a JSON list, such as ["self-hosted","cerno-mac"] for the MacBook (D-166).
-    runs-on: ${{ vars.MAC_RUNNER && fromJSON(vars.MAC_RUNNER) || 'macos-26' }}
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-26"') }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable

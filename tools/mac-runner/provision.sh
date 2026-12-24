@@ -12,8 +12,16 @@ if ! xcrun --show-sdk-path >/dev/null; then
     exit 1
 fi
 
-# libjpeg-turbo is built from source and needs cmake and nasm (D-94). build-dmg.sh uses jq.
+# Puts Homebrew's tools and Rust on the PATH, for this script and for the login shell that run.sh
+# starts the runner from.
+cat >>"$HOME/.bash_profile" <<'EOF'
 eval "$(/opt/homebrew/bin/brew shellenv)"
+if [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
+EOF
+# shellcheck source=/dev/null
+. "$HOME/.bash_profile"
+
+# libjpeg-turbo is built from source and needs cmake and nasm (D-94). build-dmg.sh uses jq.
 brew install cmake nasm jq
 
 # The workflows pick the Rust version themselves, so this only needs rustup.
@@ -22,17 +30,11 @@ curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
 # shellcheck source=/dev/null
 . "$HOME/.cargo/env"
 
-# run.sh starts the runner from a login shell, which reads this file.
-cat >>"$HOME/.bash_profile" <<'EOF'
-eval "$(/opt/homebrew/bin/brew shellenv)"
-. "$HOME/.cargo/env"
-EOF
-
 mkdir -p "$HOME/actions-runner"
 cd "$HOME/actions-runner"
-curl -fsSL -o runner.tar.gz "$url"
+curl --proto '=https' --tlsv1.2 -fsSL -o runner.tar.gz "$url"
 echo "$sha  runner.tar.gz" | shasum -a 256 -c -
 tar xzf runner.tar.gz
 rm runner.tar.gz
-# Saves the PATH above for the runner, which gives it to each job's steps.
+# Saves the PATH above in the runner's own .path file, which it gives to each job's steps.
 ./env.sh
