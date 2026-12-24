@@ -16,10 +16,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
+use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use log::LevelFilter;
 
 const PHOTOS: usize = 3000;
 const START: u64 = 128 * 1024;
@@ -106,6 +108,9 @@ fn open(folder: &Path, cache: &Path) -> [Duration; 2] {
 #[test]
 #[ignore]
 fn opening_3000_photos_is_quick() {
+    // Writes the log at its default level, as Cerno does (D-152).
+    let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
+    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let samples =
         std::env::var_os("CERNO_SAMPLES").map_or_else(|| root.join("test-photos"), PathBuf::from);
