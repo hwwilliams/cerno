@@ -717,9 +717,9 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         let tables = old.into_array_of_tables().unwrap_or_default();
         Item::ArrayOfTables(preset_tables(tables, presets))
     };
-    // The key of a list of tables has no space around it, which `presets = []` needs.
-    if was_tables
-        && slot.is_value()
+    // The key keeps the space around it from what it was. `presets = []` needs that space, and
+    // the header of a list of tables has none, so a key that changes kind loses it.
+    if was_tables != slot.is_array_of_tables()
         && let Some(mut key) = export.key_mut("presets")
     {
         key.leaf_decor_mut().clear();
@@ -2478,5 +2478,17 @@ presets = [ \n  { name = \"A\", quality = 80 }, \n\n  { name = \"B\", quality = 
   { name = \"C\", quality = 70 , long_side = 0, max_mb = 0 },
 ]"
         );
+    }
+
+    #[test]
+    fn presets_added_to_an_empty_list_get_plain_headers() {
+        let (_tmp, path) = file("[export]\npresets = []\n");
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.push(preset("A", 0, 80, 0));
+        settings.presets.push(preset("B", 0, 90, 0));
+        settings.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("\n[[export.presets]]\n").count(), 2, "{text}");
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
     }
 }
