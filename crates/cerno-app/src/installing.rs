@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use cerno_update::signature::RELEASE_KEY;
 use cerno_update::{Client, Error, Place, Release, System};
 use eframe::egui;
 
@@ -39,18 +40,18 @@ pub enum Offer {
 }
 
 impl Offer {
-    /// What the copy at `place` can offer, with `key` to check downloads against.
-    pub fn at(place: &Place, key: &'static str) -> Offer {
+    /// What the copy at `place` can offer.
+    pub fn at(place: &Place) -> Offer {
         match place {
-            Place::AppImage(_) | Place::App(_) => Offer::Install(installer(place.clone(), key)),
+            Place::AppImage(_) | Place::App(_) => Offer::Install(installer(place.clone())),
             Place::MoveToApplications => Offer::MoveToApplications,
             Place::Elsewhere => Offer::ReleasePage,
         }
     }
 }
 
-/// The installer for the copy at `place`, which checks downloads against `key`.
-fn installer(place: Place, key: &'static str) -> Installer {
+/// The installer for the copy at `place`, which checks downloads against the release key.
+fn installer(place: Place) -> Installer {
     Arc::new(move |release, stop, progress| {
         let system = System::current().ok_or_else(|| cant_replace("no Cerno is built for it"))?;
         let download = release.download_for(system).ok_or_else(|| {
@@ -66,7 +67,7 @@ fn installer(place: Place, key: &'static str) -> Installer {
         let size = download.file.size;
         progress(Step::Arrived { arrived: 0, size });
         let arrived = |arrived| progress(Step::Arrived { arrived, size });
-        cerno_update::fetch(&Client::new(), download, &to, key, stop, arrived)?;
+        cerno_update::fetch(&Client::new(), download, &to, RELEASE_KEY, stop, arrived)?;
         progress(Step::Replacing);
         place.replace_with(&to)
     })
@@ -396,16 +397,13 @@ mod tests {
     #[test]
     fn only_a_copy_that_can_replace_itself_is_offered_install() {
         let appimage = Place::AppImage("/opt/Cerno.AppImage".into());
-        assert!(matches!(Offer::at(&appimage, "key"), Offer::Install(_)));
+        assert!(matches!(Offer::at(&appimage), Offer::Install(_)));
         let app = Place::App("/Applications/Cerno.app".into());
-        assert!(matches!(Offer::at(&app, "key"), Offer::Install(_)));
+        assert!(matches!(Offer::at(&app), Offer::Install(_)));
         assert!(matches!(
-            Offer::at(&Place::MoveToApplications, "key"),
+            Offer::at(&Place::MoveToApplications),
             Offer::MoveToApplications
         ));
-        assert!(matches!(
-            Offer::at(&Place::Elsewhere, "key"),
-            Offer::ReleasePage
-        ));
+        assert!(matches!(Offer::at(&Place::Elsewhere), Offer::ReleasePage));
     }
 }
