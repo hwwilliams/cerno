@@ -1,13 +1,17 @@
-# Checks Cerno's dependencies against the RustSec list of known vulnerabilities. It fails when a
-# crate in Cargo.lock has one. A crate that's only unmaintained gives a warning. It's apart from
-# checks.yml, so a new entry in the list doesn't fail pull requests that leave the dependencies
-# alone.
+# Checks Cerno's dependencies with cargo-deny, with the settings in deny.toml (#237, D-163). It
+# fails when a crate has a known vulnerability, is unmaintained or unsound, or is a yanked version.
+# It also fails on a crate from anywhere but crates.io. A crate built in two versions gives a
+# warning. The Notices workflow checks the licences (D-124). This workflow is apart from
+# checks.yml, so a new entry in the RustSec list doesn't fail pull requests that leave the
+# dependencies alone.
 name: Audit
 
 on:
   pull_request:
     paths: &paths
       - "Cargo.lock"
+      - "fuzz/Cargo.lock"
+      - "deny.toml"
       - ".github/workflows/audit.yml"
   push:
     branches: [main]
@@ -27,10 +31,17 @@ concurrency:
 
 jobs:
   audit:
-    # One runner is enough: Cargo.lock lists the crates for every platform.
+    # One runner is enough: a lock file lists the crates for every platform.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      - run: cargo install cargo-deny --locked
+      # --locked fails the run when a lock file is out of date, rather than checking a new one.
+      - name: Check the workspace
+        run: cargo deny --locked check advisories bans sources
+      # The fuzz crate has a lock file of its own. cargo-deny reads deny.toml from the folder it
+      # runs in, so both steps use the same settings.
+      - name: Check the fuzz crate
+        if: ${{ !cancelled() }}
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check advisories bans sources

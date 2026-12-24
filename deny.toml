@@ -1,0 +1,36 @@
+# cargo-deny's settings (#237, D-163). The Audit workflow runs `cargo deny check advisories bans
+# sources` on the workspace and on the fuzz crate. The Notices workflow checks the licences (D-124),
+# so cargo-deny's licences check isn't run.
+
+[advisories]
+# A known vulnerability always fails the check. So does a crate that's unmaintained or unsound,
+# and a version that its authors yanked.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# Each crate allowed past the check has its reason and a link. Remove an entry once the crate has
+# left Cargo.lock and fuzz/Cargo.lock: cargo-deny warns about an entry that matches nothing.
+ignore = [
+    # eframe draws the window's title bar on Wayland with sctk-adwaita, which reads its font with
+    # ttf-parser. No version of ttf-parser is maintained. It goes when eframe moves off it.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser comes in through eframe. https://rustsec.org/advisories/RUSTSEC-2026-0192" },
+    # zbus 6 takes these three crates in. eframe's screen reader support uses zbus 5, and
+    # cerno-app's zbus keeps to eframe's version. Both move to zbus 6 when eframe does.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0371" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive comes in through eframe's zbus 5. https://rustsec.org/advisories/RUSTSEC-2026-0372" },
+    # cerno-core's dates and rawler both use chrono, and cerno-core's tests use chrono-tz.
+    { id = "RUSTSEC-2026-0543", reason = "chrono: cerno-core and rawler use it. https://github.com/hwwilliams/cerno/issues/245" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz: cerno-core's tests use it. https://github.com/hwwilliams/cerno/issues/245" },
+]
+
+[bans]
+# A crate built in two versions is listed, and doesn't fail the check.
+multiple-versions = "warn"
+
+[sources]
+# Crates come from crates.io only. A git dependency or another registry fails the check.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
