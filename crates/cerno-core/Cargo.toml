@@ -63,3 +63,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 # version and features as in cerno-app.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
+# Small photo files made in code, for the benchmarks.
+cerno-test-files = { path = "../cerno-test-files" }
+
+# Runs the benchmarks under Callgrind, which counts the instructions they run (#233). Valgrind runs
+# on Linux alone.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gungraun = "0.20.2"
