@@ -4,19 +4,20 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{
-    DateTime, FixedOffset, Local, LocalResult, NaiveDateTime, Offset, TimeDelta, TimeZone, Utc,
-};
 use exif::{Exif, In, Reader, Tag, Value};
+use jiff::civil::DateTime;
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::pairing::Photo;
+use crate::zone;
 
 /// The capture time from the photo's EXIF, as an instant. The JPEG is read first. A photo with
 /// only a RAF, or whose JPEG has no EXIF, uses the EXIF in the RAF's built-in preview.
 ///
 /// EXIF gives the camera's local time. With an offset (`OffsetTimeOriginal`) it becomes an exact
 /// instant. Without one it is read as this computer's local time.
-pub fn capture_time(photo: &Photo) -> Option<DateTime<Utc>> {
+pub fn capture_time(photo: &Photo) -> Option<Timestamp> {
     photo
         .jpg()
         .and_then(jpeg_time)
@@ -25,27 +26,27 @@ pub fn capture_time(photo: &Photo) -> Option<DateTime<Utc>> {
 
 /// The time a view sorts by: the capture time, or the file's modified time when the EXIF has
 /// none (D-76). A photo with neither sorts at the start of 1970.
-pub fn sort_time(photo: &Photo) -> DateTime<Utc> {
+pub fn sort_time(photo: &Photo) -> Timestamp {
     capture_time(photo)
         .or_else(|| modified(photo))
-        .unwrap_or(DateTime::UNIX_EPOCH)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read.
-pub(crate) fn modified(photo: &Photo) -> Option<DateTime<Utc>> {
+pub(crate) fn modified(photo: &Photo) -> Option<Timestamp> {
     photo
         .jpg()
         .into_iter()
         .chain(photo.raf())
         .find_map(|p| std::fs::metadata(p).ok()?.modified().ok())
-        .map(Into::into)
+        .and_then(|time| Timestamp::try_from(time).ok())
 }
 
-fn jpeg_time(path: &Path) -> Option<DateTime<Utc>> {
+fn jpeg_time(path: &Path) -> Option<Timestamp> {
     exif_time(&jpeg_exif(path).ok()??)
 }
 
-fn raf_time(path: &Path) -> Option<DateTime<Utc>> {
+fn raf_time(path: &Path) -> Option<Timestamp> {
     exif_time(&raf_exif(path).ok()??)
 }
 
@@ -134,41 +135,38 @@ pub(crate) fn text(exif: &Exif, tag: Tag) -> Option<String> {
 }
 
 /// When the photo was taken, by the camera's own clock, to the second.
-pub(crate) fn camera_time(exif: &Exif) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(&text(exif, Tag::DateTimeOriginal)?, "%Y:%m:%d %H:%M:%S").ok()
+pub(crate) fn camera_time(exif: &Exif) -> Option<DateTime> {
+    DateTime::strptime("%Y:%m:%d %H:%M:%S", text(exif, Tag::DateTimeOriginal)?).ok()
 }
 
-fn exif_time(exif: &Exif) -> Option<DateTime<Utc>> {
+fn exif_time(exif: &Exif) -> Option<Timestamp> {
     let mut local = camera_time(exif)?;
     if let Some(nanos) = text(exif, Tag::SubSecTimeOriginal).and_then(|s| subsec_nanos(&s)) {
-        local += TimeDelta::nanoseconds(nanos);
+        local = local
+            .checked_add(SignedDuration::from_nanos(nanos))
+            .unwrap_or(local);
     }
     Some(
         match text(exif, Tag::OffsetTimeOriginal).and_then(|s| parse_offset(&s)) {
-            Some(offset) => in_zone(&offset, local),
-            None => in_zone(&Local, local),
+            Some(offset) => in_zone(&TimeZone::fixed(offset), local),
+            None => in_zone(&zone::local(), local),
         },
     )
 }
 
 /// The instant a wall-clock time in `zone` names. A time repeated when clocks go back is read as
 /// the first one. A time skipped when clocks go forward, which a camera left on the old time can
-/// still write, is read with the offset in force before the change.
-fn in_zone<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> DateTime<Utc> {
-    match zone.from_local_datetime(&local) {
-        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.with_timezone(&Utc),
-        LocalResult::None => {
-            // Step back to the last wall-clock time that happened, and take its offset. A gap is
-            // usually an hour, and once was a whole day.
-            let before = (1..=48)
-                .find_map(|h| {
-                    zone.from_local_datetime(&(local - TimeDelta::hours(h)))
-                        .earliest()
-                })
-                .map_or(0, |t| t.offset().fix().local_minus_utc());
-            (local - TimeDelta::seconds(before.into())).and_utc()
-        }
-    }
+/// still write, is read with the offset in force before the change. jiff calls that rule
+/// "compatible".
+fn in_zone(zone: &TimeZone, local: DateTime) -> Timestamp {
+    // Only a time within a day of jiff's limits, the years -9999 and 9999, has no instant. It
+    // sorts at that end.
+    let limit = if local.year() < 0 {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    };
+    zone.to_timestamp(local).unwrap_or(limit)
 }
 
 /// `SubSecTimeOriginal` holds the digits after the decimal point: "93" is 0.93 s.
@@ -185,7 +183,7 @@ fn subsec_nanos(digits: &str) -> Option<i64> {
 }
 
 /// `OffsetTimeOriginal` is always "+HH:MM" or "-HH:MM". Anything else counts as no offset.
-fn parse_offset(s: &str) -> Option<FixedOffset> {
+fn parse_offset(s: &str) -> Option<Offset> {
     let b = s.as_bytes();
     if b.len() != 6 || b[3] != b':' {
         return None;
@@ -204,7 +202,7 @@ fn parse_offset(s: &str) -> Option<FixedOffset> {
     if h > 23 || m > 59 {
         return None;
     }
-    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+    Offset::from_seconds(sign * (h * 3600 + m * 60)).ok()
 }
 
 #[cfg(test)]
@@ -245,20 +243,24 @@ mod tests {
         photos.remove(0)
     }
 
-    fn utc(s: &str) -> DateTime<Utc> {
+    fn utc(s: &str) -> Timestamp {
         s.parse().unwrap()
     }
 
-    fn naive(s: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    fn naive(s: &str) -> DateTime {
+        DateTime::strptime("%Y-%m-%d %H:%M:%S", s).unwrap()
     }
 
-    fn set_modified(path: &Path, when: DateTime<Utc>) {
+    fn zone(name: &str) -> TimeZone {
+        TimeZone::get(name).unwrap()
+    }
+
+    fn set_modified(path: &Path, when: Timestamp) {
         File::options()
             .write(true)
             .open(path)
             .unwrap()
-            .set_modified(when.into())
+            .set_modified(when.try_into().unwrap())
             .unwrap();
     }
 
@@ -290,14 +292,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let jpeg = jpeg_with(&[(Tag::DateTimeOriginal, "2026:06:01 12:00:00")]);
         let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
-        let expected = in_zone(&Local, naive("2026-06-01 12:00:00"));
+        let expected = in_zone(&zone::local(), naive("2026-06-01 12:00:00"));
         assert_eq!(capture_time(&p), Some(expected));
     }
 
-    /// Uses a fixed zone, so the result doesn't depend on this computer's zone.
+    /// Takes the zones from the system's database, so the result doesn't depend on this computer's
+    /// own zone.
     #[test]
     fn local_times_follow_the_zone_and_its_clock_changes() {
-        let ny = chrono_tz::America::New_York;
+        let ny = zone("America/New_York");
         assert_eq!(
             in_zone(&ny, naive("2026-06-01 12:00:00")),
             utc("2026-06-01T16:00:00Z")
@@ -322,13 +325,13 @@ mod tests {
     #[test]
     fn a_skipped_time_east_of_utc_uses_the_offset_before_the_change() {
         // Berlin went from +01:00 to +02:00 at 02:00 on 29 March.
-        let berlin = chrono_tz::Europe::Berlin;
+        let berlin = zone("Europe/Berlin");
         assert_eq!(
             in_zone(&berlin, naive("2026-03-29 02:30:00")),
             utc("2026-03-29T01:30:00Z")
         );
         // Samoa skipped all of 30 December 2011, going from -10:00 to +14:00.
-        let samoa = chrono_tz::Pacific::Apia;
+        let samoa = zone("Pacific/Apia");
         assert_eq!(
             in_zone(&samoa, naive("2011-12-30 12:00:00")),
             utc("2011-12-30T22:00:00Z")
@@ -471,9 +474,9 @@ mod tests {
     fn parses_offsets_and_fractions() {
         assert_eq!(
             parse_offset("+05:30"),
-            FixedOffset::east_opt(5 * 3600 + 30 * 60)
+            Offset::from_seconds(5 * 3600 + 30 * 60).ok()
         );
-        assert_eq!(parse_offset("-04:00"), FixedOffset::east_opt(-4 * 3600));
+        assert_eq!(parse_offset("-04:00"), Offset::from_seconds(-4 * 3600).ok());
         assert_eq!(parse_offset("04:00"), None);
         for bad in [
             "+999999:00",
