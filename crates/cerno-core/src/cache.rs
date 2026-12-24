@@ -1245,6 +1245,23 @@ mod tests {
         })
     }
 
+    /// The camera's clock time is kept as seconds since 1970, as though it were UTC.
+    #[test]
+    fn the_capture_time_is_kept_as_seconds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
+        let cache = open(tmp.path());
+        let read = cache.details(&p).unwrap();
+        let taken = |i: &mut Inner| {
+            i.db.query_row("SELECT taken FROM details_4", [], |r| r.get(0))
+        };
+        let kept: i64 = with(&cache, taken).unwrap();
+        // 2026:12:20 13:25:48 in the EXIF.
+        assert_eq!(kept, 1_797_773_148);
+        assert_eq!(read.taken_text().as_deref(), Some("2026-12-20 13:25"));
+        assert_eq!(cache.details(&p).unwrap(), read);
+    }
+
     #[test]
     fn details_are_read_once_and_then_come_from_the_cache() {
         let tmp = tempfile::tempdir().unwrap();
