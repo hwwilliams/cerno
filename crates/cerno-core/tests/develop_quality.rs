@@ -56,7 +56,7 @@ const TILE: usize = 400;
 const FINE_BLUR: f32 = 0.7;
 
 #[test]
-#[ignore = "reads test-photos/, which git doesn't hold"]
+#[ignore = "reads the owner's sample photos, which git doesn't hold"]
 fn developed_raws_keep_their_tuning() {
     let folder = sample_folder();
     let photos = scan_folder(&folder).unwrap_or_else(|e| {

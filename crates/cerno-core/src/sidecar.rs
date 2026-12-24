@@ -604,7 +604,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "needs exiftool, and test-photos/, which git doesn't hold"]
+    #[ignore = "needs exiftool, and the owner's sample photos, which git doesn't hold"]
     fn exiftool_reads_the_turn() {
         let samples = cerno_test_files::sample_folder();
         let tmp = folder(&[]);

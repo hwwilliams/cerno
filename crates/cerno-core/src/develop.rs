@@ -579,11 +579,7 @@ pub(crate) mod tests {
         assert_eq!(done.pixels, [0, 0, 0, 255, 255, 255]);
     }
 
-    fn sample(name: &str) -> std::path::PathBuf {
-        cerno_test_files::sample_folder().join(name)
-    }
-
-    /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
+    /// Needs the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn the_samples_give_their_dynamic_range() {
@@ -594,7 +590,7 @@ pub(crate) mod tests {
             // D-Range Priority Strong.
             ("DSCF2446.RAF", 2),
         ] {
-            let preview = raf_preview(&sample(name)).unwrap();
+            let preview = raf_preview(&cerno_test_files::sample_folder().join(name)).unwrap();
             let exif = exif_block(&preview.jpeg).unwrap();
             assert_eq!(dynamic_range_stops(&exif), Some(stops), "{name}");
         }

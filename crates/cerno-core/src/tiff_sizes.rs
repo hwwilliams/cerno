@@ -609,9 +609,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn every_sample_raf_passes() {
-        let folder = cerno_test_files::sample_folder();
         let mut rafs = 0;
-        for entry in std::fs::read_dir(folder).unwrap() {
+        for entry in std::fs::read_dir(cerno_test_files::sample_folder()).unwrap() {
             let path = entry.unwrap().path();
             if path
                 .extension()
