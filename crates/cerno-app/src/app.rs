@@ -2545,7 +2545,7 @@ impl eframe::App for App {
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(250.0)
-            .min_size(200.0)
+            .min_size(202.0)
             .max_size(500.0)
             .show(ui, |ui| self.side(ui));
         let around = egui::Frame::central_panel(ui.style()).fill(look::VIEW);
