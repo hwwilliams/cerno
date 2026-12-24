@@ -1,18 +1,20 @@
-# Checks Cerno's dependencies against the RustSec list of known vulnerabilities. It fails when a
-# crate in Cargo.lock has one. A crate that's only unmaintained gives a warning. It's apart from
-# checks.yml, so a new entry in the list doesn't fail pull requests that leave the dependencies
-# alone.
+# Checks Cerno's dependencies with cargo-deny, with the settings in deny.toml (#237, D-163). The
+# test plan's "The dependency check" says what fails the run. This workflow is apart from
+# checks.yml, so a new entry in the RustSec list doesn't fail pull requests that leave the
+# dependencies alone.
 name: Audit
 
 on:
   pull_request:
     paths: &paths
       - "Cargo.lock"
+      - "fuzz/Cargo.lock"
+      - "deny.toml"
       - ".github/workflows/audit.yml"
   push:
     branches: [main]
     paths: *paths
-  # The list grows while Cargo.lock stays the same. Mondays at 06:00 UTC.
+  # The list grows while the lock files stay the same. Mondays at 06:00 UTC.
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -27,10 +29,34 @@ concurrency:
 
 jobs:
   audit:
-    # One runner is enough: Cargo.lock lists the crates for every platform.
+    # One runner is enough: a lock file lists the crates for every platform.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      # After the cache, which then holds cargo-deny and saves building it each time. Only main
+      # saves it, as in fuzz.yml.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # A set version, as fuzz.yml sets cargo-fuzz's. A new release can change what fails.
+      - id: install
+        run: cargo install cargo-deny --locked --version 0.22.3
+      # cargo-deny reads which versions are yanked from cargo's copy of the crates.io index, and
+      # cargo keeps an entry that already lists the locked version. The copy the cache restored
+      # could miss a version yanked since, so the checks fetch the entries again.
+      - run: rm -rf "${CARGO_HOME:-$HOME/.cargo}/registry/index"
+      # --locked fails the run when a lock file is out of date, rather than checking a new one.
+      # -D index-failure fails it when an index entry can't be read, since cargo-deny then can't
+      # tell whether a version was yanked.
+      - name: Check the workspace
+        run: cargo deny --locked check -D index-failure advisories bans sources
+      # The fuzz crate has a lock file of its own. cargo-deny looks for deny.toml from the
+      # manifest's folder upwards, so both steps use the root's. Most of deny.toml's ignore entries
+      # are for crates that only the workspace has, so this step doesn't warn about entries it
+      # never uses.
+      - name: Check the fuzz crate
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          cargo deny --locked --manifest-path fuzz/Cargo.toml
+          check -D index-failure -A advisory-not-detected advisories bans sources

@@ -599,6 +599,17 @@ impl ExportDialog {
         self.opening |= self.open.is_none();
     }
 
+    /// Closes the dialog. An export that's running goes on.
+    pub fn close(&mut self) {
+        self.opening = false;
+        self.open = None;
+    }
+
+    /// Whether anything was changed since the dialog opened (D-39).
+    pub fn has_changes(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.picked != open.start)
+    }
+
     /// Whether an export is running. Another can't start until it ends (D-47).
     pub fn is_running(&self) -> bool {
         self.run.is_some()

@@ -79,10 +79,9 @@ jobs:
             options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
           - test: raf
             options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
-          # A develop takes far longer and more memory. A single allocation may pass the memory
-          # limit until rawler stops asking for more than the file holds (#188).
+          # A develop takes far longer and more memory.
           - test: develop
-            options: -rss_limit_mb=3072 -malloc_limit_mb=40000 -timeout=60 -max_len=65536
+            options: -rss_limit_mb=3072 -timeout=60 -max_len=65536
           - test: sidecar
             options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
           - test: settings

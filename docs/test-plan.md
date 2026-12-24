@@ -39,7 +39,17 @@ A pull request with the label has to pass on a Mac before it merges. Never take 
 
 In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
 
-The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week.
+The Audit workflow checks where each dependency comes from and whether it has a known problem. [The dependency check](#the-dependency-check) describes it.
+
+Branch protection on `main` holds these rules (#26, #122). They apply to the repo's admins too.
+
+- Every change reaches `main` through a pull request. The pull request needs no approval, because GitHub doesn't let authors approve their own pull requests. Cerno has one maintainer, so no one else could approve them.
+- A pull request merges only when `check (ubuntu-22.04)` and `check (macos)` have passed. A Mac check skipped for want of the label counts as passed.
+- Every review conversation on the pull request has to be resolved before it merges.
+- The Audit check isn't required. It runs on a pull request only when the dependencies change, so GitHub would wait for it forever on every other pull request.
+- GitHub refuses a force push to `main`. It also refuses to delete `main`.
+
+GitHub checks every pull request in a stack against these rules, as if each one targeted `main`. So when a stack merges, the chosen pull request and every one below it have to pass them.
 
 Unit tests sit next to their code. They cover:
 
@@ -70,6 +80,8 @@ Unit tests sit next to their code. They cover:
 - **Clear marks:** the count in the dialog with a filter on and with other folders added, and clear then undo leaving every sidecar byte for byte (#13). That covers a sidecar Cerno deleted (D-42), one another app wrote (D-85), one with a turn, one reached through a link and one another app renamed. A clearing that partly fails gives one message, and its undo can be tried again.
 
 - **One Cerno for each user:** a second start hands over its folder or brings the window to the front, `--new-window` and a missing `$XDG_RUNTIME_DIR` start a window of their own, and a socket left without its lock is replaced (D-140). The socket refuses a folder that others can open, a path that's too long, has a NUL or names no folder, and a sender that stalls. A flood of requests leaves the last one. The window opens a folder that arrives once marks are applied, an export ends, or a dialog with unsaved changes closes (D-142). Each test has a runtime folder of its own in a temp folder, and only `main` reads `$XDG_RUNTIME_DIR`, so a test never reaches a Cerno that's open on the desktop.
+- **Drops on the window:** the first of several dropped folders opens, and the window doesn't ask to come to the front. A dropped photo, or one the Mac sends, opens its folder at that photo. A drop waits for a dialog with changes to close, and a hint names the folder while something is dragged over the window (D-161).
+- **Crash reports:** a panic on the test's thread and on another thread each write a report with the message, the place, the thread, a backtrace and the version (#182). A home folder named in the panic message shows as `~`. The ten newest reports stay, and the last 200 lines of the log end each one. A marker that a running Cerno holds is never read as a crash, and one left by a process that ended gives the right warning. Tests that set off a panic run in a child copy of the test binary, so the panic hook never reaches the other tests. They write to temp folders, never the real state or log folders. The panics set off on purpose exist only in test builds, never in a release. Window tests check the warning and its Show in folder button.
 
 Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
 
@@ -101,7 +113,39 @@ cargo run --manifest-path fuzz/Cargo.toml --example seeds
 cargo +nightly fuzz run sidecar -- -max_total_time=600
 ```
 
-The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on.
+The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+
+### The dependency check
+
+The Audit workflow (`.github/workflows/audit.yml`) runs cargo-deny with the settings in `deny.toml` (D-163). It checks the workspace's `Cargo.lock` and the fuzz crate's own `Cargo.lock`. It runs when a pull request or a push to `main` changes one of them or `deny.toml`. It also runs on Mondays at 06:00 UTC, because the RustSec list of advisories grows while the lock files stay the same. Most pull requests don't run it, so it isn't a required check.
+
+The run fails on any of these:
+
+- a crate with a known vulnerability;
+- an unmaintained or unsound crate;
+- a yanked version;
+- a crate from a git repository, or from a registry other than crates.io;
+- a lock file that is out of date;
+- an entry in the crates.io index that can't be read, since the check then can't tell whether a version was yanked.
+
+A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
+
+When the run fails:
+
+- **An advisory:** if a fixed version exists, update to it with `cargo update -p <crate>`. When none does, `cargo tree -i <crate>` shows what brings the crate in. A crate that egui, eframe, wgpu or rawler brings in has to wait for them. So add its advisory's ID to the `ignore` list in `deny.toml`, with the reason and a link to the advisory. A crate that Cerno itself chose gets an issue, and its entry links to that issue. Ask the owner before adding a vulnerability to the list.
+- **A git dependency or another registry:** use the crate's release on crates.io.
+- **An out-of-date lock file:** a change to cerno-core's dependencies changes the fuzz crate's `Cargo.lock` too. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml`, and commit `fuzz/Cargo.lock`.
+
+cargo-deny warns about an `ignore` entry whose advisory isn't in the workspace's `Cargo.lock`. Remove the entry once neither lock file has its crate. The fuzz crate's run doesn't give that warning, so an entry for a crate that only the fuzz crate has needs a look by hand.
+
+To run the check here, install the version that the Audit workflow names, and run the workflow's two commands from the repository's root. cargo-deny reads yanked versions from cargo's own copy of the crates.io index. So run `cargo update --dry-run` first, which brings that copy up to date without changing `Cargo.lock`:
+
+```
+cargo install cargo-deny --locked --version <the version in audit.yml>
+cargo update --dry-run
+cargo deny --locked check -D index-failure advisories bans sources
+cargo deny --locked --manifest-path fuzz/Cargo.toml check -D index-failure -A advisory-not-detected advisories bans sources
+```
 
 ## Speed targets
 
@@ -128,7 +172,10 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Changes by other apps:** photos copied from a card into the open folder join the view. A folder on a network drive opens with the message about other computers' changes.
 - **Displays:** thumbnails and text are sharp on a high-density display.
 - **Other apps:** open marked photos in Adobe Bridge, digiKam and darktable, and compare with what [XMP sidecars](xmp.md#other-apps) expects.
-- **One Cerno:** with Cerno open, `cerno <another folder>` opens that folder in the same window, on Wayland and on X11 (see [Testing the window](#testing-the-window)). After `kill -9` of the open Cerno, the next start opens normally. On a Mac, a folder dropped on the Dock icon opens in the window.
+- **One Cerno:** with Cerno open, `cerno <another folder>` opens that folder in the same window, on Wayland and on X11 (see [Testing the window](#testing-the-window)). After `kill -9` of the open Cerno, the next start opens normally.
+- **Opening on a Mac:** a folder dropped on the Dock icon opens in the window, and so does a folder opened with Cerno from the Finder's Open With menu. `open -a Cerno <folder>` opens the folder, both with Cerno open and with it closed (D-160).
+- **Dropping on the window:** a folder dragged from the file manager onto the window opens, on X11 and on a Mac. A dropped photo opens its folder at that photo. A hint names the folder while it's dragged over the window (D-161).
+- **Crash reports:** after `kill -9` of the open Cerno, the next start says that Cerno didn't close properly. Do this with the AppImage and with `Cerno.app`, which also shows that each can write to its crashes folder. Logging out with Cerno open shows no warning at the next start, on Wayland, on X11 and on a Mac. Quit Cerno on a Mac shows none either. A release build has no way to set off a panic, so the reports themselves are checked by the tests, on Linux and on a Mac.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
 - **Update:** install the release before this one, then start it. The AppImage, and `Cerno.app` in Applications, each show "Update to" in the status bar a few seconds after they start. Install downloads the new version. Then "Restart to update" opens the new version on the same folder, and Settings › About names it (D-135). `Cerno.app` run from the `.dmg` asks to be moved to Applications first. With no network, Cerno opens a folder as fast as with one, and Check now says it can't reach GitHub.
 

@@ -104,6 +104,14 @@ pub struct SettingsDialog {
     pub(crate) update_line: Option<Line>,
     /// Whether Check now was clicked since the window last took this.
     pub(crate) check_asked: bool,
+    /// The folder the log is written to. None when Cerno runs without a log file.
+    pub log_folder: Option<PathBuf>,
+    /// Whether Show logs was clicked since the window last took this.
+    pub(crate) logs_asked: bool,
+    /// Whether Copy system info was clicked since the window last took this.
+    pub(crate) copy_asked: bool,
+    /// Whether settings were saved since the window last took this.
+    pub(crate) saved: bool,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -202,6 +210,8 @@ struct Open {
     saving: Option<Task<Saved>>,
     /// What the cache holds has been counted for the Cache section.
     counted: bool,
+    /// Cerno writes a log file, so Show logs has a folder to open.
+    has_logs: bool,
     /// The dialog hasn't been drawn yet, so nothing in it has the keyboard focus.
     new: bool,
 }
@@ -234,9 +244,18 @@ impl SettingsDialog {
             section: Section::default(),
             update_line: None,
             check_asked: false,
+            log_folder: None,
+            logs_asked: false,
+            copy_asked: false,
+            saved: false,
             open: None,
             held: cache.map(Held::new),
         }
+    }
+
+    /// The cache, when Cerno runs with one.
+    pub(crate) fn cache(&self) -> Option<Arc<Cache>> {
+        self.held.as_ref().map(|held| held.cache.clone())
     }
 
     pub fn is_open(&self) -> bool {
@@ -273,12 +292,23 @@ impl SettingsDialog {
             ask: false,
             saving: None,
             counted: false,
+            has_logs: self.log_folder.is_some(),
             new: true,
         });
         open.show_presets(&presets);
     }
 
-    fn close(&mut self) {
+    /// Whether anything differs from the file, or a save is still under way.
+    pub fn has_changes(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.is_changed() || open.saving.is_some())
+    }
+
+    /// Whether the dialog shows a problem with reading the file or with the last save.
+    pub fn shows_problem(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.problem.is_some())
+    }
+
+    pub fn close(&mut self) {
         self.open = None;
         if let Some(held) = &mut self.held {
             held.not_emptied = None;
@@ -311,6 +341,7 @@ impl SettingsDialog {
         let saved = open.take_in_save();
         if saved {
             self.in_use.clone_from(&open.saved);
+            self.saved = true;
             // What's behind the dialog is drawn already, with the old settings.
             ctx.request_discard("settings were saved");
             if let (Some(held), Some(folder)) = (&mut self.held, moved_to)
@@ -384,7 +415,13 @@ impl SettingsDialog {
             Some(Button::Marking(click)) => self.marking_clicked(click),
             Some(Button::Export(click)) => self.export_clicked(click),
             Some(Button::Cache(click)) => self.cache_clicked(ctx, click),
-            Some(Button::CheckNow) => self.check_asked = true,
+            Some(Button::About(about::Click::CheckNow)) => self.check_asked = true,
+            Some(Button::About(about::Click::ShowLogs)) => self.logs_asked = true,
+            Some(Button::About(about::Click::CopySystemInfo)) => {
+                self.copy_asked = true;
+                // The window copies it in the next frame.
+                ctx.request_repaint();
+            }
             None => {}
         }
         emptied
@@ -408,7 +445,7 @@ enum Button {
     Marking(marking::Click),
     Export(export::Click),
     Cache(cache::Click),
-    CheckNow,
+    About(about::Click),
 }
 
 impl Open {
@@ -431,12 +468,14 @@ impl Open {
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
+                log::warn!("{why}");
                 self.problem = Some(why);
                 return true;
             }
             Ok(Saved::Failed(why)) => why,
             Err(_) => "Saving the settings stopped partway.".to_owned(),
         };
+        log::error!("{failed}");
         self.problem = Some(failed);
         false
     }
@@ -556,8 +595,8 @@ impl Open {
                                 .map(Button::Cache);
                         }
                         Section::About => {
-                            let asked = self.about_section(ui, can_save, around.update_line);
-                            clicked = asked.then_some(Button::CheckNow);
+                            clicked = (self.about_section(ui, can_save, around.update_line))
+                                .map(Button::About);
                         }
                     });
                 });

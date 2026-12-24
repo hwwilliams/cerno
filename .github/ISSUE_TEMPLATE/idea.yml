@@ -1,0 +1,21 @@
+name: Idea
+description: Suggest something Cerno could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you're trying to do
+      description: Describe the task you want to get done with your photos.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How you do it today
+      description: Say how you get it done now, in Cerno or in another app, and what gets in the way.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: Describe what Cerno could do, if you have something in mind.

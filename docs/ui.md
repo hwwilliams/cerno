@@ -16,7 +16,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button or given on the command line. Cerno reopens the last one at start (D-77). Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno reopens the last top folder at start. Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
@@ -177,6 +177,8 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
 
+While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
+
 ### Shot details
 
 The status bar shows the current photo's file name, file kind, shutter, aperture and ISO. A detail the photo doesn't have leaves its slot empty.
@@ -259,6 +261,10 @@ The border bar takes the same place as the crop bar. It holds (D-57):
 - **Save** (Enter), **Cancel** (Esc) and **Remove border** (Backspace) work as they do in crop mode. With photos selected, Save gives every selected photo the same border.
 
 A new border starts from the last one saved. A photo with a border has a small square badge under its thumbnail.
+
+### After a crash
+
+When the last Cerno closed on an error, or didn't close properly, a warning shows near the bottom of the window at the next start (D-159). It has the warning triangle, and it stays until its Close button closes it. When the last Cerno saved a crash report, the warning's Show in folder button selects the report in the file manager (D-102). The report is a text file that the user can read before sending it to anyone (D-154, D-155).
 
 ### Dialogs
 
@@ -373,7 +379,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
 | Cache | The folder the cache is in, with buttons to pick another and to go back to the default one (D-115). Its size limit in megabytes, which is 1 GB by default (D-55). How much it holds now, and a button that empties it at once (D-116). It holds thumbnails, shot details and the last photo viewed in each folder (D-104). |
-| About | The version of Cerno in use, with a Show logs button beside it that opens the log folder (D-147). Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
+| About | The version of Cerno in use, with a Show logs button beside it that opens the log folder (D-147). Beside those, a Copy system info button copies Cerno's version and the system's details for a bug report (D-162). A short message at the bottom of the window then says they were copied. Whether to check for a newer version when Cerno starts, on by default (D-134). A Check now button, which says when it can't reach GitHub. |
 
 The settings file also has keys that Settings has no control for. `log_level` sets which lines the log keeps: `"error"`, `"warn"`, `"info"` or `"debug"`, which is `"info"` by default (D-149). It goes at the top of the file, before the first section:
 

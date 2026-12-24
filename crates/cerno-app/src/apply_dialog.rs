@@ -145,6 +145,23 @@ impl ApplyDialog {
         self.open.get_or_insert_default();
     }
 
+    /// Closes the dialog, unless it's applying the marks.
+    pub fn close(&mut self) {
+        if !self.is_running() {
+            self.open = None;
+        }
+    }
+
+    /// Whether the marks are being applied.
+    pub fn is_running(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.run.is_some())
+    }
+
+    /// Whether a photo or a group was left out of the plan, or put back in (D-39).
+    pub fn has_changes(&self) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.live.plan.is_changed())
+    }
+
     /// Stops applying after the photo it's at.
     pub fn stop(&self) {
         let run = self.open.as_ref().and_then(|open| open.run.as_ref());
