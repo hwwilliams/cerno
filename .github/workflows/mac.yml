@@ -32,12 +32,12 @@ jobs:
     # Apple Silicon (D-15). The tests that draw use Metal.
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Keeps the compiled dependencies between runs. Only a push to main saves them, and pull
       # requests start from there. Copies from pull requests would fill GitHub's 10 GB limit and
       # push main's out.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked
