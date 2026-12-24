@@ -717,12 +717,21 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         let tables = old.into_array_of_tables().unwrap_or_default();
         Item::ArrayOfTables(preset_tables(tables, presets))
     };
+    if was_tables == slot.is_array_of_tables() {
+        return;
+    }
     // The key keeps the space around it from what it was. `presets = []` needs that space, and
-    // the header of a list of tables has none, so a key that changes kind loses it.
-    if was_tables != slot.is_array_of_tables()
-        && let Some(mut key) = export.key_mut("presets")
+    // the header of a list of tables has none, so a key that changes kind loses it. A comment
+    // above the list goes above the first preset.
+    let above = export.key_mut("presets").and_then(|mut key| {
+        let decor = std::mem::take(key.leaf_decor_mut());
+        Some(decor.prefix()?.as_str()?.to_owned())
+    });
+    if let Some(above) = above.filter(|above| above.contains('#'))
+        && let Some(tables) = export.get_mut("presets")
+        && let Some(first) = tables.as_array_of_tables_mut().and_then(|t| t.get_mut(0))
     {
-        key.leaf_decor_mut().clear();
+        first.decor_mut().set_prefix(format!("\n{above}"));
     }
 }
 
@@ -2041,6 +2050,23 @@ limit_mb = 500
         }
     }
 
+    /// Changes the presets in the file holding `text`, and gives the file as it was saved.
+    fn with_presets(text: &str, change: impl FnOnce(&mut Vec<Preset>)) -> String {
+        let (_tmp, path) = file(text);
+        let mut settings = Settings::load(&path).unwrap();
+        change(&mut settings.presets);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+        fs::read_to_string(&path).unwrap()
+    }
+
+    /// The `presets = [...]` list in `text`.
+    fn presets_list(text: &str) -> &str {
+        let start = text.find("presets = [").unwrap();
+        let end = text[start..].find("]\n").unwrap();
+        &text[start..=start + end]
+    }
+
     #[test]
     fn presets_on_one_line_keep_their_comments_when_moved() {
         let (_tmp, path) = file(
@@ -2059,10 +2085,8 @@ presets = [ # mine
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
         let text = fs::read_to_string(&path).unwrap();
-        let start = text.find("presets = [").unwrap();
-        let end = text[start..].find("]\n").unwrap();
         assert_eq!(
-            &text[start..=start + end],
+            presets_list(&text),
             r#"presets = [ # mine
   { name = "B", quality = 90 , long_side = 0, max_mb = 0 }, # for the lab
   # small
@@ -2413,24 +2437,6 @@ presets = [ # mine
         }
     }
 
-    /// The `presets = [...]` list in `text`.
-    fn presets_list(text: &str) -> &str {
-        let start = text.find("presets = [").unwrap();
-        let end = text[start..].find("]\n").unwrap();
-        &text[start..=start + end]
-    }
-
-    /// Saves the presets in the file holding `text` with the first two swapped, and gives the
-    /// list as it was written.
-    fn swapped(text: &str) -> String {
-        let (_tmp, path) = file(text);
-        let mut settings = Settings::load(&path).unwrap();
-        settings.presets.swap(0, 1);
-        settings.save(&path).unwrap();
-        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
-        presets_list(&fs::read_to_string(&path).unwrap()).to_owned()
-    }
-
     #[test]
     fn a_size_under_a_megabyte_says_so() {
         assert_eq!(megabytes(0), "0 MB");
@@ -2454,52 +2460,45 @@ presets = [ # mine
 
     #[test]
     fn presets_on_one_line_stay_on_one_line() {
-        let text = r#"[export]
-presets = [{ name = "A", quality = 80 }, { name = "B", quality = 90 }]
-"#;
-        assert_eq!(
-            swapped(text),
-            r#"presets = [{ name = "B", quality = 90 , long_side = 0, max_mb = 0 }, { name = "A", quality = 80 , long_side = 0, max_mb = 0 }]"#
-        );
+        let a = r#"{ name = "A", long_side = 0, quality = 80, max_mb = 0 }"#;
+        let b = r#"{ name = "B", long_side = 0, quality = 90, max_mb = 0 }"#;
+        let text = with_presets(&format!("[export]\npresets = [{a}, {b}]\n"), |presets| {
+            presets.swap(0, 1);
+        });
+        assert_eq!(presets_list(&text), format!("presets = [{b}, {a}]"));
     }
 
     #[test]
     fn the_blank_lines_and_spaces_in_a_list_stay_in_their_places() {
+        let [a, b, c] = ["A", "B", "C"].map(|name| {
+            format!("{{ name = \"{name}\", long_side = 0, quality = 80, max_mb = 0 }}")
+        });
         // A blank line after the first preset, and a space at the end of some lines.
-        let text = "[export]
-presets = [ \n  { name = \"A\", quality = 80 }, \n\n  { name = \"B\", quality = 90 },
-  { name = \"C\", quality = 70 },
-]
-";
-        assert_eq!(
-            swapped(text),
-            "presets = [ \n  { name = \"B\", quality = 90 , long_side = 0, max_mb = 0 }, \n
-  { name = \"A\", quality = 80 , long_side = 0, max_mb = 0 },
-  { name = \"C\", quality = 70 , long_side = 0, max_mb = 0 },
-]"
-        );
+        let list = |first: &str, second: &str| {
+            format!("presets = [ \n  {first}, \n\n  {second},\n  {c},\n]")
+        };
+        let text = format!("[export]\n{}\n", list(&a, &b));
+        let text = with_presets(&text, |presets| presets.swap(0, 1));
+        assert_eq!(presets_list(&text), list(&b, &a));
     }
 
     #[test]
     fn presets_added_to_an_empty_list_get_plain_headers() {
-        let (_tmp, path) = file("[export]\npresets = []\n");
-        let mut settings = Settings::load(&path).unwrap();
-        settings.presets.push(preset("A", 0, 80, 0));
-        settings.presets.push(preset("B", 0, 90, 0));
-        settings.save(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(text.matches("\n[[export.presets]]\n").count(), 2, "{text}");
-        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+        for comment in ["", "# my sizes\n"] {
+            let text = with_presets(&format!("[export]\n{comment}presets = []\n"), |presets| {
+                presets.extend([preset("A", 0, 80, 0), preset("B", 0, 90, 0)]);
+            });
+            assert_eq!(text.matches("\n[[export.presets]]\n").count(), 2, "{text}");
+            let first = format!("{comment}[[export.presets]]\nname = \"A\"");
+            assert!(text.contains(&first), "{text}");
+            assert_eq!(text.matches("# my sizes").count(), comment.lines().count());
+        }
     }
 
     #[test]
     fn a_preset_added_to_a_list_on_one_line_follows_a_space() {
-        let (_tmp, path) = file("[export]\npresets = [{ name = \"A\", quality = 80 }]\n");
-        let mut settings = Settings::load(&path).unwrap();
-        settings.presets.push(preset("B", 0, 90, 0));
-        settings.save(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
+        let text = "[export]\npresets = [{ name = \"A\", quality = 80 }]\n";
+        let text = with_presets(text, |presets| presets.push(preset("B", 0, 90, 0)));
         assert!(text.contains(" }, { name = \"B\""), "{text}");
-        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
     }
 }

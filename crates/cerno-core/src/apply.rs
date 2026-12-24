@@ -863,8 +863,8 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::tests::save_with_the_old_time;
-    use crate::sidecar::tests::{OTHER_APP, folder, names, photo};
+    use crate::file::tests::{save_with_the_old_time, set_mode};
+    use crate::sidecar::tests::{OTHER_APP, folder, is_root, names, photo};
     use crate::sidecar::write_mark;
 
     /// A folder with the photo `a`, a RAF and a JPEG that hold their own names, marked to move `to`.
@@ -1628,6 +1628,26 @@ mod tests {
     }
 
     #[test]
+    fn a_raf_that_goes_after_its_copy_keeps_the_copy_of_its_jpeg_too() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        let (raf, taken) = (tmp.path().join("a.raf"), to.path().join("a.jpg"));
+        hooks::on_read(move |read| {
+            if read.extension().is_some_and(|ext| ext == "jpg") {
+                fs::remove_file(&raf).unwrap();
+                fs::write(&taken, "theirs").unwrap();
+            }
+        });
+        let error = going(&a, to.path(), |going| going.copy().unwrap_err()).to_string();
+        let there = names(to.path());
+        assert!(there[0].starts_with(".cerno-"), "{there:?}");
+        assert_eq!(there[1..], ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(error.contains(&there[0]), "{error}");
+        let jpeg = fs::read_to_string(to.path().join(&there[0])).unwrap();
+        assert_eq!(jpeg, "a.jpg");
+    }
+
+    #[test]
     fn a_copy_that_cant_go_keeps_the_rest_of_the_photo_with_it() {
         for edited in ["a.jpg", "a.raf"] {
             let (tmp, a) = marked_with_more();
@@ -1698,31 +1718,6 @@ mod tests {
         assert!(error.contains(&hidden), "{error}");
         let kept = |name: &str| fs::read_to_string(to.path().join(name)).unwrap();
         assert_eq!([kept(&hidden), kept("a.raf")], ["a.raf", "theirs"]);
-    }
-
-    #[test]
-    fn a_copy_that_has_its_name_brings_the_rest_when_its_original_goes() {
-        let (tmp, a) = marked_with_more();
-        let to = tempfile::tempdir().unwrap();
-        let error = going(&a, to.path(), |going| {
-            let (mut copies, mut originals) = (Vec::new(), Vec::new());
-            let mut steps = Steps::default();
-            let sidecar = going.new_sidecar().unwrap();
-            going.copy_files(&mut copies, &mut originals).unwrap();
-            let (file, mut copy) = copies.remove(0);
-            steps.add(&mut copy, file, &going.at(file), None).unwrap();
-            fs::remove_file(file).unwrap();
-            going.give_up(
-                steps,
-                sidecar,
-                copies,
-                &originals,
-                io::Error::other("no room"),
-            )
-        });
-        assert!(error.to_string().contains("a.raf is left there"), "{error}");
-        assert_eq!(names(to.path()), ["a.jpg", "a.raf", "a.xmp"]);
-        assert_eq!(names(tmp.path()), ["a.jpg", "a.xmp"]);
     }
 
     #[test]
@@ -2241,12 +2236,13 @@ mod tests {
     /// macOS may not let Cerno look into the trash. Elsewhere, that's an error.
     #[test]
     fn a_trash_that_cant_be_looked_at_is_an_error_except_on_a_mac() {
-        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
-        let mode = |mode| fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode));
-        mode(0).unwrap();
+        set_mode(tmp.path(), 0);
         let refused = refuse_other_sidecar(&tmp.path().join("a.xmp"), None);
-        mode(0o700).unwrap();
+        set_mode(tmp.path(), 0o700);
         assert_eq!(refused.is_ok(), cfg!(target_os = "macos"), "{refused:?}");
     }
 
