@@ -748,6 +748,7 @@ pub(crate) mod tests {
         let path = tmp.path().join("a.xmp");
         let was = fs::read(&path).unwrap();
         let before = write_mark_keeping(&a, None).unwrap();
+        assert_eq!(before.mark(), Some(&Mark::Delete));
         assert_eq!(read_sidecar(&a).unwrap(), (None, Some(6)));
         put_back(&a, &before).unwrap();
         assert_eq!(fs::read(&path).unwrap(), was);
@@ -914,6 +915,7 @@ pub(crate) mod tests {
         fs::remove_file(tmp.path().join("a.jpg")).unwrap();
         let err = write_mark(&a, Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), "the photo isn't there any more");
         assert!(names(tmp.path()).is_empty());
     }
 
@@ -1283,5 +1285,24 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt;
         let file = tempfile::tempfile().unwrap();
         file.metadata().unwrap().uid() == 0
+    }
+
+    #[test]
+    fn a_sidecar_another_app_makes_after_cerno_deleted_its_own_keeps_its_fields() {
+        let tmp = folder(&[("a.jpg", "")]);
+        write_mark(&photo(tmp.path(), "a"), Some(&moved("./picks"))).unwrap();
+        // Clearing the mark deletes the sidecar Cerno made (D-42). Then another app makes one.
+        let before = write_mark_keeping(&photo(tmp.path(), "a"), None).unwrap();
+        assert_eq!(names(tmp.path()), ["a.jpg"]);
+        fs::write(tmp.path().join("a.xmp"), OTHER_APP.replace("RATING", "3")).unwrap();
+
+        let a = photo(tmp.path(), "a");
+        put_back(&a, &before).unwrap();
+        assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
+        let text = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+        assert!(
+            text.contains("harbour") && text.contains(r#"xmp:Rating="3""#),
+            "{text}"
+        );
     }
 }
