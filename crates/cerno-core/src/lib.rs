@@ -28,6 +28,7 @@ pub mod sidecar;
 pub mod stream;
 pub mod system_info;
 pub mod thumb;
+mod tiff_sizes;
 pub mod trash;
 pub mod view;
 pub mod watch;
