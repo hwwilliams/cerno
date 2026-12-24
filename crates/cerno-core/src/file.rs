@@ -1642,6 +1642,16 @@ pub(crate) mod tests {
         sync_names(&tmp.path().join("gone/a")).unwrap_err();
     }
 
+    /// Linux can't sync the folders under `/proc`, as on some network disks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_cant_sync_a_folder_is_no_error() {
+        let folder = File::open("/proc").unwrap();
+        let error = rustix::fs::fsync(&folder).unwrap_err();
+        assert!(CANT_SYNC.contains(&error), "{error}");
+        sync_names(Path::new("/proc/version")).unwrap();
+    }
+
     #[test]
     fn a_rename_keeps_the_old_file_when_another_app_took_the_new_name() {
         let tmp = tempfile::tempdir().unwrap();
