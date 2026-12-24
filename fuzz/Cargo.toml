@@ -1,4 +1,4 @@
-# Cerno's fuzz tests (#156), run with `fuzz/fuzz.sh run <test>`, which calls cargo-fuzz (#238).
+# Cerno's fuzz tests (#156), run with `fuzz/fuzz.sh run <test>`.
 # cargo-fuzz needs nightly Rust, so this crate stays out of the workspace, which builds on stable.
 [package]
 name = "cerno-fuzz"
