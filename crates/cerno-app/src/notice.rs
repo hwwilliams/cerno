@@ -29,16 +29,20 @@ pub(crate) const BETWEEN: f32 = 8.0;
 /// The most warnings shown at once.
 const WARNINGS: usize = 3;
 
+/// How many ids the messages take turns with, since egui keeps each id's layer until Cerno closes.
+/// It's twice the most messages shown at once, so one is always free that wasn't on screen in the
+/// last frame.
+const SLOTS: usize = 2 * (WARNINGS + 1);
+
 /// The messages shown now, oldest first.
 #[derive(Default)]
 pub struct Notice {
     shown: Vec<Shown>,
-    /// How many messages there have been. Each one's number tells it apart.
-    count: u64,
 }
 
 struct Shown {
-    number: u64,
+    /// Which of the ids it has. None until it's first drawn.
+    slot: Option<usize>,
     text: String,
     warning: bool,
     /// When it goes, in egui's time. None while it isn't drawn.
@@ -73,9 +77,8 @@ impl Notice {
     }
 
     fn add(&mut self, text: String, warning: bool) {
-        self.count += 1;
         self.shown.push(Shown {
-            number: self.count,
+            slot: None,
             text,
             warning,
             until: None,
@@ -94,23 +97,32 @@ impl Notice {
         let bottom = ABOVE_BOTTOM + below;
         let mut above = bottom;
         let mut full = false;
+        let mut taken: Vec<_> = self.shown.iter().filter_map(|shown| shown.slot).collect();
         for shown in self.shown.iter_mut().rev() {
-            let id = egui::Id::unique("notice").with(shown.number);
             // egui doesn't show an area in the pass that first measures it, so one that turns out
             // not to fit is never seen.
-            let size = egui::AreaState::load(ctx, id).and_then(|state| state.size);
+            let size = shown
+                .slot
+                .and_then(|slot| egui::AreaState::load(ctx, slot_id(slot))?.size);
             let top = above + size.map_or(0.0, |size| size.y);
             full |= (above > bottom || below > 0.0) && top > window.height();
             if full {
                 shown.until = None;
                 continue;
             }
+            // The last message with the id may have had another size, so a new one is measured first.
+            let is_new = shown.slot.is_none();
+            let slot = *shown.slot.get_or_insert_with(|| free_slot(ctx, &taken));
+            if is_new {
+                taken.push(slot);
+            }
             let stays = if shown.warning { WARNING_STAYS } else { STAYS };
             let left = *shown.until.get_or_insert(now + stays) - now;
             // Over a dialog too, since a write can fail while one is open.
-            let area = egui::Area::new(id)
+            let area = egui::Area::new(slot_id(slot))
                 .order(egui::Order::Tooltip)
                 .interactable(false)
+                .sizing_pass(is_new)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -above])
                 .constrain_to(window);
             let area = area.show(ctx, |ui| {
@@ -137,6 +149,21 @@ impl Shown {
         let show = |ui: &mut egui::Ui| ui.add(egui::Label::new(text).wrap());
         frame().fill(look::NOTICE).show(ui, show).inner
     }
+}
+
+fn slot_id(slot: usize) -> egui::Id {
+    egui::Id::unique("notice").with(slot)
+}
+
+/// A slot that isn't `taken` and wasn't on screen in the last frame. So a new message fades in, and a
+/// screen reader says it even when its text is that of the last one.
+fn free_slot(ctx: &egui::Context, taken: &[usize]) -> usize {
+    let on_screen = |slot| {
+        let layer = egui::LayerId::new(egui::Order::Tooltip, slot_id(slot));
+        ctx.memory(|memory| memory.areas().is_visible(&layer))
+    };
+    let free = (0..SLOTS).filter(|slot| !taken.contains(slot));
+    free.min_by_key(|&slot| on_screen(slot)).unwrap_or(0)
 }
 
 /// The rounded frame a message sits in.
@@ -180,7 +207,7 @@ pub(crate) fn announce(ctx: &egui::Context, label: &egui::Response) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
 
@@ -284,6 +311,64 @@ mod tests {
             harness.run_steps(5);
         }
         assert_eq!(seen.len(), 3, "each has its turn");
+    }
+
+    #[test]
+    fn a_thousand_messages_leave_no_more_layers_than_ten() {
+        let mut harness = window([600.0, 400.0]);
+        let mut show = |count: usize| {
+            for i in 0..count {
+                let text = format!("Message {i}");
+                match i % 3 {
+                    0 => harness.state_mut().warn(text),
+                    _ => harness.state_mut().say(text),
+                }
+                harness.run_steps(2);
+            }
+            harness.ctx.memory(|memory| memory.layer_ids().len())
+        };
+        let after_ten = show(10);
+        assert_eq!(show(1000), after_ten);
+    }
+
+    #[test]
+    fn a_new_message_is_never_drawn_at_the_size_of_an_old_one() {
+        let long = "A folder with a long name went away while Cerno read it. ".repeat(4);
+        let size = [400.0, 400.0];
+        let mut alone = window(size);
+        alone.state_mut().say("Short");
+        alone.run_steps(5);
+        let own = alone.get_by_label("Short").rect();
+        let mut harness = window(size);
+        for _ in 0..12 {
+            harness.state_mut().say(long.as_str());
+            harness.run_steps(3);
+            harness.state_mut().say("Short");
+            let mut seen = 0;
+            for _ in 0..4 {
+                harness.step();
+                if let Some(short) = harness.query_by_label("Short") {
+                    assert_eq!(short.rect(), own);
+                    seen += 1;
+                }
+            }
+            assert!(seen >= 3, "it shows from the frame after it's measured");
+        }
+    }
+
+    #[test]
+    fn a_message_said_again_is_new_to_a_screen_reader() {
+        let mut harness = window([600.0, 400.0]);
+        let mut last = None;
+        for _ in 0..12 {
+            harness.state_mut().say("Nothing to undo");
+            harness.run_steps(3);
+            let id = harness
+                .get_by_label("Nothing to undo")
+                .accesskit_node()
+                .id();
+            assert_ne!(last.replace(id), Some(id));
+        }
     }
 
     #[test]
