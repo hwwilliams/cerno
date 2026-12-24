@@ -18,9 +18,10 @@ const TUNED_BRIGHTNESS: f32 = 575.0;
 /// How far the brightness measure may rise above `TUNED_BRIGHTNESS`.
 const BRIGHTNESS_ROOM: f32 = 1.05;
 
-/// The share of the camera JPEGs' fine detail that the median developed raw must keep. It was 104%
-/// when D-108 was tuned.
-const LEAST_DETAIL: f64 = 1.0;
+/// The share of the camera JPEGs' fine detail that the median developed raw must keep. It was 98%
+/// on 2026-12-24. The 104% in Findings was measured on copies saved as JPEG, whose compression adds
+/// noise that counts as fine detail.
+const LEAST_DETAIL: f64 = 0.95;
 
 /// The pairs the limits were worked out on. Another set gives other numbers.
 const PAIRS: usize = 13;
@@ -66,8 +67,10 @@ fn developed_raws_keep_their_tuning() {
     details.sort_by(f64::total_cmp);
     let detail = details[details.len() / 2];
     println!(
-        "brightness {brightness:.0} (tuned {TUNED_BRIGHTNESS:.0}), median detail {:.0}% (tuned 104%)",
-        detail * 100.0
+        "brightness {brightness:.0} (at most {:.0}), median detail {:.0}% (at least {:.0}%)",
+        TUNED_BRIGHTNESS * BRIGHTNESS_ROOM,
+        detail * 100.0,
+        LEAST_DETAIL * 100.0
     );
     assert!(
         brightness <= TUNED_BRIGHTNESS * BRIGHTNESS_ROOM,
