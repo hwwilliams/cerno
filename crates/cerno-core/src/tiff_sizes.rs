@@ -39,10 +39,6 @@ const RAW_HEIGHT: u16 = 0xf002;
 
 /// The directory's tag for the raw's height, then its width.
 const RAW_FULL_SIZE: u16 = 0x0100;
-/// The directory's tags whose values rawler reads as 16-bit numbers, and the one it reads as
-/// 32-bit numbers. It skips the bytes of every other tag.
-const DIRECTORY_SHORTS: [u16; 5] = [RAW_FULL_SIZE, 0x0110, 0x0111, 0x0115, 0x2ff0];
-const DIRECTORY_LONGS: u16 = 0xc000;
 /// rawler ignores a directory that claims more entries than this.
 const MOST_DIRECTORY_ENTRIES: u32 = 4000;
 
@@ -100,9 +96,16 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// An error when a raw `width` × `height` pixels is more than Cerno develops.
+/// An error when a raw `width` × `height` pixels is more than Cerno develops. rawler turns the raw
+/// of some older cameras by 45°, into a square as wide as the raw's width plus half its height.
+/// Such a square from a narrow raw can hold far more pixels than the raw, so it may hold at most
+/// four times the limit. A raw from the GFX 50, turned that way, would take about 129 million.
 fn pixels(width: u64, height: u64) -> Result<(), String> {
-    if width.saturating_mul(height) > MOST_PIXELS as u64 {
+    let turned = |a: u64, b: u64| a.saturating_add(b / 2).saturating_pow(2);
+    let most = MOST_PIXELS as u64;
+    if width.saturating_mul(height) > most
+        || (width > 0 && height > 0 && turned(width, height).max(turned(height, width)) > 4 * most)
+    {
         return Err(format!(
             "the raw claims {width} × {height} pixels, more than Cerno develops"
         ));
@@ -210,11 +213,10 @@ impl Walk<'_> {
             next_at = if !placed && inline { at + 8 } else { at + 12 };
             if readable {
                 self.keep(ENTRY_BYTES + size)?;
-                if tag == RAW_WIDTH {
-                    width = self.side(frame, kind, value_at).max(width);
-                }
-                if tag == RAW_HEIGHT {
-                    height = self.side(frame, kind, value_at).max(height);
+                match tag {
+                    RAW_WIDTH => width = self.side(frame, kind, value_at).max(width),
+                    RAW_HEIGHT => height = self.side(frame, kind, value_at).max(height),
+                    _ => {}
                 }
             }
             // rawler drops an entry whose values it can't read too, and gives up on the IFD after
@@ -318,16 +320,17 @@ impl Walk<'_> {
             let length = usize::from(length);
             at += 4;
             if tag == RAW_FULL_SIZE {
-                let side = |n: usize| match length >= 2 * (n + 1) {
-                    true => self.u16(at + 2 * n, true).map_or(0, u64::from),
-                    false => 0,
+                let side = |n: usize| {
+                    let value = self.u16(at + 2 * n, true).filter(|_| length >= 2 * (n + 1));
+                    value.map_or(0, u64::from)
                 };
                 pixels(side(1), side(0))?;
             }
-            // rawler reads only whole values, which can leave a byte of a tag's data unread.
+            // rawler reads some tags as 16-bit numbers and one as 32-bit numbers. It reads only
+            // whole numbers, which can leave a byte of the tag's data unread. It skips the rest.
             at += match tag {
-                _ if DIRECTORY_SHORTS.contains(&tag) => length / 2 * 2,
-                DIRECTORY_LONGS => length / 4 * 4,
+                RAW_FULL_SIZE | 0x0110 | 0x0111 | 0x0115 | 0x2ff0 => length / 2 * 2,
+                0xc000 => length / 4 * 4,
                 _ => length,
             };
         }
@@ -684,6 +687,24 @@ pub(crate) mod tests {
         ];
         let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
         assert!(check(&raf).is_err());
+    }
+
+    #[test]
+    fn a_narrow_raw_whose_turned_square_is_too_big_is_refused() {
+        // 65,535 × 1,024 is within the limit, but turned it takes 66,047 px a side.
+        let fuji = [
+            (RAW_WIDTH, TYPE_SHORT, 1, 65535),
+            (RAW_HEIGHT, TYPE_SHORT, 1, 1024),
+        ];
+        let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
+        assert!(check(&raf).is_err());
+        // A raw from the GFX 50.
+        let fuji = [
+            (RAW_WIDTH, TYPE_SHORT, 1, 8256),
+            (RAW_HEIGHT, TYPE_SHORT, 1, 6192),
+        ];
+        let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
+        assert_eq!(check(&raf), Ok(()));
     }
 
     #[test]
