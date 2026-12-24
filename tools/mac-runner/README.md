@@ -1,0 +1,70 @@
+# The Mac runner
+
+Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (D-166). Each job runs in a new macOS VM, which is deleted when the job ends. That way a job can't reach the MacBook's files, and it leaves nothing behind for the next job.
+
+- `build-image.sh` makes the VM image, named `cerno-runner`. It runs `provision.sh` inside the VM to add what the jobs need.
+- `run.sh` waits for a job and runs it in a new VM made from that image.
+- `common.sh` holds what the two scripts share.
+
+## What the MacBook needs
+
+- macOS 26 or newer. The image runs macOS 26, and a VM can't run a newer macOS than the Mac it runs on. Softnet needs macOS 26 too.
+- Enough room for the VM, which gets 4 cores and 6 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs.
+- About 60 GB of free disk. The base image alone is 25 GB.
+- Tart, Softnet and jq:
+  ```sh
+  brew install openai/tools/tart openai/tools/softnet jq
+  ```
+- Root rights for Softnet, which needs them to set up the VM's network. It drops them once the network is up.
+  ```sh
+  softnet=$(realpath "$(command -v softnet)")
+  sudo chown root "$softnet"
+  sudo chmod u+s "$softnet"
+  ```
+
+## The GitHub token
+
+`run.sh` uses a token to see which jobs are waiting, and to register a runner for each job.
+
+1. On GitHub, make a fine-grained personal access token under Settings › Developer settings. Give it access to `hwwilliams/cerno` only, with these permissions:
+   - Administration: Read and write. GitHub asks for it to register a runner.
+   - Actions: Read-only, to see the waiting jobs.
+2. Give it an expiry date, and make a new one before that date.
+3. Add it to the login keychain. The command asks for the token. With `-U`, the same command replaces the old token when you renew it.
+   ```sh
+   security add-generic-password -a "$USER" -s cerno-mac-runner -U -w
+   ```
+4. `run.sh` reads the token when it starts, so restart it after a renewal.
+
+The Administration permission can change the repo's settings, so the token stays in the keychain. `run.sh` never passes it into the VM. The VM gets a one-job registration, which GitHub removes when the job ends.
+
+## Setting it up
+
+1. Make the image. The first run downloads the 25 GB base image.
+   ```sh
+   tools/mac-runner/build-image.sh
+   ```
+2. Start the runner in a Terminal window, and leave it open.
+   ```sh
+   tools/mac-runner/run.sh
+   ```
+3. Check the repo's Settings › Actions › General. Under the approval for fork pull request workflows, **Require approval for all external contributors** has to be picked. [What keeps the MacBook safe](#what-keeps-the-macbook-safe) says why.
+4. Send the Mac jobs to it. Under the repo's Settings › Secrets and variables › Actions › Variables, set `MAC_RUNNER` to `["self-hosted","cerno-mac"]`.
+5. Start a run of the Mac workflow on `main` from the Actions tab, and check that it passes.
+
+The Mac workflow's runs go to the MacBook, and so do the Release workflow's Mac builds. That includes the builds for a pull request that changes the packaging or the logo, which run with or without the `mac` label. The jobs wait while `run.sh` isn't running or the MacBook is asleep. `run.sh` keeps the Mac awake while it runs, but a closed lid on battery still puts it to sleep, so keep the MacBook plugged in. GitHub cancels a job that waits for a runner for 24 hours.
+
+To send the jobs back to GitHub's Macs, delete the `MAC_RUNNER` variable.
+
+## Keeping it up to date
+
+GitHub refuses a runner that's too far behind its newest release. Run `build-image.sh` again when the runner has a new release, about once a month. That also brings in the base image's updates.
+
+`brew upgrade` installs a new Softnet without its root rights, so run the three commands under [What the MacBook needs](#what-the-macbook-needs) again after Softnet is upgraded. Until then, no VM starts, and `run.sh` says so.
+
+## What keeps the MacBook safe
+
+- The repo makes a pull request from any outside contributor wait for the maintainer's approval before its workflows run. A pull request runs the workflow files from its own branch. A fork could otherwise change a workflow to run its own code on the MacBook, even when its author has had pull requests merged before. Approving a fork's run lets its code run on the MacBook, so read what it changes first, `.github/` above all.
+- Each job gets a new VM, and nothing from the MacBook is shared into it.
+- Softnet keeps the VM off the local network. The VM can still reach the internet, and the MacBook itself at the VM network's gateway address, which DHCP and DNS need.
+- The jobs get a token that can only read the repo. Publishing a release happens on GitHub's Ubuntu runner.
