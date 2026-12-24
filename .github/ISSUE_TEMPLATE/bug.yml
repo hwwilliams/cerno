@@ -1,0 +1,80 @@
+name: Bug
+description: Report something in Cerno that doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. For a security problem, don't use this form. [SECURITY.md](https://github.com/hwwilliams/cerno/blob/main/SECURITY.md) says how to report one privately.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Say what Cerno did, and copy any message it showed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Say what you expected Cerno to do instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps that show it
+      description: List the steps that make the bug happen, starting from opening Cerno.
+      placeholder: |
+        1. Open a folder of RAF+JPG photos.
+        2. Press X on the first photo.
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Camera
+      description: Name the camera that took the photo involved, if the bug is about a photo.
+      placeholder: X100VI
+  - type: dropdown
+    id: file-kind
+    attributes:
+      label: File kind
+      description: Pick the files that the photo involved has.
+      options:
+        - RAF and JPEG
+        - RAF only
+        - JPEG only
+        - The bug isn't about a photo
+  - type: textarea
+    id: system-info
+    attributes:
+      label: System info
+      description: |
+        In Cerno, open Settings › About and press Copy system info, then paste the text here. It gives Cerno's version and the system's details, and it holds no folder or file names. If Cerno won't open, name its version and your system instead.
+      render: text
+  - type: textarea
+    id: crash-report
+    attributes:
+      label: Crash report
+      description: |
+        When Cerno hits an internal error, it saves a crash report. At the next start, a warning says that Cerno saved a report, and its Show in folder button selects the newest one. The reports are in these folders:
+
+        - Linux: `~/.local/state/cerno/crashes`, or `$XDG_STATE_HOME/cerno/crashes` when that variable is set.
+        - macOS: `~/Library/Logs/Cerno/crashes`.
+
+        Read the report before you paste it, since issues are public. It names photos and folders, and your home folder shows as `~`. Take out anything you don't want to share. A crash report starts with the system info and ends with the last lines of the log, so it can stand in for those two boxes.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from the log
+      description: |
+        The Show logs button in Settings › About opens the folder of log files. There is one file a day, such as `cerno-2027-01-05.log`. The folders are these:
+
+        - Linux: `~/.local/state/cerno/logs`, or `$XDG_STATE_HOME/cerno/logs` when that variable is set.
+        - macOS: `~/Library/Logs/Cerno`.
+
+        Paste the lines from around the time of the bug. Read them before you paste them, since issues are public. The log names photos and folders, and your home folder shows as `~`. Take out anything you don't want to share.
+      render: text

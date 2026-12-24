@@ -1,0 +1,4 @@
+contact_links:
+  - name: Security problem
+    url: https://github.com/hwwilliams/cerno/security/advisories/new
+    about: Report a security problem privately, so it stays out of public view until it's fixed.

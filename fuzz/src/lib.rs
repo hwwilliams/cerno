@@ -67,8 +67,9 @@ pub fn crash_on_panics_outside_rawler() {
     });
 }
 
-/// The files the fuzz tests start from, as the test, the file's name and its bytes. All are
-/// made here, and none comes from the sample photos (D-20).
+/// The files the fuzz tests start from, as the test, the file's name and its bytes. Most are made
+/// here, and the rest are files that broke a fuzz test before. None comes from the sample photos
+/// (D-20).
 pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let mut seeds = vec![
         ("jpeg", "plain.jpg", solid_jpeg(24, 16, [180, 90, 40])),
@@ -80,6 +81,9 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     // Each sidecar starts with the byte that picks the mark and the turn to write.
     for (name, pick, xml) in sidecar::SEEDS {
         seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));
+    }
+    for (name, data) in sidecar::FOUND {
+        seeds.push(("sidecar", name, data.to_vec()));
     }
     for (name, text) in settings::SEEDS {
         seeds.push(("settings", name, text.as_bytes().to_vec()));
@@ -227,14 +231,16 @@ fn maker_notes() -> Vec<u8> {
     note
 }
 
-/// An APP1 block's contents: the EXIF holding `fields`, big-endian as Fujifilm writes it.
+/// An APP1 block's contents: the EXIF holding `fields`, little-endian as Fujifilm writes it.
+/// rawler reads the maker notes in the EXIF's byte order, so a big-endian EXIF would make it read
+/// the notes' counts backwards.
 fn exif_block(fields: &[Field]) -> Vec<u8> {
     let mut w = Writer::new();
     for field in fields {
         w.push_field(field);
     }
     let mut tiff = Cursor::new(Vec::new());
-    w.write(&mut tiff, false).expect("the EXIF writes");
+    w.write(&mut tiff, true).expect("the EXIF writes");
     [b"Exif\0\0".as_slice(), &tiff.into_inner()].concat()
 }
 

@@ -29,6 +29,7 @@ use crate::maker_notes::{maker_notes, number};
 use crate::preview::{Preview, exif_block};
 use crate::sharpen::sharpen;
 use crate::thumb::{Rgb, fit, orient};
+use crate::tiff_sizes;
 
 /// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
 /// curve lightens. Tuned against the samples' camera JPEGs (D-106).
@@ -96,6 +97,8 @@ pub(crate) fn develop_raw(
 
 /// A RAF's raw as linear light in sRGB's colours, from 0 to 1.
 fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
+    // rawler would ask for as much memory as a damaged entry claims (#188).
+    tiff_sizes::check(&raf)?;
     let source = RawSource::new_from_shared_vec(Arc::new(raf));
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
     drop(source);
@@ -377,6 +380,17 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_raf_whose_tiff_entry_claims_more_than_the_file_is_refused_before_rawler() {
+        // rawler would ask for 34 GB for this 146-byte file (#188).
+        let raf = crate::tiff_sizes::tests::huge_count_raf();
+        let Err(err) = linear_light(raf) else {
+            panic!("the RAF developed");
+        };
+        let err = err.to_string();
+        assert!(err.contains("more than the file holds"), "{err}");
     }
 
     #[test]
