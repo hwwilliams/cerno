@@ -12,8 +12,15 @@ service=cerno-mac-runner
 state_dir=$HOME/.config/mac-runner
 # shellcheck disable=SC2034
 image_runner_file=$state_dir/image-runner
-# Holds the process ID of the run.sh that's running.
+# Hold the process IDs of the run.sh that's running, of the run.sh while it runs a job, and of the
+# build-image.sh that's running.
 lock=$state_dir/run.pid
+busy_file=$state_dir/busy
+build_lock=$state_dir/build.pid
+# The VM size a build uses when CERNO_RUNNER_CPUS and CERNO_RUNNER_MEMORY_MB aren't set: the size
+# the last build was given.
+# shellcheck disable=SC2034
+vm_size_file=$state_dir/vm-size
 # The runner's label, which also starts the name of each job's VM.
 label=cerno-mac
 # The login item's launchd label and file.
@@ -24,18 +31,28 @@ plist=$HOME/Library/LaunchAgents/$agent.plist
 # shellcheck disable=SC2034
 curl_safe=(--proto '=https' --tlsv1.2 --connect-timeout 10)
 
-# Prints the process ID of the run.sh that's running, if one is.
-running_runner() {
+# Prints the process ID in the file given, when that process is still running the script named.
+live_pid() {
     local pid
-    pid=$(cat "$lock" 2>/dev/null) || return 1
-    [[ $(ps -p "$pid" -o command= 2>/dev/null) == *run.sh* ]] && echo "$pid"
+    pid=$(cat "$1" 2>/dev/null) || return 1
+    [[ $(ps -p "$pid" -o command= 2>/dev/null) == *"$2"* ]] && echo "$pid"
 }
 
-# Whether a job's VM, or the VM that build-image.sh makes, is running.
-vm_busy() {
-    tart list --format json | jq -e --arg label "$label" --arg new "$image-new" \
-        'any(.[]; .Source == "local" and (.State == "running" or .Running == true)
-            and ((.Name | startswith($label + "-")) or .Name == $new))' >/dev/null
+# Prints the process ID of the run.sh that's running, if one is.
+running_runner() {
+    live_pid "$lock" run.sh
+}
+
+# Whether run.sh is running a job or build-image.sh is building, which a restart would stop.
+runner_busy() {
+    live_pid "$busy_file" run.sh >/dev/null || live_pid "$build_lock" build-image.sh >/dev/null
+}
+
+# Stops the process given and the commands it started, and waits for it.
+stop_process() {
+    pkill -TERM -P "$1" 2>/dev/null || true
+    kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
 }
 
 log() {
