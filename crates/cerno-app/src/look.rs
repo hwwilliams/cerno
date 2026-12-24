@@ -69,7 +69,7 @@ pub const LIT_CAP: Color32 = Color32::from_black_alpha(64);
 pub const FOCUS: Color32 = TEXT;
 /// Over the picture, behind the shot details and around the focus point's square.
 pub const SHADE: Color32 = Color32::from_black_alpha(184);
-/// Over the window, behind a dialog.
+/// Over the window, behind a dialog or the hint for a drop.
 pub const BEHIND_DIALOG: Color32 = Color32::from_black_alpha(158);
 /// The button that finishes a dialog, such as Save.
 const FINISH: Color32 = TEXT;
