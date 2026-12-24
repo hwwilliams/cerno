@@ -498,7 +498,11 @@ pub(crate) mod tests {
 
     /// The photos of the owner's sample files.
     pub(crate) fn samples() -> Vec<Photo> {
-        crate::scan_folder(&cerno_test_files::sample_folder()).unwrap()
+        let folder = cerno_test_files::sample_folder();
+        let photos = crate::scan_folder(&folder).unwrap();
+        // A folder with no photos would let a test that loops over them pass without a check.
+        assert!(!photos.is_empty(), "no photos in {}", folder.display());
+        photos
     }
 
     /// Compares the details with exiftool's, on the sample files. Run with `cargo test -- --ignored`.

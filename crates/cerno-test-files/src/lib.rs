@@ -10,7 +10,8 @@ use exif::{Field, In, Rational, SRational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
 /// The folder of the owner's sample photos, which git doesn't hold (D-20): `CERNO_SAMPLES`, or
-/// `test-photos` at the repo root.
+/// `test-photos` at the repo root. `CERNO_SAMPLES` needs a full path, since cargo runs each test
+/// in its own crate's folder.
 pub fn sample_folder() -> PathBuf {
     std::env::var_os("CERNO_SAMPLES").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
