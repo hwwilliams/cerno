@@ -665,7 +665,6 @@ dependencies = [
 name = "cerno-core"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "fast_image_resize",
  "jiff",
  "kamadak-exif",
