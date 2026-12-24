@@ -580,9 +580,7 @@ pub(crate) mod tests {
     }
 
     fn sample(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test-photos")
-            .join(name)
+        cerno_test_files::sample_folder().join(name)
     }
 
     /// Needs the owner's sample photos in `test-photos/`, which isn't in git.

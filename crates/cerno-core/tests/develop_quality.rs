@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Rgb, Size, develop_picture, load_picture, pair, scan_folder};
+use cerno_test_files::sample_folder;
 
 /// The best brightness measure found over `SAMPLES` when D-106 was tuned, with 0.75 stops more than
 /// Cerno adds. The curve Cerno uses came to 582 then, and to 565 on 2026-12-24.
@@ -106,14 +107,6 @@ fn developed_raws_keep_their_tuning() {
         "the developed raws hold less of their JPEGs' fine detail: {:.0}%",
         detail * 100.0
     );
-}
-
-/// The folder of the owner's sample files: `CERNO_SAMPLES`, or `test-photos` at the repo root.
-fn sample_folder() -> PathBuf {
-    std::env::var_os("CERNO_SAMPLES").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
-        Into::into,
-    )
 }
 
 /// One pair's brightness gap and its share of the JPEG's fine detail.

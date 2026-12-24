@@ -1,12 +1,22 @@
 //! Small photo files made in code, for Cerno's benchmarks and fuzz tests. None comes from the
 //! sample photos (D-20). Each maker returns the file's bytes, for the caller to write where it
-//! likes.
+//! likes. The crate also says where the sample photos are, for the tests that read them.
 
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
 use exif::experimental::Writer;
 use exif::{Field, In, Rational, SRational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
+
+/// The folder of the owner's sample photos, which git doesn't hold (D-20): `CERNO_SAMPLES`, or
+/// `test-photos` at the repo root.
+pub fn sample_folder() -> PathBuf {
+    std::env::var_os("CERNO_SAMPLES").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
+        Into::into,
+    )
+}
 
 /// A JPEG of `width` × `height` pixels, all one colour.
 pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
