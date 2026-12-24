@@ -7,6 +7,9 @@ updates:
       interval: weekly
       time: "05:00"
     versioning-strategy: lockfile-only
+    # Also the crates that Cerno's dependencies bring in.
+    allow:
+      - dependency-type: all
     # These labels replace Dependabot's own, so dependencies is named too.
     labels: [dependencies, mac]
     groups:
@@ -19,6 +22,9 @@ updates:
       interval: weekly
       time: "05:00"
     versioning-strategy: lockfile-only
+    # Also the crates that Cerno's dependencies bring in.
+    allow:
+      - dependency-type: all
     groups:
       crates:
         patterns: ["*"]
