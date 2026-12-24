@@ -7,7 +7,7 @@ This page says how to report a bug, suggest an idea or send a change to Cerno. T
 Open a [new issue](https://github.com/hwwilliams/cerno/issues/new/choose) and pick the bug form. The form asks what happened, what you expected and the steps that show it. It also has boxes for three things that Cerno writes for you:
 
 - **The system info:** the Copy system info button in Settings › About copies Cerno's version and the system's details. This text holds no folder or file names.
-- **A crash report:** Cerno saves one when it hits an internal error. The warning at the next start has a Show in folder button that finds it.
+- **A crash report:** Cerno saves one when it hits an internal error. At the next start, a warning says that Cerno saved a report, and its Show in folder button finds it.
 - **Lines from the log:** the Show logs button in Settings › About opens the folder of log files.
 
 The form says where each folder is. Issues are public, and crash reports and logs name photos and folders. Read them before you paste them, so you can take out anything you don't want to share. Your home folder already shows as `~`.
@@ -22,7 +22,7 @@ Don't open a public issue for a security problem. [SECURITY.md](SECURITY.md) say
 
 ## Build Cerno
 
-Cerno builds with stable Rust. It also needs `cmake`, because libjpeg-turbo is built from its source (D-94). On an x86_64 computer, libjpeg-turbo needs `nasm` too, which a Mac with Apple Silicon doesn't.
+Cerno builds with stable Rust. It also needs `cmake`, because libjpeg-turbo is built from its source (D-94). On an x86_64 computer, it needs `nasm` as well. A Mac with Apple Silicon doesn't need `nasm`.
 
 Build and run Cerno on a folder of photos:
 
@@ -47,24 +47,25 @@ Tests marked `#[ignore]` read the owner's sample photos in `test-photos/`, which
 
 ### Speed tests
 
-The speed tests time Cerno on copies of the sample photos, in a release build. The [test plan](docs/test-plan.md#sample-files) lists each one with its command, and the [speed targets](docs/test-plan.md#speed-targets) say how fast Cerno has to be. For example, this command times a scan of a folder:
+The speed tests time Cerno in a release build. The [test plan](docs/test-plan.md#sample-files) lists each one with its command, and the [speed targets](docs/test-plan.md#speed-targets) say how fast Cerno has to be. Most of them read the owner's sample photos, so they run only where those photos are. The scan test works on any folder of RAF+JPG photos:
 
 ```sh
 cargo run --release -p cerno-core --example scan_speed -- <folder>
 ```
 
-A pull request that touches one of those paths gives its numbers, with the date, in its description.
+A pull request that changes one of the actions in the speed targets gives its numbers in its description, with the date. If you can't run the speed test it needs, say so in the pull request.
 
 ## Send a pull request
 
 Fork the repo, make your change on a branch, and open a pull request against `main`. GitHub then runs these checks on it:
 
 - **Checks:** the formatting check, clippy and the tests from [Run the tests](#run-the-tests), on Linux. It also runs clippy on the code that only the Mac app builds. A merge needs this check to pass.
-- **Mac:** the tests on a Mac. They run on a pull request only while it has the `mac` label. The maintainer adds the label when a change touches code that only one system builds, or when it moves, trashes, watches or writes files. A new or updated dependency gets the label too. A pull request with the label has to pass on a Mac before it merges.
+- **Mac:** the tests on a Mac. They run on a pull request only while it has the `mac` label. The label goes on when a change touches code that only one system builds, or when it moves, trashes, watches or writes files. A new or updated dependency needs the label too. If your change needs it, say so in the pull request. A pull request with the label has to pass on a Mac before it merges.
 - **Notices:** when a change touches `Cargo.lock`, a `Cargo.toml` or the notices, this check makes sure that every dependency's licence can be combined with GPL-3.0 (D-124). The test plan's [licence notices](docs/test-plan.md#licence-notices) section says what to do when it stops.
 - **Audit:** when `Cargo.lock` changes, this check looks for dependencies with known vulnerabilities.
+- **Fuzz:** when a change touches `fuzz/`, `cerno-core` or the version, this check feeds damaged files to Cerno's file readers for a few minutes. The test plan's [fuzz tests](docs/test-plan.md#fuzz-tests) section says how to run one on your computer.
 
-Keep sample photos out of the repo (D-20). A test that needs a photo makes its own file in a temp folder, as the [test plan](docs/test-plan.md#sample-files) describes.
+Keep sample photos out of the repo (D-20). A test that writes, moves or deletes files works on a copy in a temp folder, as the [test plan](docs/test-plan.md#sample-files) describes.
 
 ## Licence
 
