@@ -60,5 +60,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-chrono-tz = "0.10.4"
 tempfile = "3.27.0"
