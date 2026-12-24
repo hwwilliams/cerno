@@ -39,8 +39,11 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 - The title bar and the status bar name the filter while it's on.
 - The filter stays on when you pick another folder (D-127).
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
+- While the filter shows no photo, Cerno keeps the photo that was current before. When photos come into view again, that photo becomes current if it's shown. Otherwise the first photo shown becomes the current one.
 - Navigation, side by side and full view step only through the photos shown.
 - A photo whose mark changes stays in view until you change the filter or the folder, also when another app changed it. That way a photo doesn't vanish while you're looking at it.
+- In the same way, a hidden photo whose mark comes to fit the filter stays hidden until you change the filter or the folder. This holds for the marks that undo puts back after Clear all too.
+- While the filter shows no photo, each photo shows when its mark fits the filter. So a photo whose mark changes can come into view then.
 - A photo marked for a folder that no target has any more (D-121) shows only under All. So does one whose sidecar can't be read.
 - When the filter's target is removed or gets another folder in Settings, the filter goes back to All.
 - When the filter shows no photo, the window says so.
@@ -114,12 +117,12 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - When the first frame is gone, the others stay a group. Two are enough.
 - When two bursts meet, the camera's own count of its photos tells them apart, even with the second one's first frames gone. A camera that doesn't write that count can leave the two as one group. That happens only when the numbers go on rising from the first burst to the second.
 - An edited copy of a frame doesn't end the group (D-131). By default the copy has no line and no place, and the line breaks there. The place counts only the frames. With "Show edited copies as part of a burst" on in Settings, the line runs under the copy too, and the copy counts as one of the photos.
-- Cerno takes a photo for an edited copy by its name and its number. The name is the frame's name with more after it, such as "DSCF0002-edit" or "DSCF0002 (1)". A digit right after the frame's name makes it another photo. The number is the frame's own, or missing, since some editors leave it out.
+- Cerno takes a photo for an edited copy by its name and its number. The name is the frame's name with more after it, such as "DSCF0002-edit" or "DSCF0002 (1)". A digit right after the frame's name makes it another photo. The number is the frame's own, or missing, since some editors leave it out. When the copy and the frame both have the camera's count of its photos, the two counts are the same too.
 - A copy has to sort right after its frame, or after another copy of it. Files can be named so that other frames come in between, such as "101500", "101500-1", "101500-2" and then the copy "101500-edit". Cerno takes that copy for a photo of its own.
 - A copy whose original is gone is a frame like the others when it kept its number.
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
 - A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
-- Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
+- Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When the photo right before the group may be an edited copy, the group also waits for the frame before that copy (D-131). When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
 
 ### Selecting photos
 
