@@ -17,14 +17,16 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::hint::black_box;
-    use std::path::PathBuf;
+    use std::io;
+    use std::path::{Path, PathBuf};
 
     use cerno_core::{
-        Mark, Photo, Size, develop_picture, make_thumbnail, pair, read_sidecar, scan_tree,
-        shot_details, sort_time, write_mark,
+        Folder, Mark, Photo, Picture, Size, develop_picture, make_thumbnail, pair, read_sidecar,
+        scan_tree, shot_details, sort_time, write_mark,
     };
-    use cerno_test_files::{camera_jpeg, camera_jpeg_of, developable_raf_of, raf};
+    use cerno_test_files::{camera_jpeg, camera_jpeg_of, camera_raf, developable_raf_of, raf};
     use gungraun::prelude::*;
+    use jiff::Timestamp;
     use rayon::{ThreadPool, ThreadPoolBuilder};
     use tempfile::TempDir;
 
@@ -42,71 +44,59 @@ mod linux {
     const RAW_SIZE: (u16, u16) = (720, 412);
 
     /// What each benchmark is given: the photo or folder it works on, the temp folder that holds
-    /// it, and the pool it runs in. The temp folder goes in the teardown, so deleting it isn't
-    /// counted.
+    /// it, and the pool it runs in. Each benchmark hands it back for the teardown, so deleting the
+    /// folder isn't counted.
     struct Files<T> {
         work: T,
         _dir: TempDir,
         pool: ThreadPool,
     }
 
-    /// A temp folder under `target/tmp`, which is on disk, with the files written to it, and the
-    /// one-thread pool. Setup isn't counted.
-    fn files(names: &[(&str, &[u8])]) -> (TempDir, Vec<PathBuf>, ThreadPool) {
+    /// Writes each named file to a new temp folder under `target/tmp`, which is on disk. `work`
+    /// picks what the benchmark works on from the folder and the files' paths.
+    fn files<'a, N: AsRef<Path>, T>(
+        names: impl IntoIterator<Item = (N, &'a [u8])>,
+        work: impl FnOnce(&Path, Vec<PathBuf>) -> T,
+    ) -> Files<T> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("the folder is made");
-        let paths = names.iter().map(|(name, bytes)| {
+        let write = |(name, bytes): (N, &[u8])| {
             let path = dir.path().join(name);
             std::fs::create_dir_all(path.parent().expect("a file has a folder"))
                 .expect("the subfolder is made");
             std::fs::write(&path, bytes).expect("the file is written");
             path
-        });
-        let paths = paths.collect();
-        (dir, paths, one_thread())
-    }
-
-    fn one_thread() -> ThreadPool {
+        };
+        let paths = names.into_iter().map(write).collect();
         let pool = ThreadPoolBuilder::new().num_threads(1).use_current_thread();
-        pool.build().expect("the pool starts")
+        Files {
+            work: work(dir.path(), paths),
+            _dir: dir,
+            pool: pool.build().expect("the pool starts"),
+        }
     }
 
     /// The photo made of `names`, each a file name and its bytes.
     fn photo(names: &[(&str, &[u8])]) -> Files<Photo> {
-        let (dir, paths, pool) = files(names);
-        let mut photos = pair(paths);
-        assert_eq!(photos.len(), 1, "the files make one photo");
-        let work = photos.remove(0);
-        Files {
-            work,
-            _dir: dir,
-            pool,
-        }
+        files(names.iter().copied(), |_, paths| {
+            let [photo] = <[Photo; 1]>::try_from(pair(paths)).expect("the files make one photo");
+            photo
+        })
     }
 
-    fn teardown<T, U>(done: (Files<T>, U)) {
-        drop(done);
+    fn teardown<T>(files: Files<T>) {
+        drop(files);
     }
 
     fn tree() -> Files<PathBuf> {
-        let (jpeg, raf) = (camera_jpeg(), raf(&camera_jpeg(), Some((400, 300))));
-        let mut names = Vec::new();
-        for folder in 0..FOLDERS {
-            for n in 0..PHOTOS_EACH {
+        let (jpeg, raf) = (camera_jpeg(), camera_raf());
+        let (jpeg, raf) = (jpeg.as_slice(), raf.as_slice());
+        let names = (0..FOLDERS).flat_map(|folder| {
+            (0..PHOTOS_EACH).flat_map(move |n| {
                 let base = format!("shoot-{folder}/DSCF{n:04}");
-                names.push((format!("{base}.JPG"), jpeg.clone()));
-                names.push((format!("{base}.RAF"), raf.clone()));
-            }
-        }
-        let names: Vec<_> = (names.iter())
-            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-            .collect();
-        let (dir, _, pool) = files(&names);
-        let work = dir.path().to_owned();
-        Files {
-            work,
-            _dir: dir,
-            pool,
-        }
+                [(format!("{base}.JPG"), jpeg), (format!("{base}.RAF"), raf)]
+            })
+        });
+        files(names, |dir, _| dir.to_owned())
     }
 
     fn jpeg() -> Files<Photo> {
@@ -122,9 +112,10 @@ mod linux {
     }
 
     fn pair_of_files() -> Files<Photo> {
-        let jpeg = camera_jpeg();
-        let raf = raf(&jpeg, Some((400, 300)));
-        photo(&[("DSCF0001.JPG", &jpeg), ("DSCF0001.RAF", &raf)])
+        photo(&[
+            ("DSCF0001.JPG", &camera_jpeg()),
+            ("DSCF0001.RAF", &camera_raf()),
+        ])
     }
 
     fn developable() -> Files<Photo> {
@@ -132,74 +123,91 @@ mod linux {
         photo(&[("DSCF0001.RAF", &developable_raf_of(w, h))])
     }
 
-    // The scan of a tree of RAF+JPEG pairs, with each photo's sort time. The app reads the times
-    // on several threads, and this reads them one after another. gungraun takes no doc comments
-    // on a benchmark.
+    // gungraun counts the instructions run inside any function whose name holds
+    // `__gungraun_wrapper_mod`, which is where it puts each benchmark. Entering another such function
+    // turns the count off until it returns. A closure written in a benchmark puts the benchmark's
+    // name into the generic functions it's passed to, such as rayon's, so the benchmarks pass named
+    // functions to `Files::run` instead. gungraun takes no doc comments on a benchmark.
+
     #[library_benchmark]
     #[bench::pairs(setup = tree, teardown = teardown)]
-    fn scan(files: Files<PathBuf>) -> (Files<PathBuf>, usize) {
-        let photos = files.pool.install(|| {
-            let tree = scan_tree(black_box(&files.work)).expect("the tree is read");
-            let photos: Vec<&Photo> = all_photos(&tree, Vec::new());
-            let times: Vec<_> = photos.iter().map(|photo| sort_time(photo)).collect();
-            black_box(times).len()
-        });
-        assert_eq!(photos, FOLDERS * PHOTOS_EACH);
-        (files, photos)
-    }
-
-    fn all_photos<'a>(folder: &'a cerno_core::Folder, mut out: Vec<&'a Photo>) -> Vec<&'a Photo> {
-        out.extend(folder.photos());
-        folder
-            .children()
-            .iter()
-            .fold(out, |out, child| all_photos(child, out))
+    fn scan(files: Files<PathBuf>) -> Files<PathBuf> {
+        let times = black_box(files.run(scan_and_sort));
+        assert_eq!(times.len(), FOLDERS * PHOTOS_EACH);
+        files
     }
 
     #[library_benchmark]
     #[bench::jpeg(setup = jpeg, teardown = teardown)]
     #[bench::raf_preview(setup = raf_with_preview, teardown = teardown)]
-    fn thumbnail(files: Files<Photo>) -> (Files<Photo>, u32) {
-        let made = files
-            .pool
-            .install(|| make_thumbnail(black_box(&files.work)));
-        let width = made.expect("the thumbnail is made").width;
-        (files, width)
+    fn thumbnail(files: Files<Photo>) -> Files<Photo> {
+        black_box(files.run(make_thumbnail)).expect("the thumbnail is made");
+        files
     }
 
     #[library_benchmark]
     #[bench::pair(setup = pair_of_files, teardown = teardown)]
-    fn details(files: Files<Photo>) -> (Files<Photo>, bool) {
-        let read = files.pool.install(|| shot_details(black_box(&files.work)));
-        let has_iso = read.expect("the details are read").iso.is_some();
-        (files, has_iso)
+    fn details(files: Files<Photo>) -> Files<Photo> {
+        black_box(files.run(shot_details)).expect("the details are read");
+        files
     }
 
-    // Writes a new sidecar, reads it back, then changes the mark in it.
     #[library_benchmark]
     #[bench::new(setup = pair_of_files, teardown = teardown)]
-    fn sidecar(files: Files<Photo>) -> (Files<Photo>, bool) {
-        let photo = black_box(&files.work);
-        let read = files.pool.install(|| {
-            write_mark(photo, Some(&Mark::Delete)).expect("the mark is written");
-            let read = read_sidecar(photo).expect("the sidecar is read");
-            let to = Mark::Move("./picks".to_owned());
-            write_mark(photo, Some(&to)).expect("the mark is changed");
-            read
-        });
-        let deleted = read.0 == Some(Mark::Delete);
-        (files, deleted)
+    fn sidecar(files: Files<Photo>) -> Files<Photo> {
+        let read = black_box(files.run(mark_twice));
+        assert_eq!(read, Some(Mark::Delete));
+        files
     }
 
     #[library_benchmark]
     #[bench::sharpened(setup = developable, teardown = teardown)]
-    fn develop(files: Files<Photo>) -> (Files<Photo>, u32) {
-        let wanted = Size::long_side(u32::from(RAW_SIZE.0));
-        let picture = files
-            .pool
-            .install(|| develop_picture(black_box(&files.work), wanted, true));
-        let width = picture.expect("the raw develops").rgb.width;
-        (files, width)
+    fn develop(files: Files<Photo>) -> Files<Photo> {
+        black_box(files.run(develop_sharpened)).expect("the raw develops");
+        files
+    }
+
+    impl<T> Files<T> {
+        /// Gives what `work` gives for this photo or folder, run in the one-thread pool.
+        fn run<R: Send>(&self, work: fn(&T) -> R) -> R
+        where
+            T: Sync,
+        {
+            self.pool.install(|| work(black_box(&self.work)))
+        }
+    }
+
+    /// Scans the tree, then reads each photo's sort time. The app reads the times on several
+    /// threads, and this reads them one after another.
+    #[expect(
+        clippy::ptr_arg,
+        reason = "`Files::run` hands over the folder as it holds it"
+    )]
+    fn scan_and_sort(root: &PathBuf) -> Vec<Timestamp> {
+        let tree = scan_tree(root).expect("the tree is read");
+        let mut photos = Vec::new();
+        all_photos(&tree, &mut photos);
+        photos.into_iter().map(sort_time).collect()
+    }
+
+    fn all_photos<'a>(folder: &'a Folder, out: &mut Vec<&'a Photo>) {
+        out.extend(folder.photos());
+        for child in folder.children() {
+            all_photos(child, out);
+        }
+    }
+
+    /// Writes a new sidecar, reads it back, then changes the mark in it. Gives the mark read back.
+    fn mark_twice(photo: &Photo) -> Option<Mark> {
+        write_mark(photo, Some(&Mark::Delete)).expect("the mark is written");
+        let (read, _) = read_sidecar(photo).expect("the sidecar is read");
+        let to = Mark::Move("./picks".to_owned());
+        write_mark(photo, Some(&to)).expect("the mark is changed");
+        read
+    }
+
+    fn develop_sharpened(photo: &Photo) -> io::Result<Picture> {
+        develop_picture(photo, Size::long_side(u32::from(RAW_SIZE.0)), true)
     }
 
     library_benchmark_group!(
