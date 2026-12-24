@@ -493,21 +493,21 @@ impl<'a> Follower<'a> {
         let mut again = read.again;
         again.retain(|(folder, _)| self.folders.contains_key(folder.path()));
         let mut changes = BTreeMap::new();
-        let mut updates = Vec::new();
+        let mut read_again = Vec::new();
         for (folder, other) in again.into_iter().chain(new) {
             self.keep(&folder, other, &mut changes);
-            updates.push(folder);
+            read_again.push(folder);
         }
         self.add_changes(&whole.settled, &mut changes);
         let changes: Vec<Change> = changes.into_values().collect();
         for change in changes.iter().filter(|change| change.files) {
             change.photo.key().map(|key| self.timed.remove(key));
         }
-        let nothing_new = updates.is_empty() && changes.is_empty();
+        let nothing_new = read_again.is_empty() && changes.is_empty();
 
         // The times first, so each photo goes straight to its place.
         self.send_times()
-            && (nothing_new || self.out.send(Update::Changed(updates, changes)))
+            && (nothing_new || self.out.send(Update::Changed(read_again, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
     }
