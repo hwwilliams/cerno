@@ -27,23 +27,30 @@ quick-xml = "0.43.0"
 rawler = "0.8.0"
 # Shares the work on a developed raw between the cores. rawler uses it too.
 rayon = "1.12.0"
+# Checks that a sidecar is well-formed XML before Cerno reads or edits it, which quick-xml doesn't
+# (#216). The sidecar fuzz test checks with it too.
+roxmltree = "0.21.3"
 # SQLite built in, so the release files need no copy of it (D-95).
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Renames a file without ever replacing another, which the standard library can't yet. Also gives the
 # user's number, which names their trash on a disk, and says on macOS whether a folder is on a network
 # drive. On Linux it also gives the user of the program on the other end of Cerno's socket (D-141).
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "net", "process", "std"] }
+# Hears SIGTERM, SIGHUP and SIGINT on a thread, so Cerno can end its marker first (D-157).
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 # Edits settings.toml in place, so the comments in it stay (D-114).
 toml_edit = "0.25.22"
 # Built from source, with no system copy needed (D-94).
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
 
-# Puts files in the system's trash. The same versions as eframe's.
+# Puts files in the system's trash, and reads how much memory the Mac has. The same versions as
+# eframe's.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSError",
     "NSFileManager",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
     "std",

@@ -19,10 +19,12 @@ use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::look;
+use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Kind, Size, load_picture, scan_folder};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use log::LevelFilter;
 
 const PHOTOS: usize = 3000;
 const FPS: u32 = 60;
@@ -343,6 +345,9 @@ fn peak_rss() -> Option<u64> {
 #[test]
 #[ignore]
 fn stepping_through_3000_photos_keeps_up() {
+    // Writes the log at its default level, as Cerno does (D-152).
+    let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
+    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
     let Some((tmp, full)) = shoot() else { return };
     let folder = tmp.path().to_path_buf();
     let most_textures = Arc::new(AtomicUsize::new(0));
