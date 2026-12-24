@@ -122,7 +122,10 @@ jobs:
       # Signs the AppImage and the .dmg with Cerno's update key, since Cerno installs no file
       # that fails this check (D-135). Each signature names its file, so it can't stand in for
       # another. The key is a minisign 2 SLH-DSA key, which Ubuntu's minisign can't use. So the
-      # step takes minisign's own build, checked against its hash (D-171).
+      # step takes minisign's own build, checked against its hash (D-171). The key has no
+      # password, and minisign gets no input, so a key with one fails here instead of waiting.
+      # Each signature is then checked against the key built into Cerno, so a secret that holds
+      # another key fails the run before the draft is made.
       - name: Sign the files
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -143,7 +146,8 @@ jobs:
           (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" >"$key")
           cd "$GITHUB_WORKSPACE/dist"
           for file in *.AppImage *.dmg; do
-            "$minisign" -S -s "$key" -t "file:$file" -x "$file.minisig" -m "$file"
+            "$minisign" -S -s "$key" -t "file:$file" -x "$file.minisig" -m "$file" </dev/null
+            "$minisign" -V -p "$GITHUB_WORKSPACE/packaging/update-key.pub" -x "$file.minisig" -m "$file"
           done
       # A draft, published by hand after trying the files. A tag with a suffix, such as
       # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the draft
