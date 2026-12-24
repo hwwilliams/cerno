@@ -604,9 +604,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "needs exiftool, and test-photos/, which git doesn't hold"]
+    #[ignore = "needs exiftool, and the owner's sample photos, which git doesn't hold"]
     fn exiftool_reads_the_turn() {
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let samples = cerno_test_files::sample_folder();
         let tmp = folder(&[]);
         // A copy, since the samples are never written next to.
         let raf = tmp.path().join("a.raf");
