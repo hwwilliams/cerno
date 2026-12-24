@@ -50,7 +50,9 @@ tart exec "$new" /bin/bash /tmp/provision.sh "$url" "$sha"
 tart exec "$new" sync
 shut_down() {
     local tries=0
-    tart exec "$new" sudo -n /sbin/shutdown -h now || return 1
+    # The connection to the VM ends as it shuts down, so tart exec can fail when the shutdown works.
+    # Whether the VM turns off is what counts.
+    tart exec "$new" sudo -n /sbin/shutdown -h now || true
     while kill -0 "$vm_pid" 2>/dev/null; do
         tries=$((tries + 1))
         if ((tries > 120)); then
