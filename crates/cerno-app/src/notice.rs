@@ -144,8 +144,27 @@ fn frame() -> egui::Frame {
     egui::Frame::NONE.corner_radius(8.0).inner_margin(MARGIN)
 }
 
-/// The frame a warning sits in, with the window's fill and edge.
-pub(crate) fn warning_frame(ui: &egui::Ui) -> egui::Frame {
+/// Draws `contents` in a frame near the bottom of the window, where it stays until the caller stops
+/// drawing it. Gives what `contents` gave, and the room it takes, which the messages go above.
+pub(crate) fn bar<T>(
+    ctx: &egui::Context,
+    name: &str,
+    contents: impl FnOnce(&mut egui::Ui) -> T,
+) -> (T, f32) {
+    let window = ctx.content_rect();
+    let area = egui::Area::new(egui::Id::unique(name))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -ABOVE_BOTTOM])
+        .constrain_to(window);
+    let area = area.show(ctx, |ui| {
+        ui.set_max_width((window.width() - 2.0 * AROUND).max(0.0));
+        warning_frame(ui).show(ui, contents).inner
+    });
+    (area.inner, area.response.rect.height() + BETWEEN)
+}
+
+/// The frame a warning or a bar sits in, with the window's fill and edge.
+fn warning_frame(ui: &egui::Ui) -> egui::Frame {
     frame()
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)

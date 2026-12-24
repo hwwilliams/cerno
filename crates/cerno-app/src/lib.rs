@@ -43,4 +43,5 @@ pub mod task;
 pub mod thumbs;
 pub mod update;
 pub mod update_dialog;
+pub mod updated;
 pub mod zoom;

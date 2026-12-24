@@ -17,8 +17,8 @@ use cerno_app::update;
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
-use cerno_core::{Cache, Settings, Trash, settings};
-use cerno_update::Place;
+use cerno_core::{Cache, Settings, Trash, settings, state};
+use cerno_update::{Place, Version, first_start_after_update};
 use log::LevelFilter;
 
 /// What the command line asks for.
@@ -139,6 +139,9 @@ fn main() -> eframe::Result {
             if !check_at_start {
                 app = app.without_check_at_start();
             }
+            if starts_updated() {
+                app = app.after_update();
+            }
             let app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
@@ -206,6 +209,27 @@ fn mac_open() -> (
         }
     });
     (requests, waker)
+}
+
+/// Whether this is the first start after an update. When the state folder can't tell, it isn't.
+fn starts_updated() -> bool {
+    let Some(folder) = state::default_folder() else {
+        return false;
+    };
+    let current = Version::current();
+    match first_start_after_update(&folder, current) {
+        Ok(updated) => {
+            if updated {
+                log::info!("This is the first start after an update to {current}");
+            }
+            updated
+        }
+        Err(e) => {
+            let folder = folder.display();
+            log::warn!("Can't keep the newest version that has run in {folder}: {e}");
+            false
+        }
+    }
 }
 
 /// Hands this start's folder to a Cerno that's already open, or listens for later starts (D-140).

@@ -10,7 +10,7 @@ use crate::changes::{List, Part};
 use crate::dialog;
 use crate::installing::{Offer, State};
 use crate::look;
-use crate::update::CHANGELOG_PAGE;
+use crate::update::{CHANGELOG_LINK, CHANGELOG_PAGE};
 
 /// The width of what's in the dialog, in a window with room for it.
 const WIDTH: f32 = 460.0;
@@ -34,9 +34,8 @@ pub const OPEN_PAGE: &str = "Open the release page";
 /// The link to the release page.
 const RELEASE_PAGE: &str = "Release page on GitHub";
 
-/// What the dialog says when Cerno may not have every change, with a link to the changelog.
+/// What the dialog says when Cerno may not have every change, beside a link to the changelog.
 const NOT_WHOLE: &str = "Some changes may be missing here.";
-const CHANGELOG: &str = "See the changelog on GitHub";
 
 /// What the dialog asks the window to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +130,7 @@ fn contents(
     if !open.whole {
         ui.horizontal_wrapped(|ui| {
             ui.weak(NOT_WHOLE);
-            ui.hyperlink_to(CHANGELOG, CHANGELOG_PAGE);
+            ui.hyperlink_to(CHANGELOG_LINK, CHANGELOG_PAGE);
         });
     }
     ui.add_space(8.0);
@@ -403,7 +402,7 @@ mod tests {
             let newer = release("99.0.0", changes).into();
             let mut harness = shown_for(newer, install(), Owned::Idle);
             harness.get_by_label(NOT_WHOLE);
-            click(&mut harness, CHANGELOG);
+            click(&mut harness, CHANGELOG_LINK);
             assert_eq!(harness.state().opened, [CHANGELOG_PAGE]);
         }
     }

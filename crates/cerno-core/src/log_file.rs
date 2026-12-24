@@ -20,6 +20,7 @@ use jiff::{Timestamp, ZonedDateTime};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::absolute;
+use crate::state;
 use crate::system_info::Latest;
 use crate::zone;
 
@@ -50,20 +51,21 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let base = state_folder(macos, var)?;
+    let base = reports_folder(macos, var)?;
     Some(if macos { base } else { base.join("logs") })
 }
 
 /// The folder that Cerno's logs and crash reports go in: `~/Library/Logs/Cerno` on macOS, and on
 /// Linux `$XDG_STATE_HOME/cerno`, or `~/.local/state/cerno` when that isn't set. None when there
 /// is no home folder.
-pub(crate) fn state_folder(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let home = || absolute(&var, "HOME");
+pub(crate) fn reports_folder(
+    macos: bool,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
     if macos {
-        return Some(home()?.join("Library/Logs/Cerno"));
+        return Some(absolute(&var, "HOME")?.join("Library/Logs/Cerno"));
     }
-    let state = absolute(&var, "XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")))?;
-    Some(state.join("cerno"))
+    state::folder_from(macos, var)
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
