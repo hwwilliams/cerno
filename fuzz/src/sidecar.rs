@@ -210,7 +210,9 @@ impl<'a> Seen<'a> {
             let element = description
                 .children()
                 .find(|c| c.is_element() && is(c.tag_name()))?;
-            Some(element.children().filter_map(|c| c.text()).collect())
+            // A comment's text isn't part of the value, but `text` gives that as well.
+            let texts = element.children().filter(Node::is_text);
+            Some(texts.filter_map(|c| c.text()).collect())
         })
     }
 
@@ -437,6 +439,17 @@ mod tests {
     fn another_apps_rating_is_read_under_a_delete_mark() {
         assert_eq!(Seen::read(BRIDGE).unwrap().rating().as_deref(), Some("3"));
         assert_eq!(Seen::read(DIGIKAM).unwrap().rating().as_deref(), Some("4"));
+    }
+
+    /// Cerno leaves a comment out of a value, so the check has to as well.
+    #[test]
+    fn a_comment_in_a_rating_isnt_part_of_it() {
+        let xml = DIGIKAM.replace("<![CDATA[4]]>", "<![CDATA[4]]><!--four-->");
+        assert_ne!(xml, DIGIKAM);
+        for pick in 0..=u8::MAX {
+            check(&[[pick].as_slice(), xml.as_bytes()].concat());
+        }
+        assert_eq!(Seen::read(&xml).unwrap().rating().as_deref(), Some("4"));
     }
 
     #[test]
