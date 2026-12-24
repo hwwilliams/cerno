@@ -22,7 +22,9 @@ concurrency:
 
 jobs:
   bench:
-    runs-on: ubuntu-22.04
+    # Not the 22.04 runner the other workflows use: its Valgrind, 3.18, can't read the names Rust
+    # gives functions now (v0 mangling), so gungraun finds no benchmark to count and gives 0.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       # The pull request's merge commit, and its first parent, which is the base. Both counts then
@@ -38,15 +40,15 @@ jobs:
           sudo apt-get "${options[@]}" install -y nasm valgrind
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # No cache: only a push to main may save one (checks.yml), and this workflow never runs there.
-      # A base with no benchmarks, or with ones that fail, leaves the pull request's counts with
-      # nothing to compare, and the summary says so.
+      # A base with no benchmarks, or with ones that fail, leaves some or all of the pull request's
+      # counts with nothing to compare, and the summary names them.
       - name: Benchmark the base and the pull request
-        id: bench
         run: |
           # gungraun's runner has to be the version of the gungraun in Cargo.lock.
           install_runner() {
             local version
-            version=$(awk '$0 == "name = \"gungraun-runner\"" { getline; gsub(/"/, "", $3); print $3 }' Cargo.lock)
+            version=$(cargo pkgid gungraun-runner) || return
+            version=${version##*@}
             cargo install gungraun-runner --version "$version" --locked --root "$HOME/gungraun/$version" ||
               return
             export PATH="$HOME/gungraun/$version/bin:$PATH"
@@ -55,13 +57,15 @@ jobs:
             cargo bench -p cerno-core --bench slow_paths --locked -- "$@"
           }
           git checkout --quiet HEAD^1
-          if install_runner && bench --save-baseline=base; then
-            echo "base=success" >> "$GITHUB_OUTPUT"
-          fi
+          install_runner && bench --save-baseline=base || true
           git checkout --quiet "$GITHUB_SHA"
           install_runner
           bench --baseline=base --output-format=json > "$RUNNER_TEMP/bench.json"
+      # Each side runs its own benchmarks and test files, so the summary says when they differ.
       - name: Write the summary
-        env:
-          BASE: ${{ steps.bench.outputs.base }}
-        run: python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "$BASE" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          changed=()
+          if ! git diff --quiet HEAD^1 HEAD -- crates/cerno-core/benches crates/cerno-test-files; then
+            changed=(--benchmarks-changed)
+          fi
+          python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "${changed[@]}" >> "$GITHUB_STEP_SUMMARY"
