@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::details::{Frame, ShotDetails, details_with};
@@ -62,6 +62,9 @@ const VIEWS_PER_WRITE: usize = 64;
 /// The byte count is taken again from the database after this many new thumbnails, in case
 /// another Cerno is adding to the same cache.
 const PUTS_PER_COUNT: u32 = 256;
+
+/// The camera's clock is kept as the seconds since this time, as though it were UTC.
+const TAKEN_FROM: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
 
 /// A thumbnail cache, safe to share between threads.
 pub struct Cache {
@@ -715,9 +718,11 @@ impl Inner {
                     focal_length: r.get(3)?,
                     lens: r.get(4)?,
                     film_simulation: r.get(5)?,
-                    taken: taken
-                        .and_then(|seconds| Timestamp::from_second(seconds).ok())
-                        .map(|at| TimeZone::UTC.to_datetime(at)),
+                    taken: taken.and_then(|seconds| {
+                        TAKEN_FROM
+                            .checked_add(SignedDuration::from_secs(seconds))
+                            .ok()
+                    }),
                     focus: x.zip(y).map(<[f64; 2]>::from),
                     frame: number.map(|number| Frame {
                         number,
@@ -753,11 +758,9 @@ impl Inner {
                 details.focal_length,
                 details.lens,
                 details.film_simulation,
-                // The camera's clock, kept as if it were UTC.
                 details
                     .taken
-                    .and_then(|at| TimeZone::UTC.to_timestamp(at).ok())
-                    .map(|at| at.as_second()),
+                    .map(|at| at.duration_since(TAKEN_FROM).as_secs()),
                 details.focus.map(|[x, _]| x),
                 details.focus.map(|[_, y]| y),
                 details.frame.map(|frame| frame.number),
