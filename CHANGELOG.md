@@ -17,4 +17,4 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Photos and marks that another app adds or changes show without opening the folder again.
 - Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new shows the changes once more.
 - A log and crash reports, which stay on your computer.
-- An AppImage for Linux (x86_64), and a disk image for Macs with Apple Silicon.
+- Packages for Debian, Ubuntu, Fedora, openSUSE and Arch, and an AppImage for any other Linux (all x86_64). A disk image for Macs with Apple Silicon.
