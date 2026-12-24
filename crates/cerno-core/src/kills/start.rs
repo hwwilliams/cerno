@@ -53,7 +53,7 @@ impl Write for Start {
         let name = report.file_name().unwrap().to_str().unwrap();
         marker.note_report(name);
         step();
-        // The end of the log goes on the report afterwards, as the panic hook adds it.
+        // The end of the log goes on the report afterward, as the panic hook adds it.
         let section = log_section(newest(&run.join(LOGS)).as_deref(), &Homes::default());
         let mut file = fs::OpenOptions::new().append(true).open(&report).unwrap();
         file.write_all(section.as_bytes()).unwrap();
