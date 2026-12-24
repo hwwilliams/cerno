@@ -58,4 +58,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 chrono-tz = "0.10.4"
+# Makes thousands of cases for the property tests, and runs them in `cargo test` (#231). The same
+# version and features as in cerno-app.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
