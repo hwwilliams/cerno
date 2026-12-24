@@ -1,43 +1,86 @@
 //! The computer's own time zone, found as chrono's `Local` found it before Cerno moved to jiff
 //! (D-164).
 
-use std::cell::Cell;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
 
-/// How long jiff keeps the zone it found before Cerno asks it to look again. jiff alone keeps it
-/// for five minutes.
+/// How long a zone is used before Cerno checks whether `TZ` or `/etc/localtime` has changed.
 const RECHECK: Duration = Duration::from_secs(1);
 
-thread_local! {
-    /// When this thread last asked jiff to look for the zone again.
-    static CHECKED: Cell<Option<Instant>> = const { Cell::new(None) };
+/// The zone last found, and what it was found from.
+struct Found {
+    checked: Instant,
+    source: Source,
+    zone: TimeZone,
 }
+
+/// What the zone is found from: the value of `TZ`, and when `/etc/localtime` last changed. The
+/// zone is looked up again when either changes, as chrono did.
+#[derive(PartialEq)]
+struct Source {
+    tz: Option<OsString>,
+    localtime: Option<SystemTime>,
+}
+
+impl Source {
+    fn now() -> Source {
+        Source {
+            tz: std::env::var_os("TZ"),
+            localtime: fs::symlink_metadata("/etc/localtime")
+                .and_then(|meta| meta.modified())
+                .ok(),
+        }
+    }
+
+    fn zone(&self) -> TimeZone {
+        find(self.tz.as_deref(), Path::new("/etc/timezone"))
+    }
+}
+
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
 /// The computer's time zone. It comes from `TZ`, or from `/etc/localtime` when `TZ` isn't set or
 /// names no zone. Then it comes from the name in `/etc/timezone`, and it's UTC when none of them
-/// gives a zone. A change to any of them shows within about a second.
+/// gives a zone. A change to `TZ` or `/etc/localtime` shows within about a second.
 pub(crate) fn local() -> TimeZone {
-    CHECKED.with(|checked| {
-        let now = Instant::now();
-        if checked.get().is_none_or(|at| now - at >= RECHECK) {
-            jiff::tz::reset_system_time_zone_cache();
-            checked.set(Some(now));
-        }
+    let mut found = match FOUND.try_lock() {
+        Ok(found) => found,
+        Err(TryLockError::Poisoned(found)) => found.into_inner(),
+        // Another thread is looking. So is a panic hook whose panic came from in here, which
+        // waiting would never let go on.
+        Err(TryLockError::WouldBlock) => return Source::now().zone(),
+    };
+    let now = Instant::now();
+    if let Some(last) = &*found
+        && now - last.checked < RECHECK
+    {
+        return last.zone.clone();
+    }
+    let source = Source::now();
+    if let Some(last) = &mut *found
+        && last.source == source
+    {
+        last.checked = now;
+        return last.zone.clone();
+    }
+    let zone = source.zone();
+    *found = Some(Found {
+        checked: now,
+        source,
+        zone: zone.clone(),
     });
-    TimeZone::try_system().unwrap_or_else(|_| {
-        let tz = std::env::var_os("TZ");
-        fallback(tz.as_deref(), Path::new("/etc/timezone"))
-    })
+    zone
 }
 
-/// The zone when jiff finds none with `tz` as the value of `TZ`. jiff gives up when `TZ` names no
-/// zone, and it doesn't read `names`, a file holding a zone's name, such as `/etc/timezone`.
-fn fallback(tz: Option<&OsStr>, names: &Path) -> TimeZone {
+/// The zone with `tz` as the value of `TZ`. jiff alone gives up when `TZ` names no zone, and it
+/// doesn't read `names`, a file holding a zone's name, such as `/etc/timezone`. It also keeps the
+/// zone it finds for five minutes, which this way of asking skips.
+fn find(tz: Option<&OsStr>, names: &Path) -> TimeZone {
     TimeZone::try_system_with_tz_env(tz.map(OsStr::as_encoded_bytes))
         .or_else(|_| TimeZone::try_system_with_tz_env(None))
         .ok()
@@ -58,9 +101,9 @@ mod tests {
     fn a_tz_that_names_no_zone_leaves_the_systems_zone() {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("timezone");
-        let system = fallback(None, &missing);
-        assert_eq!(fallback(Some(OsStr::new("Not/A_Zone")), &missing), system);
-        let berlin = fallback(Some(OsStr::new("Europe/Berlin")), &missing);
+        let system = find(None, &missing);
+        assert_eq!(find(Some(OsStr::new("Not/A_Zone")), &missing), system);
+        let berlin = find(Some(OsStr::new("Europe/Berlin")), &missing);
         assert_eq!(berlin.iana_name(), Some("Europe/Berlin"));
     }
 
@@ -80,6 +123,6 @@ mod tests {
     fn the_local_zone_is_the_systems() {
         let tmp = tempfile::tempdir().unwrap();
         let tz = std::env::var_os("TZ");
-        assert_eq!(local(), fallback(tz.as_deref(), &tmp.path().join("none")));
+        assert_eq!(local(), find(tz.as_deref(), &tmp.path().join("none")));
     }
 }
