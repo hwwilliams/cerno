@@ -1,0 +1,39 @@
+# Dependabot's weekly updates. D-165 in docs/product.md gives the reasons for each setting.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      time: "05:00"
+    versioning-strategy: lockfile-only
+    # Also the crates that Cerno's dependencies bring in.
+    allow:
+      - dependency-type: all
+    # These labels replace Dependabot's own, so dependencies is named too.
+    labels: [dependencies, mac]
+    groups:
+      crates:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+      time: "05:00"
+    versioning-strategy: lockfile-only
+    # Also the crates that Cerno's dependencies bring in.
+    allow:
+      - dependency-type: all
+    groups:
+      crates:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      time: "05:00"
+    groups:
+      actions:
+        patterns: ["*"]

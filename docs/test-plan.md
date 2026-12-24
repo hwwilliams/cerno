@@ -187,6 +187,8 @@ The run fails on any of these:
 - a lock file that is out of date;
 - an entry in the crates.io index that can't be read, since the check then can't tell whether a version was yanked.
 
+Each Monday, Dependabot opens pull requests that update the lock files, and this check runs on each of them (D-165).
+
 A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
 
 When the run fails:
@@ -239,11 +241,12 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
-2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
-3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
-5. Install each file and run the checks by hand above, then publish the draft.
+1. Run `cargo update --dry-run --verbose`. It lists each crate whose newest release is outside its requirement, which Dependabot leaves out (D-167). Update by hand any that this release should take.
+2. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
+3. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
+4. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
+5. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
+6. Install each file and run the checks by hand above, then publish the draft.
 
 The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy.
 
