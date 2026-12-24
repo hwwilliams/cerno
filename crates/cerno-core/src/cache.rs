@@ -2337,4 +2337,124 @@ mod tests {
         assert_eq!(cache.get(&photos[2]).unwrap(), Some(made));
         assert_eq!(rows(&cache), 2);
     }
+
+    /// A stamp and a thumbnail for `path`, which needs no file.
+    fn made_up(path: &str, jpeg_bytes: usize) -> (Stamp, Thumbnail) {
+        let stamp = Stamp {
+            path: path.as_bytes().to_vec(),
+            size: 1,
+            modified: 1,
+            turned: None,
+            raf: None,
+        };
+        let thumbnail = Thumbnail {
+            width: 1,
+            height: 1,
+            jpeg: vec![0; jpeg_bytes],
+        };
+        (stamp, thumbnail)
+    }
+
+    #[test]
+    fn a_rows_size_counts_its_path_its_jpeg_and_the_overhead() {
+        let (stamp, thumbnail) = made_up("/photos/a.jpg", 1000);
+        assert_eq!(row_bytes(&stamp, &thumbnail), 13 + 1000 + 64);
+    }
+
+    #[test]
+    fn times_before_1970_are_negative() {
+        let second = Duration::from_secs(1);
+        assert_eq!(nanos(UNIX_EPOCH + second), 1_000_000_000);
+        assert_eq!(nanos(UNIX_EPOCH - second), -1_000_000_000);
+    }
+
+    #[test]
+    fn views_are_written_once_a_batch_is_full() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(64, 48, [200, 0, 0]))]);
+        cache.thumbnail(&p).unwrap();
+        for _ in 1..VIEWS_PER_WRITE {
+            cache.get(&p).unwrap();
+        }
+        assert_eq!(with(&cache, |i| i.views.len()), VIEWS_PER_WRITE - 1);
+        cache.get(&p).unwrap();
+        assert_eq!(with(&cache, |i| i.views.len()), 0);
+    }
+
+    #[test]
+    fn views_go_on_counting_when_the_clock_goes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = open(tmp.path());
+        // A view from a clock that was a day ahead.
+        let ahead = nanos(SystemTime::now() + Duration::from_secs(86_400)) / 1000;
+        with(&cache, |i| {
+            i.last_view = ahead;
+            assert_eq!(i.view(), ahead + 1);
+            assert_eq!(i.view(), ahead + 2);
+        });
+    }
+
+    #[test]
+    fn the_size_is_counted_again_after_many_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, other) = (open(tmp.path()), open(tmp.path()));
+        let (stamp, thumbnail) = made_up("/photos/other.jpg", 1000);
+        with(&other, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
+        let theirs = row_bytes(&stamp, &thumbnail).unsigned_abs();
+
+        // The other Cerno's thumbnail isn't counted until the count is made again.
+        let mut ours = 0;
+        for n in 1..=PUTS_PER_COUNT {
+            let (stamp, thumbnail) = made_up(&format!("/photos/{n}.jpg"), 100);
+            with(&cache, |i| i.put(&stamp, &thumbnail, DEFAULT_LIMIT)).unwrap();
+            ours += row_bytes(&stamp, &thumbnail).unsigned_abs();
+            if n < PUTS_PER_COUNT {
+                assert_eq!(with(&cache, |i| i.total), ours, "after {n} thumbnails");
+            }
+        }
+        assert_eq!(with(&cache, |i| i.total), ours + theirs);
+    }
+
+    #[test]
+    fn a_cache_folder_that_is_a_file_is_named_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("cache");
+        fs::write(&folder, "").unwrap();
+        let err = Cache::new(&folder, DEFAULT_LIMIT).open().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(err.to_string(), "it's a file, not a folder");
+    }
+
+    #[test]
+    fn a_cache_that_cant_be_made_fails_at_once() {
+        if is_root() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // The folder is there, but nothing can be written in it.
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let start = Instant::now();
+        let opened = open_until_ready(&tmp.path().join(FILE_NAME), false);
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(opened.is_err());
+        // Far less than the wait for another Cerno.
+        assert!(start.elapsed() < BUSY_WAIT / 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_open_waits_while_another_cerno_lays_out_a_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE_NAME);
+        // Another Cerno holds the new file's lock, so the switch to WAL fails at once.
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.execute_batch("COMMIT;").unwrap();
+        });
+        open_until_ready(&path, false).unwrap();
+        done.join().unwrap();
+    }
 }
