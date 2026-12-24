@@ -3,7 +3,7 @@
 # It's Tart's macOS base image with Rust, cmake, nasm, jq and GitHub's Actions runner added, and
 # it's named cerno-runner. Runs on the MacBook. Run it again when the runner has a new release.
 #
-# CERNO_RUNNER_CPUS and CERNO_RUNNER_MEMORY_MB size the VM. They default to 4 and 8192.
+# CERNO_RUNNER_CPUS and CERNO_RUNNER_MEMORY_MB size the VM. They default to 4 and 6144.
 # Works with the bash 3.2 that macOS has.
 set -euo pipefail
 
@@ -13,7 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 base=ghcr.io/cirruslabs/macos-tahoe-base:latest
 new=$image-new
 cpus=${CERNO_RUNNER_CPUS:-4}
-memory=${CERNO_RUNNER_MEMORY_MB:-8192}
+memory=${CERNO_RUNNER_MEMORY_MB:-6144}
 
 require_tools tart jq curl
 
