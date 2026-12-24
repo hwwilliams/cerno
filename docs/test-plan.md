@@ -29,7 +29,7 @@ How Cerno is checked: the sample files, the automated tests, the speed targets, 
 
 Every pull request passes `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before it merges. The Checks workflow (`.github/workflows/checks.yml`) runs all three on Linux on each push to a pull request and to `main`. It also runs clippy on the code that only the Mac app has.
 
-The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label. Add the label when a change:
+The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a merge to `main`. A pull request gets that run while it has the `mac` label, and the Actions tab can start it by hand. The run goes to one of GitHub's Macs, or to the maintainer's MacBook when the repo variable `MAC_RUNNER` is set (D-166). Add the label when a change:
 
 - touches code that only one system builds;
 - moves, trashes, watches or writes files;
@@ -37,7 +37,7 @@ The Mac workflow (`.github/workflows/mac.yml`) runs the tests on a Mac after a m
 
 A pull request with the label has to pass on a Mac before it merges. Never take the label off the pull request that merges next to get past a wait.
 
-In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
+In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs, and the MacBook runs one job at a time. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
 
 The Audit workflow checks where each dependency comes from and whether it has a known problem. [The dependency check](#the-dependency-check) describes it.
 
@@ -201,7 +201,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
 2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78).
+4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook.
 5. Install each file and run the checks by hand above, then publish the draft.
 
 The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy.
