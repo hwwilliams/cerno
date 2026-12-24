@@ -329,12 +329,9 @@ mod tests {
         let first = first_line(&in_local("2027-07-05T14:30:12.25+01:00"));
         let written = first.strip_prefix("Cerno crash report, written ").unwrap();
         assert_eq!(shape(written), "9999±99±99 99:99:99 ±99:99");
-        let berlin = "2027-07-05T14:30:12.25+01:00"
-            .parse::<jiff::Timestamp>()
-            .unwrap();
-        let berlin = berlin.in_tz("Europe/Berlin").unwrap();
+        let berlin = in_local("2027-07-05T14:30:12.25+01:00").in_tz("Europe/Berlin");
         assert_eq!(
-            first_line(&berlin),
+            first_line(&berlin.unwrap()),
             "Cerno crash report, written 2027-07-05 15:30:12 +02:00"
         );
     }
