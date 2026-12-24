@@ -2447,7 +2447,7 @@ mod tests {
     fn an_open_waits_while_another_cerno_lays_out_a_new_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(FILE_NAME);
-        // Another Cerno holds the new file's lock, so the switch to WAL fails at once.
+        // Another Cerno holds the new file's lock for a moment.
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         let done = std::thread::spawn(move || {
