@@ -40,7 +40,7 @@ jobs:
             --target aarch64-apple-darwin
           rustup default stable
       - run: cargo fmt --all --check
-      # The Mac runner's scripts run only on the maintainer's MacBook (D-165), so nothing else
+      # The Mac runner's scripts run only on the maintainer's MacBook (D-166), so nothing else
       # checks them.
       - name: Check the Mac runner's scripts
         run: shellcheck tools/mac-runner/*.sh

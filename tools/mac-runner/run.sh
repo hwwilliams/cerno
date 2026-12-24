@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs Cerno's Mac jobs on this Mac, each in a new VM made from the cerno-runner image (D-165).
+# Runs Cerno's Mac jobs on this Mac, each in a new VM made from the cerno-runner image (D-166).
 # Every 30 seconds it asks GitHub whether a job is waiting for the cerno-mac label. When one is,
 # it starts a VM and registers a runner in it for that one job. The VM is deleted when the job
 # ends. One VM runs at a time. Stop it with Ctrl+C, which deletes the VM too.

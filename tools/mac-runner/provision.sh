@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs inside the VM that build-image.sh makes, and adds what Cerno's Mac jobs need (D-165).
+# Runs inside the VM that build-image.sh makes, and adds what Cerno's Mac jobs need (D-166).
 # Takes the runner download's URL and its SHA-256 checksum.
 set -euo pipefail
 

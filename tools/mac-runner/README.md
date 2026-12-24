@@ -1,6 +1,6 @@
 # The Mac runner
 
-Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (D-165). Each job runs in a new macOS VM, which is deleted when the job ends. That way a job can't reach the MacBook's files, and it leaves nothing behind for the next job.
+Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (D-166). Each job runs in a new macOS VM, which is deleted when the job ends. That way a job can't reach the MacBook's files, and it leaves nothing behind for the next job.
 
 - `build-image.sh` makes the VM image, named `cerno-runner`. It runs `provision.sh` inside the VM to add what the jobs need.
 - `run.sh` waits for a job and runs it in a new VM made from that image.

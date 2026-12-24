@@ -1,7 +1,7 @@
 # Runs the tests on a Mac (#26): on every push to main that can change them, and on a pull request
 # only while it has the `mac` label. It can also be started by hand. GitHub has few Macs, and a job
 # can wait a long time for one or be cancelled before it starts. The repo variable MAC_RUNNER can
-# send the job to the maintainer's MacBook instead (D-165). checks.yml checks the Mac app's code on
+# send the job to the maintainer's MacBook instead (D-166). checks.yml checks the Mac app's code on
 # Linux for every pull request.
 name: Mac
 
@@ -32,7 +32,7 @@ jobs:
     name: check (macos)
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mac')
     # Apple Silicon (D-15). The tests that draw use Metal. MAC_RUNNER, when set, names the runner's
-    # labels as a JSON list, such as ["self-hosted","cerno-mac"] for the MacBook (D-165).
+    # labels as a JSON list, such as ["self-hosted","cerno-mac"] for the MacBook (D-166).
     runs-on: ${{ vars.MAC_RUNNER && fromJSON(vars.MAC_RUNNER) || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7

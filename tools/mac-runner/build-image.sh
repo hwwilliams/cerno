@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes the VM image that each of Cerno's Mac jobs starts from on the maintainer's MacBook (D-165).
+# Makes the VM image that each of Cerno's Mac jobs starts from on the maintainer's MacBook (D-166).
 # It's Tart's macOS base image with Rust, cmake, nasm, jq and GitHub's Actions runner added, and
 # it's named cerno-runner. Runs on the MacBook. Run it again when the runner has a new release.
 #
