@@ -4,6 +4,10 @@
 # Run it with `--package cerno-core`. The app stays out for now, because its window tests draw the
 # whole window. That option isn't set here, since a list of files here would override `--file`.
 
+# Copies only what git keeps, so a copy of the repository leaves out the sample photos and the
+# spikes' build folders.
+gitignore = true
+
 # Builds from Cargo.lock as it is, as the other workflows do.
 additional_cargo_args = ["--locked"]
 

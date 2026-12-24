@@ -213,7 +213,7 @@ The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for me
 
 cargo-mutants makes small changes to cerno-core's code and runs cerno-core's tests on each one (D-170). A change can flip a condition, swap an operator, delete a match arm, or make a function return a fixed value. A change that every test passes is missed, which means that no test checks what that line does. The settings are in `.cargo/mutants.toml`.
 
-The Mutation tests workflow (`.github/workflows/mutants.yml`) runs on each pull request that changes `crates/cerno-core`, the settings, the summary script or the workflow. It changes only the lines that the pull request touched, which it finds by comparing the pull request's merge commit with its base. A pull request that changes no line cargo-mutants can change still gets a summary, which says so. The run's summary gives the number of changes the tests caught, missed and timed out on, and the number that didn't build. It then lists each missed change and each timeout, with its file and line. cargo-mutants also marks each missed line with a warning in the pull request's list of changed files.
+The Mutation tests workflow (`.github/workflows/mutants.yml`) runs on each pull request that changes `crates/cerno-core`, the settings, the summary script or the workflow. It changes only the lines that the pull request touched, which it finds by comparing the pull request's merge commit with its base. A pull request that changes no line cargo-mutants can change still gets a summary, which says so. The run's summary gives the number of changes the tests caught, missed and timed out on, and the number that didn't build. It then lists each missed change and each timeout, with its file and line. cargo-mutants also marks the missed lines with warnings in the pull request's list of changed files. GitHub shows at most ten warnings from one step, so the summary is the full list.
 
 The result is information only. A missed change or a timeout doesn't fail the run. The run fails only when cerno-core's tests fail before any change is made, or when cargo-mutants itself fails. It stops after 100 minutes, and the summary then says that its lists may be short. cerno-app stays out for now, because its window tests draw the whole window.
 
@@ -223,11 +223,17 @@ To run it on a branch, install the version of cargo-mutants that the workflow na
 
 ```
 cargo install cargo-mutants --locked --version <the version in mutants.yml>
+mkdir -p target
 git diff origin/main... > target/branch.diff
 cargo mutants --package cerno-core --in-diff target/branch.diff
 ```
 
-`cargo mutants --package cerno-core --file sidecar.rs` changes one whole file instead. cargo-mutants copies the repository into the system's temp folder for each build. On the desktop, `/tmp` is memory that every session shares, so set `TMPDIR` to a folder on disk. Keep that folder's path short. The tests of the socket that a second start talks to make sockets in it, and Linux limits a socket's path to 107 bytes.
+`cargo mutants --package cerno-core --file sidecar.rs` changes one whole file instead. cargo-mutants copies the repository into the system's temp folder for each build, and each copy grows to about 2 GB with its build. On the desktop, `/tmp` is memory that every session shares, so set `TMPDIR` to a folder on disk. The tests' own temp folders still belong in `/tmp`, because the tests that sync files run far slower on disk. On 2026-12-24, cerno-core's tests took 5 s with their temp folders in `/tmp`, and 104 s with them on the desktop's disk. Two options to cargo give the tests `/tmp` back:
+
+```
+TMPDIR=~/.cache/mutants cargo mutants --package cerno-core --jobs 3 \
+  '--cargo-arg=--config=env.TMPDIR.value="/tmp"' --cargo-arg=--config=env.TMPDIR.force=true
+```
 
 cargo-mutants writes its results to `mutants.out/`, which git ignores:
 
