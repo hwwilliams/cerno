@@ -356,6 +356,7 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 - **Dropping on the window:** a folder dragged from the file manager onto the window opens, on X11 and on a Mac. A dropped photo opens its folder at that photo. A hint names the folder while it's dragged over the window (D-161).
 - **Crash reports:** after `kill -9` of the open Cerno, the next start says that Cerno didn't close properly. Do this with the AppImage and with `Cerno.app`, which also shows that each can write to its crashes folder. Logging out with Cerno open shows no warning at the next start, on Wayland, on X11 and on a Mac. Quit Cerno on a Mac shows none either. A release build has no way to set off a panic, so the reports themselves are checked by the tests, on Linux and on a Mac.
 - **Install:** the AppImage starts on a Linux desktop with no Rust installed, and opens a folder. On a Mac, Cerno installs from the `.dmg` and opens a folder after Open Anyway (D-80).
+- **Packages:** on a desktop with Ubuntu, Fedora or Arch, install the package with the command in the release's notes. Cerno shows in the app menu with its icon, and starts from there. Open folder shows the desktop's own dialog. Copy system info in Settings › About copies a text with the line "Installed: package". After an uninstall, Cerno is gone from the app menu, and the settings are still in `~/.config/cerno` (D-175).
 - **Update:** install the release before this one, then start it. The AppImage, and `Cerno.app` in Applications, each show "Update to" in the status bar a few seconds after they start. The dialog lists what changed since the installed version. Install downloads the new version. Then "Restart to update" opens the new version on the same folder, and Settings › About names it (D-135). It says "Updated to" with the new version, and What's new lists that version's changes. The start after that shows no message (D-174). `Cerno.app` run from the `.dmg` asks to be moved to Applications first. With no network, Cerno opens a folder as fast as with one, and Check now says it can't reach GitHub.
 
 ## Making a release
@@ -364,14 +365,25 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 2. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. In `CHANGELOG.md`, move the lines under `## Unreleased` to a new heading for the version, such as `## 0.2.0 – 2027-01-10`. Leave `## Unreleased` above it with nothing under it. When a test build already gave the version a heading, add the lines there and set its date. Commit the four files and merge them to `main`. The Release workflow stops when the version has no heading in the changelog, more than one, or no change under it (D-172).
 3. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
 4. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release. A test build has the changes listed for its version without the suffix.
-5. The Release workflow runs the tests and builds both files. It signs the AppImage and the `.dmg` with the update key from the `UPDATE_SIGNING_KEY` secret (D-171). Then it attaches them to a draft release with their signatures and the notices file. The release's notes are the version's changes from `CHANGELOG.md`, and then the install steps from `packaging/release-notes.md` (D-78, D-172). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
+5. The Release workflow runs the tests and builds the files. It tries each package on a fresh system. Then it signs the AppImage, the packages and the `.dmg` with the update key from the `UPDATE_SIGNING_KEY` secret (D-171). It attaches them to a draft release with their signatures and the notices file. The release's notes are the version's changes from `CHANGELOG.md`, and then the install steps from `packaging/release-notes.md` (D-78, D-172). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
 6. Read the draft's notes, install each file and run the checks by hand above. Then publish the draft. To correct the notes, correct `CHANGELOG.md` and move the tag, because Cerno has the changelog built in. The workflow then replaces the draft's files and notes.
 
 A test build such as `v0.2.0-rc.1` calls itself 0.2.0, because Cerno's version has no suffix. So it never offers the 0.2.0 release. Test the update to a release from the release before it.
 
-The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy.
+The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Every download carries a copy.
 
-To build a file on your own machine, run `packaging/linux/build-appimage.sh` on Linux or `packaging/macos/build-dmg.sh` on a Mac. Both write to `target/dist`.
+To build a file on your own machine, run `packaging/linux/build-appimage.sh` or `packaging/linux/build-packages.sh` on Linux, or `packaging/macos/build-dmg.sh` on a Mac. They write to `target/dist`. The packages need `dpkg-deb`, `rpmbuild` and Docker. With Podman, set `CONTAINER=podman`.
+
+### Testing the packages
+
+`packaging/linux/test-package.sh` tests a package on a fresh system (D-175). The Release workflow runs it in containers of Ubuntu 22.04, Fedora, openSUSE and Arch, on a tag and on each pull request that changes the packaging. The script installs an older package first and upgrades it. Then it checks these:
+
+- The package brings every library that the program names. The older package is installed without the packages that it only recommends, so none of them can hide a library that it forgot. Cerno opens most of them while it runs, so `ldd` doesn't list them. A missing one can stop Cerno from starting, or the folder dialog from opening.
+- The desktop entry is valid, and its icon is there at each size.
+- The desktop entry's command opens Cerno's window on a virtual screen, and the log says that a package installed it.
+- Uninstalling leaves no file of the package behind, and it keeps the files that Cerno wrote in the home folder.
+
+The top of the script shows how to run it by hand. It refuses to run outside a container, because it installs and removes packages. A container has no app menu, so the [checks by hand](#checks-by-hand) cover that. The images are pinned in `release.yml`, and Dependabot doesn't update them. Move the Fedora and openSUSE images to a newer version when theirs is no longer supported.
 
 ## Licence notices
 
