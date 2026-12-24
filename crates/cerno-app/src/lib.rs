@@ -39,4 +39,5 @@ pub mod slots;
 pub mod system_info;
 pub mod task;
 pub mod thumbs;
+pub mod update;
 pub mod zoom;
