@@ -32,7 +32,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
 
 mkdir -p "$HOME/actions-runner"
 cd "$HOME/actions-runner"
-curl --proto '=https' --tlsv1.2 -fsSL -o runner.tar.gz "$url"
+curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 900 -fsSL -o runner.tar.gz "$url"
 echo "$sha  runner.tar.gz" | shasum -a 256 -c -
 tar xzf runner.tar.gz
 rm runner.tar.gz
