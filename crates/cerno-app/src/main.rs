@@ -14,11 +14,12 @@ use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_app::update;
+use cerno_app::updated::first_start_after_update;
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
-use cerno_core::{Cache, Settings, Trash, settings};
-use cerno_update::Place;
+use cerno_core::{Cache, Settings, Trash, settings, state};
+use cerno_update::{Place, Version};
 use log::LevelFilter;
 
 /// What the command line asks for.
@@ -138,6 +139,11 @@ fn main() -> eframe::Result {
                 .with_install(offer, asked);
             if !check_at_start {
                 app = app.without_check_at_start();
+            }
+            let current = Version::current();
+            if state::default_folder().is_some_and(|f| first_start_after_update(&f, current)) {
+                log::info!("This is the first start after an update to {current}");
+                app = app.after_update();
             }
             let app = app.with_places(Places {
                 trash: Some(Trash::system()),

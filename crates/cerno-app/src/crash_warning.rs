@@ -7,7 +7,7 @@ use cerno_core::crash::Ending;
 use eframe::egui;
 
 use crate::look;
-use crate::notice::{self, ABOVE_BOTTOM, AROUND, BETWEEN};
+use crate::notice;
 use crate::other_apps::SHOW_IN_FOLDER;
 
 pub const CLOSE: &str = "Close";
@@ -34,27 +34,16 @@ impl CrashWarning {
         let Some(ending) = &self.ending else {
             return (None, 0.0);
         };
-        let window = ctx.content_rect();
-        let area = egui::Area::new(egui::Id::unique("crash warning"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -ABOVE_BOTTOM])
-            .constrain_to(window);
-        let area = area.show(ctx, |ui| {
-            ui.set_max_width((window.width() - 2.0 * AROUND).max(0.0));
-            let contents = |ui: &mut egui::Ui| {
-                let label = look::Warning::new(ui, text(ending), ui.available_width()).show(ui);
-                notice::announce(ctx, &label);
-                ui.horizontal(|ui| {
-                    let show = ending.report().is_some() && ui.button(SHOW_IN_FOLDER).clicked();
-                    (show, ui.button(CLOSE).clicked())
-                })
-                .inner
-            };
-            notice::warning_frame(ui).show(ui, contents).inner
+        let ((show, close), room) = notice::bar(ctx, "crash warning", |ui| {
+            let label = look::Warning::new(ui, text(ending), ui.available_width()).show(ui);
+            notice::announce(ctx, &label);
+            ui.horizontal(|ui| {
+                let show = ending.report().is_some() && ui.button(SHOW_IN_FOLDER).clicked();
+                (show, ui.button(CLOSE).clicked())
+            })
+            .inner
         });
-        let (show, close) = area.inner;
         let report = ending.report().filter(|_| show).map(PathBuf::from);
-        let room = area.response.rect.height() + BETWEEN;
         if close {
             self.ending = None;
             ctx.request_repaint();
@@ -78,6 +67,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use crate::notice::{ABOVE_BOTTOM, AROUND};
 
     /// The warning in a window of `size`, with what its last frame gave.
     fn window(
