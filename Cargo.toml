@@ -11,6 +11,7 @@ publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/hwwilliams/cerno"
 
+# cerno-mac-open repeats these, apart from unsafe_code, so a lint added here goes there too.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
