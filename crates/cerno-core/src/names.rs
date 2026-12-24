@@ -5,11 +5,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use jiff::civil::{Date, DateTime};
-use jiff::tz::TimeZone;
 
 use crate::capture::modified;
 use crate::pairing::Photo;
 use crate::settings::{NamePart, NameTag, PatternProblem, name_parts};
+use crate::zone;
 
 /// What `{date}` gives a photo with no date at all.
 const NO_DATE: &str = "undated";
@@ -79,7 +79,7 @@ pub fn preset_tag(name: &str) -> String {
 pub fn date_of(taken: Option<DateTime>, photo: &Photo) -> Option<Date> {
     taken
         .map(|taken| taken.date())
-        .or_else(|| modified(photo).map(|at| at.to_zoned_datetime(TimeZone::system()).date()))
+        .or_else(|| modified(photo).map(|at| at.to_zoned_datetime(zone::local()).date()))
 }
 
 /// The file name for `stem` with `number`: `stem.jpg` for 1, and `stem_2.jpg` and so on after it.
@@ -260,7 +260,7 @@ mod tests {
             .unwrap();
         let taken = Some(date(2026, 1, 2).at(23, 59, 0, 0));
         assert_eq!(date_of(taken, &p), day("2026-01-02"));
-        let local = saved.to_zoned_datetime(TimeZone::system());
+        let local = saved.to_zoned_datetime(zone::local());
         assert_eq!(date_of(None, &p), Some(local.date()));
     }
 
