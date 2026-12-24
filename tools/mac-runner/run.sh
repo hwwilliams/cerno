@@ -11,7 +11,13 @@
 #
 # The GitHub token comes from the login keychain, under the service name cerno-mac-runner. It needs
 # Administration (read and write) and Actions (read) on each repo. It never enters the VM. Only the
-# runner's one-job registration does.
+# runner's one-job registration does. When GitHub refuses it, run.sh reads it from the keychain
+# again, so a renewed token needs no restart.
+#
+# Between jobs, it checks once a day whether the Actions runner has a new release or the image is
+# 30 days old, and builds the image again if so. It shows a macOS notification when it needs the
+# maintainer: the token is refused or expires within 14 days, Softnet has lost its root rights, or
+# an image build failed.
 #
 # CERNO_RUNNER_SOFTNET=0 starts the VM on Tart's usual network, for a Mac without Softnet.
 # Works with the bash 3.2 that macOS has.
@@ -21,9 +27,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$here/common.sh"
 api=https://api.github.com
-repos_file=$HOME/.config/mac-runner/repos
+repos_file=$state_dir/repos
 label=cerno-mac
 poll_seconds=30
+build_log=$HOME/Library/Logs/$service-build.log
 # A runner that hasn't started a job by then is stopped, as when the job was cancelled first.
 idle_limit=600
 # GitHub's own limit for a job is 6 hours. Cerno's Mac jobs take minutes.
@@ -44,10 +51,10 @@ if ! token=$(security find-generic-password -s "$service" -w); then
     exit 1
 fi
 
-mkdir -p "$(dirname "$repos_file")"
+mkdir -p "$state_dir"
 # One copy at a time, since each one deletes the VMs it finds at its start, the other's included.
 # It exits with 0 here, so the login item doesn't start it again every minute.
-lock=$(dirname "$repos_file")/run.pid
+lock=$state_dir/run.pid
 if [[ -f $lock && $(ps -p "$(cat "$lock")" -o command= 2>/dev/null) == *run.sh* ]]; then
     echo "run.sh is running already, as process $(cat "$lock")." >&2
     exit 0
@@ -69,15 +76,129 @@ tart list --format json | jq -r '.[] | select(.Source == "local") | .Name' |
         fi
     done
 
+curl_args=(--proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsS
+    -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+
 # The token goes to curl through a file descriptor, so it never shows in the process list.
+auth() {
+    printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+
 github() {
     local method=$1 path=$2 body=${3:-}
-    local args=(--proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 -fsS -X "$method"
-        -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+    local args=(-X "$method")
     if [[ -n $body ]]; then
         args+=(--data "$body")
     fi
-    curl "${args[@]}" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$api$path"
+    curl "${curl_args[@]}" "${args[@]}" -K <(auth) "$api$path"
+}
+
+# Prints the response headers of a GET. curl's exit status 22 means GitHub answered with an error.
+github_headers() {
+    curl "${curl_args[@]}" -o /dev/null -D - -K <(auth) "$api$1"
+}
+
+# What has been notified, between spaces, so each problem is notified once until it's fixed.
+warned=" "
+
+warn() {
+    if [[ $warned != *" $1 "* ]]; then
+        notify "$2"
+        warned="$warned$1 "
+    fi
+}
+
+clear_warning() {
+    warned=${warned/ $1 / }
+}
+
+# Notifies when GitHub refuses the token, or when it expires within 14 days. /rate_limit costs
+# nothing against the token's limit.
+check_token() {
+    local headers status=0 expires days
+    headers=$(github_headers /rate_limit) || status=$?
+    if ((status == 22)); then
+        token=$(security find-generic-password -s "$service" -w 2>/dev/null) || true
+        status=0
+        headers=$(github_headers /rate_limit) || status=$?
+        if ((status == 0)); then
+            log "GitHub refused the token, so it was read from the keychain again. The new one works."
+        fi
+    fi
+    if ((status == 22)); then
+        warn token "GitHub refused the runner's token. Make a new one, as tools/mac-runner/README.md says."
+        return
+    elif ((status != 0)); then
+        log "Couldn't reach GitHub to check the token."
+        return
+    fi
+    clear_warning token
+    # A fine-grained token's expiry comes in this header, as 2027-03-01 00:00:00 UTC.
+    expires=$(awk -F': ' 'tolower($1) == "github-authentication-token-expiration" { print substr($2, 1, 10) }' <<<"$headers")
+    if [[ $expires =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+        days=$((($(date -j -f %Y-%m-%d "$expires" +%s) - $(date +%s)) / 86400))
+        if ((days <= 14)); then
+            # Once a day, since the warning names the date.
+            warn "expiry-$(date +%F)" "The runner's token expires on $expires. Make a new one, as tools/mac-runner/README.md says."
+        fi
+    fi
+}
+
+check_softnet() {
+    if [[ ${CERNO_RUNNER_SOFTNET:-1} == 0 ]] || softnet_ready; then
+        clear_warning softnet
+        return 0
+    fi
+    warn softnet "Softnet has lost its root rights, so no VM can start. Run tools/mac-runner/update-softnet.sh."
+    return 1
+}
+
+build_pid=""
+
+# Builds the image again when the runner has a new release, or the image is 30 days old or has no
+# recorded runner version. The jobs wait while it builds. A failed build leaves the old image.
+update_image() {
+    local latest current built=0
+    latest=$(github GET /repos/actions/runner/releases/latest 2>/dev/null | jq -r .tag_name) || true
+    if [[ ! $latest =~ ^v[0-9.]+$ ]]; then
+        log "Couldn't get the runner's newest release from GitHub."
+        return
+    fi
+    if [[ -f $image_runner_file ]]; then
+        current=$(cat "$image_runner_file")
+        built=$(stat -f %m "$image_runner_file")
+    fi
+    if [[ $latest == "${current:-}" ]] && (($(date +%s) - built < 30 * 86400)); then
+        return
+    fi
+    log "Building the image again, for runner $latest. $build_log shows how it goes."
+    "$here/build-image.sh" >"$build_log" 2>&1 &
+    build_pid=$!
+    if wait "$build_pid"; then
+        log "Built the image again."
+        clear_warning image
+    else
+        warn image "Building the runner's image again failed, so jobs still use the old one. $build_log says why."
+    fi
+    build_pid=""
+}
+
+token_checked=0
+image_checked=0
+
+# The checks for the time between jobs: the token and Softnet every hour, the image every day.
+maintain() {
+    local now
+    now=$(date +%s)
+    if ((now - token_checked >= 3600)); then
+        token_checked=$now
+        check_token
+        check_softnet || true
+    fi
+    if ((now - image_checked >= 86400)); then
+        image_checked=$now
+        update_image
+    fi
 }
 
 # The repos to serve, the repos skipped for their approval setting, and the lines of the repos file
@@ -135,6 +256,12 @@ runner_pid=""
 got_job=no
 
 cleanup() {
+    # build-image.sh deletes its own VM when it stops.
+    if [[ -n $build_pid ]]; then
+        kill "$build_pid" 2>/dev/null || true
+        wait "$build_pid" 2>/dev/null || true
+        build_pid=""
+    fi
     if [[ -n $runner_pid ]]; then
         kill "$runner_pid" 2>/dev/null || true
         wait "$runner_pid" 2>/dev/null || true
@@ -245,6 +372,10 @@ while true; do
             continue
         fi
         skipped=${skipped/ $next / }
+        # No VM can start without Softnet's root rights, so no repo gets a runner until it has them.
+        if ! check_softnet; then
+            break
+        fi
         run_one_job "$next"
         # A runner that got no job goes on to the next repo, so one repo can't hold up the rest.
         if [[ $got_job == yes ]]; then
@@ -254,6 +385,7 @@ while true; do
     # After a job, the next look comes at once, because another job may be waiting. The sleep runs
     # in the background, so a stop from Ctrl+C or launchd ends it at once.
     if [[ $got_job == no ]]; then
+        maintain
         sleep "$poll_seconds" &
         wait $! || true
     fi
