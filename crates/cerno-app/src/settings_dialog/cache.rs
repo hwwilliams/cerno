@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cerno_core::Cache;
-use cerno_core::settings::MB;
+use cerno_core::settings::megabytes;
 use eframe::egui;
 
 use super::{Open, SettingsDialog};
@@ -126,14 +126,6 @@ impl Held {
             look::Warning::new(ui, why, ui.available_width()).show(ui);
         }
         row.inner
-    }
-}
-
-/// `bytes` in whole megabytes, as the size limit is given.
-fn megabytes(bytes: u64) -> String {
-    match bytes {
-        1..MB => "less than 1 MB".to_owned(),
-        _ => format!("{} MB", bytes / MB),
     }
 }
 

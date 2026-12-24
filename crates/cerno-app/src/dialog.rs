@@ -6,7 +6,7 @@ use eframe::egui;
 use crate::look;
 
 /// The space between a dialog's edges and what's in it.
-const MARGIN: i8 = 14;
+pub(crate) const MARGIN: i8 = 14;
 
 /// The least space between a dialog and the window's edges.
 const AROUND: f32 = 16.0;
