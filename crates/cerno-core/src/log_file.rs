@@ -577,7 +577,7 @@ pub(crate) mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
-    use jiff::SignedDuration;
+    use jiff::ToSpan;
     use jiff::civil::DateTime;
 
     /// `text` with each digit as 9 and each sign as ±, to check the shape of a date.
@@ -592,10 +592,6 @@ pub(crate) mod tests {
 
     fn day(text: &str) -> Date {
         Date::strptime("%Y-%m-%d", text).unwrap()
-    }
-
-    fn days_of(days: i64) -> SignedDuration {
-        SignedDuration::from_hours(24 * days)
     }
 
     /// Makes a log file for `day` in `folder` that seems `size` bytes long, without writing them.
@@ -651,10 +647,10 @@ pub(crate) mod tests {
     fn logs_older_than_14_days_are_deleted() {
         let tmp = tempfile::tempdir().unwrap();
         let today = day("2027-01-20");
-        let at = |days| log_of(tmp.path(), today - days_of(days), 10);
+        let at = |days: i64| log_of(tmp.path(), today - days.days(), 10);
         let (twenty, fifteen, fourteen, one, now) = (at(20), at(15), at(14), at(1), at(0));
         // Only a wrong clock leaves a file dated after today.
-        let ahead = log_of(tmp.path(), today + days_of(1), 10);
+        let ahead = log_of(tmp.path(), today + 1.days(), 10);
         let notes = tmp.path().join("notes.txt");
         fs::write(&notes, "kept").unwrap();
         // A folder with a log's name isn't a log.
@@ -671,7 +667,7 @@ pub(crate) mod tests {
     fn the_oldest_logs_go_until_all_are_under_50_mb() {
         let tmp = tempfile::tempdir().unwrap();
         let today = day("2027-01-20");
-        let at = |days, mb: u64| log_of(tmp.path(), today - days_of(days), mb * 1_000_000);
+        let at = |days: i64, mb: u64| log_of(tmp.path(), today - days.days(), mb * 1_000_000);
         let (three, two, one, now) = (at(3, 10), at(2, 20), at(1, 20), at(0, 20));
 
         assert_eq!(clean(tmp.path(), today).unwrap(), 40_000_000);
