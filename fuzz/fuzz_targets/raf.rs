@@ -5,7 +5,8 @@
 
 use std::sync::LazyLock;
 
-use cerno_fuzz::{camera_jpeg, crash_on_panics_outside_rawler, photo, read};
+use cerno_fuzz::{crash_on_panics_outside_rawler, photo, read};
+use cerno_test_files::camera_jpeg;
 use libfuzzer_sys::fuzz_target;
 
 static JPEG: LazyLock<Vec<u8>> = LazyLock::new(camera_jpeg);

@@ -225,6 +225,34 @@ Cerno is built for a 3,000-photo shoot on a local SSD or NVMe drive (D-09). The 
 
 The measured decode times behind these targets are under [Findings](product.md#findings-from-the-sample-files-x100vi). A story that touches one of these paths records its numbers, with the date, in its pull request.
 
+### Benchmarks
+
+The benchmarks in `crates/cerno-core/benches/slow_paths.rs` count the instructions that the paths behind the speed targets run (D-168). Each benchmark has a name and a case:
+
+- **scan pairs:** a scan of 60 RAF+JPEG pairs in three subfolders, with each photo's sort time.
+- **thumbnail jpeg:** a thumbnail from a camera JPEG's 640 × 480 preview, which has black bars.
+- **thumbnail raf_preview:** a thumbnail from a RAF's 4416 × 2944 preview.
+- **details pair:** the shot details of a RAF+JPEG pair.
+- **sidecar new:** a new sidecar with a mark, read back, and then a change to the mark.
+- **develop sharpened:** a 600 × 400 px raw developed with sharpening.
+
+Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Each setup but the sidecar's then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The sidecar benchmark checks the mark it reads back instead, because a run in its setup would leave the sidecar it has to create. The count leaves out the setup and the deletion of the folder.
+
+Callgrind runs a program's threads one at a time. Threads that wait on each other make the count change from run to run, so each benchmark runs on one thread. Its work runs in a rayon pool built with `use_current_thread` and one thread, which makes the benchmark's own thread the pool's only worker. The develop, the colour conversion and rawler run their parallel loops in that pool. The scan's worker threads read the sort times in the app, and the benchmark calls the same function for one photo after another. None of this changes the app's code.
+
+gungraun counts only inside the functions whose names hold its wrapper module, `__gungraun_wrapper_mod`, which holds each benchmark. A closure written inside a benchmark puts that name into the generic functions it's passed to, such as rayon's, and the count then stops inside them. This is why a benchmark passes a named function to `Files::run`.
+
+To run them, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
+
+```
+cargo install gungraun-runner --locked --version "$(cargo pkgid gungraun-runner | sed 's/.*@//')"
+cargo bench -p cerno-core --bench slow_paths
+```
+
+Each run prints the counts and the change from the run before, and keeps its files in `target/gungraun/`. Two runs on the same commit on the desktop gave counts within 0.08% of each other (2026-12-23).
+
+Valgrind can't run AVX-512 instructions, and stops with an illegal instruction when a system library uses them. CachyOS's x86-64-v4 glibc does. On the desktop, the benchmarks ran against Arch's generic `glibc` and `libgcc` packages, unpacked under `target/`. The benchmark was linked to them with `-C link-arg=-Wl,--dynamic-linker=<folder>/ld-linux-x86-64.so.2` and `-C link-arg=-Wl,-rpath,<folder>` in `RUSTFLAGS`, and a `CARGO_TARGET_DIR` of its own.
+
 ## Checks by hand
 
 Run on Linux and on macOS (Apple Silicon, D-15) before each release:
