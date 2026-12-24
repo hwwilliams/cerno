@@ -61,6 +61,8 @@ wgpu = { version = "30.0.2", default-features = false, features = [
 workspace = true
 
 [dev-dependencies]
+# Makes the photos in the picture tests, so none comes from the sample photos (D-20).
+cerno-test-files = { path = "../cerno-test-files" }
 egui_kittest = { version = "0.38.1", features = ["eframe", "snapshot", "wgpu"] }
 # Writes EXIF into the tests' JPEGs. The same version as in cerno-core.
 kamadak-exif = "0.6.2"
