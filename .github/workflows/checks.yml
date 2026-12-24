@@ -41,9 +41,10 @@ jobs:
           rustup default stable
       - run: cargo fmt --all --check
       # The Mac runner's scripts run only on the maintainer's MacBook (D-166), so nothing else
-      # checks them.
-      - name: Check the Mac runner's scripts
-        run: shellcheck -x tools/mac-runner/*.sh
+      # checks them. The Release workflow skips a pull request that changes only the script for a
+      # release's notes, so that one is checked here too.
+      - name: Check the Mac runner's scripts and the release notes' script
+        run: shellcheck -x tools/mac-runner/*.sh packaging/release/*.sh
       # The Mac app's own features (#79). The other checks build with the test libraries, which
       # turn more on, so they'd pass with these wrong. Without Metal, Cerno wouldn't start.
       - name: Check the Mac app's graphics features

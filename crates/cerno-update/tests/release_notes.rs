@@ -1,4 +1,4 @@
-//! Runs the script that takes a version's part out of the changelog for its release (D-172).
+//! Runs the script that writes a release's notes from the changelog (D-172).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -40,27 +40,33 @@ fn repo() -> PathBuf {
 }
 
 /// Runs the script for `version` on `CHANGELOG`.
-fn part(version: &str) -> Output {
+fn notes(version: &str) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("CHANGELOG.md");
     std::fs::write(&file, CHANGELOG).unwrap();
-    Command::new(repo().join("packaging/release/changelog-part.sh"))
+    Command::new(repo().join("packaging/release/notes.sh"))
         .arg(version)
         .arg(&file)
         .output()
         .unwrap()
 }
 
+/// Checks that the notes for `version` are the changes `expected`, then the install steps.
 #[track_caller]
-fn assert_part(version: &str, expected: &str) {
-    let output = part(version);
+fn assert_changes(version: &str, expected: &str) {
+    let output = notes(version);
     assert!(output.status.success(), "{version}: {output:?}");
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    let notes = String::from_utf8(output.stdout).unwrap();
+    let steps = std::fs::read_to_string(repo().join("packaging/release-notes.md")).unwrap();
+    assert_eq!(notes, format!("{expected}\n{steps}"));
+    // The update dialog shows what comes before the first such heading.
+    assert_eq!(notes.find("## Install"), Some(expected.len() + 1));
+    assert!(!expected.lines().any(|line| line.starts_with("## ")));
 }
 
 #[track_caller]
 fn assert_refused(version: &str, why: &str) {
-    let output = part(version);
+    let output = notes(version);
     assert!(!output.status.success(), "{version}: {output:?}");
     assert!(output.stdout.is_empty(), "{version}: {output:?}");
     let said = String::from_utf8(output.stderr).unwrap();
@@ -68,15 +74,15 @@ fn assert_refused(version: &str, why: &str) {
 }
 
 #[test]
-fn a_version_gives_its_own_part() {
+fn a_version_gives_its_own_changes_and_then_the_install_steps() {
     let tenth = "### Added\n\n- A tenth thing.\n\n### Fixed\n\n- A crash.\n";
-    assert_part("0.10.0", tenth);
-    assert_part("0.1.0", "### Added\n\n- The first thing.\n");
+    assert_changes("0.10.0", tenth);
+    assert_changes("0.1.0", "### Added\n\n- The first thing.\n");
 }
 
 #[test]
-fn a_test_build_has_the_part_of_its_version() {
-    assert_part("0.1.0-rc.2", "### Added\n\n- The first thing.\n");
+fn a_test_build_has_the_changes_of_its_version() {
+    assert_changes("0.1.0-rc.2", "### Added\n\n- The first thing.\n");
 }
 
 #[test]
