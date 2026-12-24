@@ -55,6 +55,7 @@ jobs:
       # (checks.yml). This workflow never runs there. .cargo/mutants.toml holds the other settings.
       # The run stops after 100 minutes, so the summary can still list what it found by then.
       - name: Test each change to the lines the pull request touched
+        id: mutants
         run: |
           git diff HEAD^1 HEAD > "$RUNNER_TEMP/pull-request.diff"
           status=0
@@ -65,7 +66,11 @@ jobs:
           # time. The summary reports each of them. Any other failure, such as tests that fail
           # without a change, fails the run.
           case $status in 0 | 2 | 3 | 124) ;; *) exit "$status" ;; esac
+      # Not when a step before it failed, since then nothing was tested.
       - name: Write the summary
-        if: always()
+        if: always() && steps.mutants.outcome != 'skipped'
         run: |
-          python3 tools/mutants-summary.py "$RUNNER_TEMP/mutants.out" | tee -a "$GITHUB_STEP_SUMMARY"
+          failed=()
+          if [[ "${{ steps.mutants.outcome }}" == failure ]]; then failed=(--run-failed); fi
+          python3 tools/mutants-summary.py "$RUNNER_TEMP/mutants.out" "${failed[@]}" |
+            tee -a "$GITHUB_STEP_SUMMARY"

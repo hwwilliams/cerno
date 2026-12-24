@@ -2,10 +2,12 @@
 """Writes the Mutation tests workflow's summary: how many changes the tests caught, and each change
 they missed or that timed out, with its file and line (#157, D-170).
 
-    python3 tools/mutants-summary.py <mutants.out folder>
+    python3 tools/mutants-summary.py <mutants.out folder> [--run-failed]
 
-cargo-mutants writes the folder, with `outcomes.json` in it. When the pull request changes no line
-that cargo-mutants can change, it writes no folder.
+cargo-mutants writes the folder. `mutants.json` in it lists every change it will make, before it
+starts, and `outcomes.json` holds the result of each one it has tested. When the pull request changes no line
+that cargo-mutants can change, it stops before it writes either file. `--run-failed` says that
+cargo-mutants' step failed, so a missing file means it stopped before it tested anything.
 """
 
 import json
@@ -19,6 +21,9 @@ COMMIT_URL = (
     if all(os.environ.get(k) for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_SHA"))
     else ""
 )
+
+
+NOTHING_TO_CHANGE = "This pull request changes no line of cerno-core that cargo-mutants can change."
 
 
 def link(file, line):
@@ -56,9 +61,14 @@ def section(title, about, mutants):
 def main():
     print("## Mutation tests")
     print()
-    outcomes_path = Path(sys.argv[1]) / "outcomes.json"
+    folder = Path(sys.argv[1])
+    outcomes_path = folder / "outcomes.json"
     if not outcomes_path.exists():
-        print("This pull request changes no line of cerno-core that cargo-mutants can change.")
+        # mutants.json without outcomes.json is a run stopped before its first result.
+        if "--run-failed" in sys.argv[2:] or (folder / "mutants.json").exists():
+            print("cargo-mutants stopped before it tested any change. The step's log says why.")
+        else:
+            print(NOTHING_TO_CHANGE)
         return
     with open(outcomes_path, encoding="utf-8") as file:
         outcomes = json.load(file)
@@ -81,15 +91,21 @@ def main():
         results.get(k, []) for k in ("CaughtMutant", "MissedMutant", "Timeout", "Unviable")
     )
     tested = sum(map(len, results.values()))
+    # outcomes.json counts only the changes tested so far.
+    with open(folder / "mutants.json", encoding="utf-8") as file:
+        total = len(json.load(file))
+    if total == 0:
+        print(NOTHING_TO_CHANGE)
+        return
     print(
         f"cargo-mutants made {tested} changes to the lines this pull request touched. The tests "
         f"caught {len(caught)}, missed {len(missed)} and timed out on {len(timeout)}. "
         f"Of the rest, {len(unviable)} didn't build."
     )
     print()
-    if tested < outcomes["total_mutants"]:
+    if tested < total:
         print(
-            f"The run stopped after {tested} of its {outcomes['total_mutants']} changes, so the "
+            f"The run stopped after {tested} of its {total} changes, so the "
             "lists below may be short."
         )
         print()
@@ -106,7 +122,7 @@ def main():
         "as caught, since a slow runner can time out too.",
         timeout,
     )
-    if not missed and not timeout:
+    if not missed and not timeout and tested == total:
         print("The tests caught every change that built.")
 
 
