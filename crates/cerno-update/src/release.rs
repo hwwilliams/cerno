@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::{Error, Version};
+use crate::{Error, Version, changes};
 
 /// A published release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,8 +11,9 @@ pub struct Release {
     pub version: Version,
     /// Its page on GitHub, for a person to read.
     pub page: String,
-    /// What the release says about itself, in Markdown. Empty when it says nothing.
-    pub notes: String,
+    /// What changed in it, in Markdown, as `changes::lines` reads it (D-172). Empty when the
+    /// release lists no change.
+    pub changes: String,
     /// The files on it.
     pub files: Vec<Asset>,
 }
@@ -71,11 +72,14 @@ impl Release {
     /// The release GitHub describes in `json`, the answer to a request for one release. A draft
     /// or a pre-release is an error, since neither is offered (D-78).
     pub fn from_json(json: &[u8]) -> Result<Release, Error> {
+        let value = serde_json::from_slice(json).map_err(|e| Error::Answer(e.to_string()))?;
+        Release::from_value(&value)
+    }
+
+    pub(crate) fn from_value(value: &Value) -> Result<Release, Error> {
         let bad = |why: String| Error::Answer(why);
-        let value: Value = serde_json::from_slice(json).map_err(|e| bad(e.to_string()))?;
         let text = |key: &str| value.get(key).and_then(Value::as_str);
-        let unset = |key: &str| value.get(key).and_then(Value::as_bool) == Some(false);
-        if !unset("draft") || !unset("prerelease") {
+        if !is_published(value) {
             return Err(bad("the release isn't a published one".into()));
         }
         let tag = text("tag_name").ok_or_else(|| bad("the release has no tag".into()))?;
@@ -100,14 +104,14 @@ impl Release {
         Ok(Release {
             version,
             page: page.to_owned(),
-            notes: text("body").unwrap_or_default().to_owned(),
+            changes: changes::of_release(text("body").unwrap_or_default()),
             files,
         })
     }
 
-    /// The release as GitHub would describe it, cut down to what `from_json` reads, so it can be
+    /// The release as GitHub would describe it, cut down to what `from_value` reads, so it can be
     /// kept and read back.
-    pub fn to_json(&self) -> String {
+    pub(crate) fn to_value(&self) -> Value {
         let assets: Vec<_> = self
             .files
             .iter()
@@ -124,10 +128,9 @@ impl Release {
             "html_url": self.page,
             "draft": false,
             "prerelease": false,
-            "body": self.notes,
+            "body": self.changes,
             "assets": assets,
         })
-        .to_string()
     }
 
     /// The file for `system` and its signature. None when the release lacks either one.
@@ -140,6 +143,13 @@ impl Release {
             signature: find(&signature)?,
         })
     }
+}
+
+/// Whether the release that GitHub describes in `value` is one for everybody: neither a draft nor
+/// a pre-release (D-78).
+pub(crate) fn is_published(value: &Value) -> bool {
+    let unset = |key: &str| value.get(key).and_then(Value::as_bool) == Some(false);
+    unset("draft") && unset("prerelease")
 }
 
 #[cfg(test)]
@@ -179,7 +189,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_reads_its_version_page_notes_and_files() {
+    fn a_release_reads_its_version_page_changes_and_files() {
         let json = release_json("v0.2.0", &["Cerno-0.2.0-x86_64.AppImage"]);
         let release = Release::from_json(json.as_bytes()).unwrap();
         assert_eq!(release.version, Version::parse("0.2.0").unwrap());
@@ -187,7 +197,7 @@ pub(crate) mod tests {
             release.page,
             "https://github.com/hwwilliams/cerno/releases/tag/v0.2.0"
         );
-        assert_eq!(release.notes, "What changed.");
+        assert_eq!(release.changes, "What changed.");
         assert_eq!(
             release.files,
             [Asset {
@@ -205,16 +215,15 @@ pub(crate) mod tests {
             "Cerno-0.2.0-x86_64.AppImage.minisig",
         ];
         let release = Release::from_json(release_json("v0.2.0", &names).as_bytes()).unwrap();
-        let json = release.to_json();
-        assert_eq!(Release::from_json(json.as_bytes()).unwrap(), release);
+        assert_eq!(Release::from_value(&release.to_value()).unwrap(), release);
     }
 
     #[test]
-    fn a_release_with_no_notes_has_empty_ones() {
+    fn a_release_with_no_notes_lists_no_change() {
         let json = release_json("v0.2.0", &[]);
         for notes in [Value::Null, Value::String(String::new())] {
             let json = changed(&json, "body", notes);
-            assert_eq!(Release::from_json(&json).unwrap().notes, "");
+            assert_eq!(Release::from_json(&json).unwrap().changes, "");
         }
     }
 

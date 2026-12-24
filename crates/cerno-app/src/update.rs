@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cerno_update::{Checked, Client, Error, LATEST, Release, Version};
+use cerno_update::{Checked, Client, Error, Newer, RELEASES, Version};
 use eframe::egui;
 
 use crate::task::Task;
@@ -12,7 +12,10 @@ use crate::task::Task;
 /// The storage key for when a check last reached GitHub, in seconds since 1970.
 pub const CHECKED_AT: &str = "update_checked_at";
 
-/// The storage key for the newer release that check found, as JSON.
+/// The changelog on GitHub, for a person to read (D-172).
+pub const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
+
+/// The storage key for the newer release that check found and the changes up to it, as JSON.
 pub const FOUND: &str = "update_found";
 
 /// How long after a check that reached GitHub the next start checks again (D-134).
@@ -25,9 +28,9 @@ const START_AFTER: Duration = Duration::from_secs(3);
 /// Asks whether there's a release newer than this Cerno.
 pub type Checker = Arc<dyn Fn() -> Result<Checked, Error> + Send + Sync>;
 
-/// The check against GitHub's latest release.
+/// The check against Cerno's releases on GitHub.
 pub fn github() -> Checker {
-    Arc::new(|| cerno_update::check(&Client::new(), LATEST, Version::current()))
+    Arc::new(|| cerno_update::check(&Client::new(), RELEASES, Version::current()))
 }
 
 /// What the About section says about the last Check now.
@@ -44,8 +47,8 @@ pub enum Line {
 pub struct Updates {
     /// None in a window that never checks, such as a test's.
     checker: Option<Checker>,
-    /// The newest release found that's newer than this Cerno.
-    newer: Option<Release>,
+    /// The newest release found that's newer than this Cerno, with the changes up to it.
+    newer: Option<Newer>,
     /// When a check last reached GitHub, in seconds since 1970.
     checked_at: Option<u64>,
     /// A check on its own thread. It holds no files, so it's left to end by itself when the window
@@ -88,8 +91,7 @@ impl Updates {
         self.checked_at = storage.get_string(CHECKED_AT).and_then(|t| t.parse().ok());
         self.newer = storage
             .get_string(FOUND)
-            .and_then(|json| Release::from_json(json.as_bytes()).ok())
-            .filter(|release| release.version > Version::current());
+            .and_then(|json| Newer::from_json(&json, Version::current()));
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {
@@ -98,7 +100,7 @@ impl Updates {
             None => storage.remove_string(CHECKED_AT),
         }
         match &self.newer {
-            Some(release) => storage.set_string(FOUND, release.to_json()),
+            Some(newer) => storage.set_string(FOUND, newer.to_json()),
             None => storage.remove_string(FOUND),
         }
     }
@@ -145,8 +147,8 @@ impl Updates {
         }
     }
 
-    /// The newest release found that's newer than this Cerno.
-    pub fn newer(&self) -> Option<&Release> {
+    /// The newest release found that's newer than this Cerno, with the changes up to it.
+    pub fn newer(&self) -> Option<&Newer> {
         self.newer.as_ref()
     }
 
@@ -170,9 +172,12 @@ impl Updates {
             self.checked_at = Some((self.clock)());
         }
         let line = match result {
-            Ok(Ok(Checked::Newer(release))) => {
-                let line = Line::Newer(release.version);
-                self.newer = Some(release);
+            Ok(Ok(Checked::Newer(newer))) => {
+                let line = Line::Newer(newer.release.version);
+                self.newer = Some(match &self.newer {
+                    Some(kept) => newer.or_kept(kept, Version::current()),
+                    None => newer,
+                });
                 line
             }
             Ok(Ok(Checked::UpToDate)) => {
@@ -200,18 +205,19 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
+    use cerno_update::Release;
     use eframe::Storage;
 
     use super::*;
 
     /// A release of `version`, with no files.
-    fn release(version: &str) -> Release {
-        Release {
+    fn release(version: &str) -> Newer {
+        Newer::from(Release {
             version: Version::parse(version).unwrap(),
             page: format!("https://github.com/hwwilliams/cerno/releases/tag/v{version}"),
-            notes: String::new(),
+            changes: "- Something new.".into(),
             files: Vec::new(),
-        }
+        })
     }
 
     /// A checker that gives `answer`, and the number of times it was asked.
@@ -269,7 +275,7 @@ mod tests {
         let mut updates = updates(checker);
         settle(&mut updates, &egui::Context::default(), true);
         assert_eq!(asked.load(Ordering::Relaxed), 1);
-        assert_eq!(updates.newer().unwrap().version, release("99.0.0").version);
+        assert_eq!(updates.newer(), Some(&release("99.0.0")));
         assert_eq!(updates.checked_at, Some(NOW));
         assert_eq!(updates.line(), None);
     }
@@ -289,7 +295,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::Relaxed), 1);
         assert_eq!(
             updates.line(),
-            Some(&Line::Newer(release("99.0.0").version))
+            Some(&Line::Newer(release("99.0.0").release.version))
         );
     }
 
@@ -320,7 +326,7 @@ mod tests {
         next.load(&storage);
         settle(&mut next, &egui::Context::default(), true);
         assert_eq!(asked.load(Ordering::Relaxed), 1);
-        assert_eq!(next.newer().unwrap().version, release("99.0.0").version);
+        assert_eq!(next.newer(), Some(&release("99.0.0")));
 
         let mut day_after = Updates {
             clock: || NOW + DAY,
