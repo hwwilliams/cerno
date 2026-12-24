@@ -255,7 +255,8 @@ pub struct App {
     /// The top folder last written to storage.
     saved_root: Option<PathBuf>,
     /// Counts the folders opened, and the folders and filters picked. The scroll areas start afresh
-    /// when theirs goes up, so none opens scrolled to where it was left.
+    /// when theirs goes up, so none opens scrolled to where it was left. The first folder after a start
+    /// keeps what egui saved.
     opens: u64,
     picks: u64,
     /// The tree still has to bring the selected folder's row into view, as undo can pick one whose
@@ -430,6 +431,9 @@ impl App {
             copying: None,
             _closing: Closing,
         };
+        // eframe saves a layer for each message, hint and tooltip that egui ever drew, and nothing here
+        // needs them after a start (#296).
+        ctx.memory_mut(egui::Memory::reset_areas);
         if let Some(folder) = folder {
             app.open(folder);
         }
@@ -5505,6 +5509,41 @@ mod tests {
             harness.input_mut().events.push(key_down(egui::Key::G));
             assert!(on_screen(&mut harness));
         }
+    }
+
+    #[test]
+    fn a_filter_picked_in_one_layout_starts_the_other_afresh() {
+        // As G does.
+        let switch = |h: &mut Harness<'_, App>| {
+            let app = h.state_mut();
+            (app.layout, app.reveal) = (app.layout.toggled(), true);
+            h.step();
+        };
+        for (_tmp, mut harness) in found(200) {
+            let app = harness.state_mut();
+            app.current.pick(&app.rows, 199);
+            app.reveal = true;
+            assert!(on_screen(&mut harness));
+            switch(&mut harness);
+            harness.state_mut().pick_filter(Filter::Unmarked);
+            harness.run_steps(5);
+            // The first layout was left at its end. It comes back at its start, and scrolls from there.
+            switch(&mut harness);
+            harness.get_by_label_contains("000  ·");
+            assert!(on_screen(&mut harness));
+        }
+    }
+
+    #[test]
+    fn a_start_drops_the_layers_that_were_saved() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("old"));
+        ctx.memory_mut(|memory| {
+            let state = egui::AreaState::default();
+            memory.areas_mut().set_state(layer, state);
+        });
+        App::new(&ctx, None, None);
+        assert_eq!(ctx.memory(|memory| memory.layer_ids().len()), 0);
     }
 
     #[test]
