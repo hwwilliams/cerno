@@ -49,6 +49,7 @@ Branch protection on `main` holds these rules (#26, #122). They apply to the rep
 - Every review conversation on the pull request has to be resolved before it merges.
 - The Audit check isn't required. It runs on a pull request only when the dependencies change, so GitHub would wait for it forever on every other pull request.
 - The Benchmarks check isn't required either, since its result is information only (D-168).
+- The Mutation tests check isn't required either, since its result is information only too (D-170).
 - GitHub refuses a force push to `main`. It also refuses to delete `main`.
 
 GitHub checks every pull request in a stack against these rules, as if each one targeted `main`. So when a stack merges, the chosen pull request and every one below it have to pass them.
@@ -211,6 +212,44 @@ fuzz/fuzz.sh run sidecar -- -max_total_time=600
 ```
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds, up to an hour. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `fuzz/fuzz.sh run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+
+### Mutation tests
+
+cargo-mutants makes small changes to cerno-core's code and runs cerno-core's tests on each one (D-170). A change can flip a condition, swap an operator, delete a match arm, or make a function return a fixed value. A change that every test passes is missed, which means that no test checks what that line does. The settings are in `.cargo/mutants.toml`.
+
+The Mutation tests workflow (`.github/workflows/mutants.yml`) runs on each pull request that changes `crates/cerno-core`, the settings, the summary script or the workflow. It changes only the lines that the pull request touched, which it finds by comparing the pull request's merge commit with its base. A pull request that changes no line cargo-mutants can change still gets a summary, which says so. The run's summary gives the number of changes the tests caught, missed and timed out on, and the number that didn't build. It then lists each missed change and each timeout, with its file and line. cargo-mutants also marks the missed lines with warnings in the pull request's list of changed files. GitHub shows at most ten warnings from one step, so the summary is the full list.
+
+The result is information only. A missed change or a timeout doesn't fail the run. The run fails only when cerno-core's tests fail before any change is made, or when cargo-mutants itself fails. It stops after 100 minutes, and the summary then says that its lists may be short. cerno-app stays out for now, because its window tests draw the whole window.
+
+`cargo test` skips the tests marked `#[ignore]`, so a change to code that only those tests reach would show as missed on every pull request. The settings skip such a change with an entry in `exclude_re`, which names the change and its function, and says which ignored test catches it. Each entry was found the same way. `cargo test` missed the change, and then the ignored tests caught it on the desktop, which has the sample photos and the tools those tests need. An entry covers one kind of change, so the function's other changes still run. A new change that only an ignored test catches gets an entry too.
+
+The workflow runs on Linux, so code that only macOS or Windows builds isn't built there. A change to that code builds and passes every test, which shows as missed. Such a change can't have a test on Linux, so it needs none.
+
+To run it on a branch, install the version of cargo-mutants that the workflow names. Then write the branch's changes to a file and pass it to cargo-mutants:
+
+```
+cargo install cargo-mutants --locked --version <the version in mutants.yml>
+mkdir -p target
+git diff origin/main... > target/branch.diff
+cargo mutants --package cerno-core --in-diff target/branch.diff
+```
+
+`cargo mutants --package cerno-core --file sidecar.rs` changes one whole file instead. cargo-mutants copies the repository into the system's temp folder for each build, and each copy grows to about 2 GB with its build. On the desktop, `/tmp` is memory that every session shares, so set `TMPDIR` to a folder on disk. The tests' own temp folders still belong in `/tmp`, because the tests that sync files run far slower on disk. On 2026-12-24, cerno-core's tests took 5 s with their temp folders in `/tmp`, and 104 s with them on the desktop's disk. Two options to cargo give the tests `/tmp` back:
+
+```
+TMPDIR=~/.cache/mutants cargo mutants --package cerno-core --jobs 3 \
+  '--cargo-arg=--config=env.TMPDIR.value="/tmp"' --cargo-arg=--config=env.TMPDIR.force=true
+```
+
+A change can also make a test write files without end. On 2026-12-24, one change left 8 GB in `/tmp` after its test was stopped. Look for large `.tmp` folders there during and after a long run, and delete the ones the run left.
+
+cargo-mutants writes its results to `mutants.out/`, which git ignores:
+
+- `missed.txt`, `timeout.txt`, `caught.txt` and `unviable.txt` list each change by file, line and what it changed.
+- `diff/` holds each change as a patch. Its first line names the file, and `patch <that file> < <the patch>` puts the change in place to try it by hand. `patch -R` takes it out again.
+- `log/` holds each change's build and test output.
+
+A missed change needs a test that fails with it. A timed-out change is usually caught, because it made a loop endless. Still, a busy computer can time out on a change the tests would pass, so run the tests with the change by hand before counting it as caught. A change that didn't build counts for nothing.
 
 ### The dependency check
 
