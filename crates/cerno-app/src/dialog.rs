@@ -71,6 +71,23 @@ pub fn only_new_presses(ctx: &egui::Context) {
     });
 }
 
+/// The height left for a list in a dialog that starts at `top`, over a separator and one line of
+/// buttons. `room` is the dialog's. In a window too short for all of the list, it then scrolls and
+/// the buttons stay in view.
+pub fn list_height(ui: &egui::Ui, room: egui::Vec2, top: f32) -> f32 {
+    let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
+    let above = ui.cursor().top() - top;
+    (room.y - above - foot).max(0.0)
+}
+
+/// The part of a dialog that a list scrolls in, as wide as the dialog and up to `height` high.
+pub fn list_area(height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+}
+
 /// Scrolls the list that `ui` is in with Page Up, Page Down, Home and End, since egui scrolls only
 /// with the mouse. With `arrows`, the up and down keys scroll it too. egui also moves the focus with
 /// those, so they're for a dialog with one button.
