@@ -240,7 +240,7 @@ TMPDIR=~/.cache/mutants cargo mutants --package cerno-core --jobs 3 \
 cargo-mutants writes its results to `mutants.out/`, which git ignores:
 
 - `missed.txt`, `timeout.txt`, `caught.txt` and `unviable.txt` list each change by file, line and what it changed.
-- `diff/` holds each change as a patch, which `git apply` puts in place to try it by hand.
+- `diff/` holds each change as a patch. Its first line names the file, and `patch <that file> < <the patch>` puts the change in place to try it by hand. `patch -R` takes it out again.
 - `log/` holds each change's build and test output.
 
 A missed change needs a test that fails with it. A timed-out change is usually caught, because it made a loop endless. Still, a busy computer can time out on a change the tests would pass, so run the tests with the change by hand before counting it as caught. A change that didn't build counts for nothing.
