@@ -236,7 +236,7 @@ The benchmarks in `crates/cerno-core/benches/slow_paths.rs` count the instructio
 - **sidecar new:** a new sidecar with a mark, read back, and then a change to the mark.
 - **develop sharpened:** a 600 × 400 px raw developed with sharpening.
 
-Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Its setup then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The count leaves out the setup and the deletion of the folder.
+Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Each setup but the sidecar's then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The sidecar benchmark checks the mark it reads back instead, because a run in its setup would leave the sidecar it has to create. The count leaves out the setup and the deletion of the folder.
 
 Callgrind runs a program's threads one at a time. Threads that wait on each other make the count change from run to run, so each benchmark runs on one thread. Its work runs in a rayon pool built with `use_current_thread` and one thread, which makes the benchmark's own thread the pool's only worker. The develop, the colour conversion and rawler run their parallel loops in that pool. The scan's worker threads read the sort times in the app, and the benchmark calls the same function for one photo after another. None of this changes the app's code.
 
@@ -244,10 +244,10 @@ gungraun counts only inside the functions whose names hold its wrapper module, `
 
 The Benchmarks workflow (`.github/workflows/bench.yml`) runs them on each pull request that changes `crates/cerno-core`, `crates/cerno-test-files`, the summary script or the workflow. It benchmarks the pull request's base first and then the pull request, on the same runner, so both counts come from the same computer. It then writes a table to the run's summary, with each benchmark's count on the base and on the pull request, and the change. A base without the benchmarks gives only the pull request's counts. A rise doesn't fail the run, which fails only when a benchmark on the pull request fails.
 
-To run them on a computer, install Valgrind and gungraun's runner at the version in cerno-core's `Cargo.toml`, then start the benchmarks:
+To run them on a computer, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
 
 ```
-cargo install gungraun-runner --version 0.20.2 --locked
+cargo install gungraun-runner --locked --version "$(cargo pkgid gungraun-runner | sed 's/.*@//')"
 cargo bench -p cerno-core --bench slow_paths
 ```
 
