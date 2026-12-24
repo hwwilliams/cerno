@@ -1,7 +1,8 @@
 //! Property tests of export names (#231). Each case makes a small shoot in a temp folder, picks a
 //! name pattern, an output folder and what to do with a name that's taken, and exports every photo as
 //! the dialog does. Whatever the case, an export never takes one of a photo's own files, and never
-//! takes a name the next scan would give a photo (D-45).
+//! takes a name the next scan would give a photo in view (D-45). The photos in the export folder are
+//! out of view (D-31), so an export may replace them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -56,11 +57,11 @@ struct Spec {
 struct Case {
     /// One for each base name in each folder.
     specs: Vec<Spec>,
-    /// Files in the folders of `FILLED` before the export: the folder's index, the base name and the
+    /// Files in the folders of `FILLED` before the export: the folder, the base name and the
     /// extension.
-    filled: Vec<(usize, &'static str, &'static str)>,
+    filled: Vec<(&'static str, &'static str, &'static str)>,
     pattern: String,
-    output: usize,
+    output: &'static str,
     if_exists: IfExists,
     /// Settings add a number to a name that two photos would get, or keep Export off.
     numbered: bool,
@@ -83,7 +84,7 @@ fn spec() -> impl Strategy<Value = Spec> {
 
 fn case() -> impl Strategy<Value = Case> {
     let filled = (
-        0..FILLED.len(),
+        select(&FILLED[..]),
         select(&BASES[..]),
         select(&["jpg", "JPG", "raf"][..]),
     );
@@ -93,7 +94,7 @@ fn case() -> impl Strategy<Value = Case> {
         prop::collection::vec(spec(), 1..7),
         prop::collection::vec(filled, 0..4),
         pattern,
-        0..OUTPUTS.len(),
+        select(&OUTPUTS[..]),
         if_exists,
         prop::bool::weighted(0.8),
     )
@@ -156,9 +157,10 @@ fn photos(root: &Path) -> BTreeMap<PathBuf, Photo> {
 /// What a file with the extension `ext` holds: a small JPEG, or a RAF that can't be read. A photo
 /// then starts from its JPEG, or fails.
 fn image(ext: &str) -> Vec<u8> {
-    match ext.eq_ignore_ascii_case("raf") {
-        true => b"not a raw".to_vec(),
-        false => jpeg(24, 16),
+    if ext.eq_ignore_ascii_case("raf") {
+        b"not a raw".to_vec()
+    } else {
+        jpeg(24, 16)
     }
 }
 
@@ -167,7 +169,7 @@ fn make(case: &Case, root: &Path) {
     fs::create_dir_all(root.join("shoot/sub")).unwrap();
     std::os::unix::fs::symlink("sub", root.join("shoot/alias")).unwrap();
     for &(folder, base, ext) in &case.filled {
-        let folder = root.join(FILLED[folder]);
+        let folder = root.join(folder);
         fs::create_dir_all(&folder).unwrap();
         put(&folder.join(format!("{base}.{ext}")), &image(ext));
     }
@@ -182,9 +184,14 @@ fn make(case: &Case, root: &Path) {
         let photo = photos[spec.shoot]
             .iter()
             .find(|p| p.base() == spec.base && !p.is_duplicate());
-        // A disk that ignores letter case gives two photos one sidecar (D-93).
-        if let Some(photo) = photo {
-            let _ = write_mark(photo, Some(&Mark::Delete));
+        let Some(photo) = photo else {
+            continue;
+        };
+        // A disk that ignores letter case gives both the sidecar of the one before (D-93).
+        if let Err(e) = write_mark(photo, Some(&Mark::Delete))
+            && !root.join("SHOOT").exists()
+        {
+            panic!("{}: {e}", photo.base().display());
         }
     }
 }
@@ -210,10 +217,10 @@ fn name_key(file: &Path) -> (PathBuf, String) {
     (folder, stem)
 }
 
-fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(tmp.path()).unwrap();
-    make(case, &root);
+/// The rows of the photos in view, outside the export folder (D-31), and what an export of all of
+/// them would do once the dialog has filled in the names. None when Settings keep Export off, as for a
+/// pattern that gives two photos one name.
+fn export_order(case: &Case, root: &Path) -> Option<(Vec<Row>, Order)> {
     let shoot = root.join("shoot");
     let mut scan = Scan::start(shoot.clone(), || {});
     while scan.wait() {}
@@ -232,7 +239,9 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
     show.set_photos(rows.clone());
     show.update(&marks, &settings.targets);
     let mut details = Details::new(&ctx, None);
-    read_dates(&mut details, &rows);
+    if case.pattern.contains("{date}") {
+        read_dates(&mut details, &rows);
+    }
     let selection = Selection::default();
     let window = Window {
         current: rows.first(),
@@ -246,7 +255,7 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
         root: &shoot,
         export_folder: &export_folder,
     };
-    let output = match OUTPUTS[case.output] {
+    let output = match case.output {
         FULL => root.join("out").to_str().unwrap().to_owned(),
         output => output.to_owned(),
     };
@@ -258,16 +267,33 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
         ..Picked::new(&window)
     };
     let plan = Plan::new(&picked, &window, &mut NameCache::default());
-    // Settings keep Export off for some patterns, such as one that gives two photos one name.
-    let Some(order) = plan.order(&picked, &window) else {
-        return Ok(());
-    };
+    let order = plan.order(&picked, &window)?;
+    Some((rows, order))
+}
+
+/// The paths of `files`, by their `name_key`.
+fn by_name<'a>(
+    files: impl Iterator<Item = &'a PathBuf>,
+) -> BTreeMap<(PathBuf, String), BTreeSet<&'a PathBuf>> {
+    let mut found: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for file in files {
+        found.entry(name_key(file)).or_default().insert(file);
+    }
+    found
+}
+
+fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    make(case, &root);
+    let order = export_order(case, &root);
+    prop_assume!(order.is_some(), "Settings keep Export off");
+    let (rows, order) = order.unwrap();
     let jobs = order.jobs.len();
     let before = files(&root);
     let photos_before = photos(&root);
-    let protected: BTreeSet<_> = rows.iter().map(|row| name_key(&row.key)).collect();
 
-    let mut run = ExportRun::start(&ctx, order);
+    let mut run = ExportRun::start(&egui::Context::default(), order);
     let outcome = run.wait().unwrap().unwrap();
     let after = files(&root);
 
@@ -285,22 +311,26 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
             prop_assert_eq!(after.get(file), before.get(file), "{}", file.display());
         }
     }
-    let changed = after
-        .iter()
-        .filter(|(path, text)| before.get(*path) != Some(*text));
-    for (path, _) in changed {
-        prop_assert!(
-            !protected.contains(&name_key(path)),
-            "the export took the name {}",
-            path.display()
-        );
-        if case.if_exists != IfExists::Replace {
-            prop_assert!(
-                !before.contains_key(path),
+    if case.if_exists != IfExists::Replace {
+        for (path, text) in &before {
+            prop_assert_eq!(
+                after.get(path),
+                Some(text),
                 "{} was replaced",
                 path.display()
             );
         }
+    }
+    // No file has a photo's base name in its folder, in any letter case, that didn't before.
+    let (names_before, names_after) = (by_name(before.keys()), by_name(after.keys()));
+    for row in &rows {
+        let name = name_key(&row.key);
+        prop_assert_eq!(
+            names_after.get(&name),
+            names_before.get(&name),
+            "the export took the name of {}",
+            row.key.display()
+        );
     }
     // The next scan gives each photo the files it had.
     let photos_after = photos(&root);
@@ -319,9 +349,11 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
 proptest! {
     // Each try at a smaller case writes its files again, so a long hunt would take minutes.
     // `PROPTEST_CASES` gives another number of cases.
+    // About one case in eight has Export off and is made again, also in a long run.
     #![proptest_config(ProptestConfig {
         cases: 128,
         max_shrink_iters: 512,
+        max_global_rejects: 1_000_000,
         ..ProptestConfig::default()
     })]
 
