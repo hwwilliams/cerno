@@ -609,13 +609,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reads test-photos/, which git doesn't hold"]
+    #[ignore = "reads the owner's sample photos, which git doesn't hold"]
     fn the_sample_portraits_come_out_upright() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
         // The samples whose EXIF says to turn them 90° to the left.
         let portraits =
             ["0001", "0002", "0005", "0032", "0034", "0037"].map(|n| format!("2026-12-20_{n}"));
-        for photo in crate::scan_folder(&dir).unwrap() {
+        for photo in crate::details::tests::samples() {
             let t = make_thumbnail(&photo).unwrap();
             let base = photo.base().to_str().unwrap();
             let portrait = portraits.iter().any(|p| p == base);

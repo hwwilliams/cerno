@@ -3,3 +3,12 @@ AGENTS.md
 CLAUDE.local.md
 .claude/skills/cerno-*
 /target
+# What a picture test leaves beside the saved picture: the new one, the difference, and the one an
+# update replaced (#236).
+*.new.png
+*.diff.png
+*.old.png
+
+# cargo-mutants' results, and the copy it keeps of the run before (#157).
+mutants.out/
+mutants.out.old/

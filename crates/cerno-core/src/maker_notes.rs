@@ -328,7 +328,7 @@ pub(crate) mod tests {
     }
 
     /// Each sample's maker notes lose their serial number and keep every other entry. Needs
-    /// `test-photos/`, which isn't in git.
+    /// the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn the_sample_maker_notes_lose_their_serial_number() {

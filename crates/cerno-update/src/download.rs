@@ -14,7 +14,7 @@ use crate::{Asset, Download, Error};
 const LARGEST: u64 = 1 << 30;
 
 /// The largest signature Cerno reads. An Ed25519 signature from minisign is under 400 bytes, and
-/// one from its post-quantum key, SLH-DSA, is about 8 kB.
+/// one from its post-quantum key, SLH-DSA, is about 11 kB as a `.minisig` file (D-171).
 const SIGNATURE_MOST: u64 = 1 << 14;
 
 /// The longest the signature's download may take.
@@ -147,13 +147,13 @@ mod tests {
 
     const NAME: &str = "Cerno-0.2.0-x86_64.AppImage";
 
-    /// A server with a release file of `bytes` and its signature by `keys`, the release's assets
-    /// for them, and a temporary folder for the download.
+    /// A server with a release file of `bytes` and its signature, the release's assets for them,
+    /// the public key Cerno checks with, and a temporary folder for the download.
     struct Setup {
         server: Server,
         file: Asset,
         signature: Asset,
-        keys: Keys,
+        key: String,
         tmp: tempfile::TempDir,
     }
 
@@ -169,8 +169,13 @@ mod tests {
 
         fn with(bytes: &[u8], signer: Option<Keys>) -> Setup {
             let keys = Keys::new();
-            let server = Server::start();
             let signature = signer.as_ref().unwrap_or(&keys).sign(bytes, NAME);
+            Setup::signed(bytes, signature, keys.public())
+        }
+
+        /// The same, with `signature` and `key` as they are.
+        fn signed(bytes: &[u8], signature: String, key: String) -> Setup {
+            let server = Server::start();
             server.answer("/file", Answer::ok(bytes));
             server.answer("/file.minisig", Answer::ok(signature.clone()));
             let file = Asset {
@@ -188,7 +193,7 @@ mod tests {
                 server,
                 file,
                 signature,
-                keys,
+                key,
                 tmp,
             }
         }
@@ -202,8 +207,14 @@ mod tests {
                 file: &self.file,
                 signature: &self.signature,
             };
-            let key = self.keys.public();
-            fetch(&Client::plain(), download, &self.to(), &key, stop, progress)
+            fetch(
+                &Client::plain(),
+                download,
+                &self.to(),
+                &self.key,
+                stop,
+                progress,
+            )
         }
 
         fn fetch(&self) -> Result<(), Error> {
@@ -230,6 +241,19 @@ mod tests {
         assert_eq!(fs::read(setup.to()).unwrap(), bytes);
         assert_eq!(heard.last(), Some(&(bytes.len() as u64)));
         assert!(heard.is_sorted());
+    }
+
+    /// The file, its signature and the key are from minisign 2's own tool, with a throwaway
+    /// SLH-DSA key, as the Release workflow signs (D-171). The signature is a full-size one, so
+    /// this also shows that the limit on its size leaves room.
+    #[test]
+    fn a_file_signed_by_minisign_2_downloads() {
+        let bytes = include_bytes!("../testdata/minisign2/file");
+        let signature = include_str!("../testdata/minisign2/file.minisig");
+        let key = include_str!("../testdata/minisign2/key.pub");
+        let setup = Setup::signed(bytes, signature.into(), key.into());
+        setup.fetch().unwrap();
+        assert_eq!(fs::read(setup.to()).unwrap(), bytes);
     }
 
     #[test]

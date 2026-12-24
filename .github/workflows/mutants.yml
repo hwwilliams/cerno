@@ -1,0 +1,76 @@
+# Makes small changes to the lines of cerno-core that a pull request touches, and runs cerno-core's
+# tests on each one (#157, D-170). A change that every test passes shows a line that no test really
+# checks, and the run's summary lists each one with its file and line. The result is information
+# only. A missed change doesn't fail the run, and the check isn't one that a merge needs. The test
+# plan's "Mutation tests" section says how to read the result.
+name: Mutation tests
+
+on:
+  pull_request:
+    paths:
+      - "crates/cerno-core/**"
+      - ".cargo/mutants.toml"
+      - "tools/mutants-summary.py"
+      - ".github/workflows/mutants.yml"
+
+permissions:
+  contents: read
+
+# As in checks.yml: a new push to a pull request stops the run for the push before it.
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    # Not the 22.04 runner that checks.yml uses: cargo-mutants' own build needs glibc 2.39.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      # The pull request's merge commit, and its first parent, which is the base. The difference
+      # between them is the lines the pull request touched.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # libjpeg-turbo is built from source (D-94), and its x86_64 code needs nasm. As in checks.yml,
+      # a stuck download is dropped and tried again.
+      - run: |
+          options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y nasm
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # The release's own build, which takes seconds where building it takes minutes. Its hash is
+      # checked, since the release publishes none of its own.
+      - name: Install cargo-mutants
+        run: |
+          version=27.1.0
+          sha256=dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
+          release=https://github.com/sourcefrog/cargo-mutants/releases/download/v$version
+          archive=$RUNNER_TEMP/cargo-mutants.tar.gz
+          curl -fsSL --retry 3 -o "$archive" \
+            "$release/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$sha256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-mutants
+      # No cache: rust-cache keeps one for each job, and only a push to main may save one
+      # (checks.yml). This workflow never runs there. .cargo/mutants.toml holds the other settings.
+      # The run stops after 100 minutes, so the summary can still list what it found by then.
+      - name: Test each change to the lines the pull request touched
+        id: mutants
+        run: |
+          git diff HEAD^1 HEAD > "$RUNNER_TEMP/pull-request.diff"
+          status=0
+          timeout --signal=INT 100m cargo mutants --package cerno-core \
+            --in-diff "$RUNNER_TEMP/pull-request.diff" --jobs 2 --output "$RUNNER_TEMP" ||
+            status=$?
+          # 2 means a change was missed, 3 that one timed out, and 124 that the run ran out of
+          # time. The summary reports each of them. Any other failure, such as tests that fail
+          # without a change, fails the run.
+          case $status in 0 | 2 | 3 | 124) ;; *) exit "$status" ;; esac
+      # Not when a step before it failed, since then nothing was tested.
+      - name: Write the summary
+        if: always() && steps.mutants.outcome != 'skipped'
+        run: |
+          failed=()
+          if [[ "${{ steps.mutants.outcome }}" == failure ]]; then failed=(--run-failed); fi
+          python3 tools/mutants-summary.py "$RUNNER_TEMP/mutants.out" "${failed[@]}" |
+            tee -a "$GITHUB_STEP_SUMMARY"

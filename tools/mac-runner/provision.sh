@@ -22,7 +22,9 @@ EOF
 . "$HOME/.bash_profile"
 
 # libjpeg-turbo is built from source and needs cmake and nasm (D-94). build-dmg.sh uses jq.
-brew install cmake nasm jq
+# Captare's text recognition test needs tesseract, and its bundle.sh draws the app icon with
+# librsvg's rsvg-convert (#280). Each job gets a new VM, so installing them per job would take minutes.
+brew install cmake nasm jq tesseract librsvg
 
 # The workflows pick the Rust version themselves, so this only needs rustup.
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |

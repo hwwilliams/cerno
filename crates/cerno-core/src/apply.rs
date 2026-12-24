@@ -863,8 +863,8 @@ fn name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::tests::save_with_the_old_time;
-    use crate::sidecar::tests::{OTHER_APP, folder, names, photo};
+    use crate::file::tests::{save_with_the_old_time, set_mode};
+    use crate::sidecar::tests::{OTHER_APP, folder, is_root, names, photo};
     use crate::sidecar::write_mark;
 
     /// A folder with the photo `a`, a RAF and a JPEG that hold their own names, marked to move `to`.
@@ -1628,6 +1628,26 @@ mod tests {
     }
 
     #[test]
+    fn a_raf_that_goes_after_its_copy_keeps_the_copy_of_its_jpeg_too() {
+        let (tmp, a) = marked_with_more();
+        let to = tempfile::tempdir().unwrap();
+        let (raf, taken) = (tmp.path().join("a.raf"), to.path().join("a.jpg"));
+        hooks::on_read(move |read| {
+            if read.extension().is_some_and(|ext| ext == "jpg") {
+                fs::remove_file(&raf).unwrap();
+                fs::write(&taken, "theirs").unwrap();
+            }
+        });
+        let error = going(&a, to.path(), |going| going.copy().unwrap_err()).to_string();
+        let there = names(to.path());
+        assert!(there[0].starts_with(".cerno-"), "{there:?}");
+        assert_eq!(there[1..], ["a.jpg", "a.raf", "a.xmp"]);
+        assert!(error.contains(&there[0]), "{error}");
+        let jpeg = fs::read_to_string(to.path().join(&there[0])).unwrap();
+        assert_eq!(jpeg, "a.jpg");
+    }
+
+    #[test]
     fn a_copy_that_cant_go_keeps_the_rest_of_the_photo_with_it() {
         for edited in ["a.jpg", "a.raf"] {
             let (tmp, a) = marked_with_more();
@@ -2192,6 +2212,41 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecar_in_the_trash_is_the_one_that_was_checked_or_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let deleted = xmp::with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        fs::write(at("a.xmp"), deleted).unwrap();
+        std::os::unix::fs::symlink("a.xmp", at("link.xmp")).unwrap();
+        let link = |to: &str| Link {
+            to: to.into(),
+            file: at("a.xmp"),
+        };
+        refuse_other_sidecar(&at("a.xmp"), None).unwrap();
+        refuse_other_sidecar(&at("link.xmp"), Some(&link("a.xmp"))).unwrap();
+        // The user has emptied the trash.
+        refuse_other_sidecar(&at("gone.xmp"), None).unwrap();
+        // Each of these leads to a delete mark too, but it isn't the sidecar that was checked.
+        refuse_other_sidecar(&at("link.xmp"), None).unwrap_err();
+        refuse_other_sidecar(&at("link.xmp"), Some(&link("b.xmp"))).unwrap_err();
+        refuse_other_sidecar(&at("a.xmp"), Some(&link("a.xmp"))).unwrap_err();
+        refuse_other_sidecar(&at("a.xmp/b"), None).unwrap_err();
+    }
+
+    /// macOS may not let Cerno look into the trash. Elsewhere, that's an error.
+    #[test]
+    fn a_trash_that_cant_be_looked_at_is_an_error_except_on_a_mac() {
+        if is_root() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0);
+        let refused = refuse_other_sidecar(&tmp.path().join("a.xmp"), None);
+        set_mode(tmp.path(), 0o700);
+        assert_eq!(refused.is_ok(), cfg!(target_os = "macos"), "{refused:?}");
+    }
+
+    #[test]
     fn a_sidecar_that_is_a_link_goes_to_the_trash_as_one() {
         let (tmp, _, bin) = deleted();
         let at = |name: &str| tmp.path().join(name);
@@ -2406,6 +2461,19 @@ mod tests {
                 [vec![], vec!["a.raf", "a.xmp"]][usize::from(keeps_sidecar)]
             );
         }
+    }
+
+    #[test]
+    fn a_raf_goes_back_to_its_jpeg_when_only_the_sidecar_went() {
+        let (tmp, a) = marked("./picks");
+        let to = tempfile::tempdir().unwrap();
+        let (sidecar, taken) = (tmp.path().join("a.xmp"), to.path().join("a.jpg"));
+        hooks::on_rename(move |_| {
+            fs::remove_file(&sidecar).unwrap();
+            fs::write(&taken, "theirs").unwrap();
+        });
+        let error = going(&a, to.path(), |going| going.rename().unwrap_err());
+        assert_eq!(names(tmp.path()), ["a.jpg", "a.raf"], "{error}");
     }
 
     /// Many disks give a new file the number of one that was just deleted.
