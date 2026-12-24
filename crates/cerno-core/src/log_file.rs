@@ -15,11 +15,13 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Local, NaiveDate};
+use jiff::civil::Date;
+use jiff::{Timestamp, ZonedDateTime};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::folders::absolute;
 use crate::system_info::Latest;
+use crate::zone;
 
 /// How many days of logs are kept, besides today's (D-148).
 pub const KEEP_DAYS: i64 = 14;
@@ -65,21 +67,21 @@ pub(crate) fn state_folder(macos: bool, var: impl Fn(&str) -> Option<OsString>) 
 }
 
 /// The name of the log file for `day`, such as `cerno-2027-01-05.log`.
-pub fn file_name(day: NaiveDate) -> String {
-    format!("cerno-{}.log", day.format("%Y-%m-%d"))
+pub fn file_name(day: Date) -> String {
+    format!("cerno-{}.log", day.strftime("%Y-%m-%d"))
 }
 
 /// The day of a log file named by `file_name`. None for any other name.
-fn day_of(name: &str) -> Option<NaiveDate> {
+fn day_of(name: &str) -> Option<Date> {
     let date = name.strip_prefix("cerno-")?.strip_suffix(".log")?;
-    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let day = Date::strptime("%Y-%m-%d", date).ok()?;
     // The parser also takes a sign and one-digit months, which `file_name` never writes.
     (file_name(day) == name).then_some(day)
 }
 
 /// The log files in `folder`, oldest first, with their days and sizes. Other files are left out,
 /// and so is one that another copy of Cerno deletes while this reads the folder.
-fn log_files(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, u64)>> {
+fn log_files(folder: &Path) -> io::Result<Vec<(Date, PathBuf, u64)>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -135,15 +137,15 @@ pub fn last_lines(path: &Path, lines: usize) -> io::Result<String> {
 /// dated after it, which only a wrong clock can leave. Then deletes the oldest of the rest until
 /// all of them together are under `MOST_BYTES` (D-148). Today's file is never deleted. Gives how
 /// many bytes the files left hold. A file that can't be deleted is passed over, and counts.
-pub fn clean(folder: &Path, today: NaiveDate) -> io::Result<u64> {
+pub fn clean(folder: &Path, today: Date) -> io::Result<u64> {
     clean_to(folder, today, MOST_BYTES)
 }
 
 /// Cleans up as `clean` does, until the files hold under `under` bytes.
-fn clean_to(folder: &Path, today: NaiveDate, under: u64) -> io::Result<u64> {
+fn clean_to(folder: &Path, today: Date, under: u64) -> io::Result<u64> {
     let mut kept = Vec::new();
     for (day, path, size) in log_files(folder)? {
-        let age = (today - day).num_days();
+        let age = today.duration_since(day).as_hours() / 24;
         if !(0..=KEEP_DAYS).contains(&age) && remove(&path) {
             continue;
         }
@@ -312,7 +314,7 @@ impl LogFile {
         let (send, receive) = mpsc::sync_channel(QUEUE);
         let writer = Writer::new(folder.clone(), homes, details);
         let dropped = writer.dropped.clone();
-        let today = Local::now().date_naive();
+        let today = zone::now().date();
         thread::Builder::new()
             .name(THREAD.into())
             .spawn(move || writer.run(receive, today))
@@ -402,7 +404,7 @@ struct Writer {
     homes: Homes,
     dropped: Arc<AtomicU64>,
     /// The day of the file lines go to now.
-    day: Option<NaiveDate>,
+    day: Option<Date>,
     /// That file. None when it couldn't be opened, or when it's full, so the day's lines are
     /// lost.
     file: Option<BufWriter<File>>,
@@ -426,7 +428,7 @@ impl Writer {
     }
 
     /// Writes each line that comes, until the last `LogFile` is gone.
-    fn run(mut self, receive: Receiver<Message>, today: NaiveDate) {
+    fn run(mut self, receive: Receiver<Message>, today: Date) {
         self.clean(today, MOST_BYTES);
         while let Ok(message) = receive.recv() {
             let mut answers = Vec::new();
@@ -453,7 +455,7 @@ impl Writer {
     /// Deletes the old files until the rest hold under `under` bytes, as `clean_to` does, and
     /// counts how many bytes they hold. When the folder can't be read, nothing is deleted and the
     /// count stays as it was.
-    fn clean(&mut self, today: NaiveDate, under: u64) {
+    fn clean(&mut self, today: Date, under: u64) {
         match clean_to(&self.folder, today, under) {
             Ok(total) => self.total = total,
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.total = 0,
@@ -463,8 +465,10 @@ impl Writer {
 
     /// Adds `line` to the file for its day, opening that first when it isn't open.
     fn write(&mut self, line: &Line) {
-        let time = DateTime::<Local>::from(line.time);
-        let day = time.date_naive();
+        let time = Timestamp::try_from(line.time)
+            .unwrap_or_else(|_| Timestamp::now())
+            .to_zoned_datetime(zone::local());
+        let day = time.date();
         // Lines can come a little out of order around midnight, since each takes its time
         // before it's queued. An earlier day's line goes in the open file, so a file never
         // goes back to a day that `open` would count as ahead of it.
@@ -475,10 +479,10 @@ impl Writer {
         if self.file.is_none() {
             return;
         }
-        let mut text = self.format(time, line);
+        let mut text = self.format(&time, line);
         if opening && let Some(details) = &self.details {
             let details = Line::cerno(line.time, Level::Info, details.text());
-            let with = self.format(time, &details) + &text;
+            let with = self.format(&time, &details) + &text;
             // On a day that's nearly full, the line goes in without them.
             if self.total + with.len() as u64 <= MOST_BYTES - NOTE_ROOM {
                 text = with;
@@ -498,7 +502,7 @@ impl Writer {
                     "The log has reached {} MB, so nothing more is written to it today",
                     MOST_BYTES / 1_000_000
                 );
-                text = self.format(time, &Line::warn(line.time, note));
+                text = self.format(&time, &Line::warn(line.time, note));
                 // A file that's full already has its note from an earlier start.
                 if self.total + text.len() as u64 >= MOST_BYTES {
                     text.clear();
@@ -529,7 +533,7 @@ impl Writer {
 
     /// Opens the file for `day`, after deleting the files that are now too old. When it can't be
     /// opened, the day's lines are lost.
-    fn open(&mut self, day: NaiveDate) {
+    fn open(&mut self, day: Date) {
         self.save();
         self.day = Some(day);
         self.clean(day, MOST_BYTES);
@@ -544,8 +548,8 @@ impl Writer {
 
     /// `line` as it goes in the file at `time`, ending with a line break. A message of several
     /// lines has the ones after its first indented.
-    fn format(&self, time: DateTime<Local>, line: &Line) -> String {
-        let time = time.format("%Y-%m-%d %H:%M:%S%.3f");
+    fn format(&self, time: &ZonedDateTime, line: &Line) -> String {
+        let time = time.strftime("%Y-%m-%d %H:%M:%S%.3f");
         let level = match line.level {
             Level::Error => "error",
             Level::Warn => "warn",
@@ -573,7 +577,8 @@ pub(crate) mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
-    use chrono::NaiveDateTime;
+    use jiff::ToSpan;
+    use jiff::civil::DateTime;
 
     /// `text` with each digit as 9 and each sign as ±, to check the shape of a date.
     pub(crate) fn shape(text: &str) -> String {
@@ -585,12 +590,12 @@ pub(crate) mod tests {
         text.chars().map(one).collect()
     }
 
-    fn day(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn day(text: &str) -> Date {
+        Date::strptime("%Y-%m-%d", text).unwrap()
     }
 
     /// Makes a log file for `day` in `folder` that seems `size` bytes long, without writing them.
-    fn log_of(folder: &Path, day: NaiveDate, size: u64) -> PathBuf {
+    fn log_of(folder: &Path, day: Date, size: u64) -> PathBuf {
         let path = folder.join(file_name(day));
         File::create(&path).unwrap().set_len(size).unwrap();
         path
@@ -642,10 +647,10 @@ pub(crate) mod tests {
     fn logs_older_than_14_days_are_deleted() {
         let tmp = tempfile::tempdir().unwrap();
         let today = day("2027-01-20");
-        let at = |days| log_of(tmp.path(), today - chrono::Days::new(days), 10);
+        let at = |days: i64| log_of(tmp.path(), today - days.days(), 10);
         let (twenty, fifteen, fourteen, one, now) = (at(20), at(15), at(14), at(1), at(0));
         // Only a wrong clock leaves a file dated after today.
-        let ahead = log_of(tmp.path(), today + chrono::Days::new(1), 10);
+        let ahead = log_of(tmp.path(), today + 1.days(), 10);
         let notes = tmp.path().join("notes.txt");
         fs::write(&notes, "kept").unwrap();
         // A folder with a log's name isn't a log.
@@ -662,8 +667,7 @@ pub(crate) mod tests {
     fn the_oldest_logs_go_until_all_are_under_50_mb() {
         let tmp = tempfile::tempdir().unwrap();
         let today = day("2027-01-20");
-        let at =
-            |days, mb: u64| log_of(tmp.path(), today - chrono::Days::new(days), mb * 1_000_000);
+        let at = |days: i64, mb: u64| log_of(tmp.path(), today - days.days(), mb * 1_000_000);
         let (three, two, one, now) = (at(3, 10), at(2, 20), at(1, 20), at(0, 20));
 
         assert_eq!(clean(tmp.path(), today).unwrap(), 40_000_000);
@@ -791,7 +795,7 @@ pub(crate) mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
         let time = &lines[0][..23];
-        NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S%.3f").unwrap();
+        DateTime::strptime("%Y-%m-%d %H:%M:%S%.3f", time).unwrap();
         assert_eq!(&lines[0][23..], " info  Moved a.jpg");
         assert_eq!(&lines[1][23..], " error Two");
         assert_eq!(lines[2], "    lines");
@@ -878,9 +882,13 @@ pub(crate) mod tests {
     }
 
     fn at(time: &str, text: &str) -> Line {
-        let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M").unwrap();
+        let time = DateTime::strptime("%Y-%m-%d %H:%M", time).unwrap();
         Line {
-            time: time.and_local_timezone(Local).earliest().unwrap().into(),
+            time: zone::local()
+                .to_timestamp(time)
+                .unwrap()
+                .try_into()
+                .unwrap(),
             level: Level::Info,
             library: None,
             text: text.to_owned(),
@@ -1067,17 +1075,17 @@ pub(crate) mod tests {
         let writer = writer(tmp.path());
         writer.dropped.store(3, Ordering::Relaxed);
         let (send, receive) = mpsc::sync_channel(1);
-        let now = Local::now();
+        let now = zone::now();
         let line = Line {
-            time: now.into(),
+            time: now.timestamp().try_into().unwrap(),
             ..at("2027-01-05 10:00", "kept")
         };
         send.send(Message::Line(line)).unwrap();
         drop(send);
         let dropped = writer.dropped.clone();
-        writer.run(receive, now.date_naive());
+        writer.run(receive, now.date());
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
-        let text = fs::read_to_string(tmp.path().join(file_name(now.date_naive()))).unwrap();
+        let text = fs::read_to_string(tmp.path().join(file_name(now.date()))).unwrap();
         assert!(text.contains(" info  kept\n"), "{text}");
         assert!(
             text.contains(" warn  3 lines were dropped because the disk fell behind\n"),

@@ -24,6 +24,7 @@ use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
 use crate::focus;
+use crate::installing::{Installing, Offer, Restart};
 use crate::key_list::{COMMAND_Z, KeyList};
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
@@ -42,6 +43,8 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::task::Task;
 use crate::thumbs::{Thumb, Thumbs};
+use crate::update::{Checker, Updates};
+use crate::update_dialog::{Asked, UpdateDialog};
 use crate::zoom::Zoom;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
@@ -95,6 +98,9 @@ const OUTLINE_GAP: f32 = 1.0;
 
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
+
+/// The status bar's update button, once the newer version is in place.
+pub const RESTART: &str = "Restart to update";
 
 /// The widest that the current filter's name shows in the title bar and the status bar.
 const FILTER_MAX: f32 = 200.0;
@@ -290,6 +296,13 @@ pub struct App {
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
+    /// What's known about newer versions of Cerno (D-134).
+    updates: Updates,
+    /// What the update dialog offers this copy of Cerno.
+    offer: Offer,
+    installing: Installing,
+    update_dialog: UpdateDialog,
+    restart: Restart,
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
     /// A folder from a later start or dropped on the window, which opens once nothing keeps it
@@ -400,6 +413,11 @@ impl App {
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
+            updates: Updates::default(),
+            offer: Offer::ReleasePage,
+            installing: Installing::default(),
+            update_dialog: UpdateDialog::default(),
+            restart: Restart::default(),
             requests: Mailbox::default(),
             waiting: None,
             hint: None,
@@ -416,7 +434,7 @@ impl App {
     }
 
     /// Uses `settings`, which came from `file`. Saves go there too. Settings opens on the section
-    /// `storage` last held.
+    /// `storage` last held, and what the last update check found comes from there too.
     pub fn with_settings(
         mut self,
         file: Option<PathBuf>,
@@ -428,6 +446,29 @@ impl App {
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
         }
+        if let Some(storage) = storage {
+            self.updates.load(storage);
+        }
+        self
+    }
+
+    /// Checks for newer versions with `checker` (D-134). Without it, Cerno never goes online, so a
+    /// test never reaches GitHub.
+    pub fn with_checker(mut self, checker: Checker) -> App {
+        self.updates.set_checker(checker);
+        self
+    }
+
+    /// Offers `offer` in the update dialog, and leaves word of a restart in `restart` (D-135).
+    pub fn with_install(mut self, offer: Offer, restart: Restart) -> App {
+        self.offer = offer;
+        self.restart = restart;
+        self
+    }
+
+    /// Leaves out the check for a newer version at start. Check now still works.
+    pub fn without_check_at_start(mut self) -> App {
+        self.updates.skip_check_at_start();
         self
     }
 
@@ -829,7 +870,14 @@ impl App {
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         let mut clicked = None;
         let mut stop_export = false;
+        let update_text = self.update_text();
+        let mut update_clicked = false;
         let line = |ui: &mut egui::Ui| {
+            if let Some(text) = &update_text {
+                // With an id of its own, so it never takes the keyboard focus from the window.
+                let button = ui.push_id("update", |ui| ui.button(text));
+                update_clicked = button.inner.clicked();
+            }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
             let room = room_for_keys(ui, &slots, photos, parts);
             clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
@@ -882,6 +930,9 @@ impl App {
         });
         if stop_export {
             self.export.stop();
+        }
+        if update_clicked {
+            self.update_clicked(ui.ctx());
         }
         if let Some(key) = clicked {
             self.mark(key);
@@ -1608,6 +1659,7 @@ impl App {
             || self.clear.is_open()
             || self.export.is_open()
             || self.menu.is_open()
+            || self.update_dialog.is_open()
     }
 
     /// Whether the keys act on the photos. A dialog takes them while it's open, and so does a text
@@ -2030,6 +2082,7 @@ impl App {
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
+        self.settings.update_line = self.updates.line().cloned();
         let emptied = self.settings.show(ctx);
         // Later crash reports and log files have the cache's new limit, and its size once emptied.
         let saved = std::mem::take(&mut self.settings.saved);
@@ -2048,6 +2101,9 @@ impl App {
         {
             self.other_apps.start(ctx, Action::OpenFolder, folder);
         }
+        if std::mem::take(&mut self.settings.check_asked) {
+            self.updates.check_now(ctx);
+        }
         if emptied {
             self.thumbs.clear();
             self.details.clear();
@@ -2059,6 +2115,7 @@ impl App {
         // After Settings, so a save shows at once.
         self.picture.sharpen_raws(self.settings.in_use.sharpen_raws);
         self.key_list.show(ctx);
+        self.show_update_dialog(ctx);
         self.show_mark_dialogs(ctx);
         self.show_export(ctx);
         if let Some((action, file)) = self.menu.show(ctx) {
@@ -2069,6 +2126,45 @@ impl App {
             self.other_apps.start(ctx, Action::ShowInFolder, report);
         }
         self.notice.show(ctx, room);
+    }
+
+    /// Draws the update dialog when it's open, and takes in an install that has ended.
+    fn show_update_dialog(&mut self, ctx: &egui::Context) {
+        self.installing.poll();
+        let state = self.installing.state();
+        match self.update_dialog.show(ctx, &self.offer, state) {
+            Some(Asked::Install) => {
+                if let (Offer::Install(installer), Some(release)) =
+                    (&self.offer, self.update_dialog.release())
+                {
+                    self.installing.start(ctx, installer, release);
+                }
+            }
+            Some(Asked::Stop) => self.installing.stop(),
+            None => {}
+        }
+    }
+
+    /// What the button at the right end of the status bar says, once a newer version is found
+    /// (D-134). None while there's no newer version.
+    fn update_text(&self) -> Option<String> {
+        if self.installing.is_done() {
+            return Some(RESTART.to_owned());
+        }
+        let release = self.updates.newer()?;
+        Some(format!("Update to {}", release.version))
+    }
+
+    /// The status bar's update button opens the update dialog. Once the newer version is in place,
+    /// it restarts Cerno on it, closing the way closing the window does. Then main starts the new
+    /// version on the same folder.
+    fn update_clicked(&mut self, ctx: &egui::Context) {
+        if self.installing.is_done() {
+            self.restart.ask(self.opened_root().map(Path::to_path_buf));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if let Some(release) = self.updates.newer() {
+            self.update_dialog.open(release.clone());
+        }
     }
 
     /// Draws the Apply marks or the Clear marks dialog when one is open. Once the marks have been applied,
@@ -2366,6 +2462,8 @@ impl Drop for App {
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
+        // A download stops, and a file being put in place is finished.
+        self.installing.finish();
         self.export.stop();
         // No frame comes to hear that the cache starts empty now, and a photo viewed meanwhile may
         // have been written to it since.
@@ -2403,6 +2501,8 @@ impl eframe::App for App {
         }
         self.details.poll();
         self.update_bursts();
+        let check = self.settings.in_use.check_for_updates;
+        self.updates.update(ui.ctx(), check);
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
@@ -2465,6 +2565,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
+        self.updates.save(storage);
         let Some(root) = self.opened_root().map(Path::to_path_buf) else {
             return;
         };
@@ -3150,6 +3251,9 @@ pub(crate) fn display_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eframe::Storage;
@@ -3174,7 +3278,7 @@ mod tests {
     }
 
     /// Refreshes the app until its scan ends, as frames would.
-    fn settle(app: &mut App) {
+    pub(super) fn settle(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !app.scan.as_ref().unwrap().scanned().is_done() {
             assert!(Instant::now() < deadline, "the scan never ended");
@@ -3543,12 +3647,12 @@ mod tests {
         }
     }
 
-    fn read_marks(app: &mut App) {
+    pub(super) fn read_marks(app: &mut App) {
         poll_marks_until(app, |app| !app.show.is_reading());
     }
 
     /// The names of the photos shown, with the current one's in capitals.
-    fn shown(app: &App) -> String {
+    pub(super) fn shown(app: &App) -> String {
         let current = app.current.index();
         let names = names(app).into_iter().enumerate();
         let name = |(i, name): (usize, &str)| match current == Some(i) {
@@ -5850,6 +5954,199 @@ mod tests {
             harness.step();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn the_window_checks_for_updates_at_start_only_with_the_switch_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for on in [false, true] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let checker: Checker = Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(cerno_update::Checked::UpToDate)
+            });
+            let settings = Settings {
+                check_for_updates: on,
+                ..Settings::default()
+            };
+            let mut harness = Harness::builder().build_eframe(move |cc| {
+                let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+                let mut app = app.with_checker(checker);
+                app.updates.start_after = Duration::ZERO;
+                app
+            });
+            for _ in 0..20 {
+                harness.step();
+            }
+            if on {
+                step_until(&mut harness, |_| asked.load(Ordering::Relaxed) > 0);
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
+        }
+    }
+
+    #[test]
+    fn the_window_keeps_when_it_last_checked_so_the_next_start_waits_a_day() {
+        use crate::update::CHECKED_AT;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let checker: Checker = Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(cerno_update::Checked::UpToDate)
+        });
+        let an_hour_ago = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 3600;
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(CHECKED_AT, an_hour_ago.to_string());
+            let app = App::new(&cc.egui_ctx, None, None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            let mut app = app.with_checker(checker);
+            app.updates.start_after = Duration::ZERO;
+            app
+        });
+        for _ in 0..20 {
+            harness.step();
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        let mut saved = Memory::default();
+        eframe::App::save(harness.state_mut(), &mut saved);
+        assert_eq!(saved.get_string(CHECKED_AT), Some(an_hour_ago.to_string()));
+    }
+
+    #[test]
+    fn a_newer_version_is_installed_from_the_status_bar_and_restarts_on_the_folder() {
+        use crate::installing::Installer;
+        use crate::update::FOUND;
+        let tmp = shoot(&["a.jpg"]);
+        let folder = tmp.path().to_path_buf();
+        let release = cerno_update::Release {
+            version: cerno_update::Version::parse("99.0.0").unwrap(),
+            page: "https://example.com/v99.0.0".into(),
+            notes: String::new(),
+            files: Vec::new(),
+        };
+        let json = release.to_json();
+        let installer: Installer = Arc::new(|_, _, _| Ok(()));
+        let restart = Restart::default();
+        let asked = restart.clone();
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(FOUND, json);
+            let app = App::new(&cc.egui_ctx, Some(folder), None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            app.with_install(Offer::Install(installer), asked)
+        });
+        harness.run_ok();
+        harness.get_by_label("Update to 99.0.0").click();
+        harness.run_ok();
+        harness.get_by_label(crate::update_dialog::INSTALL).click();
+        step_until(&mut harness, |harness| {
+            harness.query_by_label(RESTART).is_some()
+        });
+        assert!(!harness.state().update_dialog.is_open());
+        assert_eq!(restart.take(), None, "not before the click");
+        harness.get_by_label(RESTART).click();
+        harness.run_ok();
+        assert_eq!(restart.take(), Some(Some(tmp.path().to_path_buf())));
+    }
+
+    /// A window that knows of Cerno 99.0.0 and installs it with `installer`, with the update
+    /// dialog open.
+    fn offering_an_update(installer: crate::installing::Installer) -> Harness<'static, App> {
+        use crate::update::FOUND;
+        let release = cerno_update::Release {
+            version: cerno_update::Version::parse("99.0.0").unwrap(),
+            page: "https://example.com/v99.0.0".into(),
+            notes: String::new(),
+            files: Vec::new(),
+        };
+        let json = release.to_json();
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(FOUND, json);
+            let app = App::new(&cc.egui_ctx, None, None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            app.with_install(Offer::Install(installer), Restart::default())
+        });
+        harness.run_ok();
+        harness.get_by_label("Update to 99.0.0").click();
+        harness.run_ok();
+        harness
+    }
+
+    #[test]
+    fn stop_and_closing_the_window_both_stop_a_download() {
+        use crate::installing::{Installer, Step};
+        use crate::update_dialog::{INSTALL, STOP};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for close in [false, true] {
+            let heard = Arc::new(AtomicBool::new(false));
+            let told = heard.clone();
+            let installer: Installer = Arc::new(move |_, stop, progress| {
+                progress(Step::Arrived {
+                    arrived: 1,
+                    size: 10,
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                told.store(stop.load(Ordering::Relaxed), Ordering::Relaxed);
+                Err(cerno_update::Error::Stopped)
+            });
+            let mut harness = offering_an_update(installer);
+            harness.get_by_label(INSTALL).click();
+            step_until(&mut harness, |harness| {
+                harness.query_by_label(STOP).is_some()
+            });
+            if close {
+                drop(harness);
+            } else {
+                // Away first, since a second click where Install was counts as a double click.
+                harness.hover_at(egui::pos2(5.0, 5.0));
+                harness.step();
+                harness.get_by_label(STOP).click();
+                step_until(&mut harness, |harness| {
+                    harness.query_by_label(INSTALL).is_some()
+                });
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !heard.load(Ordering::Relaxed) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the download never heard Stop ({close})"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn check_now_in_settings_checks_with_the_switch_off_and_says_how_it_went() {
+        let checker: Checker = Arc::new(|| Ok(cerno_update::Checked::UpToDate));
+        let settings = Settings {
+            check_for_updates: false,
+            ..Settings::default()
+        };
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+            let mut app = app.with_checker(checker);
+            app.settings.section = Section::About;
+            app
+        });
+        harness.run_ok();
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Check now").click();
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cerno is up to date.").is_some()
+        });
     }
 
     #[test]
