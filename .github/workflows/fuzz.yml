@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: How long each fuzz test runs, in seconds
+        description: How long each fuzz test runs, in seconds, up to 3600
         default: "300"
 
 permissions:
@@ -69,7 +69,8 @@ jobs:
     name: fuzz (${{ matrix.test }})
     needs: seeds
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    # Room for an hour of fuzzing, the longest a run started by hand asks for, and the build.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
