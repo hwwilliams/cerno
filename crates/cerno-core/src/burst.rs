@@ -130,6 +130,9 @@ fn is_later_frame(before: Frame, next: Frame) -> bool {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
