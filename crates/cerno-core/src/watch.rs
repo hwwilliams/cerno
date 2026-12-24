@@ -503,11 +503,11 @@ impl<'a> Follower<'a> {
         for change in changes.iter().filter(|change| change.files) {
             change.photo.key().map(|key| self.timed.remove(key));
         }
+        let nothing_new = updates.is_empty() && changes.is_empty();
 
         // The times first, so each photo goes straight to its place.
         self.send_times()
-            && (updates.is_empty() && changes.is_empty()
-                || self.out.send(Update::Changed(updates, changes)))
+            && (nothing_new || self.out.send(Update::Changed(updates, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
     }

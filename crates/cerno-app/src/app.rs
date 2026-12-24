@@ -3886,11 +3886,10 @@ mod tests {
             .marks
             .forget(&[tmp.path().join("a.jpg")]);
         tell.send(()).unwrap();
-        let done = "Done: 1 to the trash (1 file). 1 still marked.";
         step_until(&mut harness, |harness| {
             harness.query_by_label_contains("Done: ").is_some()
         });
-        harness.get_by_label(done);
+        harness.get_by_label("Done: 1 to the trash (1 file). 1 still marked.");
     }
 
     /// Whether the window sent `command` in its last frame.
@@ -5355,9 +5354,9 @@ mod tests {
         assert!(matches!(app.picture.get(&key), Shown::Loading));
     }
 
-    /// Waits for `what`, which `done` says has come. Moving or emptying the cache waits for the disk
-    /// several times in a row, which can take most of a minute on a busy machine.
-    fn wait_for_disk(what: &str, mut done: impl FnMut() -> bool) {
+    /// Waits for `what`, which `done` says has come. The limit is long because moving or emptying the
+    /// cache waits for the disk several times in a row. On a busy machine that can take most of a minute.
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < deadline, "{what} never came");
@@ -5385,7 +5384,7 @@ mod tests {
             })
         };
         let wait = |harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
-            wait_for_disk(what, || {
+            wait_for(what, || {
                 harness.step();
                 done(harness.state())
             });
@@ -5410,7 +5409,7 @@ mod tests {
         harness.key_press(egui::Key::Comma);
         wait(&mut harness, "Settings", &|app| app.settings.is_open());
         // The button is off until the first count ends.
-        wait_for_disk("the empty cache", || {
+        wait_for("the empty cache", || {
             harness.get_by_label("Empty the cache").click();
             harness.run_ok();
             cache.get(&other).unwrap().is_none()
@@ -5883,7 +5882,7 @@ mod tests {
                     app
                 })
             };
-            wait_for_disk("the list of photos", || {
+            wait_for("the list of photos", || {
                 harness.step();
                 harness.state().rows.len() == 2
             });
@@ -5892,14 +5891,14 @@ mod tests {
             harness.get_by_label("Browse…").click();
             harness.run_ok();
             // Emptying waits for the first count.
-            wait_for_disk(&format!("a click on {button}"), || {
+            wait_for(&format!("a click on {button}"), || {
                 harness.step();
                 !harness.get_by_label(button).accesskit_node().is_disabled()
             });
             harness.get_by_label(button).click();
             harness.step();
             // No frame from here on.
-            wait_for_disk(&format!("the end of {button}"), || {
+            wait_for(&format!("the end of {button}"), || {
                 cache.last_photos().unwrap().is_empty()
             });
             let app = harness.state_mut();
