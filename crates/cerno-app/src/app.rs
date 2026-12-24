@@ -3867,6 +3867,32 @@ mod tests {
         step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
     }
 
+    #[test]
+    fn a_mark_read_again_as_the_marks_are_applied_still_counts_as_left() {
+        let tmp = shoot(&["a.jpg", "x/b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "x/b"]);
+        let mut app = with_picks(tmp.path()).with_places(Places {
+            trash: Some(cerno_core::Trash::in_folder(tmp.path().join(".trash"))),
+            home: None,
+        });
+        app.select_folder(tmp.path().join("x"));
+        let mut harness = plan_open(app, "Include marks in other folders (1)");
+        let (tell, written) = mpsc::channel();
+        let ctx = harness.ctx.clone();
+        let _ = harness.state_mut().apply.start_once(&ctx, written);
+        // As when the system says that something happened to it.
+        harness
+            .state_mut()
+            .marks
+            .forget(&[tmp.path().join("a.jpg")]);
+        tell.send(()).unwrap();
+        let done = "Done: 1 to the trash (1 file). 1 still marked.";
+        step_until(&mut harness, |harness| {
+            harness.query_by_label_contains("Done: ").is_some()
+        });
+        harness.get_by_label(done);
+    }
+
     /// Whether the window sent `command` in its last frame.
     fn sent(harness: &Harness<'_, App>, command: &egui::ViewportCommand) -> bool {
         let viewports = harness.output().viewport_output.values();
