@@ -4,9 +4,9 @@
 # serves. When one is, it starts a VM and registers a runner in that repo for that one job. The VM
 # is deleted when the job ends. One VM runs at a time. Stop it with Ctrl+C, which deletes the VM too.
 #
-# It serves the repos listed in ~/.config/mac-runner/repos, one owner/name a line, and
-# hwwilliams/cerno when that file doesn't exist. It reads the file again before each look, so a
-# change needs no restart. A repo gets a runner only while it requires approval for workflow runs
+# It serves the repos listed in ~/.config/mac-runner/repos, one owner/name a line. The first start
+# makes the file with hwwilliams/cerno in it. It reads the file again before each look, so a change
+# needs no restart. A repo gets a runner only while it requires approval for workflow runs
 # from all external contributors, because a fork's pull request could otherwise run its code here.
 #
 # The GitHub token comes from the login keychain, under the service name cerno-mac-runner. It needs
@@ -39,9 +39,23 @@ if ! tart get "$image" >/dev/null 2>&1; then
     echo "There's no $image image yet. Run tools/mac-runner/build-image.sh first." >&2
     exit 1
 fi
-if ! token=$(security find-generic-password -s cerno-mac-runner -w); then
+if ! token=$(security find-generic-password -s "$service" -w); then
     echo "No token in the keychain. tools/mac-runner/README.md says how to add it." >&2
     exit 1
+fi
+
+# One copy at a time, since each one deletes the VMs it finds at its start, the other's included.
+lock=${TMPDIR:-/tmp}/$service.pid
+if [[ -f $lock && $(ps -p "$(cat "$lock")" -o command= 2>/dev/null) == *run.sh* ]]; then
+    echo "run.sh is running already, as process $(cat "$lock")." >&2
+    exit 1
+fi
+echo $$ >"$lock"
+
+if [[ ! -f $repos_file ]]; then
+    mkdir -p "$(dirname "$repos_file")"
+    echo hwwilliams/cerno >"$repos_file"
+    log "Made $repos_file, which lists the repos to serve."
 fi
 
 # VMs left by a run of this script that was killed, or by a Mac that lost power.
@@ -65,21 +79,23 @@ github() {
     curl "${args[@]}" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$api$path"
 }
 
+# The repos skipped for their approval setting, and the lines of the repos file left out, each
+# between spaces. Each one is logged once.
+skipped=" "
+ignored=" "
+
 # Prints the repos to serve, leaving out blank lines and comments. A line that isn't owner/name is
-# logged and left out too.
+# left out too, and logged the first time.
 repos() {
     local line
-    if [[ ! -f $repos_file ]]; then
-        echo hwwilliams/cerno
-        return
-    fi
     while read -r line || [[ -n $line ]]; do
         line=${line%%#*}
         line=${line//[[:space:]]/}
         if [[ $line =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
             echo "$line"
-        elif [[ -n $line ]]; then
+        elif [[ -n $line && $ignored != *" $line "* ]]; then
             log "Ignoring '$line' in $repos_file, which isn't owner/name."
+            ignored="$ignored$line "
         fi
     done <"$repos_file"
 }
@@ -108,13 +124,11 @@ job_waiting() {
 
 vm=""
 vm_pid=""
-repo=""
-runner_id=""
+# The API path of the runner registered for the job, such as /repos/<owner>/<name>/actions/runners/7.
+runner=""
 runner_pid=""
 # Whether the last runner started a job. When it didn't, the main loop waits before trying again.
 got_job=no
-# The repos skipped for their approval setting, between spaces, so each one is logged once.
-skipped=" "
 
 cleanup() {
     if [[ -n $runner_pid ]]; then
@@ -126,29 +140,26 @@ cleanup() {
     fi
     # A runner that finished its job has removed itself already. This removes one that never got a
     # job, or whose job was stopped.
-    if [[ -n $runner_id ]]; then
-        github DELETE "/repos/$repo/actions/runners/$runner_id" >/dev/null 2>&1 || true
+    if [[ -n $runner ]]; then
+        github DELETE "$runner" >/dev/null 2>&1 || true
     fi
-    vm="" vm_pid="" repo="" runner_id="" runner_pid=""
+    vm="" vm_pid="" runner="" runner_pid=""
 }
-trap cleanup EXIT
+trap 'cleanup; rm -f "$lock"' EXIT
 trap 'exit 130' INT TERM
 
 # Runs one job of the repo given.
 run_one_job() {
     local name registration started now last_check busy
-    got_job=no
-    repo=$1
     name=$label-$(date +%Y%m%d-%H%M%S)
 
     # A just-in-time registration lets the runner take one job, after which GitHub removes it.
-    if ! registration=$(github POST "/repos/$repo/actions/runners/generate-jitconfig" "$(jq -nc --arg name "$name" \
+    if ! registration=$(github POST "/repos/$1/actions/runners/generate-jitconfig" "$(jq -nc --arg name "$name" \
         --arg label "$label" '{name: $name, runner_group_id: 1, labels: ["self-hosted", "macOS", "ARM64", $label]}')"); then
-        log "GitHub refused to register a runner in $repo. Check that the token covers it."
-        repo=""
+        log "GitHub refused to register a runner in $1. Check that the token covers it."
         return
     fi
-    runner_id=$(jq -r .runner.id <<<"$registration")
+    runner=/repos/$1/actions/runners/$(jq -r .runner.id <<<"$registration")
 
     if ! tart clone "$image" "$name"; then
         log "Couldn't make $name from the $image image."
@@ -169,7 +180,7 @@ run_one_job() {
     jq -r .encoded_jit_config <<<"$registration" |
         tart exec -i "$vm" /bin/bash -lc 'read -r config; cd ~/actions-runner && exec ./run.sh --jitconfig "$config"' &
     runner_pid=$!
-    log "Started $vm for $repo."
+    log "Started $vm for $1."
 
     # Looks every 2 seconds for the end of the job, and asks GitHub every 30 seconds whether the
     # runner has started it, until it has.
@@ -187,7 +198,7 @@ run_one_job() {
         fi
         last_check=$now
         # A failed request gives neither answer, and counts as neither.
-        busy=$(github GET "/repos/$repo/actions/runners/$runner_id" 2>/dev/null | jq -r .busy) || true
+        busy=$(github GET "$runner" 2>/dev/null | jq -r .busy) || true
         if [[ $busy == true ]]; then
             got_job=yes
         elif [[ $busy == false ]] && ((now - started > idle_limit)); then
@@ -196,7 +207,7 @@ run_one_job() {
         fi
     done
     # A job shorter than one check still counts. The runner removes itself only after a job.
-    if [[ $got_job == no ]] && ! github GET "/repos/$repo/actions/runners/$runner_id" >/dev/null 2>&1; then
+    if [[ $got_job == no ]] && ! github GET "$runner" >/dev/null 2>&1; then
         got_job=yes
     fi
     log "Deleting $vm."
@@ -210,6 +221,10 @@ log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
     got_job=no
     for next in $(repos); do
+        # A skipped repo costs one call until its setting is right. Its jobs aren't looked at.
+        if [[ $skipped == *" $next "* ]] && ! approval_required "$next"; then
+            continue
+        fi
         if [[ $(job_waiting "$next") != yes ]]; then
             continue
         fi

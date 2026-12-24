@@ -69,11 +69,11 @@ tools/mac-runner/install-login-item.sh
 
 Run it again after moving that folder, or after changing the scripts. `install-login-item.sh --uninstall` stops `run.sh` and removes the login item. Stopping `run.sh` this way deletes its VM and its runner, as Ctrl+C does.
 
-The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both, because two copies of `run.sh` would each start VMs.
+The token needs the login keychain unlocked, so `run.sh` starts only once you're logged in. Use the login item or a Terminal window, not both. A second copy of `run.sh` stops at once, and says which process is running already.
 
 ## Serving other repos
 
-`run.sh` serves the repos listed in `~/.config/mac-runner/repos`, one `owner/name` a line. A `#` starts a comment. Without the file, it serves `hwwilliams/cerno` alone, so list Cerno in the file too.
+`run.sh` serves the repos listed in `~/.config/mac-runner/repos`, one `owner/name` a line. A `#` starts a comment. The first start makes the file with `hwwilliams/cerno` in it.
 
 ```
 hwwilliams/cerno

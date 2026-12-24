@@ -1,9 +1,12 @@
 # shellcheck shell=bash
 # What build-image.sh and run.sh share (D-166). Works with the bash 3.2 that macOS has.
 
-# The scripts that source this file use it.
+# The scripts that source this file use them. The service name is the token's in the keychain, and
+# names the login item and its log too.
 # shellcheck disable=SC2034
 image=cerno-runner
+# shellcheck disable=SC2034
+service=cerno-mac-runner
 
 log() {
     echo "$(date '+%H:%M:%S') $*" >&2
