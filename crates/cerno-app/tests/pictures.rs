@@ -184,10 +184,19 @@ fn wait_for_colours(
     });
 }
 
-/// Compares the window with its saved picture, `tests/snapshots/{name}.png`.
+/// How far a pixel may differ from the saved picture, on dify's scale. The same pictures pass on
+/// Linux with Mesa, on NVIDIA and on a Mac with Metal, and a 2 px move or a changed mark colour
+/// still fails (D-169).
+const THRESHOLD: f32 = 2.0;
+
+/// Compares the window with its saved picture, `tests/snapshots/{name}.png`. Any pixel past
+/// `THRESHOLD` fails it.
 fn compare(harness: &mut Harness<'_, App>, name: &str) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
-    let options = SnapshotOptions::new().output_path(folder);
+    let options = SnapshotOptions::new()
+        .threshold(THRESHOLD)
+        .max_failed_pixels(0)
+        .output_path(folder);
     harness.snapshot_options(name, &options);
 }
 
