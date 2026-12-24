@@ -125,6 +125,8 @@ run_one_job() {
     fi
 
     # The registration goes in through stdin, so it never shows in a process list on this Mac.
+    # The single quotes are meant: $config expands in the VM.
+    # shellcheck disable=SC2016
     jq -r .encoded_jit_config <<<"$registration" |
         tart exec -i "$vm" /bin/bash -lc 'read -r config; cd ~/actions-runner && exec ./run.sh --jitconfig "$config"' &
     runner_pid=$!
