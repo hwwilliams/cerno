@@ -95,6 +95,20 @@ Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold th
   - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
   - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
 
+### Property tests
+
+A property test makes thousands of cases from a few rules, and checks what has to hold in every one of them (#231). The unit tests cover the cases someone thought of, so the property tests look for the rare ones in Apply, export names, bursts and marks. They use proptest, which runs in `cargo test` on stable Rust. Each case writes a few small files in a temp folder of its own. That keeps each test well inside its time limit while the disk is busy.
+
+- **Apply:** each case makes a shoot of RAF, JPEG and sidecar files in a folder and its subfolder. The names differ in letter case and in extension, and some files are duplicates (D-72). Some photos have marks, and some are left out of the plan. The target folders may hold files already. One target is written two ways, one holds photos, and one is in a home folder of the test's own. The test applies the marks as the window does, with a trash in a temp folder. Afterward, each file is in exactly one place, and no file was written over. Each sidecar is beside its photo's files, and another app's sidecar is as it was before the mark.
+
+Each test tries a set number of cases, so that together they add less than 30 seconds to `cargo test` on GitHub. Apply tries 256. `PROPTEST_CASES` gives every test another number, for a longer run on the desktop:
+
+```
+PROPTEST_CASES=20000 cargo test -p cerno-app props
+```
+
+When a test fails, proptest shrinks the case to the smallest one that still fails. It saves that case's seed in the crate's `proptest-regressions/` folder. Those files are committed, so each later run tries the saved cases first. Each bug found gets a unit test with the smallest case too.
+
 ### Fuzz tests
 
 The fuzz tests feed Cerno's file readers thousands of damaged and unusual files (#156). A test fails on a panic, on a hang, or when it uses too much memory. The tests live in `fuzz/`, a crate outside the workspace, because cargo-fuzz needs nightly Rust and Cerno builds on stable.
