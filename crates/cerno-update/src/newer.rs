@@ -48,6 +48,20 @@ impl Newer {
         }
     }
 
+    /// This, with the changes that `kept`, an earlier check's result, has when this check couldn't
+    /// read any between.
+    pub fn or_kept(self, kept: &Newer, current: Version) -> Newer {
+        if self.whole || !self.between.is_empty() {
+            return self;
+        }
+        let changes = kept.versions().map(|(version, text)| Changes {
+            version,
+            text: text.to_owned(),
+        });
+        let whole = kept.whole && kept.release.version == self.release.version;
+        Newer::new(self.release, changes.collect(), whole, current)
+    }
+
     /// Reads what `to_json` wrote, for a Cerno at `current`. None when it can't be read, or when
     /// the release isn't newer than `current` any more, such as after an update.
     pub fn from_json(json: &str, current: Version) -> Option<Newer> {
@@ -92,7 +106,7 @@ impl Newer {
     }
 }
 
-/// A release that's offered by itself, for one whose list of releases isn't known.
+/// A release that's offered by itself, for tests.
 impl From<Release> for Newer {
     fn from(release: Release) -> Newer {
         Newer {
@@ -148,6 +162,21 @@ mod tests {
             let read = Newer::from_json(&newer.to_json(), v("0.1.0"));
             assert_eq!(read, Some(newer));
         }
+    }
+
+    #[test]
+    fn a_check_that_couldnt_read_the_list_keeps_what_an_earlier_one_read() {
+        let others = vec![changes("0.3.0"), changes("0.2.0")];
+        let kept = Newer::new(release("0.4.0"), others, true, v("0.1.0"));
+        let keep = |newer: Newer| newer.or_kept(&kept, v("0.1.0"));
+        assert_eq!(keep(release("0.4.0").into()), kept);
+        // Something may have come out between the two.
+        let later = keep(release("0.5.0").into());
+        assert_eq!(versions(&later), ["0.5.0", "0.4.0", "0.3.0", "0.2.0"]);
+        assert!(!later.whole);
+        // A list that was read counts as it is.
+        let read = Newer::new(release("0.4.0"), vec![changes("0.3.0")], true, v("0.1.0"));
+        assert_eq!(keep(read.clone()), read);
     }
 
     #[test]

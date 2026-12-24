@@ -174,7 +174,10 @@ impl Updates {
         let line = match result {
             Ok(Ok(Checked::Newer(newer))) => {
                 let line = Line::Newer(newer.release.version);
-                self.newer = Some(newer);
+                self.newer = Some(match &self.newer {
+                    Some(kept) => newer.or_kept(kept, Version::current()),
+                    None => newer,
+                });
                 line
             }
             Ok(Ok(Checked::UpToDate)) => {

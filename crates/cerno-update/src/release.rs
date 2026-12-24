@@ -79,8 +79,7 @@ impl Release {
     pub(crate) fn from_value(value: &Value) -> Result<Release, Error> {
         let bad = |why: String| Error::Answer(why);
         let text = |key: &str| value.get(key).and_then(Value::as_str);
-        let unset = |key: &str| value.get(key).and_then(Value::as_bool) == Some(false);
-        if !unset("draft") || !unset("prerelease") {
+        if !is_published(value) {
             return Err(bad("the release isn't a published one".into()));
         }
         let tag = text("tag_name").ok_or_else(|| bad("the release has no tag".into()))?;
@@ -144,6 +143,13 @@ impl Release {
             signature: find(&signature)?,
         })
     }
+}
+
+/// Whether the release that GitHub describes in `value` is one for everybody: neither a draft nor
+/// a pre-release (D-78).
+pub(crate) fn is_published(value: &Value) -> bool {
+    let unset = |key: &str| value.get(key).and_then(Value::as_bool) == Some(false);
+    unset("draft") && unset("prerelease")
 }
 
 #[cfg(test)]

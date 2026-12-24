@@ -31,8 +31,9 @@ pub struct Changes {
 pub(crate) fn of_release(notes: &str) -> String {
     let mut kept = String::new();
     let mut room = MOST_ROWS;
-    for line in notes.lines().take_while(|line| !line.starts_with("## ")) {
-        let line = clean(line);
+    let lines = notes.lines().map(clean);
+    // Cleaned first, so the text ends at the same heading when it's kept and read again.
+    for line in lines.take_while(|line| !line.trim_start().starts_with("## ")) {
         let rows = rows(&line);
         if rows > room {
             kept.push_str(CUT);
@@ -136,7 +137,15 @@ mod tests {
 
     #[test]
     fn notes_that_start_with_the_install_steps_list_no_change() {
-        for notes in ["", "\n\n", "## Install\n\nDownload it.", "\n## Install"] {
+        for notes in [
+            "",
+            "\n\n",
+            "## Install\n\nDownload it.",
+            "\n## Install",
+            "  ## Install",
+            "##\tInstall",
+            "\u{feff}## Install",
+        ] {
             assert_eq!(of_release(notes), "", "{notes:?}");
         }
         assert_eq!(lines(""), []);
