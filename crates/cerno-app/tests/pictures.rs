@@ -105,14 +105,28 @@ fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'st
         .with_pixels_per_point(1.0)
         .with_max_steps(30)
         .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.state().is_scanning() {
-        assert!(Instant::now() < deadline, "the scan never ended");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    harness.run();
+    until(&mut harness, "the end of the scan", |h| {
+        !h.state().is_scanning()
+    });
     harness
+}
+
+/// Draws frames until `done` holds, which shows `what`, then until the window settles.
+fn until<'a>(
+    harness: &mut Harness<'a, App>,
+    what: &str,
+    mut done: impl FnMut(&mut Harness<'a, App>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        harness.step();
+        if done(harness) {
+            harness.run();
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Draws frames until every thumbnail in view and the current photo's picture show, and the marks
@@ -155,23 +169,16 @@ fn wait_for_colours(
     what: &str,
     points: impl Fn(&Harness<'_, App>) -> Option<Vec<(egui::Pos2, [u8; 3])>>,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        harness.step();
-        if let Some(points) = points(harness) {
-            let image = harness.render().unwrap();
-            let shows = |&(at, rgb): &(egui::Pos2, [u8; 3])| {
-                let pixel = image.get_pixel_checked(at.x as u32, at.y as u32);
-                pixel.is_none_or(|pixel| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 30))
-            };
-            if points.iter().all(shows) {
-                harness.run();
-                return;
-            }
-        }
-        assert!(Instant::now() < deadline, "{what} never showed");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    until(harness, what, |harness| {
+        let Some(points) = points(harness) else {
+            return false;
+        };
+        let image = harness.render().unwrap();
+        points.iter().all(|&(at, rgb)| {
+            let pixel = image.get_pixel_checked(at.x as u32, at.y as u32);
+            pixel.is_none_or(|pixel| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 30))
+        })
+    });
 }
 
 /// Compares the window with its saved picture, `tests/snapshots/{name}.png`.
@@ -184,11 +191,8 @@ fn compare(harness: &mut Harness<'_, App>, name: &str) {
 /// Draws frames until a node labelled `label` shows and has stayed in its place for 20 frames. A
 /// dialog moves while its content changes.
 fn hold(harness: &mut Harness<'_, App>, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
     let (mut place, mut still) = (egui::Rect::NOTHING, 0);
-    while still < 20 {
-        assert!(Instant::now() < deadline, "{label:?} never held still");
-        harness.step();
+    until(harness, label, |harness| {
         let now = harness
             .query_by_label(label)
             .map_or(egui::Rect::NOTHING, |node| node.rect());
@@ -198,8 +202,8 @@ fn hold(harness: &mut Harness<'_, App>, label: &str) {
             0
         };
         place = now;
-    }
-    harness.run();
+        still == 20
+    });
 }
 
 /// The window on the shoot for `view`, with `./picks` as the first target, once every thumbnail
