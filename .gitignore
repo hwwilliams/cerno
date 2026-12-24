@@ -8,3 +8,7 @@ CLAUDE.local.md
 *.new.png
 *.diff.png
 *.old.png
+
+# cargo-mutants' results, and the copy it keeps of the run before (#157).
+mutants.out/
+mutants.out.old/
