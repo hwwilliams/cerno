@@ -738,7 +738,10 @@ fn until<'a>(
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !there(harness) {
-        assert!(Instant::now() < deadline, "{what:?} never showed");
+        assert!(
+            Instant::now() < deadline,
+            "{what:?} never showed. The window shows: {harness:#?}"
+        );
         harness.step();
         std::thread::sleep(Duration::from_millis(5));
     }

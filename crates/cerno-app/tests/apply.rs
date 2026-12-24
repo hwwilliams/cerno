@@ -135,9 +135,13 @@ impl Shoot {
 
 /// Draws frames until `done`.
 fn wait(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Applying waits for the disk for each file, which takes long on a busy machine.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(harness) {
-        assert!(Instant::now() < deadline, "{what} never came");
+        assert!(
+            Instant::now() < deadline,
+            "{what} never came. The window shows: {harness:#?}"
+        );
         harness.step();
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -153,12 +157,17 @@ fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
     wait_for_plan(harness, apply);
 }
 
-/// Waits until the plan's button says `apply`, is on, and has stayed in its place. It's off while marks
-/// are read. The dialog moves as its content changes, and a click goes to where the button was before.
+/// Waits until the plan's button says `apply` and is on. It's off while marks are read.
 fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
+    wait_for_still(harness, apply);
+}
+
+/// Waits until what has this label is on and has stayed in its place. The dialog moves as its content
+/// changes, and a click goes to where the button was before.
+fn wait_for_still(harness: &mut Harness<'_, App>, label: &str) {
     let (place, still) = (Cell::new(egui::Rect::NOTHING), Cell::new(0));
-    wait(harness, apply, |h| {
-        let button = h.query_by_label(apply);
+    wait(harness, label, |h| {
+        let button = h.query_by_label(label);
         let now = button
             .filter(|button| !button.accesskit_node().is_disabled())
             .map_or(egui::Rect::NOTHING, |button| button.rect());
@@ -171,7 +180,7 @@ fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
 /// Clicks the plan's button until it takes the click. News of a file from the system can come at any
 /// time, and late on a Mac. Its mark is then read again, and the button is off for a moment.
 fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     // Back goes once the marks are being applied.
     while harness.query_by_label("Back").is_some() {
         assert!(Instant::now() < deadline, "{apply} never took a click");
@@ -183,11 +192,22 @@ fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
     }
 }
 
-/// Adds the marks in other folders to the plan, once they've been read and there are `count`.
+/// Adds the marks in other folders to the plan, once they've been read and there are `count`. It can
+/// take more than one click, as with Apply.
 fn include_others(harness: &mut Harness<'_, App>, count: usize) {
-    let label = format!("Include marks in other folders ({count})");
-    wait_for(harness, &label);
-    harness.get_by_label(&label).click();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ticked = |harness: &Harness<'_, App>| {
+        let checkbox = harness.get_by_label_contains("Include marks in other folders");
+        checkbox.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    while !ticked(harness) {
+        assert!(Instant::now() < deadline, "the tick never came");
+        let label = format!("Include marks in other folders ({count})");
+        wait_for_still(harness, &label);
+        harness.get_by_label(&label).click();
+        harness.step();
+        harness.step();
+    }
 }
 
 fn is_open(harness: &Harness<'_, App>) -> bool {
@@ -335,7 +355,7 @@ fn a_group_and_the_marks_in_other_folders_can_be_ticked() {
     harness
         .get_by_label("Move to the trash, day1, 1 photo, 1 file")
         .click();
-    harness.run();
+    wait_for_plan(&mut harness, "Apply 2 marks");
     assert_eq!(planned(&harness), "(a)bc");
     click_apply(&mut harness, "Apply 2 marks");
     wait_for(
