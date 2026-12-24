@@ -1,6 +1,6 @@
 //! The About section of the Settings dialog: the version of Cerno in use, a link to the changelog
-//! (D-172), a button that opens the log folder (D-147), one that copies the details for a bug report (D-162), and the check for a
-//! newer version (D-134).
+//! (D-172), a button that opens the log folder (D-147), one that copies the details for a bug
+//! report (D-162), and the check for a newer version (D-134).
 
 use eframe::egui;
 

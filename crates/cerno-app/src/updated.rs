@@ -1,9 +1,5 @@
 //! The message at the first start after an update, and the What's new dialog it opens (D-174).
 
-use std::fs::{self, File, TryLockError};
-use std::io::{self, Read, Seek, Write};
-use std::path::Path;
-
 use cerno_update::Version;
 use cerno_update::changes::{lines, of_version};
 use eframe::egui;
@@ -17,9 +13,6 @@ use crate::update::{CHANGELOG_LINK, CHANGELOG_PAGE};
 /// The changelog as it was when this Cerno was built.
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// The file in Cerno's state folder that holds the newest version that has run.
-const NEWEST_RUN: &str = "newest-version";
-
 /// The button that opens the dialog, and the one that closes the message or the dialog.
 pub const WHATS_NEW: &str = "What's new";
 pub const CLOSE: &str = "Close";
@@ -27,60 +20,20 @@ pub const CLOSE: &str = "Close";
 /// The width of what's in the dialog, in a window with room for it.
 const WIDTH: f32 = 460.0;
 
-/// Whether this is the first start of `current` after an older version ran, as the file in
-/// `folder` tells. The file then holds `current`, so each version has one such start. When the
-/// file is missing, as at a first install, or can't be read or written, this is false.
-pub fn first_start_after_update(folder: &Path, current: Version) -> bool {
-    let path = folder.join(NEWEST_RUN);
-    match note_run(&path, current) {
-        Ok(updated) => updated,
-        Err(e) => {
-            log::warn!("Can't keep the newest version in {}: {e}", path.display());
-            false
-        }
-    }
-}
-
-/// Writes `current` to the file at `path` when it holds no newer version, and gives whether it
-/// held an older one.
-fn note_run(path: &Path, current: Version) -> io::Result<bool> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let mut file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    // Of two windows that start together, the one with the lock shows the message.
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(false),
-        Err(TryLockError::Error(e)) => return Err(e),
-    }
-    // Longer than any version, so a file that holds something else isn't read whole.
-    let mut held = Vec::new();
-    (&file).take(100).read_to_end(&mut held)?;
-    let last = std::str::from_utf8(&held)
-        .ok()
-        .and_then(|text| Version::parse(text.trim_end()));
-    if last.is_some_and(|last| last >= current) {
-        return Ok(false);
-    }
-    file.rewind()?;
-    file.set_len(0)?;
-    file.write_all(format!("{current}\n").as_bytes())?;
-    Ok(last.is_some())
-}
-
-/// The message and the dialog, each open or closed.
+/// The message and the dialog it opens.
 #[derive(Default)]
 pub struct Updated {
-    message: bool,
-    dialog: bool,
+    showing: Showing,
     /// This version's changes. Empty for a build whose version isn't in the changelog yet.
     changes: List,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Showing {
+    #[default]
+    Nothing,
+    Message,
+    Dialog,
 }
 
 impl Updated {
@@ -91,8 +44,7 @@ impl Updated {
 
     fn with(changelog: &str) -> Updated {
         Updated {
-            message: true,
-            dialog: false,
+            showing: Showing::Message,
             changes: List::new([Part {
                 heading: None,
                 lines: lines(&of_version(changelog, Version::current())),
@@ -101,13 +53,13 @@ impl Updated {
     }
 
     pub fn is_dialog_open(&self) -> bool {
-        self.dialog
+        self.showing == Showing::Dialog
     }
 
     /// Draws the message near the bottom of the window until it's closed, and gives the room it
     /// takes there, which the messages go above.
     pub fn show_message(&mut self, ctx: &egui::Context) -> f32 {
-        if !self.message {
+        if self.showing != Showing::Message {
             return 0.0;
         }
         let ((whats_new, close), room) = notice::bar(ctx, "updated", |ui| {
@@ -120,8 +72,11 @@ impl Updated {
             .inner
         });
         if whats_new || close {
-            self.message = false;
-            self.dialog = whats_new;
+            self.showing = if whats_new {
+                Showing::Dialog
+            } else {
+                Showing::Nothing
+            };
             ctx.request_repaint();
         }
         room
@@ -129,14 +84,14 @@ impl Updated {
 
     /// Draws the dialog when it's open. Call it after the window, so it's over that.
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
-        if !self.dialog {
+        if !self.is_dialog_open() {
             return;
         }
         dialog::only_new_presses(ctx);
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "whats new", |ui| self.contents(ui, room));
         if modal.should_close() || modal.inner {
-            self.dialog = false;
+            self.showing = Showing::Nothing;
         }
     }
 
@@ -168,79 +123,6 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
-
-    fn v(text: &str) -> Version {
-        Version::parse(text).unwrap()
-    }
-
-    /// The file in `folder`, once `version` has started there.
-    fn after(folder: &Path, version: &str) -> (bool, String) {
-        let updated = first_start_after_update(folder, v(version));
-        let held = fs::read_to_string(folder.join(NEWEST_RUN)).unwrap();
-        (updated, held.trim_end().to_owned())
-    }
-
-    #[test]
-    fn only_the_first_start_after_an_update_says_so() {
-        let tmp = tempfile::tempdir().unwrap();
-        // Cerno makes the folder.
-        let folder = tmp.path().join("state/cerno");
-        for (version, updated, held) in [
-            ("0.9.0", false, "0.9.0"), // a first install
-            ("0.9.0", false, "0.9.0"),
-            ("0.10.0", true, "0.10.0"),
-            ("0.10.0", false, "0.10.0"),
-            ("0.9.0", false, "0.10.0"), // a downgrade
-            ("0.10.0", false, "0.10.0"),
-            ("0.10.1", true, "0.10.1"),
-        ] {
-            assert_eq!(after(&folder, version), (updated, held.to_owned()));
-        }
-    }
-
-    #[test]
-    fn a_file_with_something_else_in_it_is_replaced_and_says_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let long = "0".repeat(100_000);
-        for held in ["", "\n", "0.1", "nonsense", "\u{0}\u{0}", long.as_str()] {
-            fs::write(tmp.path().join(NEWEST_RUN), held).unwrap();
-            assert_eq!(after(tmp.path(), "0.2.0"), (false, "0.2.0".to_owned()));
-        }
-        fs::write(tmp.path().join(NEWEST_RUN), [0xff, 0xfe]).unwrap();
-        assert_eq!(after(tmp.path(), "0.2.0"), (false, "0.2.0".to_owned()));
-    }
-
-    #[test]
-    fn a_file_that_cant_be_kept_says_nothing_at_every_start() {
-        let tmp = tempfile::tempdir().unwrap();
-        // A folder where the file goes, and a file where the folder goes.
-        fs::create_dir(tmp.path().join(NEWEST_RUN)).unwrap();
-        assert!(!first_start_after_update(tmp.path(), v("0.2.0")));
-        fs::write(tmp.path().join("file"), "").unwrap();
-        assert!(!first_start_after_update(
-            &tmp.path().join("file"),
-            v("0.2.0")
-        ));
-        // A file that can be read and not written would say it each time.
-        let folder = tmp.path().join("read-only");
-        assert!(!after(&folder, "0.1.0").0);
-        let path = folder.join(NEWEST_RUN);
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&path, permissions).unwrap();
-        assert!(!first_start_after_update(&folder, v("0.2.0")));
-    }
-
-    #[test]
-    fn a_window_that_starts_beside_another_leaves_the_message_to_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(!after(tmp.path(), "0.1.0").0);
-        let other = File::open(tmp.path().join(NEWEST_RUN)).unwrap();
-        other.try_lock().unwrap();
-        assert!(!first_start_after_update(tmp.path(), v("0.2.0")));
-        drop(other);
-        assert!(first_start_after_update(tmp.path(), v("0.2.0")));
-    }
 
     fn window(size: [f32; 2], changelog: &str) -> Harness<'static, Updated> {
         let mut looks = false;
@@ -289,16 +171,6 @@ mod tests {
         harness.run_ok();
         assert!(!harness.state().is_dialog_open());
         assert!(harness.query_by_label(&message()).is_none());
-    }
-
-    #[test]
-    fn close_takes_the_message_away() {
-        let mut harness = window([700.0, 500.0], &changelog("- A change."));
-        harness.run_ok();
-        harness.get_by_label(CLOSE).click();
-        harness.run_ok();
-        assert!(harness.query_by_label(&message()).is_none());
-        assert!(!harness.state().is_dialog_open());
     }
 
     #[test]

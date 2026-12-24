@@ -163,8 +163,8 @@ pub(crate) fn bar<T>(
     (area.inner, area.response.rect.height() + BETWEEN)
 }
 
-/// The frame a warning sits in, with the window's fill and edge.
-pub(crate) fn warning_frame(ui: &egui::Ui) -> egui::Frame {
+/// The frame a warning or a bar sits in, with the window's fill and edge.
+fn warning_frame(ui: &egui::Ui) -> egui::Frame {
     frame()
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)

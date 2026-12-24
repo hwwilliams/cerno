@@ -51,8 +51,8 @@ pub(crate) fn of_release(notes: &str) -> String {
 pub fn of_version(changelog: &str, version: Version) -> String {
     let version = version.to_string();
     let is_heading = |line: &str| {
-        let words = line.strip_prefix("## ").map(str::split_whitespace);
-        words.and_then(|mut words| words.next()) == Some(&version)
+        let heading = line.strip_prefix("## ");
+        heading.and_then(|text| text.split_whitespace().next()) == Some(&version)
     };
     let mut rest = changelog.split_inclusive('\n');
     if rest.any(is_heading) {

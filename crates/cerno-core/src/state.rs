@@ -12,7 +12,7 @@ pub fn default_folder() -> Option<PathBuf> {
     folder_from(cfg!(target_os = "macos"), |name| std::env::var_os(name))
 }
 
-fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let mac = "Library/Application Support";
     cerno_folder(macos, mac, ".local/state", "XDG_STATE_HOME", var)
 }
