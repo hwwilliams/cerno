@@ -7,6 +7,7 @@
 
 mod apply;
 mod clear;
+mod export;
 mod settings;
 mod sidecars;
 
