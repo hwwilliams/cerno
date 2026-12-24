@@ -219,6 +219,8 @@ The result is information only. A missed change or a timeout doesn't fail the ru
 
 `cargo test` skips the tests marked `#[ignore]`, so a change to code that only those tests reach would show as missed on every pull request. The settings skip that code with an entry in `exclude_re`, which names the function and says which ignored test reaches it. Each entry was found the same way. Its change was missed by `cargo test`, then caught by `cargo test -- --include-ignored` on the desktop, which has the sample photos and the tools those tests need. A new function that only an ignored test reaches gets an entry too.
 
+The workflow runs on Linux, so code that only macOS or Windows builds isn't built there. A change to that code builds and passes every test, which shows as missed. Such a change can't have a test on Linux, so it needs none.
+
 To run it on a branch, install the version of cargo-mutants that the workflow names. Then write the branch's changes to a file and pass it to cargo-mutants:
 
 ```
