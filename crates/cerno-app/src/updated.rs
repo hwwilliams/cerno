@@ -42,7 +42,7 @@ impl Updated {
         Updated::with(CHANGELOG)
     }
 
-    fn with(changelog: &str) -> Updated {
+    pub(crate) fn with(changelog: &str) -> Updated {
         Updated {
             showing: Showing::Message,
             changes: List::new([Part {
@@ -54,6 +54,13 @@ impl Updated {
 
     pub fn is_dialog_open(&self) -> bool {
         self.showing == Showing::Dialog
+    }
+
+    /// Closes the dialog when it's open. The message stays.
+    pub fn close_dialog(&mut self) {
+        if self.is_dialog_open() {
+            self.showing = Showing::Nothing;
+        }
     }
 
     /// Draws the message near the bottom of the window until it's closed, and gives the room it
@@ -91,7 +98,7 @@ impl Updated {
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "whats new", |ui| self.contents(ui, room));
         if modal.should_close() || modal.inner {
-            self.showing = Showing::Nothing;
+            self.close_dialog();
         }
     }
 

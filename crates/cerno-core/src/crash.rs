@@ -40,7 +40,7 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    Some(log_file::state_folder(macos, var)?.join("crashes"))
+    Some(log_file::reports_folder(macos, var)?.join("crashes"))
 }
 
 /// The name of a report written at `time`, such as `crash-2027-01-05-143012.txt`. A second report

@@ -51,14 +51,17 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let base = state_folder(macos, var)?;
+    let base = reports_folder(macos, var)?;
     Some(if macos { base } else { base.join("logs") })
 }
 
 /// The folder that Cerno's logs and crash reports go in: `~/Library/Logs/Cerno` on macOS, and on
 /// Linux `$XDG_STATE_HOME/cerno`, or `~/.local/state/cerno` when that isn't set. None when there
 /// is no home folder.
-pub(crate) fn state_folder(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn reports_folder(
+    macos: bool,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
     if macos {
         return Some(absolute(&var, "HOME")?.join("Library/Logs/Cerno"));
     }

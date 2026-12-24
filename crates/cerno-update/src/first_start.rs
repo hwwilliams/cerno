@@ -36,9 +36,11 @@ pub fn first_start_after_update(folder: &Path, current: Version) -> io::Result<b
     if last.is_some_and(|last| last >= current) {
         return Ok(false);
     }
+    // Written before the rest is cut off, so a full disk leaves the old version to tell from.
+    let text = format!("{current}\n");
     file.rewind()?;
-    file.set_len(0)?;
-    file.write_all(format!("{current}\n").as_bytes())?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
     Ok(last.is_some())
 }
 
@@ -70,6 +72,8 @@ mod tests {
             ("0.9.0", false, "0.10.0"), // a downgrade
             ("0.10.0", false, "0.10.0"),
             ("0.10.1", true, "0.10.1"),
+            ("1.0.0", true, "1.0.0"), // shorter than the last
+            ("1.0.0", false, "1.0.0"),
         ] {
             assert_eq!(after(&folder, version), (updated, held.to_owned()));
         }
