@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui;
 
 use cerno_app::app::{App, LAST_FOLDER};
-use cerno_app::installing::{self, Offer, Restart};
+use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
 use cerno_app::update;
@@ -102,7 +102,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let place = Place::of_this_copy();
-    let offer = Offer::at(&place, installing::PUBLIC_KEY);
+    let offer = Offer::at(&place);
     let restart = Restart::default();
     let asked = restart.clone();
     let ended = eframe::run_native(
