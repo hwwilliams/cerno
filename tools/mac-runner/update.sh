@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brings the scripts in this folder up to date with tools/mac-runner on Cerno's main branch (D-166),
-# then restarts the login item when it's installed. It waits for a running job to end first, since
-# the restart would stop it. Run it yourself after a change to the scripts is merged. run.sh never
+# then restarts the login item when it's installed. It waits for a running job or image build to
+# end first, since the restart would stop it. Run it yourself after a change to the scripts is merged. run.sh never
 # updates itself, because whatever is merged to main would then run on this Mac outside the VM.
 # Works with the bash 3.2 that macOS has.
 set -euo pipefail
@@ -10,8 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$here/common.sh"
 repo=hwwilliams/cerno
-plist=$HOME/Library/LaunchAgents/local.$service.plist
-fetch=(curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 120 -fsSL)
+fetch=(curl "${curl_safe[@]}" --max-time 120 -fsSL)
 
 require_tools curl jq tar tart
 
@@ -43,15 +42,15 @@ if [[ $changed == no ]]; then
 fi
 
 if [[ ! -f $plist ]]; then
-    if pgrep -f 'mac-runner/run.sh' >/dev/null; then
+    if running_runner >/dev/null; then
         echo "Restart run.sh, so it runs the new scripts."
     fi
     exit 0
 fi
 waited=no
-while tart list --format json | jq -e 'any(.[]; .Source == "local" and (.State == "running" or .Running == true) and (.Name | startswith("cerno-mac-")))' >/dev/null; do
+while vm_busy; do
     if [[ $waited == no ]]; then
-        echo "Waiting for the running job to end."
+        echo "Waiting for the running job or image build to end."
         waited=yes
     fi
     sleep 30

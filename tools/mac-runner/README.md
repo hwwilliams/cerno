@@ -43,7 +43,7 @@ The runner can serve the maintainer's other repos too, as [Serving other repos](
    ```sh
    security add-generic-password -a "$USER" -s cerno-mac-runner -U -w
    ```
-4. When GitHub refuses the old token, `run.sh` reads the new one from the keychain, so a renewal needs no restart. It shows a notification each day from 14 days before the token expires, and when GitHub refuses the token.
+4. `run.sh` reads the token from the keychain for each request, so a renewal needs no restart. It shows a notification each day from 14 days before the token expires, and when GitHub refuses the token.
 
 The Administration permission can change the repo's settings, so the token stays in the keychain. `run.sh` never passes it into the VM. The VM gets a one-job registration, which GitHub removes when the job ends.
 
