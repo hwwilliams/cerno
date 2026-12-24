@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs run.sh as a login item on this Mac (D-166), through a launchd agent. It then starts when
-# the user logs in, starts again when it stops, and writes to ~/Library/Logs/cerno-mac-runner.log.
+# the user logs in, starts again a minute after it fails, and writes to
+# ~/Library/Logs/cerno-mac-runner.log. A stop gives run.sh 3 minutes to delete its VM and runner.
 # It runs the run.sh next to this script, so run this again after moving the folder.
 #
 # --uninstall stops it and removes the login item.
@@ -18,8 +19,18 @@ domain=gui/$(id -u)
 # gets this one.
 path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-# Stopping the agent sends run.sh a SIGTERM, which deletes its VM and its runner.
+# Stopping the agent sends run.sh a SIGTERM, which deletes its VM and its runner. bootout can
+# return before run.sh has ended, and bootstrap fails until it has.
 launchctl bootout "$domain/$name" 2>/dev/null || true
+tries=0
+while launchctl print "$domain/$name" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if ((tries > 200)); then
+        echo "The login item didn't stop within 200 seconds." >&2
+        exit 1
+    fi
+    sleep 1
+done
 
 if [[ ${1:-} == --uninstall ]]; then
     rm -f "$plist"
@@ -49,9 +60,14 @@ cat >"$plist" <<EOF
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>ThrottleInterval</key>
     <integer>60</integer>
+    <key>ExitTimeOut</key>
+    <integer>180</integer>
     <key>StandardOutPath</key>
     <string>$log</string>
     <key>StandardErrorPath</key>
@@ -61,4 +77,4 @@ cat >"$plist" <<EOF
 EOF
 plutil -lint "$plist" >/dev/null
 launchctl bootstrap "$domain" "$plist"
-echo "Installed the login item, which is running now. Its log is $log."
+echo "Installed the login item, which starts run.sh now. Its log, $log, says how that went."

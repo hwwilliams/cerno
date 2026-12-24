@@ -44,16 +44,17 @@ if ! token=$(security find-generic-password -s "$service" -w); then
     exit 1
 fi
 
+mkdir -p "$(dirname "$repos_file")"
 # One copy at a time, since each one deletes the VMs it finds at its start, the other's included.
-lock=${TMPDIR:-/tmp}/$service.pid
+# It exits with 0 here, so the login item doesn't start it again every minute.
+lock=$(dirname "$repos_file")/run.pid
 if [[ -f $lock && $(ps -p "$(cat "$lock")" -o command= 2>/dev/null) == *run.sh* ]]; then
     echo "run.sh is running already, as process $(cat "$lock")." >&2
-    exit 1
+    exit 0
 fi
 echo $$ >"$lock"
 
 if [[ ! -f $repos_file ]]; then
-    mkdir -p "$(dirname "$repos_file")"
     echo hwwilliams/cerno >"$repos_file"
     log "Made $repos_file, which lists the repos to serve."
 fi
@@ -79,20 +80,22 @@ github() {
     curl "${args[@]}" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$api$path"
 }
 
-# The repos skipped for their approval setting, and the lines of the repos file left out, each
-# between spaces. Each one is logged once.
+# The repos to serve, the repos skipped for their approval setting, and the lines of the repos file
+# left out, each between spaces. A skipped repo and a line left out are logged once.
+repos=" "
 skipped=" "
 ignored=" "
 
-# Prints the repos to serve, leaving out blank lines and comments. A line that isn't owner/name is
-# left out too, and logged the first time.
-repos() {
+# Reads the repos to serve into $repos, leaving out blank lines and comments. A line that isn't
+# owner/name is left out too.
+read_repos() {
     local line
+    repos=" "
     while read -r line || [[ -n $line ]]; do
         line=${line%%#*}
         line=${line//[[:space:]]/}
         if [[ $line =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "$line"
+            repos="$repos$line "
         elif [[ -n $line && $ignored != *" $line "* ]]; then
             log "Ignoring '$line' in $repos_file, which isn't owner/name."
             ignored="$ignored$line "
@@ -100,11 +103,12 @@ repos() {
     done <"$repos_file"
 }
 
-# Whether the repo makes a pull request from any outside contributor wait for the maintainer's
-# approval before its workflows run.
-approval_required() {
-    [[ $(github GET "/repos/$1/actions/permissions/fork-pr-contributor-approval" 2>/dev/null |
-        jq -r .approval_policy) == all_external_contributors ]]
+# Prints how the repo treats a pull request from an outside contributor. Only
+# all_external_contributors makes every one wait for the maintainer's approval before its
+# workflows run. Prints nothing when GitHub doesn't answer.
+approval_policy() {
+    github GET "/repos/$1/actions/permissions/fork-pr-contributor-approval" 2>/dev/null |
+        jq -r .approval_policy || true
 }
 
 # Prints "yes" when a job in the repo is waiting for a runner with the label. A job waits in a run
@@ -135,13 +139,13 @@ cleanup() {
         kill "$runner_pid" 2>/dev/null || true
         wait "$runner_pid" 2>/dev/null || true
     fi
-    if [[ -n $vm ]]; then
-        remove_vm "$vm" "$vm_pid"
-    fi
     # A runner that finished its job has removed itself already. This removes one that never got a
-    # job, or whose job was stopped.
+    # job, or whose job was stopped. It comes before the VM, which can take a while to stop.
     if [[ -n $runner ]]; then
         github DELETE "$runner" >/dev/null 2>&1 || true
+    fi
+    if [[ -n $vm ]]; then
+        remove_vm "$vm" "$vm_pid"
     fi
     vm="" vm_pid="" runner="" runner_pid=""
 }
@@ -220,28 +224,37 @@ caffeinate -i -w $$ &
 log "Waiting for jobs for $label. Ctrl+C stops."
 while true; do
     got_job=no
-    for next in $(repos); do
+    read_repos
+    for next in $repos; do
         # A skipped repo costs one call until its setting is right. Its jobs aren't looked at.
-        if [[ $skipped == *" $next "* ]] && ! approval_required "$next"; then
+        if [[ $skipped == *" $next "* && $(approval_policy "$next") != all_external_contributors ]]; then
             continue
         fi
         if [[ $(job_waiting "$next") != yes ]]; then
             continue
         fi
         # Checked before each runner, so a repo whose setting changed stops getting runners at once.
-        if ! approval_required "$next"; then
-            if [[ $skipped != *" $next "* ]]; then
+        policy=$(approval_policy "$next")
+        if [[ $policy != all_external_contributors ]]; then
+            if [[ $skipped != *" $next "* && -z $policy ]]; then
+                log "Skipping $next, because GitHub didn't give its approval setting. Check that the token covers it."
+            elif [[ $skipped != *" $next "* ]]; then
                 log "Skipping $next, which doesn't require approval for all external contributors."
-                skipped="$skipped$next "
             fi
+            skipped="${skipped/ $next / }$next "
             continue
         fi
         skipped=${skipped/ $next / }
         run_one_job "$next"
-        break
+        # A runner that got no job goes on to the next repo, so one repo can't hold up the rest.
+        if [[ $got_job == yes ]]; then
+            break
+        fi
     done
-    # After a job, the next look comes at once, because another job may be waiting.
+    # After a job, the next look comes at once, because another job may be waiting. The sleep runs
+    # in the background, so a stop from Ctrl+C or launchd ends it at once.
     if [[ $got_job == no ]]; then
-        sleep "$poll_seconds"
+        sleep "$poll_seconds" &
+        wait $! || true
     fi
 done
