@@ -4,7 +4,7 @@
 //!
 //! Each round visits two folders in turn. In each one it steps through photos at fit and at 100%,
 //! marks some, changes the filter, opens and closes each dialog, and undoes the marks. After a
-//! round, once a minute in an hour, it records the resident memory, the texture memory, the open
+//! round, once a minute in an hour, it records the memory in use, the texture memory, the open
 //! files and the folders watched. No GPU draws the pictures, so their memory is counted from
 //! egui's list of textures, as in `step_speed`. The numbers go to a CSV file in `target/soak/`,
 //! which names no photo.
@@ -418,13 +418,14 @@ fn visit(harness: &mut Harness<'_, App>, folder: &Path, photos: usize, full: Lea
 struct Sample {
     elapsed: Duration,
     rounds: usize,
-    resident: u64,
+    /// In RAM and in swap. Other programs can push some of it to swap.
+    memory: u64,
     textures: u64,
     open_files: u64,
     watches: u64,
 }
 
-const HEADER: &str = "minute,rounds,resident_bytes,texture_bytes,open_files,watches";
+const HEADER: &str = "minute,rounds,memory_bytes,texture_bytes,open_files,watches";
 
 impl Sample {
     fn take(elapsed: Duration, rounds: usize, textures: u64) -> Sample {
@@ -434,7 +435,7 @@ impl Sample {
         Sample {
             elapsed,
             rounds,
-            resident: resident(),
+            memory: memory(),
             textures,
             open_files,
             watches,
@@ -446,7 +447,7 @@ impl Sample {
             "{:.2},{},{},{},{},{}",
             self.elapsed.as_secs_f64() / 60.0,
             self.rounds,
-            self.resident,
+            self.memory,
             self.textures,
             self.open_files,
             self.watches
@@ -464,16 +465,19 @@ fn texture_bytes(harness: &Harness<'_, App>) -> u64 {
         .sum()
 }
 
-/// The memory this process has in RAM now.
-fn resident() -> u64 {
+/// The memory this process has in RAM and in swap now.
+fn memory() -> u64 {
     let status = fs::read_to_string("/proc/self/status").unwrap();
-    let kib = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmRSS:"))
-        .and_then(|value| value.trim().strip_suffix(" kB"))
-        .and_then(|kib| kib.trim().parse::<u64>().ok())
-        .expect("VmRSS in KiB");
-    kib * 1024
+    let bytes = |field| {
+        let kib = status
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
+            .and_then(|value| value.trim().strip_suffix(" kB"))
+            .and_then(|kib| kib.trim().parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{field} in KiB"));
+        kib * 1024
+    };
+    bytes("VmRSS:") + bytes("VmSwap:")
 }
 
 /// How many files this process has open, and how many folders its inotify instances watch.
@@ -544,7 +548,7 @@ fn growths(samples: &[Sample], length: f64) -> Vec<String> {
             .collect::<Vec<_>>()
     };
     [
-        ("resident memory", column(|s| s.resident)),
+        ("memory in use", column(|s| s.memory)),
         ("texture memory", column(|s| s.textures)),
         ("open files", column(|s| s.open_files)),
         ("watched folders", column(|s| s.watches)),
@@ -709,7 +713,7 @@ mod growth_check {
             .map(|minute| Sample {
                 elapsed: Duration::from_secs(60 * minute),
                 rounds: minute as usize,
-                resident: 1000,
+                memory: 1000,
                 textures: 1000,
                 open_files: 20 + u64::from(minute >= 30),
                 watches: 6 + minute / 10,
