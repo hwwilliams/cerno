@@ -68,3 +68,11 @@ jobs:
           cargo-zigbuild clippy --workspace --all-targets --locked \
             --target aarch64-apple-darwin -- -D warnings
       - run: cargo test --workspace --locked
+      # A failed picture test leaves its new picture and the difference beside the saved one (#236).
+      - name: Keep the pictures of the window
+        if: failure() && hashFiles('crates/cerno-app/tests/snapshots/*.new.png') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-linux-${{ github.run_attempt }}
+          path: crates/cerno-app/tests/snapshots/
+          retention-days: 7

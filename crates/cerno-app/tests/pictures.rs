@@ -1,0 +1,232 @@
+//! Compares pictures of the window with the saved ones in `tests/snapshots/` (#236). The window
+//! tests check labels, so a panel that moves or a colour that changes passes them. These catch it.
+//! The photos are made here, so no picture holds anything from the sample photos (D-20).
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use cerno_app::app::App;
+use cerno_app::look;
+use eframe::egui;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotOptions};
+
+/// The window's size. A set, modest size keeps the saved pictures small, since they stay in git.
+const SIZE: [f32; 2] = [800.0, 520.0];
+
+/// A photo of the shoot: its file name, its picture's colour and its mark.
+struct Photo {
+    name: &'static str,
+    rgb: [u8; 3],
+    mark: Option<cerno_core::Mark>,
+}
+
+const fn photo(name: &'static str, rgb: [u8; 3]) -> Photo {
+    Photo {
+        name,
+        rgb,
+        mark: None,
+    }
+}
+
+/// The photos the views show, in time order. Two have marks, so the marks' colours show.
+fn photos() -> Vec<Photo> {
+    vec![
+        photo("DSCF0001", [196, 92, 60]),
+        Photo {
+            mark: Some(cerno_core::Mark::Delete),
+            ..photo("DSCF0002", [70, 130, 180])
+        },
+        photo("DSCF0003", [110, 160, 90]),
+        Photo {
+            mark: Some(cerno_core::Mark::Move("./picks".into())),
+            ..photo("DSCF0004", [200, 170, 70])
+        },
+        photo("DSCF0005", [140, 100, 170]),
+        photo("DSCF0006", [90, 90, 90]),
+    ]
+}
+
+/// A 300 × 200 picture of `rgb`, with a white band across its middle for the clipped highlights.
+fn picture(rgb: [u8; 3]) -> Vec<u8> {
+    let (width, height) = (300, 200);
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            let colour = if (90..110).contains(&y) {
+                [255; 3]
+            } else {
+                rgb
+            };
+            colour.repeat(width)
+        })
+        .collect();
+    cerno_test_files::upright_camera_jpeg(width, height, &pixels)
+}
+
+/// Writes `photos` into `{view}/shoot`, a minute apart, and gives that path. The top bar shows
+/// it, so it's relative to a folder that's the same in every run, and names no user.
+fn shoot(view: &str, photos: &[Photo]) -> PathBuf {
+    work_in_target();
+    let folder = Path::new(view).join("shoot");
+    fs::remove_dir_all(&folder).ok();
+    fs::create_dir_all(&folder).unwrap();
+    for (minute, photo) in (1..).zip(photos) {
+        let path = folder.join(format!("{}.jpg", photo.name));
+        fs::write(&path, picture(photo.rgb)).unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(when).unwrap();
+        if let Some(mark) = &photo.mark {
+            let paired = cerno_core::pair([path]).remove(0);
+            cerno_core::write_mark(&paired, Some(mark)).unwrap();
+        }
+    }
+    folder
+}
+
+/// Makes `pictures` in cargo's temp folder for tests the working folder, once. Every test works
+/// there, so none changes it while another runs.
+fn work_in_target() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pictures");
+        fs::create_dir_all(&folder).unwrap();
+        std::env::set_current_dir(folder).unwrap();
+    });
+}
+
+/// The window on `folder` at `SIZE`, once its scan has ended.
+fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
+    let folder = folder.to_path_buf();
+    let mut harness = Harness::builder()
+        .with_size(SIZE)
+        .with_pixels_per_point(1.0)
+        .with_max_steps(30)
+        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.state().is_scanning() {
+        assert!(Instant::now() < deadline, "the scan never ended");
+        harness.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    harness.run();
+    harness
+}
+
+/// Draws frames until every thumbnail in view and the current photo's picture show, and the marks
+/// are read. A photo marked for delete shows dimmed. The first photo is current.
+fn settle(harness: &mut Harness<'_, App>, photos: &[Photo]) {
+    wait_for_colours(harness, "the photos", |harness| {
+        harness.query_by_label("1 to delete · 1 to move")?;
+        let dim = |c: u8| (u16::from(c) * u16::from(look::DIMMED.r()) / 255) as u8;
+        let mut points: Vec<_> = photos
+            .iter()
+            .filter_map(|photo| {
+                let label = format!("{}  ·", photo.name);
+                let cell = harness.query_by_label_contains(&label)?;
+                let rgb = match photo.mark {
+                    Some(cerno_core::Mark::Delete) => photo.rgb.map(dim),
+                    _ => photo.rgb,
+                };
+                Some((cell.rect().center_top() + egui::vec2(0.0, 12.0), rgb))
+            })
+            .collect();
+        let current = &photos[0];
+        let label = format!("Picture of {}", current.name);
+        let picture = harness.query_by_label(&label)?;
+        points.push((above_the_band(picture.rect()), current.rgb));
+        Some(points)
+    });
+}
+
+/// A point in the picture of a photo shown in `rect`, halfway up from its white band. A 3:2 photo
+/// fills the height of the box it's shown in, when that box is wider than 3:2.
+fn above_the_band(rect: egui::Rect) -> egui::Pos2 {
+    rect.center_top() + egui::vec2(0.0, rect.height() / 4.0)
+}
+
+/// Draws frames until each point that `points` gives shows its colour, give or take 30 in each
+/// channel. `points` gives None until the window is ready to look at. A point outside the window
+/// passes, since the strip scrolls photos out of it.
+fn wait_for_colours(
+    harness: &mut Harness<'_, App>,
+    what: &str,
+    points: impl Fn(&Harness<'_, App>) -> Option<Vec<(egui::Pos2, [u8; 3])>>,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        harness.step();
+        if let Some(points) = points(harness) {
+            let image = harness.render().unwrap();
+            let shows = |&(at, rgb): &(egui::Pos2, [u8; 3])| {
+                let pixel = image.get_pixel_checked(at.x as u32, at.y as u32);
+                pixel.is_none_or(|pixel| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 30))
+            };
+            if points.iter().all(shows) {
+                harness.run();
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "{what} never showed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Compares the window with its saved picture, `tests/snapshots/{name}.png`.
+fn compare(harness: &mut Harness<'_, App>, name: &str) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    let options = SnapshotOptions::new().output_path(folder);
+    harness.snapshot_options(name, &options);
+}
+
+/// The window on the shoot for `view`, with `./picks` as the first target, once every thumbnail
+/// shows.
+fn open_shoot(view: &str, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
+    let photos = photos();
+    let folder = shoot(view, &photos);
+    let mut settings = cerno_core::Settings::default();
+    settings.targets[0].folder = "./picks".into();
+    // Settings warns when it has nowhere to save.
+    let file = Path::new(view).join("settings.toml");
+    let places = cerno_app::run::Places {
+        trash: Some(cerno_core::Trash::in_folder(Path::new(view).join("Trash"))),
+        home: Some(Path::new(view).join("home")),
+    };
+    let mut harness = open(&folder, move |app| {
+        set_up(
+            app.with_settings(Some(file), settings, None)
+                .with_places(places),
+        )
+    });
+    settle(&mut harness, &photos);
+    harness
+}
+
+#[test]
+fn the_strip() {
+    let mut harness = open_shoot("strip", |app| app);
+    compare(&mut harness, "strip");
+}
+
+#[test]
+fn the_grid() {
+    let mut harness = open_shoot("grid", |app| app);
+    harness.key_press(egui::Key::G);
+    settle(&mut harness, &photos());
+    compare(&mut harness, "grid");
+}
+
+#[test]
+fn full_view_with_clipped_highlights() {
+    let mut harness = open_shoot("full", |app| app);
+    harness.key_press(egui::Key::Enter);
+    harness.key_press(egui::Key::H);
+    // The white band shows red.
+    wait_for_colours(&mut harness, "the clipped highlights", |harness| {
+        let picture = harness.query_by_label("Picture of DSCF0001")?;
+        Some(vec![(picture.rect().center(), [255, 0, 0])])
+    });
+    compare(&mut harness, "full-view-clipped");
+}
