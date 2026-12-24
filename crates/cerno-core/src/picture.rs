@@ -726,7 +726,7 @@ mod tests {
     }
 
     /// 100% of a RAF+JPG photo from the owner's camera is its whole 7728 × 5152 JPEG. Needs
-    /// `test-photos/`, which isn't in git.
+    /// the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn the_sample_pairs_show_their_whole_jpeg_at_full_size() {
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(load_picture(&p, px(200)).unwrap().full, (600, 600));
     }
 
-    /// Needs the owner's sample photos in `test-photos/`, which isn't in git.
+    /// Needs the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn a_sample_raf_alone_shows_its_developed_raw_past_the_preview() {
@@ -816,7 +816,7 @@ mod tests {
 
     /// The weave of a dark cloth, a few pixels wide, shows in the developed raw, and more clearly
     /// once it's sharpened. With rawler's bilinear filter it held 11% of the JPEG's detail. Needs
-    /// `test-photos/`, which isn't in git.
+    /// the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn a_sample_developed_raw_holds_fine_detail() {

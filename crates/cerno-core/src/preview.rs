@@ -794,10 +794,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "reads test-photos/, which git doesn't hold"]
+    #[ignore = "reads the owner's sample photos, which git doesn't hold"]
     fn the_sample_jpegs_give_their_640_by_480_previews() {
-        let dir = cerno_test_files::sample_folder();
-        for photo in crate::scan_folder(&dir).unwrap() {
+        for photo in crate::details::tests::samples() {
             let p = preview(&photo).unwrap();
             let header = turbojpeg::read_header(&p.jpeg).unwrap();
             assert_eq!((header.width, header.height), (640, 480), "{photo:?}");

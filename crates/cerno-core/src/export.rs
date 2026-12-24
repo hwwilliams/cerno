@@ -771,11 +771,12 @@ mod tests {
     }
 
     /// A RAF exported past its preview develops its raw at the size asked for, sharpened only when
-    /// asked (D-108). Needs `test-photos/`, which isn't in git.
+    /// asked (D-108). Needs the owner's sample photos, which git doesn't
+    /// hold.
     #[test]
     #[ignore]
     fn a_sample_raf_past_its_preview_exports_its_developed_raw() {
-        let dir = cerno_test_files::sample_folder();
+        let dir = sample_folder();
         let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
         let export = |long, sharpen| Export {
             long: Some(long),

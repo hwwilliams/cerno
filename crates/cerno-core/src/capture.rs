@@ -499,8 +499,7 @@ mod tests {
     #[test]
     #[ignore]
     fn reads_the_sample_files() {
-        let dir = cerno_test_files::sample_folder();
-        let photos = crate::scan_folder(&dir).unwrap();
+        let photos = crate::details::tests::samples();
         let first = photos
             .iter()
             .find(|p| p.base() == "2026-12-20_0001")
