@@ -771,8 +771,7 @@ mod tests {
     }
 
     /// A RAF exported past its preview develops its raw at the size asked for, sharpened only when
-    /// asked (D-108). Needs the owner's sample photos, which git doesn't
-    /// hold.
+    /// asked (D-108). Needs the owner's sample photos, which git doesn't hold.
     #[test]
     #[ignore]
     fn a_sample_raf_past_its_preview_exports_its_developed_raw() {
