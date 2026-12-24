@@ -8,10 +8,15 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-name=local.cerno-mac-runner
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$here/common.sh"
+name=local.$service
 plist=$HOME/Library/LaunchAgents/$name.plist
-log=$HOME/Library/Logs/cerno-mac-runner.log
+log=$HOME/Library/Logs/$service.log
 domain=gui/$(id -u)
+# launchd starts programs with a short PATH, which leaves out Homebrew's tools, so the login item
+# gets this one.
+path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # Stopping the agent sends run.sh a SIGTERM, which deletes its VM and its runner.
 launchctl bootout "$domain/$name" 2>/dev/null || true
@@ -22,8 +27,8 @@ if [[ ${1:-} == --uninstall ]]; then
     exit 0
 fi
 
+PATH=$path require_tools tart jq curl
 mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
-# launchd starts programs with a short PATH, which leaves out Homebrew's tools.
 cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,7 +44,7 @@ cat >"$plist" <<EOF
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>$path</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
