@@ -569,11 +569,21 @@ impl Writer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
     use chrono::NaiveDateTime;
+
+    /// `text` with each digit as 9 and each sign as ±, to check the shape of a date.
+    pub(crate) fn shape(text: &str) -> String {
+        let one = |c: char| match c {
+            '0'..='9' => '9',
+            '+' | '-' => '±',
+            c => c,
+        };
+        text.chars().map(one).collect()
+    }
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -875,6 +885,18 @@ mod tests {
             library: None,
             text: text.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_line_starts_with_its_local_time_to_the_millisecond() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut writer = writer(tmp.path());
+        let mut line = at("2027-01-05 09:04", "early");
+        line.time += Duration::from_millis(7);
+        writer.write(&line);
+        writer.save();
+        let text = fs::read_to_string(tmp.path().join("cerno-2027-01-05.log")).unwrap();
+        assert_eq!(text, "2027-01-05 09:04:00.007 info  early\n");
     }
 
     #[test]
