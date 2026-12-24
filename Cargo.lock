@@ -668,6 +668,7 @@ version = "0.1.0"
 dependencies = [
  "cerno-core",
  "cerno-mac-open",
+ "cerno-update",
  "eframe",
  "egui_kittest",
  "kamadak-exif",

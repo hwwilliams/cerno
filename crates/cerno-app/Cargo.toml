@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 cerno-core = { path = "../cerno-core" }
+# Checks for a newer version, and installs it (D-134, D-135).
+cerno-update = { path = "../cerno-update" }
 # The macros every log line goes through (D-147). The same version as in cerno-core.
 log = "0.4.35"
 rfd = "0.18.0"

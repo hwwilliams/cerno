@@ -12,6 +12,7 @@ use eframe::egui;
 use cerno_app::app::{App, LAST_FOLDER};
 use cerno_app::list;
 use cerno_app::run::Places;
+use cerno_app::update;
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
@@ -74,16 +75,14 @@ fn main() -> eframe::Result {
     // Read before the log starts, since they give its level. The log then says how the read went.
     let file = settings::default_path();
     let loaded = file.as_deref().map(Settings::load);
-    let settings = loaded
-        .as_ref()
-        .and_then(|loaded| loaded.as_ref().ok().cloned())
-        .unwrap_or_default();
+    let settings = saved(loaded.as_ref()).cloned().unwrap_or_default();
     // What starts each log file and each crash report (D-162). The window adds to it once it opens.
     let has_cache = settings.cache_folder_or_default().is_some();
     let limit = has_cache.then(|| settings.cache_limit());
     let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
+    let check_at_start = saved(loaded.as_ref()).is_some();
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
@@ -128,6 +127,10 @@ fn main() -> eframe::Result {
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
+            let mut app = app.with_checker(update::github());
+            if !check_at_start {
+                app = app.without_check_at_start();
+            }
             let app = app.with_places(Places {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
@@ -382,6 +385,13 @@ impl log::Log for Terminal {
     fn flush(&self) {}
 }
 
+/// The settings from the last time (D-114), or None when there's no file to keep them in or it
+/// can't be used. Cerno then runs with the defaults, and leaves out the check at start, since the
+/// switch for it is unknown (D-134).
+fn saved(loaded: Option<&std::io::Result<Settings>>) -> Option<&Settings> {
+    loaded?.as_ref().ok()
+}
+
 /// Says in the log which settings file Cerno read, and how that went (D-125). A file that can't be
 /// used stays as it is until the next save, which keeps a copy of it (D-114).
 fn report_settings(path: Option<&Path>, loaded: Option<&std::io::Result<Settings>>) {
@@ -539,6 +549,22 @@ mod tests {
         assert!(open_cache(&settings).unwrap().size().unwrap() > 0);
         settings.cache_limit_mb = 0;
         assert_eq!(open_cache(&settings).unwrap().size().unwrap(), 0);
+    }
+
+    #[test]
+    fn settings_that_cant_be_used_give_none_so_the_check_at_start_is_left_out() {
+        assert_eq!(saved(None), None);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.toml");
+        std::fs::write(
+            &file,
+            "[about]\ncheck_for_updates = false\n[cache]\nlimit_mb = -1\n",
+        )
+        .unwrap();
+        assert_eq!(saved(Some(&Settings::load(&file))), None);
+        std::fs::write(&file, "[about]\ncheck_for_updates = false\n").unwrap();
+        let loaded = Settings::load(&file);
+        assert!(!saved(Some(&loaded)).unwrap().check_for_updates);
     }
 
     #[test]

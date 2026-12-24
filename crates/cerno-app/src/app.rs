@@ -42,6 +42,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::task::Task;
 use crate::thumbs::{Thumb, Thumbs};
+use crate::update::{Checker, Updates};
 use crate::zoom::Zoom;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
@@ -290,6 +291,8 @@ pub struct App {
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
+    /// What's known about newer versions of Cerno (D-134).
+    updates: Updates,
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
     /// A folder from a later start or dropped on the window, which opens once nothing keeps it
@@ -400,6 +403,7 @@ impl App {
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
             export_folder: (String::new(), ExportFolder::None),
+            updates: Updates::default(),
             requests: Mailbox::default(),
             waiting: None,
             hint: None,
@@ -416,7 +420,7 @@ impl App {
     }
 
     /// Uses `settings`, which came from `file`. Saves go there too. Settings opens on the section
-    /// `storage` last held.
+    /// `storage` last held, and what the last update check found comes from there too.
     pub fn with_settings(
         mut self,
         file: Option<PathBuf>,
@@ -428,6 +432,22 @@ impl App {
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
         }
+        if let Some(storage) = storage {
+            self.updates.load(storage);
+        }
+        self
+    }
+
+    /// Checks for newer versions with `checker` (D-134). Without it, Cerno never goes online, so a
+    /// test never reaches GitHub.
+    pub fn with_checker(mut self, checker: Checker) -> App {
+        self.updates.set_checker(checker);
+        self
+    }
+
+    /// Leaves out the check for a newer version at start. Check now still works.
+    pub fn without_check_at_start(mut self) -> App {
+        self.updates.skip_check_at_start();
         self
     }
 
@@ -2030,6 +2050,7 @@ impl App {
     /// message over that. A cache that starts empty fills again with the thumbnails on screen and
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
+        self.settings.update_line = self.updates.line().cloned();
         let emptied = self.settings.show(ctx);
         // Later crash reports and log files have the cache's new limit, and its size once emptied.
         let saved = std::mem::take(&mut self.settings.saved);
@@ -2047,6 +2068,9 @@ impl App {
             && let Some(folder) = self.settings.log_folder.clone()
         {
             self.other_apps.start(ctx, Action::OpenFolder, folder);
+        }
+        if std::mem::take(&mut self.settings.check_asked) {
+            self.updates.check_now(ctx);
         }
         if emptied {
             self.thumbs.clear();
@@ -2403,6 +2427,8 @@ impl eframe::App for App {
         }
         self.details.poll();
         self.update_bursts();
+        let check = self.settings.in_use.check_for_updates;
+        self.updates.update(ui.ctx(), check);
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
@@ -2465,6 +2491,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LAST_SECTION, self.settings.section.key().to_owned());
+        self.updates.save(storage);
         let Some(root) = self.opened_root().map(Path::to_path_buf) else {
             return;
         };
@@ -5853,6 +5880,91 @@ mod tests {
             harness.step();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn the_window_checks_for_updates_at_start_only_with_the_switch_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for on in [false, true] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let checker: Checker = Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(cerno_update::Checked::UpToDate)
+            });
+            let settings = Settings {
+                check_for_updates: on,
+                ..Settings::default()
+            };
+            let mut harness = Harness::builder().build_eframe(move |cc| {
+                let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+                let mut app = app.with_checker(checker);
+                app.updates.start_after = Duration::ZERO;
+                app
+            });
+            for _ in 0..20 {
+                harness.step();
+            }
+            if on {
+                step_until(&mut harness, |_| asked.load(Ordering::Relaxed) > 0);
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), usize::from(on));
+        }
+    }
+
+    #[test]
+    fn the_window_keeps_when_it_last_checked_so_the_next_start_waits_a_day() {
+        use crate::update::CHECKED_AT;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let checker: Checker = Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(cerno_update::Checked::UpToDate)
+        });
+        let an_hour_ago = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 3600;
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut storage = Memory::default();
+            storage.set_string(CHECKED_AT, an_hour_ago.to_string());
+            let app = App::new(&cc.egui_ctx, None, None);
+            let app = app.with_settings(None, Settings::default(), Some(&storage));
+            let mut app = app.with_checker(checker);
+            app.updates.start_after = Duration::ZERO;
+            app
+        });
+        for _ in 0..20 {
+            harness.step();
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        let mut saved = Memory::default();
+        eframe::App::save(harness.state_mut(), &mut saved);
+        assert_eq!(saved.get_string(CHECKED_AT), Some(an_hour_ago.to_string()));
+    }
+
+    #[test]
+    fn check_now_in_settings_checks_with_the_switch_off_and_says_how_it_went() {
+        let checker: Checker = Arc::new(|| Ok(cerno_update::Checked::UpToDate));
+        let settings = Settings {
+            check_for_updates: false,
+            ..Settings::default()
+        };
+        let mut harness = Harness::builder().build_eframe(move |cc| {
+            let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
+            let mut app = app.with_checker(checker);
+            app.settings.section = Section::About;
+            app
+        });
+        harness.run_ok();
+        harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        harness.get_by_label("Check now").click();
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cerno is up to date.").is_some()
+        });
     }
 
     #[test]
