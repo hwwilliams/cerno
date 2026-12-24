@@ -33,10 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check the scripts
-        run: shellcheck packaging/*/*.sh
+        run: shellcheck -x packaging/*/*.sh
       # A tag names the version, and must start with the version in Cargo.toml: v0.1.0, or
-      # v0.1.0-rc.1 for a test build. The suffix goes into file names, so it takes letters,
-      # digits, dots and hyphens only. A pull request uses the version in Cargo.toml.
+      # v0.1.0-rc.1 for a test build. The suffix goes into file names and package versions, so it
+      # starts with a letter and takes letters, digits, dots and hyphens only. A pull request uses the version in Cargo.toml.
       - id: version
         name: Find the version
         run: |
@@ -44,7 +44,7 @@ jobs:
             jq -r '.packages[] | select(.name == "cerno-app") | .version')
           if [[ $GITHUB_REF_TYPE == tag ]]; then
             version=${GITHUB_REF_NAME#v}
-            if [[ ! $version =~ ^${cargo_version//./\\.}(-[0-9A-Za-z.-]+)?$ ]]; then
+            if [[ ! $version =~ ^${cargo_version//./\\.}(-[A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
               echo "::error::Tag $GITHUB_REF_NAME doesn't match version $cargo_version in Cargo.toml"
               exit 1
             fi
@@ -61,7 +61,8 @@ jobs:
 
   linux:
     needs: version
-    # The oldest Ubuntu runner, so the AppImage runs on systems with glibc 2.35 or later.
+    # The oldest Ubuntu runner, so the AppImage and the packages run on systems with glibc 2.35 or
+    # later.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +73,7 @@ jobs:
           # A download that hangs is dropped after 15 seconds and tried again.
           options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=15)
           sudo apt-get "${options[@]}" update
-          sudo apt-get "${options[@]}" install -y nasm mesa-vulkan-drivers
+          sudo apt-get "${options[@]}" install -y nasm mesa-vulkan-drivers rpm
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Keeps the compiled dependencies between runs of a pull request, so a run compiles only
       # Cerno's own crates. A release build from a tag always compiles from scratch.
@@ -82,17 +83,77 @@ jobs:
       - run: packaging/linux/build-appimage.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
+      - run: packaging/linux/build-packages.sh
+        env:
+          CERNO_VERSION: ${{ needs.version.outputs.version }}
+      # For the upgrade in the packages job. The version 0.1.0-a sorts before every test build of
+      # 0.1.0.
+      - name: Build older packages to upgrade from
+        run: CERNO_VERSION=${VERSION%%-*}-a packaging/linux/build-packages.sh target/older
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
+          name: release-packages
+          path: |
+            target/dist/*.deb
+            target/dist/*.rpm
+            target/dist/*.pkg.tar.zst
+          if-no-files-found: error
+      # The release takes only the artifacts whose names start with release-.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: older-packages
+          path: target/older/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
           path: target/dist/*.AppImage
           if-no-files-found: error
       # On its own, since if-no-files-found fails only when a step finds no file at all.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: notices
+          name: release-notices
           path: target/dist/*-notices.txt
           if-no-files-found: error
+
+  # Installs each package on a fresh system, upgrades it, starts Cerno and uninstalls it (D-175).
+  packages:
+    name: packages (${{ matrix.system }})
+    needs: linux
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Ubuntu 22.04
+            image: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+            type: deb
+          - system: Fedora
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+            type: rpm
+          - system: openSUSE
+            image: opensuse/leap:16.0@sha256:709fcfbedc4c14104f43dfcdf601342d947c25051c8f9242bbff7d08965b52b4
+            type: rpm
+          - system: Arch
+            image: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+            type: pkg.tar.zst
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: target
+          pattern: "*-packages"
+      - name: Test the package
+        run: |
+          docker run --rm --volume "$PWD:/cerno:ro" "$IMAGE" \
+            /cerno/packaging/linux/test-package.sh \
+            /cerno/target/older-packages/*."$TYPE" /cerno/target/release-packages/*."$TYPE"
+        env:
+          IMAGE: ${{ matrix.image }}
+          TYPE: ${{ matrix.type }}
 
   macos:
     needs: version
@@ -111,13 +172,13 @@ jobs:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos
+          name: release-macos
           path: target/dist/*.dmg
           if-no-files-found: error
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, linux, macos]
+    needs: [version, linux, packages, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -126,9 +187,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: release-*
           merge-multiple: true
       # Signs the AppImage and the .dmg with Cerno's update key, since Cerno installs no file
-      # that fails this check (D-135). Each signature names its file, so it can't stand in for
+      # that fails this check (D-135). The packages are signed too, so that anyone can check a
+      # download. Each signature names its file, so it can't stand in for
       # another. The key is a minisign 2 SLH-DSA key, which Ubuntu's minisign can't use. So the
       # step takes minisign's own build, checked against its hash (D-171). The key has no
       # password, and minisign gets no input, so a key with one fails here instead of waiting.
@@ -153,7 +216,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" >"$key")
           cd "$GITHUB_WORKSPACE/dist"
-          for file in *.AppImage *.dmg; do
+          for file in *.AppImage *.deb *.rpm *.pkg.tar.zst *.dmg; do
             "$minisign" -S -s "$key" -t "file:$file" -x "$file.minisig" -m "$file" </dev/null
             "$minisign" -V -p "$GITHUB_WORKSPACE/packaging/update-key.pub" -x "$file.minisig" -m "$file"
           done
