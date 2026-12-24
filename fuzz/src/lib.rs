@@ -7,7 +7,7 @@ use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use exif::experimental::Writer;
-use exif::{Field, In, Rational, Tag, Value};
+use exif::{Field, In, Rational, SRational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
 pub mod export;
@@ -231,6 +231,10 @@ fn ascii(text: &str) -> Value {
     Value::Ascii(vec![text.as_bytes().to_vec()])
 }
 
+fn srational(num: i32, denom: i32) -> Value {
+    Value::SRational(vec![SRational { num, denom }])
+}
+
 fn rationals(values: &[(u32, u32)]) -> Value {
     Value::Rational(
         values
@@ -250,15 +254,20 @@ fn field((tag, value): (Tag, Value)) -> Field {
 }
 
 /// The fields of a photo `width` × `height` from an X-T5 that carries everything an export can
-/// remove: `camera_fields`, a GPS location and its time, the serial numbers, the camera's artist
-/// and copyright, and a focus point. Its maker notes hold a serial number, the camera, the lens,
-/// the names of faces and a focus point as well.
+/// remove. That's `camera_fields` with every tag of each choice in Settings, a GPS location and its
+/// time, the camera's artist and copyright, and a focus point. Its maker notes hold a serial
+/// number, the camera's and the lens's tags, the names of faces and a focus point as well.
 fn private_fields(width: u32, height: u32) -> Vec<Field> {
     let private: &[(u16, u16, &[u8])] = &[
         (0x0010, 2, b"FF02B4SECRET0001 Y0001\0"),
-        // The lens's shortest focal length, and the camera's model.
+        // The lens's shortest and longest focal lengths, and its widest aperture at each.
         (0x1404, 5, &[23, 0, 0, 0, 1, 0, 0, 0]),
+        (0x1405, 5, &[23, 0, 0, 0, 1, 0, 0, 0]),
+        (0x1406, 5, &[14, 0, 0, 0, 10, 0, 0, 0]),
+        (0x1407, 5, &[14, 0, 0, 0, 10, 0, 0, 0]),
+        // The camera's model, in two tags.
         (0x1447, 2, b"X-T5\0"),
+        (0x1448, 2, b"X-T5\0"),
         (0x4282, 7, b"Ada Lovelace 1815-12-10"),
     ];
     let notes = notes(&[CAMERA_NOTES, private].concat());
@@ -270,6 +279,32 @@ fn private_fields(width: u32, height: u32) -> Vec<Field> {
         (Tag::BodySerialNumber, ascii("BODYSECRET0001")),
         (Tag::LensSerialNumber, ascii("LENSSECRET0001")),
         (Tag::LensMake, ascii("FUJIFILM")),
+        (
+            Tag::LensSpecification,
+            rationals(&[(23, 1), (23, 1), (14, 10), (14, 10)]),
+        ),
+        (Tag::MaxApertureValue, rationals(&[(97, 100)])),
+        (Tag::FocalLengthIn35mmFilm, Value::Short(vec![35])),
+        (Tag::ShutterSpeedValue, srational(797, 100)),
+        (Tag::ApertureValue, rationals(&[(497, 100)])),
+        (Tag::BrightnessValue, srational(-120, 100)),
+        (Tag::ExposureBiasValue, srational(-1, 3)),
+        (Tag::ExposureProgram, Value::Short(vec![3])),
+        (Tag::ExposureMode, Value::Short(vec![0])),
+        (Tag::MeteringMode, Value::Short(vec![5])),
+        (Tag::SensitivityType, Value::Short(vec![2])),
+        (Tag::StandardOutputSensitivity, Value::Long(vec![400])),
+        (Tag::RecommendedExposureIndex, Value::Long(vec![400])),
+        (Tag::ISOSpeed, Value::Long(vec![400])),
+        (Tag::ISOSpeedLatitudeyyy, Value::Long(vec![400])),
+        (Tag::ISOSpeedLatitudezzz, Value::Long(vec![400])),
+        (Tag::DateTime, ascii("2026:12:20 13:25:48")),
+        (Tag::DateTimeDigitized, ascii("2026:12:20 13:25:48")),
+        (Tag::OffsetTime, ascii("+01:00")),
+        (Tag::OffsetTimeDigitized, ascii("+01:00")),
+        (Tag::SubSecTime, ascii("123")),
+        (Tag::SubSecTimeOriginal, ascii("123")),
+        (Tag::SubSecTimeDigitized, ascii("123")),
         (Tag::SubjectArea, Value::Short(vec![24, 16, 8, 8])),
         (Tag::GPSLatitudeRef, ascii("N")),
         (
