@@ -9,29 +9,23 @@
 # for the fuzz build alone, with clang, since gcc can't make libFuzzer's coverage. CFLAGS names the
 # sanitizer as well, so the C code keeps it if the cc crate stops adding it.
 #
-# Cargo builds libjpeg-turbo again only when its build script asks, and the script doesn't watch CC
-# or CFLAGS. So this script writes the flags it builds with to fuzz/target/c-flags. When they
-# differ, or the file is missing, it has Cargo remove its copy of libjpeg-turbo, which a build
-# without this script or with other flags made.
+# Cargo runs libjpeg-turbo's build again only when something it watches changes, and CC and
+# CFLAGS aren't among those things. RUSTFLAGS is, and cargo-fuzz adds it to its own flags. So the
+# script puts a hash of the compiler and its flags in RUSTFLAGS, and a change to them, or a build
+# without this script, makes Cargo build libjpeg-turbo again.
 #
 # The sanitizer can't check libjpeg-turbo's assembly code. JSIMD_FORCENONE=1 makes libjpeg-turbo
 # run its C code in place of the assembly while the fuzz test runs.
 #
-# NIGHTLY, when set, names the nightly toolchain, as in the Fuzz workflow.
+# Run it from the repository's root, as cargo-fuzz itself is run. NIGHTLY, when set, names the
+# nightly toolchain, as in the Fuzz workflow.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
-toolchain=${NIGHTLY:-nightly}
 export CC=clang
 export CFLAGS="-fsanitize=address -fsanitize=fuzzer-no-link"
 export JSIMD_FORCENONE=1
 
-stamp=fuzz/target/c-flags
-if [[ ! -f $stamp || $(<"$stamp") != "$CC $CFLAGS" ]]; then
-    cargo +"$toolchain" clean --manifest-path fuzz/Cargo.toml --package turbojpeg-sys
-    mkdir -p fuzz/target
-    echo "$CC $CFLAGS" >"$stamp"
-fi
+hash=$(echo "$CC $CFLAGS" | cksum | cut -d " " -f 1)
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg cerno_fuzz_c=\"$hash\""
 
-exec cargo +"$toolchain" fuzz "$@"
+exec cargo +"${NIGHTLY:-nightly}" fuzz "$@"
