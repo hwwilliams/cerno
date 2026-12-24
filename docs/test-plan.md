@@ -83,7 +83,48 @@ Unit tests sit next to their code. They cover:
 - **Drops on the window:** the first of several dropped folders opens, and the window doesn't ask to come to the front. A dropped photo, or one the Mac sends, opens its folder at that photo. A drop waits for a dialog with changes to close, and a hint names the folder while something is dragged over the window (D-161).
 - **Crash reports:** a panic on the test's thread and on another thread each write a report with the message, the place, the thread, a backtrace and the version (#182). A home folder named in the panic message shows as `~`. The ten newest reports stay, and the last 200 lines of the log end each one. A marker that a running Cerno holds is never read as a crash, and one left by a process that ended gives the right warning. Tests that set off a panic run in a child copy of the test binary, so the panic hook never reaches the other tests. They write to temp folders, never the real state or log folders. The panics set off on purpose exist only in test builds, never in a release. Window tests check the warning and its Show in folder button.
 
-Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples.
+- **Kills partway through a write:** each write that Cerno makes whole or not at all is killed thousands of times in the middle (#232). The [kill tests](#kill-tests) describe how.
+
+Tests that read `test-photos/` are marked `#[ignore]`, since git doesn't hold those files. `cargo test -- --ignored` runs them on a machine that has the samples. The long kill tests are marked `#[ignore]` too, and they run only when `CERNO_KILLS` is set.
+
+### Kill tests
+
+The kill tests stop Cerno partway through a write, as `kill -9` does (#232). They live in `crates/cerno-core/src/kills.rs` and the folder beside it. Each write runs in a child copy of the test binary, which the crash report tests start too. The test kills that child with SIGKILL after a random delay, by its own process ID. Then it checks the files. A run without a kill records every state that each file passes through, so after a kill each file has to hold one of those states. A sidecar, `settings.toml` or exported JPEG left half-written under its own name fails the test, and so does a photo's file that has gone. In the Apply tests, each photo's files also have to be in its folder, its move target or the trash. Then the next scan has to open the folder, and the next write has to work.
+
+The tests cover these writes:
+
+- a sidecar with a mark and a turn;
+- a settings save over a damaged `settings.toml`;
+- Clear marks and its undo;
+- Apply with moves and the trash, on one disk and to another, after which Apply runs again and must lose no file either;
+- an export from a camera JPEG, and one from the preview in a RAF;
+- the log, the marker and a crash report, after which the next start has to read them.
+
+The log, the marker and the crash report hold the time and the process ID. So their test checks only that the next start reads them, without comparing states.
+
+For "another disk", the test uses a folder in `/dev/shm`, which the system holds in memory. It needs no root. The test is skipped when no folder can be made in `/dev/shm` on another disk than the temp folders, as on a Mac.
+
+`cargo test` runs six kills of each write in temp folders. The ignored `many_killed_*` tests run as many as `CERNO_KILLS` says, with their temp folders under `target/kills`, since `/tmp` may be held in memory. Run them one write at a time, such as:
+
+```
+CERNO_KILLS=10000 nice cargo test -p cerno-core --lib kills::apply::many_killed_applies -- --exact --ignored --nocapture
+```
+
+Each test prints its seed and its window, which `CERNO_KILL_SEED` and `CERNO_KILL_WINDOW` take to run the same delays again. It also prints how many kills came during the writes, and counts what the kills left. A failed kill keeps its files under `target/kills`, and those on the other disk in `/dev/shm`, and prints where they are.
+
+A kill can leave these behind. None of them loses a photo or stops the next scan:
+
+- **A hidden temp file:** a write puts its contents in a hidden file in the same folder before the file gets its name (D-73).
+- **A file in a hidden folder:** a file Cerno deletes first goes into a hidden folder, where it's checked before it goes.
+- **A pair split between two folders, or a file in both:** a move to another folder takes one file at a time. A move to another disk copies each file before it deletes the original. The next Apply refuses to move that photo, since the target already has some of its files.
+- **A sidecar without its photo:** the old sidecar goes last, so its mark stays with whatever files are left. The new one comes first, so a moved file never arrives without its turn. While that new sidecar is in the move target alone, the next Apply refuses to move the photo there.
+- **A note in the trash without its file:** the note is written before the file goes to the trash, and it may also be cut short. The next file with that name gets a number in the trash.
+- **A cut-off copy of a damaged `settings.toml`:** the damaged file stays as it was, and the next save makes a whole copy beside it.
+- **A cut-off line at the end of the log:** the next start's first line follows it on the same line.
+- **A cut-off crash report, or one without the end of the log:** the report is written in place, and the end of the log is added to it afterward.
+- **A half-made marker:** the next start deletes it once it's a minute old.
+
+A power cut can also lose what the system hasn't written to the disk yet. A kill can't, so these tests don't check that Cerno syncs its files, and review checks the sync calls instead.
 
 ### Testing the window
 
@@ -146,6 +187,8 @@ The run fails on any of these:
 - a lock file that is out of date;
 - an entry in the crates.io index that can't be read, since the check then can't tell whether a version was yanked.
 
+Each Monday, Dependabot opens pull requests that update the lock files, and this check runs on each of them (D-165).
+
 A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
 
 When the run fails:
@@ -198,11 +241,12 @@ Run on Linux and on macOS (Apple Silicon, D-15) before each release:
 
 ## Making a release
 
-1. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
-2. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
-3. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
-4. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
-5. Install each file and run the checks by hand above, then publish the draft.
+1. Run `cargo update --dry-run --verbose`. It lists each crate whose newest release is outside its requirement, which Dependabot leaves out (D-167). Update by hand any that this release should take.
+2. Set the version in the root `Cargo.toml`, and run `cargo test` so `Cargo.lock` takes the new version too. The release builds use `--locked`, so they fail when the two differ. Run `cargo update -p cerno-core --manifest-path fuzz/Cargo.toml` too, since the fuzz crate keeps a lock file of its own. Commit the three files and merge them to `main`.
+3. Compare the Rust version named in `packaging/notices/extra/rust-standard-library.txt` with the latest stable Rust, which the release builds use. When they differ, read the new version's `COPYRIGHT-library.html` and correct the file.
+4. Push a tag named for that version, such as `v0.1.0`. A tag with a suffix, such as `v0.1.0-rc.1`, makes a test build marked as a pre-release.
+5. The Release workflow runs the tests and builds both files. It attaches them to a draft release with the notices file, and adds the install steps from `packaging/release-notes.md` (D-78). The Mac file is built where the Mac workflow runs (D-166). With `MAC_RUNNER` set, `tools/mac-runner/run.sh` has to be running on the MacBook. The same goes for the test builds of a pull request that changes the packaging or the logo.
+6. Install each file and run the checks by hand above, then publish the draft.
 
 The notices file, `Cerno-<version>-notices.txt`, has the licence of every part built into Cerno (D-124). Both downloads carry a copy.
 
