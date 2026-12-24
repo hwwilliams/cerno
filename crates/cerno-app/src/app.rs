@@ -2151,8 +2151,8 @@ impl App {
         if self.installing.is_done() {
             return Some(RESTART.to_owned());
         }
-        let release = self.updates.newer()?;
-        Some(format!("Update to {}", release.version))
+        let newer = self.updates.newer()?;
+        Some(format!("Update to {}", newer.release.version))
     }
 
     /// The status bar's update button opens the update dialog. Once the newer version is in place,
@@ -2162,8 +2162,8 @@ impl App {
         if self.installing.is_done() {
             self.restart.ask(self.opened_root().map(Path::to_path_buf));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if let Some(release) = self.updates.newer() {
-            self.update_dialog.open(release.clone());
+        } else if let Some(newer) = self.updates.newer() {
+            self.update_dialog.open(newer.clone());
         }
     }
 
@@ -6107,10 +6107,10 @@ mod tests {
         let release = cerno_update::Release {
             version: cerno_update::Version::parse("99.0.0").unwrap(),
             page: "https://example.com/v99.0.0".into(),
-            notes: String::new(),
+            changes: String::new(),
             files: Vec::new(),
         };
-        let json = release.to_json();
+        let json = cerno_update::Newer::from(release).to_json();
         let installer: Installer = Arc::new(|_, _, _| Ok(()));
         let restart = Restart::default();
         let asked = restart.clone();
@@ -6142,10 +6142,10 @@ mod tests {
         let release = cerno_update::Release {
             version: cerno_update::Version::parse("99.0.0").unwrap(),
             page: "https://example.com/v99.0.0".into(),
-            notes: String::new(),
+            changes: String::new(),
             files: Vec::new(),
         };
-        let json = release.to_json();
+        let json = cerno_update::Newer::from(release).to_json();
         let mut harness = Harness::builder().build_eframe(move |cc| {
             let mut storage = Memory::default();
             storage.set_string(FOUND, json);

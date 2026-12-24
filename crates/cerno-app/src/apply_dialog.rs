@@ -341,19 +341,13 @@ impl Open {
         let idle = self.run.is_none();
         self.live.others_checkbox(ui, idle);
         ui.separator();
-        // In a window too short for all of it, the groups scroll and the buttons stay in view.
-        let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
-        let above = ui.cursor().top() - top;
         let mut toggles = Vec::new();
-        egui::ScrollArea::vertical()
-            .max_height((room.y - above - foot).max(0.0))
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.add_enabled_ui(idle, |ui| {
-                    self.groups(ui, look, thumbs, &mut toggles);
-                });
+        let height = dialog::list_height(ui, room, top);
+        dialog::list_area(height).show(ui, |ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                self.groups(ui, look, thumbs, &mut toggles);
             });
+        });
         for toggle in toggles {
             match toggle {
                 Toggle::Photo(key) => self.live.plan.toggle(&key),
