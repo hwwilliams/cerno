@@ -738,7 +738,11 @@ fn until<'a>(
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !there(harness) {
-        assert!(Instant::now() < deadline, "{what:?} never showed");
+        assert!(
+            Instant::now() < deadline,
+            "{what:?} never showed. The window shows: {:#?}",
+            harness.root()
+        );
         harness.step();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1004,17 +1008,9 @@ fn a_photo_that_takes_the_name_of_one_that_went_out_of_view_is_filtered_by_its_o
     harness.run();
     assert_eq!(cells(&harness), ["b", "c", "d"]);
     put(&x, "a.jpg", b"");
-    // It failed now and then on a Mac. The rows tell whether the scan found the photo, and the cells
-    // whether the filter took it in.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while cells(&harness) != ["a", "b", "c", "d"] {
-        let rows: Vec<_> = harness.state().rows().iter().map(|row| &row.name).collect();
-        let cells = cells(&harness);
-        let why = format!("\"a\" never showed: the rows are {rows:?}, the cells {cells:?}");
-        assert!(Instant::now() < deadline, "{why}");
-        harness.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until(&mut harness, "a", |harness| {
+        cells(harness) == ["a", "b", "c", "d"]
+    });
 }
 
 #[test]

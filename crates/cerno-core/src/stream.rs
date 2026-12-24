@@ -22,12 +22,12 @@ use crate::watch::{self, Change, Message, Unwatched};
 const BATCH: usize = 64;
 
 /// What the scan's threads send, in this order: the folders, `Listed`, the photos' sort times,
-/// then `Done`. A scan that watches the tree then sends any of them but `Listed` and `Done`, as things
-/// change.
+/// then `Done`. A scan that watches the tree then sends any of them but `Folder`, `Listed` and `Done`,
+/// as things change.
 #[derive(Debug)]
 pub(crate) enum Update {
     /// A folder was read, with its own photos and no subfolders. The top folder comes first, and
-    /// every folder comes before its subfolders. One that comes again holds these photos now.
+    /// every folder comes before its subfolders.
     Folder(Folder),
     /// Every folder has been sent.
     Listed,
@@ -40,8 +40,10 @@ pub(crate) enum Update {
     Done,
     /// A folder sent before is gone, with every folder under it.
     Gone(PathBuf),
-    /// These photos are new, or their files or sidecars changed.
-    Changed(Vec<Change>),
+    /// These folders are new or hold these photos now, and these photos are new, or their files or
+    /// sidecars changed. Both come at once. Otherwise a window could see a new photo before it hears
+    /// that it's new, and filter it by the mark of one that had its name before.
+    Changed(Vec<Folder>, Vec<Change>),
     /// The files that may still be being written, in place of those sent before.
     Unsettled(HashSet<PathBuf>),
     /// Not every change can be seen. Sent once at most.
@@ -298,15 +300,7 @@ impl Scanned {
     /// Returns whether the photos, their order or how far the scan is changed.
     fn apply(&mut self, update: Update) -> bool {
         match update {
-            Update::Folder(folder) => match &mut self.tree {
-                None => self.tree = Some(folder),
-                Some(tree) => {
-                    let differs = tree.put(folder);
-                    debug_assert!(differs.is_ok(), "the scan sends parents first");
-                    // A view shows nothing of the sidecars, and a mark's first one is common.
-                    return differs.unwrap_or(true);
-                }
-            },
+            Update::Folder(folder) => return self.put(folder),
             Update::Listed => self.listed = true,
             Update::Times(times) => {
                 self.times.extend(times);
@@ -323,11 +317,14 @@ impl Scanned {
                     tree.remove(&path);
                 }
             }
-            Update::Changed(changes) => {
+            Update::Changed(folders, changes) => {
                 // A photo saved again may have another time.
-                let files = changes.iter().any(|change| change.files);
+                let mut differs = changes.iter().any(|change| change.files);
                 self.changes.extend(changes);
-                return files;
+                for folder in folders {
+                    differs |= self.put(folder);
+                }
+                return differs;
             }
             Update::Unsettled(files) => {
                 self.unsettled = files;
@@ -339,6 +336,18 @@ impl Scanned {
             }
         }
         true
+    }
+
+    /// Takes in what a folder holds now. Returns whether anything but sidecars differs from before.
+    fn put(&mut self, folder: Folder) -> bool {
+        let Some(tree) = &mut self.tree else {
+            self.tree = Some(folder);
+            return true;
+        };
+        let differs = tree.put(folder);
+        debug_assert!(differs.is_ok(), "the scan sends parents first");
+        // A view shows nothing of the sidecars, and a mark's first one is common.
+        differs.unwrap_or(true)
     }
 
     /// Marks the scan as ended when its threads stopped without saying so, as after a cancel.
@@ -526,6 +535,22 @@ mod tests {
         }
         assert_eq!(bases(&scan.scanned().view(tmp.path()).unwrap()), ["b", "a"]);
         assert!(!scan.poll());
+    }
+
+    #[test]
+    fn a_photo_that_joins_the_tree_is_said_to_be_new_in_the_same_update() {
+        let tmp = shoot(&[("a.jpg", 1), ("x/.b.jpg", 2)]);
+        let mut scan = Scan::watch(tmp.path().to_path_buf(), || {});
+        finish(&mut scan);
+        fs::rename(tmp.path().join("x/.b.jpg"), tmp.path().join("x/b.jpg")).unwrap();
+        // One at a time, as for a window that looks after each one.
+        while scan.scanned().tree().unwrap().total_photos() < 2 {
+            scan.take_changes();
+            let update = scan.updates.recv_timeout(Duration::from_secs(20)).unwrap();
+            scan.scanned.apply(update);
+        }
+        let changes = scan.take_changes();
+        assert!(changes.iter().any(|c| c.files && c.photo.base() == "b"));
     }
 
     #[test]

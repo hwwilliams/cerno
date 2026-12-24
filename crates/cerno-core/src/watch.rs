@@ -493,21 +493,21 @@ impl<'a> Follower<'a> {
         let mut again = read.again;
         again.retain(|(folder, _)| self.folders.contains_key(folder.path()));
         let mut changes = BTreeMap::new();
-        let mut updates = Vec::new();
+        let mut read_again = Vec::new();
         for (folder, other) in again.into_iter().chain(new) {
             self.keep(&folder, other, &mut changes);
-            updates.push(folder);
+            read_again.push(folder);
         }
         self.add_changes(&whole.settled, &mut changes);
         let changes: Vec<Change> = changes.into_values().collect();
         for change in changes.iter().filter(|change| change.files) {
             change.photo.key().map(|key| self.timed.remove(key));
         }
+        let nothing_new = read_again.is_empty() && changes.is_empty();
 
         // The times first, so each photo goes straight to its place.
         self.send_times()
-            && (updates.into_iter()).all(|folder| self.out.send(Update::Folder(folder)))
-            && (changes.is_empty() || self.out.send(Update::Changed(changes)))
+            && (nothing_new || self.out.send(Update::Changed(read_again, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
     }
@@ -1069,7 +1069,7 @@ mod tests {
     /// The photos that the updates sent so far say changed, by their base names.
     fn changed(sent: &Receiver<Update>) -> Vec<String> {
         let changes = sent.try_iter().filter_map(|update| match update {
-            Update::Changed(changes) => Some(changes),
+            Update::Changed(_, changes) => Some(changes),
             _ => None,
         });
         let changes = changes.flatten().inspect(|change| assert!(change.files));
@@ -1110,7 +1110,7 @@ mod tests {
                 follower.hear(message);
                 assert!(follower.pass());
                 let changes = sent.try_iter().filter_map(|update| match update {
-                    Update::Changed(changes) => Some(changes),
+                    Update::Changed(_, changes) => Some(changes),
                     _ => None,
                 });
                 let change = |c: Change| (c.photo.sidecar().is_some(), c.photo.kind(), c.files);
@@ -1205,7 +1205,7 @@ mod tests {
                 |u| matches!(u, Update::Times(times) if times.len() == 1)
             ));
             assert!(has(
-                |u| matches!(u, Update::Changed(changes) if changes.len() == 1)
+                |u| matches!(u, Update::Changed(_, changes) if changes.len() == 1)
             ));
         });
     }
