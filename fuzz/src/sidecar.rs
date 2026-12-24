@@ -2,8 +2,9 @@
 //! into it so they read back the same. Every byte outside Cerno's own fields stays as it was
 //! (D-85), and a sidecar that was valid XML still is.
 //!
-//! roxmltree checks the last two, as a second XML reader that Cerno doesn't use. It is strict
-//! about XML, so those two checks cover only text that it reads.
+//! roxmltree checks the last two. It is strict about XML, so those two checks cover only text that
+//! it reads. Cerno reads only such text too, since roxmltree checks each sidecar before quick-xml
+//! reads it. quick-xml still finds the bytes that Cerno's edit changes, which these checks test.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -44,7 +45,9 @@ pub fn check(data: &[u8]) {
         );
         return;
     };
-    let marked = with_mark(Some(text), mark.as_ref()).expect("a sidecar Cerno reads takes a mark");
+    let Some(marked) = edited(text, with_mark(Some(text), mark.as_ref())) else {
+        return;
+    };
     assert_eq!(
         read_back(text, marked.as_deref(), mark.is_none()),
         (mark.clone(), before_turn),
@@ -52,12 +55,30 @@ pub fn check(data: &[u8]) {
     );
 
     let Some(marked) = marked else { return };
-    let turned = with_orientation(Some(&marked), turn).expect("a sidecar Cerno wrote takes a turn");
+    let Some(turned) = edited(&marked, with_orientation(Some(&marked), turn)) else {
+        return;
+    };
     assert_eq!(
         read_back(&marked, turned.as_deref(), turn.is_none()),
         (mark, turn),
         "the new turn reads back, and the mark stays"
     );
+}
+
+/// The result of an edit of the sidecar `text` that Cerno reads, or None when Cerno refuses it. The
+/// only refusal allowed is an edit that would join `]]` and `>` into `]]>` by taking out a field.
+fn edited(text: &str, result: std::io::Result<Option<String>>) -> Option<Option<String>> {
+    match result {
+        Ok(new) => Some(new),
+        Err(e) => {
+            let why = e.to_string();
+            assert!(
+                why.contains("the edit would break it") && text.contains("]]"),
+                "a sidecar Cerno reads takes an edit: {why}"
+            );
+            None
+        }
+    }
 }
 
 /// The mark and the turn that the byte `pick` picks: no mark, a delete mark or a move to one of
@@ -367,6 +388,24 @@ pub(crate) const SEEDS: [(&str, u8, &str); 3] = [
     ("cernos.xmp", 0, CERNOS),
 ];
 
+/// Files that broke the fuzz test, by their issue, each with the byte that picks the mark and the
+/// turn first. Each goes in the corpus, so a run starts from the bugs found before. The unit tests
+/// in `cerno-core` hold the smallest file for each bug.
+pub(crate) const FOUND: [(&str, &[u8]); 3] = [
+    (
+        "215-xmlns-prefix.xmp",
+        include_bytes!("../found/sidecar/215-xmlns-prefix.xmp"),
+    ),
+    (
+        "215-xml-prefix.xmp",
+        include_bytes!("../found/sidecar/215-xml-prefix.xmp"),
+    ),
+    (
+        "216-no-space.xmp",
+        include_bytes!("../found/sidecar/216-no-space.xmp"),
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +453,25 @@ mod tests {
             for pick in 0..=u8::MAX {
                 check(&[[pick].as_slice(), xml.as_bytes()].concat());
             }
+        }
+    }
+
+    #[test]
+    fn each_file_found_before_passes() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/found/sidecar");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let mut listed: Vec<&str> = FOUND.iter().map(|(name, _)| *name).collect();
+        listed.sort();
+        assert_eq!(files, listed, "FOUND lists every file in {dir}");
+        for (name, data) in FOUND {
+            let text = std::str::from_utf8(&data[1..]).expect(name);
+            // Cerno refuses each one, so the check's write is refused too.
+            assert!(mark_and_orientation(text).is_err(), "{name}");
+            check(data);
         }
     }
 
