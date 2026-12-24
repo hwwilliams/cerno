@@ -10,6 +10,14 @@
 
 After that, Cerno opens like any other app.
 
+## Signatures
+
+The AppImage and the `.dmg` each have a `.minisig` file beside them, which holds the file's signature. Cerno checks it before it updates itself to a new version. To check a file yourself, install minisign 2 and run:
+
+```
+minisign -V -P U0wEMSufJYpb91LOthvV/7Ii0Hwo6KNkXLVc85gbUIgnELLuSZa9LPER -m <file> -x <file>.minisig
+```
+
 ## Licences
 
 Cerno is free software under the GPL, version 3 or any later version. The notices file names the software it's built with and gives the licence of each part. Each download has a copy of it inside.
