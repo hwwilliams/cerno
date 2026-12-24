@@ -50,8 +50,7 @@ fn shoot(target: &Path) -> tempfile::TempDir {
         file.take(START).read_to_end(&mut start).unwrap();
         start
     };
-    let pairs = sample_pairs();
-    let pairs: Vec<_> = pairs
+    let pairs: Vec<_> = sample_pairs()
         .iter()
         .map(|p| [start(p.raf()), start(p.jpg())])
         .collect();
@@ -129,11 +128,11 @@ fn open(folder: &Path, cache: &Path, checker: Option<Checker>) -> [Duration; 2] 
 #[test]
 #[ignore]
 fn opening_3000_photos_is_quick() {
-    // Writes the log at its default level, as Cerno does (D-152).
-    let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/speed-logs");
-    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     fs::create_dir_all(&target).unwrap();
+    // Writes the log at its default level, as Cerno does (D-152).
+    let logs = target.join("speed-logs");
+    let _ = LogFile::start(logs, LevelFilter::Info, Homes::of_user(), None).install();
     let folder = shoot(&target);
     let time = |name: &str, [screen, details]: [Duration; 2]| {
         println!(
