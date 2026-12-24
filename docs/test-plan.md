@@ -217,7 +217,7 @@ The Mutation tests workflow (`.github/workflows/mutants.yml`) runs on each pull 
 
 The result is information only. A missed change or a timeout doesn't fail the run. The run fails only when cerno-core's tests fail before any change is made, or when cargo-mutants itself fails. It stops after 100 minutes, and the summary then says that its lists may be short. cerno-app stays out for now, because its window tests draw the whole window.
 
-`cargo test` skips the tests marked `#[ignore]`, so a change to code that only those tests reach would show as missed on every pull request. The settings skip that code with an entry in `exclude_re`, which names the function and says which ignored test reaches it. Each entry was found the same way. Its change was missed by `cargo test`, then caught by `cargo test -- --include-ignored` on the desktop, which has the sample photos and the tools those tests need. A new function that only an ignored test reaches gets an entry too.
+`cargo test` skips the tests marked `#[ignore]`, so a change to code that only those tests reach would show as missed on every pull request. The settings skip such a change with an entry in `exclude_re`, which names the change and its function, and says which ignored test catches it. Each entry was found the same way. `cargo test` missed the change, and then the ignored tests caught it on the desktop, which has the sample photos and the tools those tests need. An entry covers one kind of change, so the function's other changes still run. A new change that only an ignored test catches gets an entry too.
 
 The workflow runs on Linux, so code that only macOS or Windows builds isn't built there. A change to that code builds and passes every test, which shows as missed. Such a change can't have a test on Linux, so it needs none.
 
@@ -236,6 +236,8 @@ cargo mutants --package cerno-core --in-diff target/branch.diff
 TMPDIR=~/.cache/mutants cargo mutants --package cerno-core --jobs 3 \
   '--cargo-arg=--config=env.TMPDIR.value="/tmp"' --cargo-arg=--config=env.TMPDIR.force=true
 ```
+
+A change can also make a test write files without end. On 2026-12-24, one change left 8 GB in `/tmp` after its test was stopped. Look for large `.tmp` folders there during and after a long run, and delete the ones the run left.
 
 cargo-mutants writes its results to `mutants.out/`, which git ignores:
 
