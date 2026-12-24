@@ -50,7 +50,7 @@ tart exec "$new" /bin/bash /tmp/provision.sh "$url" "$sha"
 tart exec "$new" sync
 shut_down() {
     local tries=0
-    tart exec "$new" sudo -n shutdown -h now || return 1
+    tart exec "$new" sudo -n /sbin/shutdown -h now || return 1
     while kill -0 "$vm_pid" 2>/dev/null; do
         tries=$((tries + 1))
         if ((tries > 120)); then
