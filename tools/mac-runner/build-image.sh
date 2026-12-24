@@ -46,17 +46,23 @@ tart exec -i "$new" /bin/bash -c 'cat >/tmp/provision.sh' <"$here/provision.sh"
 tart exec "$new" /bin/bash /tmp/provision.sh "$url" "$sha"
 
 # tart stop turns the VM off without a shutdown, which could lose files not yet written to disk.
-# A shutdown in the guest writes them first.
-tart exec "$new" sudo -n shutdown -h now >/dev/null 2>&1 || true
-tries=0
-while kill -0 "$vm_pid" 2>/dev/null; do
-    tries=$((tries + 1))
-    if ((tries > 120)); then
-        echo "The VM didn't shut down within 2 minutes." >&2
-        exit 1
-    fi
-    sleep 1
-done
+# sync writes them first. A shutdown in the guest does that too, and turns the VM off itself.
+tart exec "$new" sync
+shut_down() {
+    local tries=0
+    tart exec "$new" sudo -n shutdown -h now || return 1
+    while kill -0 "$vm_pid" 2>/dev/null; do
+        tries=$((tries + 1))
+        if ((tries > 120)); then
+            return 1
+        fi
+        sleep 1
+    done
+}
+if ! shut_down; then
+    echo "The VM didn't shut down, so it's turned off instead." >&2
+    tart stop "$new"
+fi
 wait "$vm_pid" || true
 trap - EXIT
 tart delete "$image" 2>/dev/null || true
