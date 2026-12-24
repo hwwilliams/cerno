@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 
 /// How long a zone is used before Cerno checks whether `TZ` or `/etc/localtime` has changed.
 const RECHECK: Duration = Duration::from_secs(1);
@@ -86,6 +87,11 @@ fn kept(found: &mut Option<Found>) -> TimeZone {
         zone: zone.clone(),
     });
     zone
+}
+
+/// The time now in the computer's time zone.
+pub(crate) fn now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(local())
 }
 
 /// The zone with `tz` as the value of `TZ`. jiff alone gives up when `TZ` names no zone, and it
