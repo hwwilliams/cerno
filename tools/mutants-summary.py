@@ -13,22 +13,19 @@ import os
 import sys
 from pathlib import Path
 
-# cargo-mutants' names for the results.
-CAUGHT = "CaughtMutant"
-MISSED = "MissedMutant"
-TIMEOUT = "Timeout"
-UNVIABLE = "Unviable"
+# Where GitHub shows the files of the commit the run tested. Empty outside GitHub.
+COMMIT_URL = (
+    "{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/blob/{GITHUB_SHA}".format(**os.environ)
+    if all(os.environ.get(k) for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_SHA"))
+    else ""
+)
 
 
 def link(file, line):
     """The file and line as a link to the commit the run tested, or as text outside GitHub."""
-    text = f"{Path(file).name}:{line}"
-    server = os.environ.get("GITHUB_SERVER_URL")
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    sha = os.environ.get("GITHUB_SHA")
-    if not (server and repo and sha):
+    if not COMMIT_URL:
         return f"`{file}:{line}`"
-    return f"[{text}]({server}/{repo}/blob/{sha}/{file}#L{line})"
+    return f"[{Path(file).name}:{line}]({COMMIT_URL}/{file}#L{line})"
 
 
 def change(mutant):
@@ -41,7 +38,14 @@ def change(mutant):
     return "`" + text.replace("|", "\\|") + "`"
 
 
-def table(mutants):
+def section(title, about, mutants):
+    """A heading, what its changes mean, and a table of them. Nothing when there are none."""
+    if not mutants:
+        return
+    print(f"### {title}")
+    print()
+    print(about)
+    print()
     print("| Where | Change |")
     print("|---|---|")
     for mutant in mutants:
@@ -72,41 +76,36 @@ def main():
             continue
         results.setdefault(outcome["summary"], []).append(scenario["Mutant"])
 
+    # cargo-mutants' names for the results.
     caught, missed, timeout, unviable = (
-        results.get(k, []) for k in (CAUGHT, MISSED, TIMEOUT, UNVIABLE)
+        results.get(k, []) for k in ("CaughtMutant", "MissedMutant", "Timeout", "Unviable")
     )
-    tested = len(caught) + len(missed) + len(timeout) + len(unviable)
+    tested = sum(map(len, results.values()))
     print(
         f"cargo-mutants made {tested} changes to the lines this pull request touched. The tests "
         f"caught {len(caught)}, missed {len(missed)} and timed out on {len(timeout)}. "
         f"Of the rest, {len(unviable)} didn't build."
     )
     print()
-    if outcomes.get("end_time") is None or tested < outcomes["total_mutants"]:
+    if tested < outcomes["total_mutants"]:
         print(
             f"The run stopped after {tested} of its {outcomes['total_mutants']} changes, so the "
             "lists below may be short."
         )
         print()
-    if missed:
-        print("### Missed")
-        print()
-        print(
-            "Every test passed with each change below, so no test checks what that line does. "
-            "A test that fails with the change closes the gap."
-        )
-        print()
-        table(missed)
-    if timeout:
-        print("### Timed out")
-        print()
-        print(
-            "The tests ran past their time limit with each change below. A change that makes a "
-            "loop endless is caught this way. Run the tests with the change by hand before you "
-            "count it as caught, since a slow runner can time out too."
-        )
-        print()
-        table(timeout)
+    section(
+        "Missed",
+        "Every test passed with each change below, so no test checks what that line does. "
+        "A test that fails with the change closes the gap.",
+        missed,
+    )
+    section(
+        "Timed out",
+        "The tests ran past their time limit with each change below. A change that makes a loop "
+        "endless is caught this way. Run the tests with the change by hand before you count it "
+        "as caught, since a slow runner can time out too.",
+        timeout,
+    )
     if not missed and not timeout:
         print("The tests caught every change that built.")
 
