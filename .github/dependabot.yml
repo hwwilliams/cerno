@@ -1,0 +1,45 @@
+# Dependabot's weekly updates (D-165). Each entry opens at most one pull request a week, which
+# holds every update of its kind. The versions of cargo-deny, cargo-fuzz and the nightly toolchain
+# that the workflows install sit in run lines, which Dependabot doesn't read, so they're updated by
+# hand.
+version: 2
+updates:
+  # The workspace's Cargo.lock. lockfile-only leaves every Cargo.toml alone, so the fuzz crate's
+  # lock file stays in step with cerno-core's requirements. A release that needs a new requirement
+  # waits to be updated by hand.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    versioning-strategy: lockfile-only
+    # A dependency update has to pass on a Mac (docs/test-plan.md). These labels replace
+    # Dependabot's own, so dependencies is named too.
+    labels: [dependencies, mac]
+    groups:
+      crates:
+        patterns: ["*"]
+
+  # The fuzz crate's own Cargo.lock. The fuzz tests never run on a Mac, so it needs no label.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    versioning-strategy: lockfile-only
+    groups:
+      crates:
+        patterns: ["*"]
+
+  # The actions the workflows use.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    groups:
+      actions:
+        patterns: ["*"]
