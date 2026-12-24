@@ -1,0 +1,218 @@
+//! Kills during Apply: photos moved to a folder and sent to the trash, on one disk and to another.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::{DISK, Write, kill_tests, tiny_jpeg};
+use crate::preview::tests::raf_with;
+use crate::{Mark, Trash, move_photo, read_mark, scan_folder, trash_photo, write_mark};
+
+/// The photos that are moved, those sent to the trash, and one with no mark, by their base names.
+const MOVED: [&str; 3] = ["m1", "m2", "m3"];
+const TRASHED: [&str; 3] = ["d1", "d2", "d3"];
+const KEPT: &str = "k1";
+
+/// The folder the photos are in.
+const SHOOT: &str = "shoot";
+
+/// Applies the marks of seven RAF+JPEG pairs in `run/shoot`. Three move, three go to the trash, and one
+/// has no mark. With `other_disk`, the move target and the trash are on another disk.
+struct Apply {
+    other_disk: bool,
+}
+
+impl Apply {
+    /// The folder in the run that the photos move to, and the trash.
+    fn place(&self) -> &'static str {
+        if self.other_disk { DISK } else { "." }
+    }
+
+    /// The move target, as a mark holds it. The run is the home folder, so the mark holds no path that
+    /// changes from one kill to the next.
+    fn target(&self) -> String {
+        format!("~/{}/picks", self.place())
+    }
+
+    fn trash(&self, run: &Path) -> PathBuf {
+        run.join(self.place()).join("trash")
+    }
+
+    /// The folders a photo's files can be in: its own, the move target and the trash.
+    fn places(&self, run: &Path) -> [PathBuf; 3] {
+        [
+            run.join(SHOOT),
+            run.join(self.place()).join("picks"),
+            self.trash(run).join("files"),
+        ]
+    }
+
+    /// Applies each photo's mark. Errors are passed to `failed`.
+    fn apply(&self, run: &Path, failed: &mut dyn FnMut(std::io::Error), step: &mut dyn FnMut()) {
+        let trash = Trash::in_folder(self.trash(run));
+        for photo in scan_folder(&run.join(SHOOT)).unwrap() {
+            let done = match read_mark(&photo).unwrap() {
+                Some(Mark::Delete) => trash_photo(&photo, &trash),
+                Some(Mark::Move(to)) => move_photo(&photo, &to, Some(run)).map(|_| ()),
+                None => continue,
+            };
+            if let Err(e) = done {
+                failed(e);
+            }
+            step();
+        }
+    }
+
+    /// Checks that each photo's RAF and JPEG are still in one of its `places`, and that those still in
+    /// its own folder have their mark. Gives what a kill left.
+    fn find_all(&self, run: &Path) -> Vec<&'static str> {
+        let places = self.places(run);
+        let mut left = Vec::new();
+        for base in MOVED.iter().chain(&TRASHED).chain([&KEPT]) {
+            let found = |ext: &str| -> Vec<&PathBuf> {
+                let name = format!("{base}.{ext}");
+                let (folders, trash) = places.split_at(2);
+                let in_folders = folders.iter().filter(|place| place.join(&name).exists());
+                let in_trash = trash.iter().filter(|_| self.in_trash(run, &name));
+                in_folders.chain(in_trash).collect()
+            };
+            let (raf, jpg) = (found("raf"), found("jpg"));
+            assert!(!raf.is_empty() && !jpg.is_empty(), "{base} has lost a file");
+            if raf.len() > 1 || jpg.len() > 1 {
+                left.push("a copy of a photo's file in two folders");
+            }
+            if !raf.iter().any(|place| jpg.contains(place)) {
+                left.push("a pair split between two folders");
+            }
+            if *base == KEPT {
+                continue;
+            }
+            // The sidecar goes last, so a file still in the photo's folder keeps its mark. A moved photo
+            // may have no sidecar, since nothing is left in the one Cerno made (D-42).
+            let sidecars = found("xmp");
+            let shoot = &places[0];
+            if raf.contains(&shoot) || jpg.contains(&shoot) {
+                assert!(sidecars.contains(&shoot), "{base} has lost its mark");
+            }
+            if sidecars
+                .iter()
+                .any(|place| !raf.contains(place) && !jpg.contains(place))
+            {
+                left.push("a sidecar left without its photo");
+            }
+        }
+        left
+    }
+}
+
+impl Apply {
+    /// Whether the file named `name` in the photos' folder is in the trash. Its name there may have a
+    /// number added, when a note that a kill left has the name, so its note says.
+    fn in_trash(&self, run: &Path, name: &str) -> bool {
+        let trash = self.trash(run);
+        let notes = fs::read_dir(trash.join("info")).into_iter().flatten();
+        notes.map(|note| note.unwrap().path()).any(|note| {
+            let text = fs::read_to_string(&note).unwrap_or_default();
+            let file = note.file_stem().unwrap();
+            text.contains(&format!("/{SHOOT}/{name}\n")) && trash.join("files").join(file).exists()
+        })
+    }
+}
+
+/// The start of a note in the trash, up to its time.
+const NOTE_TIME: &[u8] = b"\nDeletionDate=";
+
+impl Write for Apply {
+    fn setup(&self, run: &Path) {
+        let shoot = run.join(SHOOT);
+        fs::create_dir(&shoot).unwrap();
+        let jpeg = tiny_jpeg();
+        let raf = raf_with(&jpeg);
+        for base in MOVED.iter().chain(&TRASHED).chain([&KEPT]) {
+            fs::write(shoot.join(format!("{base}.raf")), &raf).unwrap();
+            fs::write(shoot.join(format!("{base}.jpg")), &jpeg).unwrap();
+        }
+        for photo in scan_folder(&shoot).unwrap() {
+            let base = photo.base().to_str().unwrap();
+            let mark = match base {
+                _ if MOVED.contains(&base) => Mark::Move(self.target()),
+                _ if TRASHED.contains(&base) => Mark::Delete,
+                _ => continue,
+            };
+            write_mark(&photo, Some(&mark)).unwrap();
+        }
+    }
+
+    fn work(&self, run: &Path, step: &mut dyn FnMut()) {
+        self.apply(run, &mut |e| panic!("{e}"), step);
+    }
+
+    fn normal(&self, file: &Path, bytes: Vec<u8>) -> Vec<u8> {
+        // A note in the trash holds the time the file went there.
+        let is_note = file.extension().is_some_and(|ext| ext == "trashinfo");
+        let at = bytes
+            .windows(NOTE_TIME.len())
+            .position(|part| part == NOTE_TIME);
+        match at {
+            Some(at) if is_note => [&bytes[..at + NOTE_TIME.len()], b"<time>\n"].concat(),
+            _ => bytes,
+        }
+    }
+
+    fn leftover(&self, run: &Path, file: &Path) -> Option<&'static str> {
+        // A note is written in place, before its file goes to the trash.
+        let name = file.file_name()?.to_str()?.strip_suffix(".trashinfo")?;
+        let gone = !self.trash(run).join("files").join(name).exists();
+        (file.parent()? == self.trash(run).join("info") && gone)
+            .then_some("a half-written note in the trash, without its file")
+    }
+
+    fn check(&self, run: &Path) -> Vec<&'static str> {
+        let mut left = self.find_all(run);
+        // Every file in the trash has its note, or no trash would show it.
+        let trash = self.trash(run);
+        for file in fs::read_dir(trash.join("files")).into_iter().flatten() {
+            let name = file.unwrap().file_name();
+            if name.to_string_lossy().starts_with(".cerno-") {
+                continue;
+            }
+            let note = trash
+                .join("info")
+                .join(format!("{}.trashinfo", name.display()));
+            let text = fs::read_to_string(&note).unwrap_or_default();
+            assert!(
+                text.ends_with('\n') && text.contains("\nDeletionDate="),
+                "{note:?}: {text:?}"
+            );
+        }
+        for note in fs::read_dir(trash.join("info")).into_iter().flatten() {
+            let name = note.unwrap().file_name();
+            let name = name.to_string_lossy();
+            let file = name.strip_suffix(".trashinfo").unwrap();
+            if !trash.join("files").join(file).exists() {
+                left.push("a note in the trash without its file");
+            }
+        }
+        // Applying again loses no file, whatever the kill left. A photo that can't go stays.
+        self.apply(run, &mut |_| {}, &mut || {});
+        self.find_all(run);
+        left
+    }
+
+    fn other_disk(&self) -> bool {
+        self.other_disk
+    }
+}
+
+kill_tests!(
+    Apply { other_disk: false },
+    a_killed_apply_loses_no_photo,
+    many_killed_applies,
+    "kills Apply as many times as CERNO_KILLS says"
+);
+
+kill_tests!(
+    Apply { other_disk: true },
+    a_killed_apply_to_another_disk_loses_no_photo,
+    many_killed_applies_to_another_disk,
+    "kills Apply to another disk as many times as CERNO_KILLS says"
+);
