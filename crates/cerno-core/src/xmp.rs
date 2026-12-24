@@ -214,6 +214,7 @@ fn parse(xml: &str) -> io::Result<Doc> {
     if xml.starts_with(BOM) {
         return Err(invalid("it has a second byte order mark"));
     }
+    check_well_formed(xml)?;
     let mut reader = Reader::from_str(xml);
     let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
     // How deep the open elements are, and the depth of the `rdf:Description` being read.
@@ -301,6 +302,18 @@ fn parse(xml: &str) -> io::Result<Doc> {
     Ok(doc)
 }
 
+/// Refuses text that isn't well-formed XML. quick-xml reads some of it anyway, such as two
+/// attributes with no space between them, and Cerno's edit could then leave a file that no reader
+/// takes, Cerno included (#216). roxmltree is strict about XML, so the text has to pass it first.
+///
+/// It also refuses a DTD. The entities a DTD declares would expand for other readers, but not for
+/// Cerno's, so the two could read different fields.
+fn check_well_formed(xml: &str) -> io::Result<()> {
+    roxmltree::Document::parse(xml)
+        .map(drop)
+        .map_err(|e| invalid(format_args!("it isn't well-formed XML: {e}")))
+}
+
 /// The namespaces a start tag declares, as prefix and URI. The default namespace has an empty
 /// prefix.
 fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
@@ -317,6 +330,12 @@ fn declarations(tag: &BytesStart) -> io::Result<Vec<(String, String)>> {
         };
         if key != "xmlns" && !is_name_part(prefix) {
             return Err(invalid(format_args!("{key} declares no usable prefix")));
+        }
+        // XML never lets a sidecar declare the prefix `xmlns`, but roxmltree doesn't check it.
+        // Cerno would write its fields with that prefix, and `xmlns:MoveTarget` reads as a
+        // declaration, not a field (#215). roxmltree refuses XML's other reserved bindings.
+        if prefix == "xmlns" {
+            return Err(invalid("it declares the prefix xmlns, which XML reserves"));
         }
         out.push((prefix.to_owned(), value(&attr)?));
     }
@@ -535,6 +554,10 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     if created && change.clears() && unspaced(&new) == unspaced(NEW_SIDECAR) {
         return Ok(None);
     }
+    // Removing a field joins the text on either side of it, and `]]` before it with `>` after it
+    // make `]]>`, which XML doesn't allow in text. Cerno leaves such a sidecar alone rather than
+    // write one it can't read back.
+    check_well_formed(&new).map_err(|e| invalid(format_args!("the edit would break it: {e}")))?;
     Ok(Some(format!("{bom}{new}")))
 }
 
@@ -940,6 +963,74 @@ mod tests {
         );
         let used = wrap(r#"xmp:a:Rating="3""#, "");
         for xml in [declared, used] {
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_reserved_prefix_or_namespace_is_an_error() {
+        // Cerno wrote a move mark as `xmlns:MoveTarget`, which reads as a declaration (#215).
+        let xmlns = wrap(r#"xmlns:xmlns="https://example.com/a/""#, "");
+        let err = with_mark(Some(&xmlns), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("prefix xmlns"), "{err}");
+        // A new rating didn't read back as one (#215). roxmltree refuses these.
+        for declaration in [
+            r#"xmlns:xml="http://ns.adobe.com/xap/1.0/""#,
+            r#"xmlns:p="http://www.w3.org/XML/1998/namespace""#,
+            r#"xmlns:p="http://www.w3.org/2000/xmlns/""#,
+        ] {
+            let xml = wrap(declaration, "");
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
+            assert!(err.to_string().contains("well-formed"), "{err}");
+        }
+        let own = wrap(r#"xmlns:xml="http://www.w3.org/XML/1998/namespace""#, "");
+        assert!(mark(&own).is_ok(), "xml may be bound to its own namespace");
+    }
+
+    #[test]
+    fn an_edit_that_would_break_the_xml_is_refused() {
+        // Taking the rating out would join `]]` and `>` into `]]>`.
+        let xml = wrap("", "]]<xmp:Rating>-1</xmp:Rating>>");
+        assert_eq!(mark_of(&xml), Some(Mark::Delete));
+        let err = with_mark(Some(&xml), moved("./picks").as_ref()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("the edit would break it"), "{err}");
+    }
+
+    #[test]
+    fn attributes_with_no_space_between_them_are_an_error() {
+        // Cerno wrote a sidecar it couldn't read back (#216).
+        let xml = wrap(r#"cerno:Created="True"xmp:Label="a""#, "");
+        let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("well-formed"), "{err}");
+    }
+
+    #[test]
+    fn xml_that_isnt_well_formed_is_an_error() {
+        for (what, attributes, content) in [
+            (
+                "a duplicate attribute",
+                r#"xmp:Label="a" xmp:Label="b""#,
+                "",
+            ),
+            ("an unclosed tag", "", "<xmp:Label>a"),
+            ("< in an attribute", r#"xmp:Label="a<b""#, ""),
+            ("an unknown entity", r#"xmp:Label="&bogus;""#, ""),
+            ("a bare &", "", "<xmp:Label>a & b</xmp:Label>"),
+            ("a control character", "", "<xmp:Label>&#1;</xmp:Label>"),
+            ("-- in a comment", "", "<!-- a -- b -->"),
+        ] {
+            let xml = wrap(attributes, content);
+            let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+        }
+        let after = format!("{}<a/>", wrap("", ""));
+        let dtd = format!(r#"<!DOCTYPE x [<!ENTITY e "a">]>{}"#, wrap("", ""));
+        for xml in [after, dtd] {
             let err = with_mark(Some(&xml), Some(&Mark::Delete)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{xml}");
         }

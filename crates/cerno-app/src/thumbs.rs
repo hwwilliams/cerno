@@ -16,6 +16,10 @@ use eframe::egui;
 
 use crate::generations::Generations;
 
+/// Set by a test to make the next thumbnail's worker panic, as a damaged file can (D-154).
+#[cfg(test)]
+pub(crate) static PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The most thumbnails kept, as textures or as failures. A thumbnail is shrunk to the size it's
 /// drawn at, so 300 of them take a few tens of MB of video memory.
 const MOST_SLOTS: usize = 300;
@@ -292,7 +296,13 @@ fn work(shared: &Shared, cache: Option<&Cache>, send: &mpsc::Sender<Done>, ctx: 
             }
         };
         // A panic fails this photo, and the worker goes on to the next.
-        let make = || image(cache, &job.photo, job.long, changed);
+        let make = || {
+            #[cfg(test)]
+            if PANIC.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                panic!("set off on purpose in a thumbnail by a test");
+            }
+            image(cache, &job.photo, job.long, changed)
+        };
         let image = catch_unwind(AssertUnwindSafe(make)).ok().flatten();
         let done = Done {
             key: job.key,
