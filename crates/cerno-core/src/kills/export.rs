@@ -56,8 +56,8 @@ impl Write for Exports {
     fn check(&self, run: &Path) -> Vec<&'static str> {
         // The next export works, whatever the kill left.
         let choices = MetadataChoices::default();
+        let to = run.join(OUT).join("next.jpg");
         for photo in scan_folder(&run.join(SHOOT)).unwrap() {
-            let to = run.join(OUT).join("next.jpg");
             export_photo(&photo, &EXPORT, &choices, &to, IfTaken::Replace).unwrap();
         }
         Vec::new()

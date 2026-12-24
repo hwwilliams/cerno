@@ -1,16 +1,19 @@
 //! Kills during Apply: photos moved to a folder and sent to the trash, on one disk and to another.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{DISK, Write, kill_tests, tiny_jpeg};
 use crate::preview::tests::raf_with;
+use crate::sidecar::tests::photo;
 use crate::{Mark, Trash, move_photo, read_mark, scan_folder, trash_photo, write_mark};
 
 /// The photos that are moved, those sent to the trash, and one with no mark, by their base names.
 const MOVED: [&str; 3] = ["m1", "m2", "m3"];
 const TRASHED: [&str; 3] = ["d1", "d2", "d3"];
 const KEPT: &str = "k1";
+const ALL: [&str; 7] = ["m1", "m2", "m3", "d1", "d2", "d3", KEPT];
 
 /// The folder the photos are in.
 const SHOOT: &str = "shoot";
@@ -66,14 +69,19 @@ impl Apply {
     /// its own folder have their mark. Gives what a kill left.
     fn find_all(&self, run: &Path) -> Vec<&'static str> {
         let places = self.places(run);
+        let trashed = self.trashed(run);
         let mut left = Vec::new();
-        for base in MOVED.iter().chain(&TRASHED).chain([&KEPT]) {
+        for base in ALL {
             let found = |ext: &str| -> Vec<&PathBuf> {
                 let name = format!("{base}.{ext}");
-                let (folders, trash) = places.split_at(2);
-                let in_folders = folders.iter().filter(|place| place.join(&name).exists());
-                let in_trash = trash.iter().filter(|_| self.in_trash(run, &name));
-                in_folders.chain(in_trash).collect()
+                let mut found: Vec<&PathBuf> = places[..2]
+                    .iter()
+                    .filter(|place| place.join(&name).exists())
+                    .collect();
+                if trashed.contains(&name) {
+                    found.push(&places[2]);
+                }
+                found
             };
             let (raf, jpg) = (found("raf"), found("jpg"));
             assert!(!raf.is_empty() && !jpg.is_empty(), "{base} has lost a file");
@@ -83,7 +91,7 @@ impl Apply {
             if !raf.iter().any(|place| jpg.contains(place)) {
                 left.push("a pair split between two folders");
             }
-            if *base == KEPT {
+            if base == KEPT {
                 continue;
             }
             // The sidecar goes last, so a file still in the photo's folder keeps its mark. A moved photo
@@ -102,19 +110,23 @@ impl Apply {
         }
         left
     }
-}
 
-impl Apply {
-    /// Whether the file named `name` in the photos' folder is in the trash. Its name there may have a
-    /// number added, when a note that a kill left has the name, so its note says.
-    fn in_trash(&self, run: &Path, name: &str) -> bool {
+    /// The names that the files in the trash had in the photos' folder. A file's name in the trash may
+    /// have a number added, when a note that a kill left has its name, so its note says what it was.
+    fn trashed(&self, run: &Path) -> BTreeSet<String> {
         let trash = self.trash(run);
         let notes = fs::read_dir(trash.join("info")).into_iter().flatten();
-        notes.map(|note| note.unwrap().path()).any(|note| {
-            let text = fs::read_to_string(&note).unwrap_or_default();
-            let file = note.file_stem().unwrap();
-            text.contains(&format!("/{SHOOT}/{name}\n")) && trash.join("files").join(file).exists()
-        })
+        let notes = notes.map(|note| note.unwrap().path());
+        let whole =
+            notes.filter(|note| trash.join("files").join(note.file_stem().unwrap()).exists());
+        let from = format!("/{SHOOT}/");
+        whole
+            .filter_map(|note| {
+                let text = fs::read_to_string(note).unwrap_or_default();
+                let path = text.lines().find_map(|line| line.strip_prefix("Path="))?;
+                Some(path.rsplit_once(&from)?.1.to_owned())
+            })
+            .collect()
     }
 }
 
@@ -127,18 +139,15 @@ impl Write for Apply {
         fs::create_dir(&shoot).unwrap();
         let jpeg = tiny_jpeg();
         let raf = raf_with(&jpeg);
-        for base in MOVED.iter().chain(&TRASHED).chain([&KEPT]) {
+        for base in ALL {
             fs::write(shoot.join(format!("{base}.raf")), &raf).unwrap();
             fs::write(shoot.join(format!("{base}.jpg")), &jpeg).unwrap();
         }
-        for photo in scan_folder(&shoot).unwrap() {
-            let base = photo.base().to_str().unwrap();
-            let mark = match base {
-                _ if MOVED.contains(&base) => Mark::Move(self.target()),
-                _ if TRASHED.contains(&base) => Mark::Delete,
-                _ => continue,
-            };
-            write_mark(&photo, Some(&mark)).unwrap();
+        for base in MOVED {
+            write_mark(&photo(&shoot, base), Some(&Mark::Move(self.target()))).unwrap();
+        }
+        for base in TRASHED {
+            write_mark(&photo(&shoot, base), Some(&Mark::Delete)).unwrap();
         }
     }
 
@@ -179,8 +188,9 @@ impl Write for Apply {
                 .join("info")
                 .join(format!("{}.trashinfo", name.display()));
             let text = fs::read_to_string(&note).unwrap_or_default();
+            let time = String::from_utf8_lossy(NOTE_TIME);
             assert!(
-                text.ends_with('\n') && text.contains("\nDeletionDate="),
+                text.ends_with('\n') && text.contains(&*time),
                 "{note:?}: {text:?}"
             );
         }
