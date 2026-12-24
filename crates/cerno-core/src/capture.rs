@@ -499,8 +499,7 @@ mod tests {
     #[test]
     #[ignore]
     fn reads_the_sample_files() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
-        let photos = crate::scan_folder(&dir).unwrap();
+        let photos = crate::details::tests::samples();
         let first = photos
             .iter()
             .find(|p| p.base() == "2026-12-20_0001")

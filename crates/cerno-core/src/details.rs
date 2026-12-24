@@ -496,18 +496,13 @@ pub(crate) mod tests {
         assert_eq!(film_simulation(b"another camera's notes"), None);
     }
 
-    /// The folder of the owner's sample files, which git doesn't hold: `CERNO_SAMPLES`, or
-    /// `test-photos` at the repo root.
-    pub(crate) fn sample_folder() -> std::path::PathBuf {
-        std::env::var_os("CERNO_SAMPLES").map_or_else(
-            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos"),
-            Into::into,
-        )
-    }
-
     /// The photos of the owner's sample files.
     pub(crate) fn samples() -> Vec<Photo> {
-        crate::scan_folder(&sample_folder()).unwrap()
+        let folder = cerno_test_files::sample_folder();
+        let photos = crate::scan_folder(&folder).unwrap();
+        // A folder with no photos would let a test that loops over them pass without a check.
+        assert!(!photos.is_empty(), "no photos in {}", folder.display());
+        photos
     }
 
     /// Compares the details with exiftool's, on the sample files. Run with `cargo test -- --ignored`.
