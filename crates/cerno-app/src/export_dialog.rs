@@ -228,7 +228,7 @@ impl<'a> Plan<'a> {
         if let Err(error) = MetadataChoices::from_settings(settings).credits() {
             problems.push(format!(
                 "{}. Shorten it in Settings.",
-                sentence(&error.to_string())
+                look::sentence(&error.to_string())
             ));
         }
         let output = output_folder(picked.folder.trim()).map_err(|advice| problems.push(advice));
@@ -471,14 +471,6 @@ fn folder_of(row: &Row) -> &Path {
 fn is_converted(row: &Row, from_raf: bool) -> bool {
     let photo = &row.photo;
     photo.raf().is_some() && (from_raf || photo.jpg().is_none())
-}
-
-/// `text` with its first letter in upper case.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// The quality of `preset`, as the dialog says it.
