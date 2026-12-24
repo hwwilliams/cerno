@@ -11,6 +11,8 @@ on:
       - "packaging/**"
       # The list of accepted licences changes with the dependencies. notices.yml checks it.
       - "!packaging/notices/about.toml"
+      # No build uses the script for the release's notes. checks.yml checks and tests it.
+      - "!packaging/release/**"
       - "assets/logo/**"
       - ".github/workflows/release.yml"
 
@@ -50,6 +52,12 @@ jobs:
             version=$cargo_version
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
+      # Before anything is built, since a release needs its changes listed (D-172).
+      - if: github.ref_type == 'tag'
+        name: Check the changelog
+        run: packaging/release/notes.sh "$VERSION"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
 
   linux:
     needs: version
@@ -150,22 +158,26 @@ jobs:
             "$minisign" -V -p "$GITHUB_WORKSPACE/packaging/update-key.pub" -x "$file.minisig" -m "$file"
           done
       # A draft, published by hand after trying the files. A tag with a suffix, such as
-      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files on the draft
-      # the first run made, but never on a published release, whose files people may have.
+      # v0.1.0-rc.1, is marked as a pre-release. A rerun replaces the files and the notes
+      # on the draft the first run made, but never on a published release, whose files people may
+      # have.
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          notes=$RUNNER_TEMP/release-notes.md
+          packaging/release/notes.sh "$VERSION" >"$notes"
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ $draft != true ]]; then
               echo "::error::Release $GITHUB_REF_NAME is published already, so its files stay as they are"
               exit 1
             fi
             gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$notes"
             exit
           fi
-          flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file packaging/release-notes.md)
+          flags=(--draft --verify-tag --title "Cerno $VERSION" --notes-file "$notes")
           if [[ $VERSION == *-* ]]; then
             flags+=(--prerelease)
           fi
