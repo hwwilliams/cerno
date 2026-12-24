@@ -36,7 +36,7 @@ use crate::tiff_sizes;
 const PIVOT: f32 = 0.175;
 
 /// The most pixels a raw may hold. The X100VI's sensor gives 7872 × 5196.
-const MOST_PIXELS: usize = 8192 * 8192;
+pub(crate) const MOST_PIXELS: usize = 8192 * 8192;
 
 /// The biggest RAF read. The biggest sample is 53 MB.
 const MOST_RAF_BYTES: u64 = 256 << 20;
@@ -97,7 +97,7 @@ pub(crate) fn develop_raw(
 
 /// A RAF's raw as linear light in sRGB's colours, from 0 to 1.
 fn linear_light(raf: Vec<u8>) -> Result<RgbF32, Error> {
-    // rawler would ask for as much memory as a damaged entry claims (#188).
+    // rawler would ask for as much memory as a damaged entry or a damaged size claims (#188, #249).
     tiff_sizes::check(&raf)?;
     let source = RawSource::new_from_shared_vec(Arc::new(raf));
     let raw = rawler::decode(&source, &RawDecodeParams::default())?;
@@ -391,6 +391,17 @@ pub(crate) mod tests {
         };
         let err = err.to_string();
         assert!(err.contains("more than the file holds"), "{err}");
+    }
+
+    #[test]
+    fn a_raf_whose_raw_claims_too_many_pixels_is_refused_before_rawler() {
+        // rawler would ask for 8.6 GB for this 303-byte file (#249).
+        let raf = crate::tiff_sizes::tests::huge_dbp_raf();
+        let Err(err) = linear_light(raf) else {
+            panic!("the RAF developed");
+        };
+        let err = err.to_string();
+        assert!(err.contains("pixels"), "{err}");
     }
 
     #[test]
