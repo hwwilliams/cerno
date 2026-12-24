@@ -40,6 +40,9 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
+use sample_pairs::sample_pairs;
+
+mod sample_pairs;
 
 const FPS: u32 = 60;
 /// How many times the numbers are recorded over the run at most: once a minute in an hour. A
@@ -77,41 +80,18 @@ const FOLDERS: [(&str, &[Kind]); 2] = [
     ("b", &[Kind::RafJpg, Kind::Raf]),
 ];
 
-/// The folders of links to the samples, the long side at 100% of each photo by its frame number,
-/// and the samples' folder.
+/// The folders of links to the samples, and the long side at 100% of each photo by its frame number.
 struct Shoot {
     tmp: tempfile::TempDir,
     full: HashMap<usize, usize>,
-    samples: PathBuf,
 }
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn shoot() -> Option<Shoot> {
-    let samples = sample_folder();
-    let samples = match fs::canonicalize(&samples) {
-        Ok(path) => path,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            println!(
-                "Skipped: no samples at {}. Set CERNO_SAMPLES to their folder.",
-                samples.display()
-            );
-            return None;
-        }
-        Err(err) => panic!("could not read samples at {}: {err}", samples.display()),
-    };
-    let pairs: Vec<_> = scan_folder(&samples)
-        .unwrap()
-        .into_iter()
-        .filter(|photo| photo.kind() == Kind::RafJpg)
-        .collect();
-    if pairs.is_empty() {
-        println!("Skipped: no RAF+JPG sample pairs at {}.", samples.display());
-        return None;
-    }
-
+fn shoot() -> Shoot {
+    let pairs = sample_pairs();
     let target = root().join("target");
     fs::create_dir_all(&target).unwrap();
     let tmp = tempfile::tempdir_in(target).unwrap();
@@ -144,7 +124,7 @@ fn shoot() -> Option<Shoot> {
             }
         }
     }
-    Some(Shoot { tmp, full, samples })
+    Shoot { tmp, full }
 }
 
 /// The number in a photo's name, such as 12 for `frame-0012`.
@@ -154,14 +134,15 @@ fn frame_number(name: &str) -> usize {
         .unwrap_or_else(|| panic!("{name} isn't a frame's name"))
 }
 
-/// The name, size and time of each file in `folder`, to check that the run changed none of them.
+/// The name, size and time of each file in `folder`, to check that the run changed none of them. A
+/// link counts as the file it leads to.
 fn listing(folder: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut files: Vec<_> = fs::read_dir(folder)
         .unwrap()
         .map(|entry| {
-            let entry = entry.unwrap();
-            let meta = entry.metadata().unwrap();
-            (entry.path(), meta.len(), meta.modified().unwrap())
+            let path = entry.unwrap().path();
+            let meta = fs::metadata(&path).unwrap();
+            (path, meta.len(), meta.modified().unwrap())
         })
         .collect();
     files.sort();
@@ -590,7 +571,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
     fs::create_dir_all(&soak).unwrap();
     // Writes the log at its default level, as Cerno does (D-152).
     let _ = LogFile::start(soak.join("logs"), LevelFilter::Info, Homes::of_user(), None).install();
-    let Some(shoot) = shoot() else { return };
+    let shoot = shoot();
     for (name, value) in GIVE_MEMORY_BACK {
         assert_eq!(
             std::env::var(name).as_deref(),
@@ -598,10 +579,10 @@ fn an_hour_of_use_leaves_nothing_growing() {
             "run the test with {name}={value}, or freed memory counts as memory in use"
         );
     }
-    let before = listing(&shoot.samples);
+    let before = listing(&sample_folder());
     let unchanged = || {
         assert_eq!(
-            listing(&shoot.samples),
+            listing(&sample_folder()),
             before,
             "the run changed the samples"
         )
@@ -749,5 +730,17 @@ mod growth_check {
         let grown = growths(&samples, 60.0);
         assert_eq!(grown.len(), 1, "{grown:?}");
         assert!(grown[0].starts_with("watched folders"), "{grown:?}");
+    }
+
+    #[test]
+    fn a_change_to_a_linked_sample_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (photo, links) = (tmp.path().join("a.jpg"), tmp.path().join("links"));
+        fs::write(&photo, "whole").unwrap();
+        fs::create_dir(&links).unwrap();
+        symlink(&photo, links.join("a.jpg")).unwrap();
+        let before = listing(&links);
+        fs::write(&photo, "changed").unwrap();
+        assert_ne!(listing(&links), before);
     }
 }
