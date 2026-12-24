@@ -20,8 +20,11 @@ use crate::pairing::{Kind, pair};
 
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
-/// The spellings of a photo's extensions and its sidecar's.
-const EXTENSIONS: [&str; 7] = ["raf", "RAF", "jpg", "JPG", "jpeg", "xmp", "XMP"];
+/// The spellings of a photo's extensions.
+const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
+/// The spellings of a sidecar's extension. A photo has one at most, since the docs don't say which
+/// of two would be its sidecar.
+const SIDECARS: [&str; 2] = ["xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
 const OTHERS: [&str; 4] = ["a.txt", "a.raf.bak", "._a.jpg", ".b.raf"];
 /// In the order `pair` gives their photos.
@@ -96,11 +99,23 @@ struct Shoot {
     mix: Mix,
 }
 
+/// The extensions of one base name's files: a sidecar, or photo files, or both.
+fn extensions() -> impl Strategy<Value = Vec<&'static str>> {
+    let sidecar = prop::option::of(select(&SIDECARS[..]));
+    (subsequence(&IMAGES[..], 0..=3), sidecar).prop_map(|(mut extensions, sidecar)| {
+        extensions.extend(sidecar);
+        if extensions.is_empty() {
+            extensions.push(SIDECARS[0]);
+        }
+        extensions
+    })
+}
+
 fn shoot() -> impl Strategy<Value = Shoot> {
     let key = (0..FOLDERS.len(), select(&BASES[..]));
     let other = (0..FOLDERS.len(), select(&OTHERS[..]));
     (
-        prop::collection::btree_map(key, subsequence(&EXTENSIONS[..], 1..=4), 1..6),
+        prop::collection::btree_map(key, extensions(), 1..6),
         prop::collection::vec(other, 0..3),
     )
         .prop_flat_map(|(names, others)| {
@@ -155,8 +170,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
 /// The photos that the pairing decisions give for these `files` of the shoot, by folder and base
 /// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg` is a JPEG. A RAF and a JPEG
 /// with one base name in one folder are one photo, with the sidecar of that name. Of two RAFs or two
-/// JPEGs, the first in byte order pairs. Each other one is a photo of its own after it, with no
-/// sidecar, the RAFs first.
+/// JPEGs, the first in byte order pairs. Each other one is a photo of its own, with no sidecar.
 fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &(folder, base) in shoot.names.keys() {
@@ -193,13 +207,25 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     seen
 }
 
+/// The photos in the order `pair` gives them, by folder and then base name. The docs don't say how
+/// the photos of one base name are ordered, so they're sorted here.
+fn by_photo(mut seen: Vec<Seen>) -> Vec<Seen> {
+    for photos in seen.chunk_by_mut(|a, b| (&a.0, &a.1) == (&b.0, &b.1)) {
+        photos.sort_by(|a, b| (a.3, &a.4, &a.5, &a.6).cmp(&(b.3, &b.4, &b.5, &b.6)));
+    }
+    seen
+}
+
 fn pairs_hold(shoot: &Shoot) -> Result<(), TestCaseError> {
     let files = shoot.files();
     let mixed = shoot.mix.apply(&files);
-    prop_assert_eq!(seen(&pair(files.clone())), expected(shoot, &files));
     prop_assert_eq!(
-        seen(&pair(mixed.clone())),
-        expected(shoot, &mixed),
+        by_photo(seen(&pair(files.clone()))),
+        by_photo(expected(shoot, &files))
+    );
+    prop_assert_eq!(
+        by_photo(seen(&pair(mixed.clone()))),
+        by_photo(expected(shoot, &mixed)),
         "in another order and case"
     );
     Ok(())
@@ -474,15 +500,38 @@ fn bursts_hold(camera: &Camera) -> Result<(), TestCaseError> {
     prop_assert!(full.iter().all(|(_, is_burst)| *is_burst), "{full:?}");
     let groups: Vec<Group> = full.into_iter().map(|(group, _)| group).collect();
     prop_assert_eq!(&groups, &camera.expected(), "once every photo is read");
-    // A burst shows once all of its frames and the photos next to them are read. Until then, each
-    // burst is in one run that may grow. A run that isn't known to be a burst doesn't show, and may
-    // take a copy for a frame until the frame is read.
+    // A burst shows once all of its frames and the photos next to them are read (docs/ui.md), and
+    // only a burst shows.
     let partly = runs(camera, &photos, false)?;
     for (run, is_burst) in &partly {
         if *is_burst {
             prop_assert!(groups.contains(run), "{run:?} isn't a burst");
         }
     }
+    let order: Vec<&Taken> = (photos.iter())
+        .filter(|photo| !photo.is_duplicate())
+        .map(|photo| camera.photo(photo))
+        .collect();
+    for group in &groups {
+        let start = order
+            .iter()
+            .position(|taken| taken.name == group[0].0)
+            .unwrap();
+        let end = start + group.len();
+        let mut from = start.saturating_sub(1);
+        // The photo before may be an edited copy, and the burst would then go on from the frame before
+        // it (D-131). So that frame has to be read too, which the docs leave out.
+        if from > 0 && is_named_after(&order[from].name, &order[from - 1].name) {
+            from -= 1;
+        }
+        let around = &order[from..(end + 1).min(order.len())];
+        if around.iter().all(|taken| taken.read) {
+            let shows = partly.contains(&(group.clone(), true));
+            prop_assert!(shows, "{group:?} doesn't show in {partly:?}");
+        }
+    }
+    // Until then, each burst is in one run that may grow, as `Run` says. A run that isn't known to be
+    // a burst doesn't show, and may take a copy for a frame until the frame is read.
     for group in &groups {
         let names = |group: &[(String, bool)]| group.iter().map(|(name, _)| name.clone()).collect();
         let group: Vec<String> = names(group);
