@@ -1,7 +1,7 @@
 //! The Apply marks dialog: what will be moved and trashed, before anything is (D-21, D-28). Apply
 //! carries it out, and the dialog stays open until that's done.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -16,7 +16,7 @@ use crate::app::{display_name, paint_fitted};
 use crate::dialog;
 use crate::list::Row;
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{Marks, base};
 use crate::plan::{Action, Group, Included, Plan, Source};
 use crate::run::{Outcome, Places, Run, count};
 use crate::thumbs::{Thumb, Thumbs};
@@ -46,6 +46,8 @@ struct Open {
     /// Whether each photo in the open folder had a mark when that was last known, by its row's key. A
     /// mark that's being read again isn't known for a moment.
     marked: HashMap<OsString, bool>,
+    /// What `marked` was last filled from: when the list was built, and the marks' version.
+    marked_from: Option<(Option<Instant>, u64)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
     /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
@@ -67,9 +69,9 @@ pub struct LivePlan {
 }
 
 impl LivePlan {
-    /// Makes the plan again when the window's photos, the marks or `with_others` changed since, and gives
-    /// whether it did. Asks for the marks of every photo in the open folder.
-    pub fn update(&mut self, window: &mut Window) -> bool {
+    /// Makes the plan again when the window's photos, the marks or `with_others` changed since. Asks for
+    /// the marks of every photo in the open folder.
+    pub fn update(&mut self, window: &mut Window) {
         let marks = &mut *window.marks;
         if self.built_at != window.built_at || self.made_from.is_none() {
             self.all = (window.all)();
@@ -78,18 +80,16 @@ impl LivePlan {
             marks.want(&self.all);
         }
         let from = (marks.version(), self.with_others);
-        if self.made_from.replace(from) == Some(from) {
-            return false;
+        if self.made_from.replace(from) != Some(from) {
+            self.plan.update(&Source {
+                shown: window.shown,
+                in_view: window.in_view,
+                all: &self.all,
+                marks,
+                targets: window.targets,
+                with_others: self.with_others,
+            });
         }
-        self.plan.update(&Source {
-            shown: window.shown,
-            in_view: window.in_view,
-            all: &self.all,
-            marks,
-            targets: window.targets,
-            with_others: self.with_others,
-        });
-        true
     }
 
     /// Whether the plan can still change by itself, as photos are found and marks are read. `looking`
@@ -201,7 +201,7 @@ impl ApplyDialog {
         let open = self.open.as_mut()?;
         if let Some(outcome) = open.run.as_mut().and_then(Run::poll) {
             let outcome = outcome.map(|outcome| {
-                let still_marked = open.still_marked(&outcome, window.marks);
+                let still_marked = open.still_marked(&outcome, &window);
                 (outcome, still_marked)
             });
             self.open = None;
@@ -209,9 +209,10 @@ impl ApplyDialog {
         }
         dialog::only_new_presses(ctx);
         // While it runs, the plan stays as it was applied.
-        if open.run.is_none() && open.live.update(&mut window) {
-            open.keep_marked(window.marks);
+        if open.run.is_none() {
+            open.live.update(&mut window);
         }
+        open.keep_marked(window.marks);
         let marks = window.marks;
         let look = Look {
             root: window.root,
@@ -267,6 +268,10 @@ fn is_marked(marks: &Marks, key: &Path) -> Option<bool> {
 impl Open {
     /// Keeps which photos have a mark, as far as that's known now.
     fn keep_marked(&mut self, marks: &Marks) {
+        let from = (self.live.built_at, marks.version());
+        if self.marked_from.replace(from) == Some(from) {
+            return;
+        }
         for Row { key, .. } in &self.live.all {
             let Some(marked) = is_marked(marks, key) else {
                 continue;
@@ -279,14 +284,14 @@ impl Open {
     }
 
     /// How many of the photos that stayed have a mark. It goes by those the plan was made from, since one
-    /// that was moved may be found in its new folder by now, with its mark not read yet. None are counted
-    /// while a mark in another folder hasn't been read for the first time.
-    fn still_marked(&self, outcome: &Outcome, marks: &Marks) -> usize {
-        let stayed = self
-            .live
-            .all
-            .iter()
-            .filter(|row| !outcome.gone.contains(&row.key));
+    /// that was moved may be found in its new folder by now, with its mark not read yet. A photo that
+    /// another app took away meanwhile isn't counted. None are counted while a mark in another folder
+    /// hasn't been read for the first time.
+    fn still_marked(&self, outcome: &Outcome, window: &Window) -> usize {
+        let marks = &*window.marks;
+        let there: HashSet<PathBuf> = (window.all)().iter().map(|row| base(&row.key)).collect();
+        let stayed = (self.live.all.iter())
+            .filter(|row| !outcome.gone.contains(&row.key) && there.contains(&base(&row.key)));
         let known = stayed.map(|row| {
             is_marked(marks, &row.key).or_else(|| self.marked.get(row.key.as_os_str()).copied())
         });

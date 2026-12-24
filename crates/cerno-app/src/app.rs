@@ -3867,8 +3867,9 @@ mod tests {
         step_until(&mut harness, |harness| shown(harness.state()) == "Bce");
     }
 
-    #[test]
-    fn a_mark_read_again_as_the_marks_are_applied_still_counts_as_left() {
+    /// The window with the plan open on the folder `x`, which has one photo to trash. The top folder
+    /// has `a.jpg`, which is marked too and isn't in the plan.
+    fn plan_open_beside_a_mark() -> (tempfile::TempDir, Harness<'static, App>) {
         let tmp = shoot(&["a.jpg", "x/b.jpg"]);
         mark_deletes(tmp.path(), &["a", "x/b"]);
         let mut app = with_picks(tmp.path()).with_places(Places {
@@ -3877,19 +3878,67 @@ mod tests {
         });
         app.select_folder(tmp.path().join("x"));
         let mut harness = plan_open(app, "Include marks in other folders (1)");
+        step_until(&mut harness, |harness| {
+            let apply = harness.query_by_label("Apply 1 mark");
+            apply.is_some_and(|button| !button.accesskit_node().is_disabled())
+        });
+        (tmp, harness)
+    }
+
+    /// Applies the marks, and does `meanwhile` before they're written. Gives what the window then says.
+    fn done_after(
+        harness: &mut Harness<'_, App>,
+        meanwhile: impl FnOnce(&mut Harness<'_, App>),
+    ) -> String {
         let (tell, written) = mpsc::channel();
         let ctx = harness.ctx.clone();
         let _ = harness.state_mut().apply.start_once(&ctx, written);
-        // As when the system says that something happened to it.
-        harness
-            .state_mut()
-            .marks
-            .forget(&[tmp.path().join("a.jpg")]);
+        meanwhile(harness);
         tell.send(()).unwrap();
-        step_until(&mut harness, |harness| {
+        step_until(harness, |harness| {
             harness.query_by_label_contains("Done: ").is_some()
         });
-        harness.get_by_label("Done: 1 to the trash (1 file). 1 still marked.");
+        let done = harness.get_by_label_contains("Done: ");
+        done.accesskit_node().value().unwrap()
+    }
+
+    #[test]
+    fn a_mark_read_again_as_the_marks_are_applied_still_counts_as_left() {
+        let (tmp, mut harness) = plan_open_beside_a_mark();
+        // As when the system says that something happened to it.
+        let done = done_after(&mut harness, |harness| {
+            let a = tmp.path().join("a.jpg");
+            harness.state_mut().marks.forget(&[a]);
+        });
+        assert_eq!(done, "Done: 1 to the trash (1 file). 1 still marked.");
+    }
+
+    #[test]
+    fn a_mark_taken_off_as_the_marks_are_applied_doesnt_count_as_left() {
+        let (tmp, mut harness) = plan_open_beside_a_mark();
+        let done = done_after(&mut harness, |harness| {
+            let app = harness.state_mut();
+            let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
+            let a = rows.iter().find(|row| row.name == "a").unwrap();
+            app.marks.set(a, None);
+            harness.step();
+            // Its mark is read again, and isn't known when Apply ends.
+            harness.state_mut().marks.forget(&[a.key.clone()]);
+        });
+        assert_eq!(done, "Done: 1 to the trash (1 file).");
+    }
+
+    #[test]
+    fn a_marked_photo_that_goes_as_the_marks_are_applied_doesnt_count_as_left() {
+        let (tmp, mut harness) = plan_open_beside_a_mark();
+        let done = done_after(&mut harness, |harness| {
+            fs::remove_file(tmp.path().join("a.jpg")).unwrap();
+            step_until(harness, |harness| {
+                let scan = harness.state().scan.as_ref().unwrap();
+                list::rows(scan.scanned(), tmp.path()).len() == 1
+            });
+        });
+        assert_eq!(done, "Done: 1 to the trash (1 file).");
     }
 
     /// Whether the window sent `command` in its last frame.
@@ -5891,7 +5940,7 @@ mod tests {
             harness.get_by_label("Browse…").click();
             harness.run_ok();
             // Emptying waits for the first count.
-            wait_for(&format!("a click on {button}"), || {
+            wait_for(&format!("the time when {button} is on"), || {
                 harness.step();
                 !harness.get_by_label(button).accesskit_node().is_disabled()
             });
