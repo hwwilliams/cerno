@@ -174,7 +174,7 @@ pub(crate) mod tests {
     use crate::log_file::LogFile;
 
     /// Set in a child copy of the test binary, to the temp folder that it works in.
-    const CHILD: &str = "CERNO_CRASH_TEST";
+    const CHILD: &str = "CERNO_TEST_CHILD";
 
     /// The temp folder, when this is the child copy.
     pub(crate) fn child_folder() -> Option<PathBuf> {
@@ -200,9 +200,24 @@ pub(crate) mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Runs the test `name` in `module` alone, in a child copy of this test binary, with `folder`
-    /// as its temp folder. A panic hook there never reaches the other tests. The child starts in
-    /// the root folder, and fails when it takes over a minute.
+    /// The command that runs the test `name` in `module` alone, in a child copy of this test binary,
+    /// with `folder` as its temp folder. An ignored test runs too. The child starts in the root
+    /// folder.
+    pub(crate) fn child_command(module: &str, name: &str, folder: &Path) -> Command {
+        // Test names leave out the crate's name.
+        let (_, module) = module.split_once("::").unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+            .args(["--include-ignored", "--test-threads", "1"])
+            .env(CHILD, folder)
+            .current_dir("/");
+        command
+    }
+
+    /// Runs the test `name` in `module` alone, in a child copy of this test binary, as
+    /// `child_command` does. A panic hook there never reaches the other tests. The child fails
+    /// when it takes over a minute.
     pub(crate) fn run_child(module: &str, name: &str, folder: &Path) -> Ended {
         run_child_with(module, name, folder, |_| {})
     }
@@ -214,15 +229,9 @@ pub(crate) mod tests {
         folder: &Path,
         meanwhile: impl FnOnce(&std::process::Child),
     ) -> Ended {
-        // Test names leave out the crate's name.
-        let (_, module) = module.split_once("::").unwrap();
         let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
         let spawning = no_spawns();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
-            .args(["--test-threads", "1"])
-            .env(CHILD, folder)
-            .current_dir("/")
+        let mut child = child_command(module, name, folder)
             .stdout(fs::File::create(&out).unwrap())
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
