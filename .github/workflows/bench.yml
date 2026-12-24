@@ -41,12 +41,12 @@ jobs:
       # A base with no benchmarks, or with ones that fail, leaves the pull request's counts with
       # nothing to compare, and the summary says so.
       - name: Benchmark the base and the pull request
-        id: bench
         run: |
           # gungraun's runner has to be the version of the gungraun in Cargo.lock.
           install_runner() {
             local version
-            version=$(awk '$0 == "name = \"gungraun-runner\"" { getline; gsub(/"/, "", $3); print $3 }' Cargo.lock)
+            version=$(cargo pkgid gungraun-runner) || return
+            version=${version##*@}
             cargo install gungraun-runner --version "$version" --locked --root "$HOME/gungraun/$version" ||
               return
             export PATH="$HOME/gungraun/$version/bin:$PATH"
@@ -55,13 +55,9 @@ jobs:
             cargo bench -p cerno-core --bench slow_paths --locked -- "$@"
           }
           git checkout --quiet HEAD^1
-          if install_runner && bench --save-baseline=base; then
-            echo "base=success" >> "$GITHUB_OUTPUT"
-          fi
+          install_runner && bench --save-baseline=base || true
           git checkout --quiet "$GITHUB_SHA"
           install_runner
           bench --baseline=base --output-format=json > "$RUNNER_TEMP/bench.json"
       - name: Write the summary
-        env:
-          BASE: ${{ steps.bench.outputs.base }}
-        run: python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" "$BASE" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/bench-summary.py "$RUNNER_TEMP/bench.json" >> "$GITHUB_STEP_SUMMARY"
