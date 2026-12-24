@@ -11,10 +11,20 @@ use turbojpeg::{Compressor, Image, PixelFormat};
 /// A JPEG of `width` × `height` pixels, all one colour.
 pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     let pixels: Vec<u8> = rgb.into_iter().cycle().take(width * height * 3).collect();
+    picture_jpeg(width, height, &pixels)
+}
+
+/// A JPEG of `width` × `height` pixels, with the RGB `pixels` given row by row.
+pub fn picture_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+    assert_eq!(
+        pixels.len(),
+        width * height * 3,
+        "three bytes for each pixel"
+    );
     let mut c = Compressor::new().expect("turbojpeg starts");
     c.set_quality(90).expect("the quality is in range");
     let image = Image {
-        pixels: pixels.as_slice(),
+        pixels,
         width,
         pitch: width * 3,
         height,
@@ -36,6 +46,15 @@ pub fn camera_jpeg() -> Vec<u8> {
 pub fn camera_jpeg_of(width: usize, height: usize, preview: Option<(usize, usize)>) -> Vec<u8> {
     let fields = camera_fields(u32_of(width), u32_of(height), 6);
     exif_jpeg(width, height, [40, 120, 200], &fields, preview)
+}
+
+/// `picture_jpeg` with EXIF from an X-T5 that holds the shot details Cerno shows and the maker
+/// notes it reads. The EXIF leaves the picture upright.
+pub fn upright_camera_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+    let fields = camera_fields(u32_of(width), u32_of(height), 1);
+    with_blocks(&picture_jpeg(width, height, pixels), |out| {
+        segment(out, 0xE1, &exif_block(&fields));
+    })
 }
 
 /// A JPEG of `width` × `height` pixels, all one colour, whose EXIF holds `fields`. With a
