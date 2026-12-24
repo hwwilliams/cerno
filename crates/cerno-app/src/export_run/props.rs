@@ -295,7 +295,7 @@ fn export_keeps_off_the_photos_names(case: &Case) -> Result<(), TestCaseError> {
         Err(problems) => {
             let repeats = |problem: &String| problem.contains("would repeat a name");
             prop_assert!(
-                !case.numbered && problems.iter().all(repeats),
+                !case.numbered && !problems.is_empty() && problems.iter().all(repeats),
                 "{problems:?}"
             );
             return Ok(());
