@@ -1,141 +1,66 @@
-//! Property tests of pairing and bursts (#231). Each case is a list of file names in two folders, with
-//! a frame for each base name. The photos that `pair` makes, and the bursts that `bursts` finds among
-//! them, stay the same in any order of the files and any letter case of their extensions (D-01,
-//! D-70, D-99). The photos are also those that the pairing decisions give (D-71, D-72), and each
-//! burst keeps the rules of D-99 and D-131.
+//! Property tests of pairing and bursts (#231).
+//!
+//! The first makes file names in two folders, with every extension spelled in more than one letter
+//! case. The photos that `pair` makes are those the pairing decisions give (D-01, D-70 to D-73), in
+//! any order of the files and any letter case of their extensions.
+//!
+//! The second makes the photos of a folder as a camera takes them, then deletes some, adds edited
+//! copies and renamed photos, and leaves some unread. The bursts that `bursts` finds are those the
+//! rules in docs/ui.md, "Bursts and brackets", give (D-99, D-131).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use proptest::sample::{select, subsequence};
 
 use super::*;
+use crate::file::folder_of;
 use crate::pairing::{Kind, pair};
 
-/// The base names. Two differ only in letter case, and some are named after another, as an edited
-/// copy is (D-131).
-const BASES: [&str; 8] = ["a", "A", "b", "c", "a-edit", "b-edit", "b1", "c x"];
-/// The extensions of a photo's files and its sidecar, in lower case.
-const EXTENSIONS: [&str; 4] = ["raf", "jpg", "jpeg", "xmp"];
+/// The base names, two of which differ only in letter case.
+const BASES: [&str; 3] = ["a", "A", "b"];
+/// The spellings of a photo's extensions and its sidecar's.
+const EXTENSIONS: [&str; 7] = ["raf", "RAF", "jpg", "JPG", "jpeg", "xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
 const OTHERS: [&str; 4] = ["a.txt", "a.raf.bak", "._a.jpg", ".b.raf"];
+/// In the order `pair` gives their photos.
 const FOLDERS: [&str; 2] = ["/s", "/s/sub"];
 
-/// The files of one base name in one folder, and what its frame is when it's read.
-#[derive(Debug, Clone)]
-struct Spec {
-    folder: usize,
-    base: &'static str,
-    extensions: Vec<&'static str>,
-    /// None until it's read, then its frame, or none for a single shot.
-    frame: Option<Option<Frame>>,
-}
-
-#[derive(Debug, Clone)]
-struct Case {
-    /// One for each base name in each folder.
-    specs: Vec<Spec>,
-    others: Vec<(usize, &'static str)>,
+/// The order of the files given to `pair`, and the letters of each extension in capitals.
+#[derive(Debug, Clone, Default)]
+struct Mix {
+    /// The files shuffled, as places in the list.
+    order: Vec<usize>,
     /// For each file in turn, which letters of its extension are in capitals.
     capitals: Vec<u8>,
-    /// Where each file goes when they're shuffled.
-    order: Vec<u32>,
-    /// A camera that writes its image count.
-    counted: bool,
 }
 
-fn frame() -> impl Strategy<Value = Option<Option<Frame>>> {
-    let frame = (1..6u32, 0..12u32).prop_map(|(number, count)| Frame {
-        number,
-        image_count: Some(count),
-    });
-    prop::option::weighted(0.9, prop::option::weighted(0.8, frame))
+fn mixes(count: usize) -> impl Strategy<Value = Mix> {
+    let order = Just((0..count).collect::<Vec<_>>()).prop_shuffle();
+    let capitals = prop::collection::vec(any::<u8>(), count);
+    (order, capitals).prop_map(|(order, capitals)| Mix { order, capitals })
 }
 
-fn case() -> impl Strategy<Value = Case> {
-    let spec = (
-        0..FOLDERS.len(),
-        select(&BASES[..]),
-        subsequence(&EXTENSIONS[..], 1..=4),
-        frame(),
-    )
-        .prop_map(|(folder, base, extensions, frame)| Spec {
-            folder,
-            base,
-            extensions,
-            frame,
-        });
-    let other = (0..FOLDERS.len(), select(&OTHERS[..]));
-    (
-        prop::collection::vec(spec, 1..12),
-        prop::collection::vec(other, 0..3),
-        prop::collection::vec(any::<u8>(), 40),
-        prop::collection::vec(any::<u32>(), 40),
-        any::<bool>(),
-    )
-        .prop_map(|(mut specs, others, capitals, order, counted)| {
-            let mut seen = std::collections::BTreeSet::new();
-            specs.retain(|s| seen.insert((s.folder, s.base)));
-            Case {
-                specs,
-                others,
-                capitals,
-                order,
-                counted,
+impl Mix {
+    /// The `files` shuffled, with some letters of each extension in capitals. A file keeps its own
+    /// spelling when another file has the new one.
+    fn apply(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let mut taken: BTreeSet<PathBuf> = files.iter().cloned().collect();
+        let mut mixed: Vec<PathBuf> = files.to_vec();
+        for (i, file) in files.iter().enumerate() {
+            let new = with_capitals(file, self.capitals[i]);
+            if taken.insert(new.clone()) {
+                taken.remove(file);
+                mixed[i] = new;
             }
-        })
-}
-
-impl Case {
-    /// Every file, in the order the specs give them, with lower-case extensions.
-    fn files(&self) -> Vec<PathBuf> {
-        let photos = self.specs.iter().flat_map(|spec| {
-            let folder = PathBuf::from(FOLDERS[spec.folder]);
-            (spec.extensions.iter()).map(move |ext| folder.join(format!("{}.{ext}", spec.base)))
-        });
-        let others =
-            (self.others.iter()).map(|&(folder, name)| PathBuf::from(FOLDERS[folder]).join(name));
-        photos.chain(others).collect()
-    }
-
-    /// The files shuffled, with some letters of each extension in capitals.
-    fn mixed(&self) -> Vec<PathBuf> {
-        let mut files: Vec<(u32, PathBuf)> = (self.files().into_iter().enumerate())
-            .map(|(i, file)| {
-                let capitals = self.capitals[i % self.capitals.len()];
-                (
-                    self.order[i % self.order.len()],
-                    with_capitals(&file, capitals),
-                )
-            })
-            .collect();
-        files.sort();
-        files.into_iter().map(|(_, file)| file).collect()
-    }
-
-    /// What's known of the photo's frame, by its folder and base name. None until it's read.
-    fn frame(&self, photo: &Photo) -> Option<Option<Frame>> {
-        let folder = photo.key().and_then(Path::parent);
-        let spec = (self.specs.iter())
-            .find(|s| folder == Some(Path::new(FOLDERS[s.folder])) && photo.base() == s.base)
-            .expect("each photo has a spec");
-        let frame = spec.frame?.map(|frame| Frame {
-            image_count: frame.image_count.filter(|_| self.counted),
-            ..frame
-        });
-        Some(frame)
-    }
-
-    /// The frame number of the photo with this base name in this folder, once it's read.
-    fn number(&self, folder: &Path, base: &str) -> Option<u32> {
-        let spec = (self.specs.iter())
-            .find(|s| Path::new(FOLDERS[s.folder]) == folder && s.base == base)?;
-        Some(spec.frame??.number)
+        }
+        self.order.iter().map(|&i| mixed[i].clone()).collect()
     }
 }
 
-/// `file` with the letters of its extension in capitals where `capitals` has a 1 bit.
+/// `file` with the letters of its extension in capitals where `capitals` has a 1 bit, and in lower
+/// case elsewhere.
 fn with_capitals(file: &Path, capitals: u8) -> PathBuf {
     let Some(ext) = file.extension().and_then(|ext| ext.to_str()) else {
         return file.to_owned();
@@ -143,129 +68,437 @@ fn with_capitals(file: &Path, capitals: u8) -> PathBuf {
     let ext: String = (ext.chars().enumerate())
         .map(|(i, c)| match capitals >> (i % 8) & 1 {
             1 => c.to_ascii_uppercase(),
-            _ => c,
+            _ => c.to_ascii_lowercase(),
         })
         .collect();
     file.with_extension(ext)
 }
 
+fn folder(photo: &Photo) -> &Path {
+    folder_of(photo.key().expect("a photo has a file"))
+}
+
+fn base(photo: &Photo) -> String {
+    photo.base().to_string_lossy().into_owned()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+// Pairing.
+
+#[derive(Debug, Clone)]
+struct Shoot {
+    /// The spellings of each base name's extensions, by folder and base name.
+    names: BTreeMap<(usize, &'static str), Vec<&'static str>>,
+    others: Vec<(usize, &'static str)>,
+    mix: Mix,
+}
+
+fn shoot() -> impl Strategy<Value = Shoot> {
+    let key = (0..FOLDERS.len(), select(&BASES[..]));
+    let other = (0..FOLDERS.len(), select(&OTHERS[..]));
+    (
+        prop::collection::btree_map(key, subsequence(&EXTENSIONS[..], 1..=4), 1..6),
+        prop::collection::vec(other, 0..3),
+    )
+        .prop_flat_map(|(names, others)| {
+            let mix = Mix::default();
+            let shoot = Shoot { names, others, mix };
+            let count = shoot.files().len();
+            (Just(shoot), mixes(count))
+        })
+        .prop_map(|(shoot, mix)| Shoot { mix, ..shoot })
+}
+
+impl Shoot {
+    fn files(&self) -> Vec<PathBuf> {
+        let photos = self.names.iter().flat_map(|(&(folder, base), extensions)| {
+            let folder = Path::new(FOLDERS[folder]);
+            (extensions.iter()).map(move |ext| folder.join(format!("{base}.{ext}")))
+        });
+        let others =
+            (self.others.iter()).map(|&(folder, name)| Path::new(FOLDERS[folder]).join(name));
+        photos.chain(others).collect()
+    }
+}
+
 /// A photo as the window tells it apart: its folder, base name, kind, whether it's a duplicate, and
-/// whether it has a sidecar.
-type Seen = (PathBuf, String, Kind, bool, bool);
+/// the file names of its RAF, its JPEG and its sidecar.
+type Seen = (
+    PathBuf,
+    String,
+    Kind,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 fn seen(photos: &[Photo]) -> Vec<Seen> {
-    let mut seen: Vec<Seen> = (photos.iter())
+    (photos.iter())
         .map(|photo| {
-            let folder = photo.key().unwrap().parent().unwrap().to_owned();
-            let base = photo.base().to_string_lossy().into_owned();
             (
-                folder,
-                base,
+                folder(photo).to_owned(),
+                base(photo),
                 photo.kind(),
                 photo.is_duplicate(),
-                photo.sidecar().is_some(),
+                photo.raf().map(file_name),
+                photo.jpg().map(file_name),
+                photo.sidecar().map(file_name),
             )
-        })
-        .collect();
-    seen.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    seen
-}
-
-/// The photos that the pairing decisions give for the case (D-01, D-70 to D-72). A RAF and a JPEG
-/// with one base name in one folder are one photo, with the sidecar of that name. A second JPEG, as
-/// `.jpeg` beside `.jpg`, is a photo of its own with no sidecar.
-fn expected(case: &Case) -> Vec<Seen> {
-    let mut seen = Vec::new();
-    for spec in &case.specs {
-        let has = |ext: &str| spec.extensions.contains(&ext);
-        let jpegs = usize::from(has("jpg")) + usize::from(has("jpeg"));
-        let kind = match (has("raf"), jpegs > 0) {
-            (true, true) => Kind::RafJpg,
-            (true, false) => Kind::Raf,
-            (false, true) => Kind::Jpg,
-            // A sidecar with no photo is left out.
-            (false, false) => continue,
-        };
-        let folder = PathBuf::from(FOLDERS[spec.folder]);
-        let base = spec.base.to_owned();
-        seen.push((folder.clone(), base.clone(), kind, false, has("xmp")));
-        if jpegs == 2 {
-            seen.push((folder, base, Kind::Jpg, true, false));
-        }
-    }
-    seen.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    seen
-}
-
-/// A burst as base names, with the copies marked, and whether all of its frames have been read.
-type Group = (Vec<(String, bool)>, bool);
-
-/// The bursts in each folder, as base names.
-fn groups(case: &Case, photos: &[Photo]) -> BTreeMap<PathBuf, Vec<Group>> {
-    let mut by_folder: BTreeMap<PathBuf, Vec<Photo>> = BTreeMap::new();
-    for photo in photos {
-        let folder = photo.key().unwrap().parent().unwrap().to_owned();
-        by_folder.entry(folder).or_default().push(photo.clone());
-    }
-    (by_folder.into_iter())
-        .map(|(folder, photos)| {
-            let runs = bursts(&photos, |photo| case.frame(photo));
-            let runs = runs.into_iter().map(|run| {
-                let members = run
-                    .photos
-                    .iter()
-                    .map(|m| (m.photo.base().to_string_lossy().into_owned(), m.is_copy));
-                (members.collect(), run.is_burst)
-            });
-            (folder, runs.collect())
         })
         .collect()
 }
 
-fn pairs_and_bursts_hold(case: &Case) -> Result<(), TestCaseError> {
-    let photos = pair(case.files());
-    let mixed = pair(case.mixed());
-    prop_assert_eq!(seen(&photos), expected(case), "the photos");
+/// The photos that the pairing decisions give for these `files` of the shoot, by folder and base
+/// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg` is a JPEG. A RAF and a JPEG
+/// with one base name in one folder are one photo, with the sidecar of that name. Of two RAFs or two
+/// JPEGs, the first in byte order pairs. Each other one is a photo of its own after it, with no
+/// sidecar, the RAFs first.
+fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
+    let mut seen = Vec::new();
+    for &(folder, base) in shoot.names.keys() {
+        let folder = PathBuf::from(FOLDERS[folder]);
+        let of_kind = |extensions: &[&str]| {
+            let mut names: Vec<String> = (files.iter())
+                .filter(|file| file.parent() == Some(&folder))
+                .map(|file| file_name(file))
+                .filter(|name| {
+                    let (stem, ext) = name.rsplit_once('.').unwrap();
+                    stem == base && extensions.contains(&ext.to_ascii_lowercase().as_str())
+                })
+                .collect();
+            names.sort();
+            names.into_iter()
+        };
+        let (mut rafs, mut jpegs) = (of_kind(&["raf"]), of_kind(&["jpg", "jpeg"]));
+        let (raf, jpeg) = (rafs.next(), jpegs.next());
+        let kind = match (&raf, &jpeg) {
+            (Some(_), Some(_)) => Kind::RafJpg,
+            (Some(_), None) => Kind::Raf,
+            (None, Some(_)) => Kind::Jpg,
+            // A sidecar with no photo is left out.
+            (None, None) => continue,
+        };
+        let photo = |kind, duplicate, raf, jpeg, sidecar| {
+            let (folder, base) = (folder.clone(), base.to_owned());
+            (folder, base, kind, duplicate, raf, jpeg, sidecar)
+        };
+        seen.push(photo(kind, false, raf, jpeg, of_kind(&["xmp"]).next()));
+        seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None)));
+        seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None)));
+    }
+    seen
+}
+
+fn pairs_hold(shoot: &Shoot) -> Result<(), TestCaseError> {
+    let files = shoot.files();
+    let mixed = shoot.mix.apply(&files);
+    prop_assert_eq!(seen(&pair(files.clone())), expected(shoot, &files));
     prop_assert_eq!(
-        seen(&mixed),
-        seen(&photos),
-        "the photos in another order and case"
+        seen(&pair(mixed.clone())),
+        expected(shoot, &mixed),
+        "in another order and case"
     );
-    let groups = self::groups(case, &photos);
-    prop_assert_eq!(&self::groups(case, &mixed), &groups, "the bursts");
-    for (folder, runs) in &groups {
-        // The photos in the folder's order, without duplicates, which no burst takes.
-        let order: Vec<String> = (photos.iter())
-            .filter(|p| !p.is_duplicate() && p.key().unwrap().parent() == Some(folder))
-            .map(|p| p.base().to_string_lossy().into_owned())
-            .collect();
-        let mut used = std::collections::BTreeSet::new();
-        for (members, is_burst) in runs {
-            let names: Vec<&String> = members.iter().map(|(name, _)| name).collect();
-            // A burst is photos next to each other in the folder, each in one burst at most.
-            let start = order.iter().position(|name| name == names[0]).unwrap();
-            let next: Vec<&String> = order[start..].iter().take(names.len()).collect();
-            prop_assert_eq!(&next, &names, "a burst in {}", folder.display());
-            for name in &names {
-                prop_assert!(used.insert(*name), "{name} is in two bursts");
-            }
-            // A frame on its own isn't a burst, even with a copy.
-            let frames = members.iter().filter(|(_, copy)| !copy).count();
-            prop_assert!(frames > 1, "{members:?}");
-            // Once every frame is read, the numbers of a burst go up (D-99).
-            if *is_burst {
-                let numbers: Vec<Option<u32>> = (members.iter())
-                    .filter(|(_, copy)| !copy)
-                    .map(|(name, _)| case.number(folder, name))
-                    .collect();
-                let rising = numbers.windows(2).all(|pair| match pair {
-                    [Some(a), Some(b)] => a < b,
-                    _ => false,
-                });
-                prop_assert!(rising, "{members:?} has the numbers {numbers:?}");
-            }
+    Ok(())
+}
+
+// Bursts.
+
+/// What the camera took: a burst of 2 to 5 frames, or a single shot, which has no frame number.
+#[derive(Debug, Clone, Copy)]
+enum Shot {
+    Burst(u32),
+    Single,
+}
+
+/// One photo of the folder, with what's true of it.
+#[derive(Debug, Clone)]
+struct Taken {
+    name: String,
+    /// Its frame number and the camera's image count, or None for a photo with no number.
+    frame: Option<Frame>,
+    /// The burst it was taken in. A renamed photo has a burst of its own.
+    burst: Option<usize>,
+    raf: bool,
+    /// It has a second JPEG, which is a duplicate (D-72).
+    duplicate: bool,
+    read: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Camera {
+    photos: Vec<Taken>,
+    /// The camera writes its image count.
+    counted: bool,
+    mix: Mix,
+}
+
+/// What happens to a frame the camera took. All bits 0 is a frame that is kept and read, with one
+/// JPEG, and nothing added after it.
+#[derive(Debug, Clone, Copy)]
+struct Fate(u16);
+
+impl Fate {
+    fn deleted(self) -> bool {
+        self.0 & 3 == 3
+    }
+    /// 4 is a photo with the frame's name and a digit after it, 5 an edited copy with its number, 6
+    /// one with no number, and 7 a renamed photo of another burst. Less adds nothing.
+    fn added(self) -> u16 {
+        self.0 >> 2 & 7
+    }
+    fn copy_name(self, name: &str) -> String {
+        match self.0 >> 5 & 1 {
+            0 => format!("{name}-edit"),
+            _ => format!("{name} (1)"),
         }
     }
+    fn duplicate(self) -> bool {
+        self.0 >> 6 & 3 == 3
+    }
+    fn unread(self) -> bool {
+        self.0 >> 8 & 3 == 3
+    }
+    fn added_unread(self) -> bool {
+        self.0 >> 10 & 3 == 3
+    }
+    fn raf(self) -> bool {
+        self.0 >> 12 & 1 == 1
+    }
+}
+
+fn camera() -> impl Strategy<Value = Camera> {
+    let shot = prop_oneof![3 => (2..6u32).prop_map(Shot::Burst), 1 => Just(Shot::Single)];
+    (
+        prop::collection::vec(shot, 1..8),
+        prop::collection::vec(any::<u16>().prop_map(Fate), 40),
+        0..1000u32,
+        any::<bool>(),
+    )
+        .prop_flat_map(|(shots, fates, first_count, counted)| {
+            let photos = taken(&shots, &fates, first_count, counted);
+            let count = files_of(&photos).len();
+            let mix = Mix::default();
+            let camera = Camera {
+                photos,
+                counted,
+                mix,
+            };
+            (Just(camera), mixes(count))
+        })
+        .prop_map(|(camera, mix)| Camera { mix, ..camera })
+}
+
+/// The photos left in the folder after the camera took the `shots`, in the order of their names.
+fn taken(shots: &[Shot], fates: &[Fate], mut count: u32, counted: bool) -> Vec<Taken> {
+    let frames = shots.iter().enumerate().flat_map(|(burst, shot)| {
+        let numbers = match *shot {
+            Shot::Burst(frames) => (1..=frames).map(Some).collect(),
+            Shot::Single => vec![None],
+        };
+        numbers.into_iter().map(move |number| (burst, number))
+    });
+    let mut photos = Vec::new();
+    let mut renamed = shots.len();
+    for (i, (burst, number)) in frames.enumerate() {
+        let fate = fates[i % fates.len()];
+        let name = format!("p{i:03}");
+        let frame = number.map(|number| Frame {
+            number,
+            image_count: Some(count).filter(|_| counted),
+        });
+        count += 1;
+        let photo = Taken {
+            name: name.clone(),
+            frame,
+            burst: Some(burst).filter(|_| number.is_some()),
+            raf: fate.raf(),
+            duplicate: fate.duplicate(),
+            read: !fate.unread(),
+        };
+        let added = |name, frame, burst| Taken {
+            name,
+            frame,
+            burst,
+            raf: false,
+            duplicate: false,
+            read: !fate.added_unread(),
+        };
+        let added = match fate.added() {
+            // Named like a copy, but the digit makes it another photo with the same frame.
+            4 => Some(added(format!("{name}1"), frame, photo.burst)),
+            5 => Some(added(fate.copy_name(&name), frame, photo.burst)),
+            6 => Some(added(fate.copy_name(&name), None, None)),
+            // As when the camera's files were renamed to "beach", "beach-1" and so on.
+            // Each is from a burst of its own, so its count is far from every other, and below the
+            // count's highest value.
+            7 => {
+                let far = 1500 + 500 * (renamed - shots.len()) as u32;
+                renamed += 1;
+                let frame = Frame {
+                    number: number.unwrap_or(0) + 1,
+                    image_count: Some(far + count).filter(|_| counted),
+                };
+                Some(added(format!("{name}-1"), Some(frame), Some(renamed)))
+            }
+            _ => None,
+        };
+        if !fate.deleted() {
+            photos.push(photo);
+        }
+        photos.extend(added);
+    }
+    photos
+}
+
+fn files_of(photos: &[Taken]) -> Vec<PathBuf> {
+    let folder = Path::new(FOLDERS[0]);
+    let mut files = Vec::new();
+    for photo in photos {
+        files.push(folder.join(format!("{}.jpg", photo.name)));
+        if photo.raf {
+            files.push(folder.join(format!("{}.raf", photo.name)));
+        }
+        if photo.duplicate {
+            files.push(folder.join(format!("{}.jpeg", photo.name)));
+        }
+    }
+    files
+}
+
+/// A burst as its photos' names, with the edited copies marked.
+type Group = Vec<(String, bool)>;
+
+/// Whether `name` is `original`'s with more after it that doesn't start with a digit.
+fn is_named_after(name: &str, original: &str) -> bool {
+    let more = name
+        .strip_prefix(original)
+        .and_then(|more| more.chars().next());
+    more.is_some_and(|c| !c.is_ascii_digit())
+}
+
+impl Camera {
+    fn photo(&self, photo: &Photo) -> &Taken {
+        let name = base(photo);
+        (self.photos.iter())
+            .find(|taken| taken.name == name)
+            .expect("each photo was taken")
+    }
+
+    /// The bursts that the rules in docs/ui.md give once every photo is read (D-99, D-131). A copy is
+    /// named after the frame before it, and has its number or none. It doesn't end a burst. The next
+    /// frame joins the burst when its number is higher, and the camera's count shows it's from the
+    /// same burst. Any other photo with no number ends the burst. One frame isn't a burst, even with
+    /// a copy. Duplicates aren't in `photos`.
+    fn expected(&self) -> Vec<Group> {
+        let mut groups = Vec::new();
+        let mut group: Group = Vec::new();
+        let end = |group: &mut Group, groups: &mut Vec<Group>| {
+            if group.iter().filter(|(_, copy)| !copy).count() > 1 {
+                groups.push(group.clone());
+            }
+            group.clear();
+        };
+        let mut original: Option<&Taken> = None;
+        let mut last: Option<&Taken> = None;
+        for photo in &self.photos {
+            let is_copy = original.is_some_and(|original| {
+                let number = original.frame.map(|frame| frame.number);
+                is_named_after(&photo.name, &original.name)
+                    && photo.frame.is_none_or(|frame| number == Some(frame.number))
+            });
+            if is_copy {
+                group.push((photo.name.clone(), true));
+                continue;
+            }
+            original = Some(photo);
+            let Some(frame) = photo.frame else {
+                end(&mut group, &mut groups);
+                last = None;
+                continue;
+            };
+            let joins = last.is_some_and(|last| {
+                last.frame.unwrap().number < frame.number
+                    && (!self.counted || last.burst == photo.burst)
+            });
+            if !joins {
+                end(&mut group, &mut groups);
+            }
+            group.push((photo.name.clone(), false));
+            last = Some(photo);
+        }
+        end(&mut group, &mut groups);
+        groups
+    }
+}
+
+/// The runs that `bursts` finds among the `photos`, every one of them read or only those the camera
+/// says, checked against the rules that hold for any run. Gives each run's photos, and whether it's
+/// known to be a burst.
+fn runs(
+    camera: &Camera,
+    photos: &[Photo],
+    all_read: bool,
+) -> Result<Vec<(Group, bool)>, TestCaseError> {
+    let known = |photo: &Photo| {
+        let taken = camera.photo(photo);
+        Some(taken.frame).filter(|_| all_read || taken.read)
+    };
+    let order: Vec<&Photo> = photos.iter().filter(|p| !p.is_duplicate()).collect();
+    let place = |photo: &Photo| order.iter().position(|p| std::ptr::eq(*p, photo));
+    let mut used = BTreeSet::new();
+    let mut runs = Vec::new();
+    for run in bursts(photos, known) {
+        let places: Vec<Option<usize>> = run.photos.iter().map(|m| place(m.photo)).collect();
+        // A run is photos next to each other in the folder, with no duplicate, each in one run at
+        // most.
+        let first = places[0].expect("a run takes no duplicate");
+        let next: Vec<Option<usize>> = (first..first + places.len()).map(Some).collect();
+        prop_assert_eq!(&places, &next, "{:?}", run);
+        for &place in &places {
+            prop_assert!(used.insert(place), "{place:?} is in two runs");
+        }
+        let group = (run.photos.iter()).map(|m| (base(m.photo), m.is_copy));
+        runs.push((group.collect(), run.is_burst));
+    }
+    Ok(runs)
+}
+
+fn bursts_hold(camera: &Camera) -> Result<(), TestCaseError> {
+    let files = files_of(&camera.photos);
+    let photos = pair(files.clone());
+    let full = runs(camera, &photos, true)?;
+    prop_assert!(full.iter().all(|(_, is_burst)| *is_burst), "{full:?}");
+    let groups: Vec<Group> = full.into_iter().map(|(group, _)| group).collect();
+    prop_assert_eq!(&groups, &camera.expected(), "once every photo is read");
+    // A burst shows once all of its frames and the photos next to them are read. Until then, each
+    // burst is in one run that may grow. A run that isn't known to be a burst doesn't show, and may
+    // take a copy for a frame until the frame is read.
+    let partly = runs(camera, &photos, false)?;
+    for (run, is_burst) in &partly {
+        if *is_burst {
+            prop_assert!(groups.contains(run), "{run:?} isn't a burst");
+        }
+    }
+    for group in &groups {
+        let names = |group: &[(String, bool)]| group.iter().map(|(name, _)| name.clone()).collect();
+        let group: Vec<String> = names(group);
+        let within = (partly.iter()).any(|(run, _)| {
+            let run: Vec<String> = names(run);
+            run.windows(group.len())
+                .any(|part| part == group.as_slice())
+        });
+        prop_assert!(within, "{group:?} is split in {partly:?}");
+    }
+    let mixed = pair(camera.mix.apply(&files));
+    prop_assert_eq!(
+        runs(camera, &mixed, false)?,
+        partly,
+        "in another order and case"
+    );
     Ok(())
 }
 
@@ -273,7 +506,12 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn pairs_and_bursts_stay_the_same_in_any_order_and_case(case in case()) {
-        pairs_and_bursts_hold(&case)?;
+    fn pair_gives_the_photos_of_the_pairing_rules_in_any_order_and_case(shoot in shoot()) {
+        pairs_hold(&shoot)?;
+    }
+
+    #[test]
+    fn bursts_are_those_of_the_rules_however_much_is_read(camera in camera()) {
+        bursts_hold(&camera)?;
     }
 }
