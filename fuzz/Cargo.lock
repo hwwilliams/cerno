@@ -176,8 +176,11 @@ version = "0.1.0"
 dependencies = [
  "cerno-core",
  "cerno-test-files",
+ "kamadak-exif",
  "libfuzzer-sys",
+ "rexif",
  "roxmltree",
+ "turbojpeg",
 ]
 
 [[package]]
@@ -1238,6 +1241,12 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "rexif"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15cac9d7f82ea8d78443d1a628713319a9987ebf095a73fdcd1501f850c7d019"
 
 [[package]]
 name = "rle-decode-fast"
