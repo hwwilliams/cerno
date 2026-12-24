@@ -10,6 +10,7 @@ mod clear;
 mod export;
 mod settings;
 mod sidecars;
+mod start;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,6 +75,13 @@ trait Write {
         None
     }
 
+    /// Whether each file has to be in a state that the run without a kill passed through. A write whose
+    /// files hold the time or the process ID can't be compared that way, and its `check` looks at every
+    /// file itself.
+    fn compares_states(&self) -> bool {
+        true
+    }
+
     /// Whether the write needs a folder on another disk than the run's. It's `run/disk`, a link to a temp
     /// folder in `/dev/shm`, which is held in memory.
     fn other_disk(&self) -> bool {
@@ -128,7 +136,7 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         println!("skipped: there is no {SHM} on another disk than the temp folders");
         return;
     }
-    let states = record(write, base.path());
+    let states = write.compares_states().then(|| record(write, base.path()));
     let window = window().unwrap_or_else(|| {
         // How long the writes take in a child, which runs alone. Some kills come once the writes have
         // ended, which is also a time a kill can come.
@@ -153,7 +161,8 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         let checked = panic::catch_unwind(AssertUnwindSafe(|| {
             disk = new_run(write, tmp.path());
             let writing = kill_after(module, test, tmp.path(), Some(delay)).0;
-            let mut left = states.check(write, &run);
+            let mut left =
+                (states.as_ref()).map_or_else(Vec::new, |states| states.check(write, &run));
             scan_tree(&run).expect("the next scan opens the folder");
             left.extend(write.check(&run));
             (writing, left)
