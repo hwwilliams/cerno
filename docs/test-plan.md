@@ -41,15 +41,15 @@ In a stack of pull requests, only two carry the label at a time. One is the bott
 
 The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week.
 
-Branch protection on `main` holds these rules for everyone, the repo's admins included (#26, #122):
+Branch protection on `main` holds these rules (#26, #122). They apply to the repo's admins too.
 
 - Every change reaches `main` through a pull request. The pull request needs no approval, because GitHub doesn't let authors approve their own pull requests. Cerno has one maintainer, so no one else could approve them.
 - A pull request merges only when `check (ubuntu-22.04)` and `check (macos)` have passed. A Mac check skipped for want of the label counts as passed.
 - Every review conversation on the pull request has to be resolved before it merges.
-- The Audit check isn't required. It runs only when the dependencies change, so GitHub would wait for it forever on every other pull request.
-- GitHub refuses a force push to `main`, and it refuses to delete the branch.
+- The Audit check isn't required. It runs on a pull request only when the dependencies change, so GitHub would wait for it forever on every other pull request.
+- GitHub refuses a force push to `main`. It also refuses to delete `main`.
 
-In a stack, GitHub checks each pull request against these rules as if it targeted `main`.
+GitHub checks every pull request in a stack against these rules, as if each one targeted `main`. So when a stack merges, the chosen pull request and every one below it have to pass them.
 
 Unit tests sit next to their code. They cover:
 
