@@ -146,6 +146,8 @@ The run fails on any of these:
 - a lock file that is out of date;
 - an entry in the crates.io index that can't be read, since the check then can't tell whether a version was yanked.
 
+Each Monday, Dependabot opens pull requests that update the lock files (D-165). This check runs on each of them. The workspace's pull request also gets the Notices check, and Dependabot gives it the `mac` label, so it runs the Mac tests too.
+
 A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
 
 When the run fails:
