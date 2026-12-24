@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
-use cerno_test_files::{camera_jpeg, camera_raf, developable_raf, raf, solid_jpeg};
+use cerno_test_files::{
+    camera_jpeg, camera_raf, developable_raf, private_jpeg, private_raf, raf, solid_jpeg,
+};
 
+pub mod export;
 pub mod read;
 pub mod settings;
 pub mod sidecar;
@@ -75,6 +78,9 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("raf", "claims-a-raw.raf", camera_raf()),
         ("develop", "x-t5.raf", developable_raf()),
     ];
+    for (name, choices, file) in export::seeds() {
+        seeds.push(("export", name, [&choices.bytes()[..], &file].concat()));
+    }
     // Each sidecar starts with the byte that picks the mark and the turn to write.
     for (name, pick, xml) in sidecar::SEEDS {
         seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));

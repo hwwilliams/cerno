@@ -86,6 +86,9 @@ jobs:
             options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
           - test: settings
             options: -rss_limit_mb=2048 -timeout=10 -max_len=16384
+          # An export may develop a raw, and the RAF seeds hold a small one.
+          - test: export
+            options: -rss_limit_mb=3072 -timeout=60 -max_len=32768
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
