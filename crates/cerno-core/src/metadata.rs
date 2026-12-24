@@ -211,7 +211,13 @@ fn group(tag: Tag) -> Option<Group> {
     Some(match tag {
         // The GPS clock gives the time of the shot too.
         Tag::GPSDateStamp | Tag::GPSTimeStamp => R(&[Metadata::Gps, Metadata::CaptureTime]),
-        _ if tag.context() == Context::Gps => R(&[Metadata::Gps]),
+        // Only the tags that EXIF defines for the GPS IFD give the location. Any other number
+        // there is left out, as in the other IFDs (D-136).
+        _ if tag.context() == Context::Gps
+            && tag.number() <= Tag::GPSHPositioningError.number() =>
+        {
+            R(&[Metadata::Gps])
+        }
         Tag::BodySerialNumber | Tag::LensSerialNumber => R(&[Metadata::SerialNumbers]),
         Tag::Make | Tag::Model | Tag::Software => R(&[Metadata::Camera]),
         Tag::LensMake
@@ -522,6 +528,21 @@ mod tests {
         for tag in [Tag::Make, Tag::Model, Tag::LensModel, Tag::ExposureTime] {
             assert!(has(&exif, tag), "{tag}");
         }
+    }
+
+    /// A damaged file can hold a tag in its GPS IFD under a number that EXIF doesn't define there,
+    /// such as the body serial number's. The export leaves it out, even with the location kept.
+    #[test]
+    fn a_tag_the_gps_ifd_doesnt_define_is_left_out() {
+        let hidden = Tag(Context::Gps, Tag::BodySerialNumber.number());
+        let mut fields = camera_fields();
+        fields.push(field(hidden, ascii(BODY_SERIAL)));
+        fields.push(field(Tag::GPSHPositioningError, rational(5, 1)));
+        let choices = removing(&[Metadata::SerialNumbers]);
+        let (block, exif) = exported(&block_of(&fields), SHRUNK, &choices);
+        assert!(!has(&exif, hidden) && !holds(&block, BODY_SERIAL.as_bytes()));
+        // The last tag that EXIF defines for the GPS IFD stays.
+        assert!(has(&exif, Tag::GPSLatitude) && has(&exif, Tag::GPSHPositioningError));
     }
 
     #[test]
