@@ -59,3 +59,5 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 [dev-dependencies]
 chrono-tz = "0.10.4"
 tempfile = "3.27.0"
+# Throwaway: proves that the dependency check fails on a git dependency (#237).
+itoa-git-proof = { package = "itoa", git = "https://github.com/dtolnay/itoa", tag = "1.0.15" }

@@ -666,6 +666,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "fast_image_resize",
+ "itoa",
  "kamadak-exif",
  "log",
  "moxcms",
@@ -1948,6 +1949,11 @@ checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
 dependencies = [
  "either",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.15"
+source = "git+https://github.com/dtolnay/itoa?tag=1.0.15#e2766b868e4ac1ae2bf5bea1ac43d4c0da23b899"
 
 [[package]]
 name = "jni"
