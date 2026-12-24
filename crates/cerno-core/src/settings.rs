@@ -2412,4 +2412,71 @@ presets = [ # mine
             assert_eq!(names(tmp.path()), ["settings.toml"]);
         }
     }
+
+    /// The `presets = [...]` list in `text`.
+    fn presets_list(text: &str) -> &str {
+        let start = text.find("presets = [").unwrap();
+        let end = text[start..].find("]\n").unwrap();
+        &text[start..=start + end]
+    }
+
+    /// Saves the presets in the file holding `text` with the first two swapped, and gives the
+    /// list as it was written.
+    fn swapped(text: &str) -> String {
+        let (_tmp, path) = file(text);
+        let mut settings = Settings::load(&path).unwrap();
+        settings.presets.swap(0, 1);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().presets, settings.presets);
+        presets_list(&fs::read_to_string(&path).unwrap()).to_owned()
+    }
+
+    #[test]
+    fn a_size_under_a_megabyte_says_so() {
+        assert_eq!(megabytes(0), "0 MB");
+        assert_eq!(megabytes(1), "less than 1 MB");
+        assert_eq!(megabytes(MB - 1), "less than 1 MB");
+        assert_eq!(megabytes(MB), "1 MB");
+        assert_eq!(megabytes(2_500_000), "2 MB");
+    }
+
+    #[test]
+    fn a_cache_folder_that_was_picked_comes_before_the_default() {
+        let settings = Settings {
+            cache_folder: Some(PathBuf::from("/fast/cerno")),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.cache_folder_or_default(),
+            Some(PathBuf::from("/fast/cerno"))
+        );
+    }
+
+    #[test]
+    fn presets_on_one_line_stay_on_one_line() {
+        let text = r#"[export]
+presets = [{ name = "A", quality = 80 }, { name = "B", quality = 90 }]
+"#;
+        assert_eq!(
+            swapped(text),
+            r#"presets = [{ name = "B", quality = 90 , long_side = 0, max_mb = 0 }, { name = "A", quality = 80 , long_side = 0, max_mb = 0 }]"#
+        );
+    }
+
+    #[test]
+    fn the_blank_lines_and_spaces_in_a_list_stay_in_their_places() {
+        // A blank line after the first preset, and a space at the end of some lines.
+        let text = "[export]
+presets = [ \n  { name = \"A\", quality = 80 }, \n\n  { name = \"B\", quality = 90 },
+  { name = \"C\", quality = 70 },
+]
+";
+        assert_eq!(
+            swapped(text),
+            "presets = [ \n  { name = \"B\", quality = 90 , long_side = 0, max_mb = 0 }, \n
+  { name = \"A\", quality = 80 , long_side = 0, max_mb = 0 },
+  { name = \"C\", quality = 70 , long_side = 0, max_mb = 0 },
+]"
+        );
+    }
 }
