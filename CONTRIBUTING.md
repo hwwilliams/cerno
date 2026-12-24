@@ -43,7 +43,7 @@ cargo test --workspace --locked
 
 On Linux, some window tests draw with Vulkan. A computer with no GPU needs a software driver for them, such as Mesa's (`mesa-vulkan-drivers` on Ubuntu).
 
-Tests marked `#[ignore]` read the owner's sample photos in `test-photos/`, which aren't in the repo (D-20). They stay skipped unless you ask for them with `cargo test -- --ignored`, and GitHub skips them too.
+Tests marked `#[ignore]` read the owner's sample photos in `test-photos/`, which aren't in the repo (D-20). They stay skipped unless you ask for them with `cargo test -- --ignored`, and GitHub skips them too. The long [kill tests](docs/test-plan.md#kill-tests) are marked `#[ignore]` as well, and run only when `CERNO_KILLS` is set.
 
 ### Speed tests
 
