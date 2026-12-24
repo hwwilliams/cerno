@@ -653,15 +653,16 @@ fn an_hour_of_use_leaves_nothing_growing() {
             visit(&mut harness, folder, *photos, &full);
         }
         rounds += 1;
+        // Lets the loaders finish with their files. A 100% picture that finished loading late also
+        // gives way to a smaller one, which would otherwise look like growth.
+        for _ in 0..FPS {
+            frame(&mut harness);
+        }
         textures.push(texture_bytes(&harness));
         if rounds == 1 {
             unchanged();
         }
         if start.elapsed() >= every * (samples.len() as u32 + 1) {
-            // Lets the loaders for the folder just opened finish with their files.
-            for _ in 0..FPS {
-                frame(&mut harness);
-            }
             let average = textures.iter().sum::<u64>() / textures.len() as u64;
             textures.clear();
             let sample = Sample::take(start.elapsed(), rounds, average);
