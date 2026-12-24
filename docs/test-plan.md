@@ -39,7 +39,7 @@ A pull request with the label has to pass on a Mac before it merges. Never take 
 
 In a stack of pull requests, only two carry the label at a time. One is the bottom pull request, which merges next. The other is the top one, because its branch holds the code of every pull request below it. GitHub has few Macs. A restack starts a Mac run on every pull request with the label, so a label on each one leaves them all waiting in one queue. A middle pull request that needs the label gets it when it becomes the bottom one, and then it has to pass on a Mac before it merges.
 
-The Audit workflow (`.github/workflows/audit.yml`) checks the dependencies for known vulnerabilities when `Cargo.lock` changes, and once a week.
+The Audit workflow checks where each dependency comes from and whether it has a known problem. [The dependency check](#the-dependency-check) describes it.
 
 Unit tests sit next to their code. They cover:
 
@@ -103,6 +103,28 @@ cargo +nightly fuzz run sidecar -- -max_total_time=600
 ```
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) holds each test's limits for memory, time and input size. It runs each test for five minutes once a week, and on each pull request that changes `fuzz/`, `cerno-core` or the version. A run started by hand takes its time in seconds. A failed run keeps the file that broke the test, to download from the run's page. On a computer, that file lands in `fuzz/artifacts/<test>/`, and `cargo +nightly fuzz run <test> <file> -- <limits>` runs it again with the same limits. Each bug the fuzz tests find gets a unit test with the smallest file that shows it, so `cargo test` covers it from then on. For the sidecar test, the file that broke it also goes in `fuzz/found/sidecar/`, named for its issue, and in the `FOUND` list in `fuzz/src/sidecar.rs`. The `seeds` example then puts it in the corpus, so each run starts from the bugs found before.
+
+### The dependency check
+
+The Audit workflow (`.github/workflows/audit.yml`) runs cargo-deny with the settings in `deny.toml` (D-163). It checks the workspace's `Cargo.lock` and the fuzz crate's own `Cargo.lock`. It runs when a pull request or a push to `main` changes one of them or `deny.toml`. It also runs on Mondays at 06:00 UTC, because the RustSec list of advisories grows while the lock files stay the same. Most pull requests don't run it, so it isn't a required check.
+
+The run fails on any of these:
+
+- a crate with a known vulnerability;
+- an unmaintained or unsound crate;
+- a yanked version;
+- a crate from a git repository, or from a registry other than crates.io.
+
+A crate built in two versions gives a warning, and the run still passes. The Notices workflow checks the licences, as [Licence notices](#licence-notices) describes, so cargo-deny's own licence check isn't run.
+
+When the run fails:
+
+- **An advisory:** if a fixed version exists, update to it with `cargo update -p <crate>`. When none does, `cargo tree -i <crate>` shows what brings the crate in. A crate that egui, eframe, wgpu or rawler brings in has to wait for them. So add its advisory's ID to the `ignore` list in `deny.toml`, with the reason and a link to the advisory. A crate that Cerno itself chose gets an issue, and its entry links to that issue. Ask the owner before adding a vulnerability to the list.
+- **A git dependency or another registry:** use the crate's release on crates.io.
+
+cargo-deny warns about an `ignore` entry whose advisory isn't in the lock file it checks. So the fuzz crate's run always warns about the entries for crates that only the workspace has. Remove an entry once neither lock file has its crate.
+
+To run the check here, install it with `cargo install cargo-deny --locked`. Then run `cargo deny check advisories bans sources` from the repository's root. For the fuzz crate, add `--manifest-path fuzz/Cargo.toml` after `cargo deny`.
 
 ## Speed targets
 
