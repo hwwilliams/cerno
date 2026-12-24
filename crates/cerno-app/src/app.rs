@@ -5291,6 +5291,13 @@ mod tests {
             .is_some_and(|cell| window.contains_rect(cell.rect()))
     }
 
+    /// Has the next frame rebuild the rows from the scan. Otherwise the rebuild waits its turn after
+    /// the last one, and a test's frames can all be drawn before that.
+    fn rebuild_next(harness: &mut Harness<'_, App>) {
+        let app = harness.state_mut();
+        (app.stale, app.rebuild_after) = (true, Duration::ZERO);
+    }
+
     #[test]
     fn the_view_stays_with_the_current_photo_as_rows_move_unless_scrolled_away() {
         for scrolled_away in [false, true] {
@@ -5313,7 +5320,7 @@ mod tests {
                     });
                     assert!(!on_screen(&mut harness));
                 }
-                harness.state_mut().stale = true;
+                rebuild_next(&mut harness);
                 assert_eq!(on_screen(&mut harness), !scrolled_away);
                 assert_eq!(harness.state().current.index(), Some(159));
             }
@@ -5335,7 +5342,7 @@ mod tests {
             while harness.state().current.index() != Some(1) {
                 harness.step();
             }
-            harness.state_mut().stale = true;
+            rebuild_next(&mut harness);
             assert!(on_screen(&mut harness));
             assert_eq!(harness.state().current.index(), Some(198));
         }
@@ -5368,7 +5375,7 @@ mod tests {
                 assert!(on_screen(&mut harness));
                 harness.input_mut().events.push(key_down(egui::Key::End));
                 harness.run_steps(frames);
-                harness.state_mut().stale = true;
+                rebuild_next(&mut harness);
                 assert!(on_screen(&mut harness), "after {frames}");
                 assert_eq!(harness.state().current.index(), Some(0));
             }
