@@ -164,7 +164,7 @@ impl Open {
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                scroll_with_keys(ui);
+                dialog::scroll_with_keys(ui, true);
                 let groups: Vec<&Group> = GROUPS.iter().filter(|g| !g.keys.is_empty()).collect();
                 let columns = if ui.available_width() < TWO_COLUMNS {
                     vec![&groups[..]]
@@ -190,29 +190,6 @@ impl Open {
             done.clicked()
         };
         egui::Sides::new().show(ui, |_| {}, done).1
-    }
-}
-
-/// Scrolls the list with the keys that move through the photos elsewhere, and a page at a time.
-/// egui scrolls only with the mouse.
-fn scroll_with_keys(ui: &egui::Ui) {
-    let page = ui.clip_rect().height();
-    let down: f32 = ui.input(|input| {
-        [
-            (egui::Key::ArrowDown, 27.0),
-            (egui::Key::ArrowUp, -27.0),
-            (egui::Key::PageDown, page),
-            (egui::Key::PageUp, -page),
-            // Further than the list is long.
-            (egui::Key::End, 1.0e5),
-            (egui::Key::Home, -1.0e5),
-        ]
-        .iter()
-        .map(|&(key, by)| input.num_presses(key) as f32 * by)
-        .sum()
-    });
-    if down != 0.0 {
-        ui.scroll_with_delta(egui::vec2(0.0, -down));
     }
 }
 
