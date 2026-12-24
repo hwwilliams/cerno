@@ -730,7 +730,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_sample_pairs_show_their_whole_jpeg_at_full_size() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let dir = cerno_test_files::sample_folder();
         let files = ["jpg", "raf"].map(|ext| dir.join(format!("2026-12-20_0001.{ext}")));
         let p = crate::pairing::pair(files).remove(0);
         let fit = load_picture(&p, px(1600)).unwrap();
@@ -789,7 +789,7 @@ mod tests {
     #[test]
     #[ignore]
     fn a_sample_raf_alone_shows_its_developed_raw_past_the_preview() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let dir = cerno_test_files::sample_folder();
         // The RAF alone, as if it had no JPEG.
         let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
         let fit = load_picture(&p, px(1600)).unwrap();
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     #[ignore]
     fn a_sample_developed_raw_holds_fine_detail() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let dir = cerno_test_files::sample_folder();
         let [raf, jpg] = ["raf", "jpg"].map(|ext| {
             let file = dir.join(format!("2026-12-20_0004.{ext}"));
             crate::pairing::pair([file]).remove(0)

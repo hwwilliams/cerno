@@ -413,12 +413,13 @@ fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::capture::text;
-    use crate::details::tests::{ascii, sample_folder};
+    use crate::details::tests::ascii;
     use crate::preview::tests::{
         camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
     use crate::sidecar::tests::names;
     use crate::thumb::Turn;
+    use cerno_test_files::sample_folder;
     use exif::{Tag, Value};
 
     /// A photo's files, by name.
@@ -774,7 +775,7 @@ mod tests {
     #[test]
     #[ignore]
     fn a_sample_raf_past_its_preview_exports_its_developed_raw() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let dir = cerno_test_files::sample_folder();
         let p = crate::pairing::pair([dir.join("2026-12-20_0001.raf")]).remove(0);
         let export = |long, sharpen| Export {
             long: Some(long),

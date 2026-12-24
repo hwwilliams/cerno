@@ -499,7 +499,7 @@ mod tests {
     #[test]
     #[ignore]
     fn reads_the_sample_files() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-photos");
+        let dir = cerno_test_files::sample_folder();
         let photos = crate::scan_folder(&dir).unwrap();
         let first = photos
             .iter()
