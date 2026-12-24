@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use cerno_update::Release;
+
 const CHANGELOG: &str = "\
 # Changelog
 
@@ -67,9 +69,13 @@ fn assert_changes(version: &str, expected: &str) {
     let notes = String::from_utf8(output.stdout).unwrap();
     let steps = std::fs::read_to_string(repo().join("packaging/release-notes.md")).unwrap();
     assert_eq!(notes, format!("{expected}\n{steps}"));
-    // The update dialog shows what comes before the first such heading.
-    assert_eq!(notes.find("## Install"), Some(expected.len() + 1));
-    assert!(!expected.lines().any(|line| line.starts_with("## ")));
+    // The update dialog shows the changes and leaves out the install steps.
+    let release = serde_json::json!({
+        "tag_name": "v0.1.0", "html_url": "", "draft": false, "prerelease": false,
+        "body": notes, "assets": [],
+    });
+    let release = Release::from_json(release.to_string().as_bytes()).unwrap();
+    assert_eq!(release.changes, expected.trim_end());
 }
 
 #[track_caller]

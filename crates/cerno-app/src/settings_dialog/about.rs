@@ -64,7 +64,7 @@ impl Open {
         ui.add_space(16.0);
         ui.label(look::bold_text("Updates"));
         ui.weak(
-            "A check asks GitHub for the latest release. GitHub sees only your computer's IP address.",
+            "A check asks GitHub for Cerno's latest releases. GitHub sees only your computer's IP address.",
         );
         ui.add_space(8.0);
         ui.add_enabled_ui(can_save, |ui| {
