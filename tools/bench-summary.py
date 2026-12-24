@@ -67,6 +67,9 @@ def main():
     for name, old, new in rows:
         before = "" if old is None else f"{old:,}"
         print(f"| {name} | {before} | {new:,} | {change(old, new)} |")
+    # Every benchmark runs some instructions. A count of 0 means Callgrind found nothing to count.
+    if not rows or any(new == 0 for _, _, new in rows):
+        sys.exit("A benchmark has no count, or counted 0 instructions. Callgrind counted nothing.")
 
 
 if __name__ == "__main__":
