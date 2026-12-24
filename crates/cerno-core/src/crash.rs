@@ -188,6 +188,7 @@ mod tests {
     use super::*;
 
     use crate::folders::tests::vars;
+    use crate::log_file::tests::shape;
     use std::fs::File;
     use std::time::Duration;
 
@@ -319,6 +320,20 @@ mod tests {
             "Cerno crash report, written {local}\n\nCerno 0.1.0\nSystem: Linux\n\nError: can't open ~/Photos/a.jpg\nPlace: crates/cerno-core/src/scan.rs:12:5\nThread: loader\n\nBacktrace:\n   0: cerno::main\n             at ~/.cargo/registry/x.rs:3:1\n"
         );
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_report_says_when_it_was_written_with_its_offset() {
+        let panic = Panic {
+            message: "lost".into(),
+            place: None,
+            thread: "main".into(),
+        };
+        let written = DateTime::parse_from_rfc3339("2027-07-05T14:30:12.25+01:00").unwrap();
+        let text = report_text("", &panic, written.into(), &Homes::default());
+        let first = text.lines().next().unwrap();
+        let written = first.strip_prefix("Cerno crash report, written ").unwrap();
+        assert_eq!(shape(written), "9999±99±99 99:99:99 ±99:99");
     }
 
     #[test]
