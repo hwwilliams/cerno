@@ -73,7 +73,14 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         return;
     }
     let base = base_folder(kills);
-    let (states, took) = record(write, base.path());
+    let states = record(write, base.path());
+    // How long the writes take in a child, which runs alone.
+    let took = {
+        let tmp = tempfile::tempdir_in(base.path()).unwrap();
+        fs::create_dir(tmp.path().join(RUN)).unwrap();
+        write.setup(&tmp.path().join(RUN));
+        kill_after(module, test, tmp.path(), None).1
+    };
     // Some kills come once the writes have ended, which is also a time a kill can come.
     let window = took * 3 / 2;
     let seed = seed();
@@ -87,7 +94,7 @@ fn kill_often(write: &impl Write, module: &str, test: &str, kills: usize) {
         fs::create_dir(&run).unwrap();
         write.setup(&run);
         let delay = window.mul_f64(random.fraction());
-        during += usize::from(kill_after(module, test, tmp.path(), delay));
+        during += usize::from(kill_after(module, test, tmp.path(), Some(delay)).0);
         let checked = panic::catch_unwind(AssertUnwindSafe(|| {
             let mut left = states.check(write, &run);
             scan_tree(&run).expect("the next scan opens the folder");
@@ -167,8 +174,14 @@ impl Random {
 }
 
 /// Starts the test `test` in `module` in a child, with `folder` as its temp folder, and kills it
-/// `delay` after it starts to write. Says whether it was still writing then.
-fn kill_after(module: &str, test: &str, folder: &Path, delay: Duration) -> bool {
+/// `delay` after it starts to write, or lets it end without a `delay`. Says whether it was still
+/// writing then, and how long it ran after it started to write.
+fn kill_after(
+    module: &str,
+    test: &str,
+    folder: &Path,
+    delay: Option<Duration>,
+) -> (bool, Duration) {
     let stderr = folder.join("stderr");
     let spawning = no_spawns();
     let mut child = child_command(module, test, folder)
@@ -188,13 +201,17 @@ fn kill_after(module: &str, test: &str, folder: &Path, delay: Duration) -> bool 
             panic!("the child ended before it started to write: {}", said());
         }
     }
-    thread::sleep(delay);
-    // Only this child, by its own process ID. That stays its own until the child is waited for.
-    let writing = child.try_wait().unwrap().is_none();
+    let start = Instant::now();
+    let writing = delay.is_some_and(|delay| {
+        thread::sleep(delay);
+        // Only this child, by its own process ID. That stays its own until the child is waited for.
+        child.try_wait().unwrap().is_none()
+    });
     if writing {
         child.kill().unwrap();
     }
     let status = child.wait().unwrap();
+    let ran = start.elapsed();
     // It may end by itself between the two.
     let killed = status.signal() == Some(rustix::process::Signal::KILL.as_raw());
     assert!(
@@ -203,7 +220,7 @@ fn kill_after(module: &str, test: &str, folder: &Path, delay: Duration) -> bool 
         said()
     );
     drop(out);
-    writing
+    (writing, ran)
 }
 
 /// What a file holds, as `Write::normal` gives it, or None for no file.
@@ -213,22 +230,14 @@ type Contents = Option<Vec<u8>>;
 /// folder.
 struct States(BTreeMap<PathBuf, BTreeSet<Contents>>);
 
-/// Runs `write` in a folder in `base` without a kill, and gives the states its files passed through
-/// and how long the writes took.
-fn record(write: &impl Write, base: &Path) -> (States, Duration) {
+/// Runs `write` in a folder in `base` without a kill, and gives the states its files passed through.
+fn record(write: &impl Write, base: &Path) -> States {
     let tmp = tempfile::tempdir_in(base).unwrap();
     let run = tmp.path().join(RUN);
     fs::create_dir(&run).unwrap();
     write.setup(&run);
     let mut seen = vec![files(write, &run)];
-    let start = Instant::now();
-    let mut paused = Duration::ZERO;
-    write.work(&run, &mut || {
-        let pause = Instant::now();
-        seen.push(files(write, &run));
-        paused += pause.elapsed();
-    });
-    let took = start.elapsed() - paused;
+    write.work(&run, &mut || seen.push(files(write, &run)));
     let paths: BTreeSet<&PathBuf> = seen.iter().flat_map(BTreeMap::keys).collect();
     let states = paths
         .into_iter()
@@ -237,7 +246,7 @@ fn record(write: &impl Write, base: &Path) -> (States, Duration) {
             (path.clone(), held)
         })
         .collect();
-    (States(states), took)
+    States(states)
 }
 
 impl States {
