@@ -111,9 +111,10 @@ jobs:
           SECONDS_EACH: ${{ inputs.seconds || '300' }}
           TEST: ${{ matrix.test }}
           OPTIONS: ${{ matrix.options }}
-        # OPTIONS is split into words on purpose.
+        # The script builds libjpeg-turbo with clang, which the runner has, so the sanitizer and the
+        # fuzzer's coverage reach its C code too (#238). OPTIONS is split into words on purpose.
         run: |
-          cargo +"$NIGHTLY" fuzz run "$TEST" -- -max_total_time="$SECONDS_EACH" $OPTIONS
+          fuzz/fuzz.sh run "$TEST" -- -max_total_time="$SECONDS_EACH" $OPTIONS
       - name: Keep the file that broke it
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
