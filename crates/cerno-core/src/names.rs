@@ -4,11 +4,12 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use jiff::civil::{Date, DateTime};
 
 use crate::capture::modified;
 use crate::pairing::Photo;
 use crate::settings::{NamePart, NameTag, PatternProblem, name_parts};
+use crate::zone;
 
 /// What `{date}` gives a photo with no date at all.
 const NO_DATE: &str = "undated";
@@ -22,7 +23,7 @@ pub struct NameOf<'a> {
     /// The photo's base name, which `{name}` gives.
     pub base: &'a OsStr,
     /// The day it was taken, which `{date}` gives.
-    pub date: Option<NaiveDate>,
+    pub date: Option<Date>,
 }
 
 /// A file-name pattern with the preset's name, ready to name the photos of one export.
@@ -51,7 +52,7 @@ impl<'a> Pattern<'a> {
                 NamePart::Tag(NameTag::Name) => stem.push(photo.base),
                 NamePart::Tag(NameTag::Preset) => stem.push(&self.preset),
                 NamePart::Tag(NameTag::Date) => match photo.date {
-                    Some(date) => stem.push(date.format("%Y-%m-%d").to_string()),
+                    Some(date) => stem.push(date.strftime("%Y-%m-%d").to_string()),
                     None => stem.push(NO_DATE),
                 },
                 NamePart::Tag(NameTag::N) => {
@@ -75,10 +76,10 @@ pub fn preset_tag(name: &str) -> String {
 
 /// The day `photo` was taken, by the camera's clock when its EXIF has `taken`. Otherwise it's the
 /// day its file was saved, by this computer's clock, as a view sorts it (D-76).
-pub fn date_of(taken: Option<NaiveDateTime>, photo: &Photo) -> Option<NaiveDate> {
+pub fn date_of(taken: Option<DateTime>, photo: &Photo) -> Option<Date> {
     taken
         .map(|taken| taken.date())
-        .or_else(|| Some(DateTime::<Local>::from(modified(photo)?).date_naive()))
+        .or_else(|| modified(photo).map(|at| at.to_zoned_datetime(zone::local()).date()))
 }
 
 /// The file name for `stem` with `number`: `stem.jpg` for 1, and `stem_2.jpg` and so on after it.
@@ -165,12 +166,14 @@ pub fn repeats(named: &[Named]) -> usize {
 mod tests {
     use super::*;
     use crate::preview::tests::{photo, solid_jpeg};
+    use jiff::civil::date;
+    use jiff::{SignedDuration, Timestamp};
 
-    fn day(text: &str) -> Option<NaiveDate> {
-        Some(NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap())
+    fn day(text: &str) -> Option<Date> {
+        Some(Date::strptime("%Y-%m-%d", text).unwrap())
     }
 
-    fn of(base: &str, date: Option<NaiveDate>) -> NameOf<'_> {
+    fn of(base: &str, date: Option<Date>) -> NameOf<'_> {
         NameOf {
             base: OsStr::new(base),
             date,
@@ -248,18 +251,17 @@ mod tests {
     fn a_photo_without_a_capture_time_takes_its_files_date() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", solid_jpeg(8, 8, [0; 3]))]);
-        let saved = Local::now() - chrono::TimeDelta::days(40);
+        let saved = Timestamp::now() - SignedDuration::from_hours(40 * 24);
         std::fs::File::options()
             .write(true)
             .open(p.jpg().unwrap())
             .unwrap()
-            .set_modified(saved.into())
+            .set_modified(saved.try_into().unwrap())
             .unwrap();
-        let taken = NaiveDate::from_ymd_opt(2026, 1, 2)
-            .unwrap()
-            .and_hms_opt(23, 59, 0);
+        let taken = Some(date(2026, 1, 2).at(23, 59, 0, 0));
         assert_eq!(date_of(taken, &p), day("2026-01-02"));
-        assert_eq!(date_of(None, &p), Some(saved.date_naive()));
+        let local = saved.to_zoned_datetime(zone::local());
+        assert_eq!(date_of(None, &p), Some(local.date()));
     }
 
     #[test]
