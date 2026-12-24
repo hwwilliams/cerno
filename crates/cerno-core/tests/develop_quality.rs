@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use cerno_core::{Rgb, Size, develop_picture, load_picture, pair, scan_folder};
 
-/// The brightness measure over the thirteen sample pairs when D-106 was tuned.
+/// The best brightness measure found over `SAMPLES` when D-106 was tuned, with 0.75 stops more than
+/// Cerno adds. The curve Cerno uses came to 582 then, and to 565 on 2026-12-24.
 const TUNED_BRIGHTNESS: f32 = 575.0;
 
 /// The most the brightness measure may come to: 5% above `TUNED_BRIGHTNESS`.
@@ -23,8 +24,23 @@ const MOST_BRIGHTNESS: f32 = TUNED_BRIGHTNESS * 1.05;
 /// noise that counts as fine detail.
 const LEAST_DETAIL: f64 = 0.95;
 
-/// The pairs the limits were worked out on. Another set gives other numbers.
-const PAIRS: usize = 13;
+/// The names of the sample pairs the limits were worked out on. The brightness measure adds up over
+/// the pairs, so pairs added to the samples later are left out.
+const SAMPLES: [&str; 13] = [
+    "2026-12-20_0001",
+    "2026-12-20_0002",
+    "2026-12-20_0003",
+    "2026-12-20_0004",
+    "2026-12-20_0005",
+    "2026-12-20_0022",
+    "2026-12-20_0024",
+    "2026-12-20_0032",
+    "2026-12-20_0034",
+    "2026-12-20_0037",
+    "DSCF2446",
+    "DSCF2453",
+    "DSCF2460",
+];
 
 /// The long side both pictures are shrunk to for the brightness measure.
 const BRIGHTNESS_SIDE: u32 = 600;
@@ -42,16 +58,25 @@ const FINE_BLUR: f32 = 0.7;
 #[ignore = "reads test-photos/, which git doesn't hold"]
 fn developed_raws_keep_their_tuning() {
     let folder = sample_folder();
-    let photos = scan_folder(&folder).unwrap();
+    let photos = scan_folder(&folder).unwrap_or_else(|e| {
+        panic!(
+            "can't read the samples at {}: {e}. Set CERNO_SAMPLES to their folder.",
+            folder.display()
+        )
+    });
     let pairs: Vec<(PathBuf, PathBuf)> = photos
         .iter()
         .filter_map(|p| Some((p.raf()?.to_owned(), p.jpg()?.to_owned())))
+        .filter(|(raf, _)| {
+            SAMPLES
+                .iter()
+                .any(|name| raf.file_stem() == Some(name.as_ref()))
+        })
         .collect();
     assert_eq!(
         pairs.len(),
-        PAIRS,
-        "the limits were set on the {PAIRS} sample pairs in Findings, so work them out again for \
-         this set"
+        SAMPLES.len(),
+        "the limits were set on the sample pairs {SAMPLES:?}, and some are missing"
     );
     let mut brightness = 0.0;
     let mut details = Vec::new();
