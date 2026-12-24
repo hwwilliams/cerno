@@ -9,7 +9,7 @@ Cerno's Mac jobs can run on the maintainer's MacBook in place of GitHub's Macs (
 ## What the MacBook needs
 
 - macOS 26 or newer. The image runs macOS 26, and a VM can't run a newer macOS than the Mac it runs on. Softnet needs macOS 26 too.
-- Enough room for the VM, which gets 4 cores and 8 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs.
+- Enough room for the VM, which gets 4 cores and 6 GB of memory. `CERNO_RUNNER_CPUS` and `CERNO_RUNNER_MEMORY_MB` change that when `build-image.sh` runs.
 - About 60 GB of free disk. The base image alone is 25 GB.
 - Tart, Softnet and jq:
   ```sh
