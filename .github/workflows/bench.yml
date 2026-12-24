@@ -22,7 +22,9 @@ concurrency:
 
 jobs:
   bench:
-    runs-on: ubuntu-22.04
+    # Not the 22.04 runner the other workflows use: its Valgrind, 3.18, can't read the names Rust
+    # gives functions now (v0 mangling), so gungraun finds no benchmark to count and gives 0.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       # The pull request's merge commit, and its first parent, which is the base. Both counts then
