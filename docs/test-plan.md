@@ -235,16 +235,16 @@ The benchmarks in `crates/cerno-core/benches/slow_paths.rs` count the instructio
 - **sidecar new:** a new sidecar with a mark, read back, and then a change to the mark.
 - **develop sharpened:** a 600 × 400 px raw developed with sharpening.
 
-Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Its setup then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The count leaves out the setup and the deletion of the folder.
+Each benchmark writes its files to a temp folder under `target/tmp`, using the builders in `crates/cerno-test-files` (D-20). Each setup but the sidecar's then runs the work once and checks the result, so a benchmark that took a fallback path fails. That run also does the work an open Cerno has already done once, such as rawler loading its list of cameras. The sidecar benchmark checks the mark it reads back instead, because a run in its setup would leave the sidecar it has to create. The count leaves out the setup and the deletion of the folder.
 
 Callgrind runs a program's threads one at a time. Threads that wait on each other make the count change from run to run, so each benchmark runs on one thread. Its work runs in a rayon pool built with `use_current_thread` and one thread, which makes the benchmark's own thread the pool's only worker. The develop, the colour conversion and rawler run their parallel loops in that pool. The scan's worker threads read the sort times in the app, and the benchmark calls the same function for one photo after another. None of this changes the app's code.
 
 gungraun counts only inside the functions whose names hold its wrapper module, `__gungraun_wrapper_mod`, which holds each benchmark. A closure written inside a benchmark puts that name into the generic functions it's passed to, such as rayon's, and the count then stops inside them. This is why a benchmark passes a named function to `Files::run`.
 
-To run them, install Valgrind and gungraun's runner at the version in cerno-core's `Cargo.toml`, then start the benchmarks:
+To run them, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
 
 ```
-cargo install gungraun-runner --version 0.20.2 --locked
+cargo install gungraun-runner --locked --version "$(cargo pkgid gungraun-runner | sed 's/.*@//')"
 cargo bench -p cerno-core --bench slow_paths
 ```
 
