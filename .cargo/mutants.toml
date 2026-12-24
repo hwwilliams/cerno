@@ -1,0 +1,12 @@
+# cargo-mutants' settings (#157, D-170). The test plan's "Mutation tests" section says how to run it
+# and how to read the result.
+#
+# Run it with `--package cerno-core`. The app stays out for now, because its window tests draw the
+# whole window. That option isn't set here, since a list of files here would override `--file`.
+
+# Line tables only, as on the desktop: each changed build links faster than with full debug info.
+profile = "mutants"
+
+# The tests take about 5 s alone. Several builds and test runs at once slow the tests that write
+# files, so the timeout leaves them room.
+minimum_test_timeout = 60
