@@ -137,6 +137,34 @@ A power cut can also lose what the system hasn't written to the disk yet. A kill
   - Click with `DISPLAY=:99 xdotool mousemove <x> <y> click 1`, and take a picture with `DISPLAY=:99 import -window root shot.png`.
   - Drawing is done in software there, so it shows how the window behaves, not how fast it is.
 
+### Pictures of the window
+
+The window tests check labels, so a panel that moves or a color that changes still passes them. `crates/cerno-app/tests/pictures.rs` catches those changes, because it compares the window with saved pictures in `crates/cerno-app/tests/snapshots/` (#236). It has a picture of each of these:
+
+- the strip and the grid;
+- full view with clipped highlights on;
+- the Apply marks dialog, the export dialog and Settings;
+- the crash warning.
+
+Every picture has to come out the same on each run and on each computer:
+
+- The photos are made in code by `cerno-test-files`, so no picture holds anything from the sample photos (D-20).
+- The top bar shows the path of the open folder. So each test opens its shoot by a relative path, from a folder in cargo's temp folder for tests, and no picture names a temp folder or a user.
+- The window is 800 × 520 at a scale of 1. This keeps each picture at 130 KB or less, which matters because the pictures stay in git.
+- A test takes its picture once every thumbnail and the current photo show, and the marks and shot details are read. A dialog also has to stay in one place for 20 frames, because it moves while its content changes. So no picture depends on how fast the computer is.
+
+The saved pictures come from the desktop, which draws on an NVIDIA card. GitHub's Linux runner draws in software through Mesa, and the Mac draws through Metal. The tests compare all three with the same pictures, and allow the same difference on each (D-169).
+
+When a test fails, it leaves `<name>.new.png` and `<name>.diff.png` beside the saved picture, and git ignores both. On GitHub, the Checks and Mac workflows then keep the folder for seven days. It's on the run's page as `pictures-linux-<attempt>` or `pictures-macos-<attempt>`.
+
+After a change that's meant to change the window, update the pictures:
+
+```
+UPDATE_SNAPSHOTS=1 cargo test -p cerno-app --test pictures
+```
+
+This rewrites each picture that fails, and leaves the old one beside it as `<name>.old.png`. Look at each new picture before committing it. It should show no path outside the shoot, no user name and no date that changes. Then commit the pictures with the change.
+
 ### Property tests
 
 A property test makes many cases from a few rules, and checks what has to hold in every one of them (#231). The unit tests cover the cases someone thought of, so the property tests look for the rare ones. They use proptest, which runs in `cargo test` on stable Rust. A case that writes files makes only a few small ones, in a temp folder of its own, so the test stays quick while the disk is busy.
