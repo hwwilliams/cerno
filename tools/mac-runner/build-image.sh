@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes the VM image that each of Cerno's Mac jobs starts from on the maintainer's MacBook (D-166).
 # It's Tart's macOS base image with Rust, cmake, nasm, jq and GitHub's Actions runner added, and
-# it's named cerno-runner. Runs on the MacBook. Run it again when the runner has a new release.
+# it's named cerno-runner. Runs on the MacBook. run.sh runs it again when the runner has a new
+# release, or when the image is 30 days old.
 #
 # CERNO_RUNNER_CPUS and CERNO_RUNNER_MEMORY_MB size the VM. They default to 4 and 6144.
 # Works with the bash 3.2 that macOS has.
@@ -27,7 +28,8 @@ if [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
     echo "GitHub gave no SHA-256 checksum for the runner download." >&2
     exit 1
 fi
-echo "Runner $(jq -r .tag_name <<<"$release")"
+version=$(jq -r .tag_name <<<"$release")
+echo "Runner $version"
 
 # A copy left by a run that failed part way.
 tart delete "$new" 2>/dev/null || true
@@ -69,4 +71,7 @@ wait "$vm_pid" || true
 trap - EXIT
 tart delete "$image" 2>/dev/null || true
 tart rename "$new" "$image"
+# run.sh compares this with the newest release, and its date with today.
+mkdir -p "$state_dir"
+echo "$version" >"$image_runner_file"
 echo "Made the $image image."
