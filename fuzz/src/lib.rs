@@ -10,6 +10,7 @@ use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
 use turbojpeg::{Compressor, Image, PixelFormat};
 
+pub mod export;
 pub mod read;
 pub mod settings;
 pub mod sidecar;
@@ -78,6 +79,9 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("raf", "claims-a-raw.raf", camera_raf()),
         ("develop", "x-t5.raf", developable_raf()),
     ];
+    for (name, choices, file) in export::seeds() {
+        seeds.push(("export", name, [choices.as_slice(), &file].concat()));
+    }
     // Each sidecar starts with the byte that picks the mark and the turn to write.
     for (name, pick, xml) in sidecar::SEEDS {
         seeds.push(("sidecar", name, [&[pick], xml.as_bytes()].concat()));
