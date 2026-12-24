@@ -7,7 +7,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Local, NaiveDateTime};
+use jiff::ZonedDateTime;
+use jiff::civil::DateTime;
 
 use crate::log_file::{self, Homes};
 
@@ -38,8 +39,8 @@ fn folder_from(macos: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<Pa
 
 /// The name of a report written at `time`, such as `crash-2027-01-05-143012.txt`. A second report
 /// in the same second has `-2` before the extension, and so on.
-pub fn report_name(time: NaiveDateTime, number: u32) -> String {
-    let time = time.format("%Y-%m-%d-%H%M%S");
+pub fn report_name(time: DateTime, number: u32) -> String {
+    let time = time.strftime("%Y-%m-%d-%H%M%S");
     match number {
         1 => format!("crash-{time}.txt"),
         n => format!("crash-{time}-{n}.txt"),
@@ -47,11 +48,11 @@ pub fn report_name(time: NaiveDateTime, number: u32) -> String {
 }
 
 /// The time and number of a report named by `report_name`. None for any other name.
-fn report_key(name: &str) -> Option<(NaiveDateTime, u32)> {
+fn report_key(name: &str) -> Option<(DateTime, u32)> {
     let stem = name.strip_prefix("crash-")?.strip_suffix(".txt")?;
     // The time is 17 characters, such as 2027-01-05-143012.
     let (time, rest) = (stem.get(..17)?, stem.get(17..)?);
-    let time = NaiveDateTime::parse_from_str(time, "%Y-%m-%d-%H%M%S").ok()?;
+    let time = DateTime::strptime("%Y-%m-%d-%H%M%S", time).ok()?;
     let number = match rest.strip_prefix('-') {
         Some(n) => n.parse().ok().filter(|n| *n >= 2)?,
         None if rest.is_empty() => 1,
@@ -111,8 +112,8 @@ pub struct Panic {
 
 /// The start of a report, up to the backtrace, with each of `homes` shown as `~` (D-155).
 /// `system` comes first, as `system_info::Details::text` gives it.
-pub fn report_text(system: &str, panic: &Panic, written: DateTime<Local>, homes: &Homes) -> String {
-    let written = written.format("%Y-%m-%d %H:%M:%S %:z");
+pub fn report_text(system: &str, panic: &Panic, written: &ZonedDateTime, homes: &Homes) -> String {
+    let written = written.strftime("%Y-%m-%d %H:%M:%S %:z");
     let place = panic.place.as_deref().unwrap_or("unknown");
     let text = format!(
         "Cerno crash report, written {written}\n\n{system}\n\nError: {}\nPlace: {place}\nThread: {}\n",
@@ -156,7 +157,7 @@ pub fn log_section(log: Option<&Path>, homes: &Homes) -> String {
 /// Writes a new report holding `text` in `folder`, named for `time`, and gives its path. The
 /// folder is made first when it isn't there. A report never takes the place of another. A report
 /// that can't be written whole is deleted, so it never counts among the ten kept.
-pub fn write_report(folder: &Path, time: NaiveDateTime, text: &str) -> io::Result<PathBuf> {
+pub fn write_report(folder: &Path, time: DateTime, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     for number in 1..1000 {
         let path = folder.join(report_name(time, number));
@@ -186,8 +187,8 @@ mod tests {
     use std::fs::File;
     use std::time::Duration;
 
-    fn time(text: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap()
+    fn time(text: &str) -> DateTime {
+        DateTime::strptime("%Y-%m-%d %H:%M:%S", text).unwrap()
     }
 
     #[test]
@@ -303,13 +304,11 @@ mod tests {
             thread: "loader".into(),
         };
         let backtrace = "   0: cerno::main\n             at /home/ana/.cargo/registry/x.rs:3:1";
-        let written = DateTime::parse_from_rfc3339("2027-01-05T14:30:12+01:00").unwrap();
-        let text = report_text("Cerno 0.1.0\nSystem: Linux", &panic, written.into(), &homes)
+        let written = in_local("2027-01-05T14:30:12+01:00");
+        let text = report_text("Cerno 0.1.0\nSystem: Linux", &panic, &written, &homes)
             + &backtrace_section(backtrace, &homes);
         assert!(!text.contains("/home/ana"), "{text}");
-        let local = written
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S %:z");
+        let local = written.strftime("%Y-%m-%d %H:%M:%S %:z");
         let expected = format!(
             "Cerno crash report, written {local}\n\nCerno 0.1.0\nSystem: Linux\n\nError: can't open ~/Photos/a.jpg\nPlace: crates/cerno-core/src/scan.rs:12:5\nThread: loader\n\nBacktrace:\n   0: cerno::main\n             at ~/.cargo/registry/x.rs:3:1\n"
         );
@@ -323,11 +322,27 @@ mod tests {
             place: None,
             thread: "main".into(),
         };
-        let written = DateTime::parse_from_rfc3339("2027-07-05T14:30:12.25+01:00").unwrap();
-        let text = report_text("", &panic, written.into(), &Homes::default());
-        let first = text.lines().next().unwrap();
+        let first_line = |written: &ZonedDateTime| {
+            let text = report_text("", &panic, written, &Homes::default());
+            text.lines().next().unwrap().to_owned()
+        };
+        let first = first_line(&in_local("2027-07-05T14:30:12.25+01:00"));
         let written = first.strip_prefix("Cerno crash report, written ").unwrap();
         assert_eq!(shape(written), "9999±99±99 99:99:99 ±99:99");
+        let berlin = "2027-07-05T14:30:12.25+01:00"
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+        let berlin = berlin.in_tz("Europe/Berlin").unwrap();
+        assert_eq!(
+            first_line(&berlin),
+            "Cerno crash report, written 2027-07-05 15:30:12 +02:00"
+        );
+    }
+
+    /// The instant `rfc3339` names, in the computer's time zone.
+    fn in_local(rfc3339: &str) -> ZonedDateTime {
+        let instant: jiff::Timestamp = rfc3339.parse().unwrap();
+        instant.to_zoned_datetime(crate::zone::local())
     }
 
     #[test]
