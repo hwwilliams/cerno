@@ -3150,6 +3150,9 @@ pub(crate) fn display_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eframe::Storage;

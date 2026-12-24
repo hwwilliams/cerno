@@ -1,0 +1,488 @@
+//! Property test of marking, turning and undo (#231). Each case opens a folder of a few photos,
+//! some with sidecars already, and presses keys in the window: marks, undo, turns, filters and Clear
+//! all. After each step, the marks, the photos shown and the current photo are those of a small model
+//! written from the docs (D-18, D-28, D-30, D-127, D-132, docs/ui.md, "Marking" and "Show"). After
+//! each Clear all that undo takes back, every sidecar is as it was, byte for byte (D-132). At the
+//! end, each sidecar holds the photo's mark and turn (docs/xmp.md).
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::apply_dialog::LivePlan;
+use crate::marks::tests::{RATED_BETWEEN, sidecars};
+
+const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
+const TARGETS: [&str; 2] = ["./picks", "./best"];
+
+/// A mark in the model: delete, or a move target by its place in `TARGETS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum M {
+    Delete,
+    Move(usize),
+}
+
+impl M {
+    fn mark(self) -> Mark {
+        match self {
+            M::Delete => Mark::Delete,
+            M::Move(i) => Mark::Move(TARGETS[i].into()),
+        }
+    }
+}
+
+/// What a photo's sidecar holds before the window opens.
+#[derive(Debug, Clone, Copy)]
+enum Start {
+    None,
+    /// Another app's, with a rating of 3, which isn't a mark.
+    Rated,
+    /// Another app's, with a rating of -1, which shows as a delete mark (D-87).
+    Rejected,
+    /// Cerno's, with this mark.
+    Marked(M),
+}
+
+impl Start {
+    fn mark(self) -> Option<M> {
+        match self {
+            Start::None | Start::Rated => None,
+            Start::Rejected => Some(M::Delete),
+            Start::Marked(m) => Some(m),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum F {
+    All,
+    Unmarked,
+    Delete,
+    Target(usize),
+}
+
+impl F {
+    fn filter(self) -> Filter {
+        match self {
+            F::All => Filter::All,
+            F::Unmarked => Filter::Unmarked,
+            F::Delete => Filter::Delete,
+            F::Target(i) => Filter::Target(TARGETS[i].into()),
+        }
+    }
+
+    fn takes(self, mark: Option<M>) -> bool {
+        match self {
+            F::All => true,
+            F::Unmarked => mark.is_none(),
+            F::Delete => mark == Some(M::Delete),
+            F::Target(i) => mark == Some(M::Move(i)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// X, 1 or 2, or 0.
+    Key(MarkKey),
+    Undo,
+    /// Right when true.
+    Turn(bool),
+    Filter(F),
+    /// Clear all, with the photos shown.
+    ClearAll,
+    /// Clear all, then undo at once.
+    ClearAndUndo,
+    /// A click on the photo at this place among those shown.
+    Click(usize),
+}
+
+#[derive(Debug, Clone)]
+struct Case {
+    starts: Vec<Start>,
+    go_to_next: bool,
+    steps: Vec<Step>,
+}
+
+fn m() -> impl Strategy<Value = M> {
+    prop_oneof![Just(M::Delete), (0..TARGETS.len()).prop_map(M::Move)]
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    let start = prop_oneof![
+        3 => Just(Start::None),
+        1 => Just(Start::Rated),
+        1 => Just(Start::Rejected),
+        2 => m().prop_map(Start::Marked),
+    ];
+    let filter = prop_oneof![
+        Just(F::All),
+        Just(F::Unmarked),
+        Just(F::Delete),
+        (0..TARGETS.len()).prop_map(F::Target),
+    ];
+    let key = prop_oneof![
+        Just(MarkKey::Delete),
+        (0..TARGETS.len()).prop_map(MarkKey::Target),
+        Just(MarkKey::Clear),
+    ];
+    let step = prop_oneof![
+        6 => key.prop_map(Step::Key),
+        3 => Just(Step::Undo),
+        1 => any::<bool>().prop_map(Step::Turn),
+        2 => filter.prop_map(Step::Filter),
+        1 => Just(Step::ClearAll),
+        1 => Just(Step::ClearAndUndo),
+        2 => (0..NAMES.len()).prop_map(Step::Click),
+    ];
+    (
+        prop::collection::vec(start, 1..=NAMES.len()),
+        any::<bool>(),
+        prop::collection::vec(step, 1..16),
+    )
+        .prop_map(|(starts, go_to_next, steps)| Case {
+            starts,
+            go_to_next,
+            steps,
+        })
+}
+
+/// A step that undo takes back.
+#[derive(Debug, Clone)]
+enum Undo {
+    /// A photo's mark, and the one it had before.
+    Mark(usize, Option<M>),
+    /// The marks that a clearing took off.
+    Clearing(Vec<(usize, M)>),
+}
+
+/// What the docs say the window shows, by the photos' places in `NAMES`.
+#[derive(Debug, Clone)]
+struct Model {
+    marks: Vec<Option<M>>,
+    /// Quarter turns to the right.
+    turns: Vec<u8>,
+    filter: F,
+    /// Whether each photo shows with the filter. It's settled when the filter is picked, and holds
+    /// until another is, so a photo whose mark changes stays in view. Undo shows the photo it goes
+    /// back to (D-127).
+    settled: Vec<bool>,
+    current: Option<usize>,
+    /// The last photo that was current, which a filter that shows no photo leaves out of view.
+    last: Option<usize>,
+    undo: Vec<Undo>,
+    go_to_next: bool,
+}
+
+impl Model {
+    fn new(case: &Case) -> Model {
+        Model {
+            marks: case.starts.iter().map(|start| start.mark()).collect(),
+            turns: vec![0; case.starts.len()],
+            filter: F::All,
+            settled: vec![true; case.starts.len()],
+            current: Some(0),
+            last: Some(0),
+            undo: Vec::new(),
+            go_to_next: case.go_to_next,
+        }
+    }
+
+    fn shown(&self) -> Vec<usize> {
+        (0..self.marks.len())
+            .filter(|&p| self.filter == F::All || self.settled[p])
+            .collect()
+    }
+
+    /// Takes the step. Then a current photo that isn't shown gives way to the first one shown. The
+    /// docs don't say which one is current when photos come into view after none was shown. The
+    /// window takes the one current before, when it's shown.
+    fn step(&mut self, step: Step) {
+        self.act(step);
+        self.settle();
+        self.last = self.current.or(self.last);
+        let shown = self.shown();
+        if !self.current.is_some_and(|p| shown.contains(&p)) {
+            let last = self.last.filter(|p| shown.contains(p));
+            self.current = last.or(shown.first().copied());
+        }
+    }
+
+    fn act(&mut self, step: Step) {
+        match step {
+            Step::Key(key) => self.press(key),
+            Step::Undo => self.take_back(),
+            Step::Turn(right) => {
+                if let Some(p) = self.current {
+                    self.turns[p] = (self.turns[p] + if right { 1 } else { 3 }) % 4;
+                }
+            }
+            Step::Filter(filter) => {
+                // Picking a filter keeps the current photo when the filter shows it. Otherwise the
+                // first photo shown becomes the current one, as `step` does.
+                if filter != self.filter {
+                    self.filter = filter;
+                    self.settled = self.marks.iter().map(|&m| filter.takes(m)).collect();
+                }
+            }
+            Step::ClearAll => self.clear_all(),
+            Step::ClearAndUndo => {
+                self.clear_all();
+                self.settle();
+                self.take_back();
+            }
+            Step::Click(i) => {
+                let shown = self.shown();
+                if !shown.is_empty() {
+                    self.current = Some(shown[i % shown.len()]);
+                }
+            }
+        }
+    }
+
+    /// X marks the current photo for delete, and 1 or 2 for a move target. The key for the mark it
+    /// has clears it, and so does 0. After a mark, the next photo shown becomes current when
+    /// Settings say so (D-18). Clearing a mark stays on the photo (D-28).
+    fn press(&mut self, key: MarkKey) {
+        let Some(p) = self.current else {
+            return;
+        };
+        let new = match key {
+            MarkKey::Clear => None,
+            MarkKey::Delete => Some(M::Delete),
+            MarkKey::Target(i) => Some(M::Move(i)),
+        };
+        let new = new.filter(|&new| self.marks[p] != Some(new));
+        if new == self.marks[p] {
+            return;
+        }
+        self.undo.push(Undo::Mark(p, self.marks[p]));
+        self.marks[p] = new;
+        if new.is_some() && self.go_to_next {
+            let shown = self.shown();
+            let at = shown.iter().position(|&s| s == p).unwrap();
+            self.current = shown.get(at + 1).or(shown.get(at)).copied();
+        }
+    }
+
+    /// While the filter shows no photo, each photo shows when its mark fits the filter now. The docs
+    /// don't say so, but the window does it, so a photo whose mark changes can come into view.
+    fn settle(&mut self) {
+        if self.filter != F::All && !self.settled.contains(&true) {
+            self.settled = self.marks.iter().map(|&m| self.filter.takes(m)).collect();
+        }
+    }
+
+    /// Takes back the last mark and goes to its photo, which stays in view (D-127). After Clear all,
+    /// it puts back every mark it took off, and the view stays on the photo it shows (D-132).
+    fn take_back(&mut self) {
+        match self.undo.pop() {
+            None => {}
+            Some(Undo::Mark(p, before)) => {
+                self.marks[p] = before;
+                self.settled[p] = true;
+                self.current = Some(p);
+            }
+            Some(Undo::Clearing(cleared)) => {
+                for (p, m) in cleared {
+                    self.marks[p] = Some(m);
+                }
+            }
+        }
+    }
+
+    /// Takes the mark off each photo shown, as one step for undo (D-30). The photos stay in view.
+    fn clear_all(&mut self) {
+        let cleared: Vec<(usize, M)> = (self.shown().into_iter())
+            .filter_map(|p| Some((p, self.marks[p]?)))
+            .collect();
+        if cleared.is_empty() {
+            return;
+        }
+        for &(p, _) in &cleared {
+            self.marks[p] = None;
+        }
+        self.undo.push(Undo::Clearing(cleared));
+    }
+}
+
+/// Makes the case's photos and sidecars in `folder`.
+fn make(case: &Case, folder: &Path) {
+    let jpeg = crate::thumbs::tests::jpeg(8, 8);
+    for (name, start) in NAMES.iter().zip(&case.starts) {
+        let path = folder.join(format!("{name}.jpg"));
+        fs::write(&path, &jpeg).unwrap();
+        let sidecar = folder.join(format!("{name}.xmp"));
+        match start {
+            Start::None => {}
+            Start::Rated => fs::write(sidecar, RATED_BETWEEN.replace("-1", "3")).unwrap(),
+            Start::Rejected => fs::write(sidecar, RATED_BETWEEN).unwrap(),
+            Start::Marked(m) => {
+                let photo = cerno_core::pair([path]).remove(0);
+                cerno_core::write_mark(&photo, Some(&m.mark())).unwrap();
+            }
+        }
+    }
+}
+
+/// The window on `folder`, once it has read the folder and every mark.
+fn open(case: &Case, folder: &Path) -> App {
+    let mut settings = Settings {
+        go_to_next: case.go_to_next,
+        ..Settings::default()
+    };
+    for (target, folder) in settings.targets.iter_mut().zip(TARGETS) {
+        target.folder = folder.into();
+    }
+    let ctx = egui::Context::default();
+    let app = App::new(&ctx, Some(folder.to_path_buf()), None);
+    let mut app = app.with_settings(None, settings, None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.is_scanning() || app.show.is_reading() {
+        assert!(Instant::now() < deadline, "the folder was never read");
+        std::thread::sleep(Duration::from_millis(1));
+        app.refresh();
+        app.poll_marks();
+        app.update_rows();
+    }
+    app
+}
+
+/// Takes in what has been written, as frames would.
+fn written(app: &mut App) {
+    (app.marks.when_written())
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the marks were never written");
+    app.poll_marks();
+    app.update_rows();
+}
+
+/// Presses Clear all with the photos shown, as the Clear marks dialog does (D-30). Gives how many
+/// marks it took off.
+fn clear_all(app: &mut App) -> usize {
+    let (Some(scan), Some(root)) = (&app.scan, &app.root) else {
+        panic!("no folder is open");
+    };
+    let scanned = scan.scanned();
+    let mut window = Window {
+        shown: &app.rows,
+        in_view: app.show.photos(),
+        all: &|| list::rows(scanned, root),
+        built_at: app.built_at,
+        looking: list::progress(scanned.is_listed(), scanned.is_done()),
+        filter: app.show.picked().map(Choice::label),
+        root,
+        marks: &mut app.marks,
+        targets: &app.settings.in_use.targets,
+    };
+    let mut live = LivePlan::default();
+    live.update(&mut window);
+    let photos: Vec<_> = live.plan.included().collect();
+    window
+        .marks
+        .clear_all(photos.iter().map(|photo| (&photo.row, &photo.mark)));
+    photos.len()
+}
+
+fn press(app: &mut App, step: Step) -> Result<(), TestCaseError> {
+    match step {
+        Step::Key(key) => app.mark(key),
+        Step::Undo => app.undo(),
+        Step::Turn(right) => app.turn(if right { Turn::Right } else { Turn::Left }),
+        Step::Filter(filter) => app.pick_filter(filter.filter()),
+        Step::ClearAll => {
+            clear_all(app);
+        }
+        Step::ClearAndUndo => {
+            written(app);
+            let folder = app.root.clone().unwrap();
+            let was = sidecars(&[&folder]);
+            let cleared = clear_all(app);
+            app.poll_marks();
+            app.update_rows();
+            app.undo();
+            written(app);
+            // With nothing to clear, the undo takes back the step before.
+            if cleared > 0 {
+                prop_assert_eq!(sidecars(&[&folder]), was, "after Clear all and undo");
+            }
+        }
+        Step::Click(i) => {
+            if !app.rows.is_empty() {
+                app.current.pick(&app.rows, i % app.rows.len());
+            }
+        }
+    }
+    app.poll_marks();
+    app.update_rows();
+    Ok(())
+}
+
+/// Checks that the window shows what the model does.
+fn same(app: &App, model: &Model, root: &Path) -> Result<(), TestCaseError> {
+    for (p, name) in NAMES.iter().enumerate().take(model.marks.len()) {
+        let key = root.join(format!("{name}.jpg"));
+        let want = model.marks[p].map(M::mark);
+        prop_assert_eq!(app.marks.get(&key), want.as_ref(), "the mark of {}", name);
+    }
+    let shown: Vec<&str> = app.rows.iter().map(|row| row.name.as_str()).collect();
+    let want: Vec<&str> = model.shown().into_iter().map(|p| NAMES[p]).collect();
+    prop_assert_eq!(shown, want, "the photos shown");
+    let current = app.current.index().map(|i| app.rows[i].name.as_str());
+    prop_assert_eq!(
+        current,
+        model.current.map(|p| NAMES[p]),
+        "the current photo"
+    );
+    Ok(())
+}
+
+fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    make(case, &root);
+    let mut app = open(case, &root);
+    let mut model = Model::new(case);
+    same(&app, &model, &root)?;
+    for &step in &case.steps {
+        press(&mut app, step)?;
+        model.step(step);
+        same(&app, &model, &root)
+            .map_err(|e| TestCaseError::fail(format!("after {step:?}: {e}")))?;
+    }
+    written(&mut app);
+    // The orientation each number of quarter turns to the right gives a photo the camera didn't turn.
+    let orientations = [None, Some(6), Some(3), Some(8)];
+    let held: BTreeMap<&str, (Option<Mark>, Option<u16>)> = (app.show.photos().iter())
+        .map(|row| {
+            let held = marks::try_read(&row.photo).expect("the sidecar reads");
+            (
+                NAMES.iter().find(|&&n| n == row.name).copied().unwrap(),
+                held,
+            )
+        })
+        .collect();
+    let want: BTreeMap<&str, (Option<Mark>, Option<u16>)> = (0..model.marks.len())
+        .map(|p| {
+            let turn = orientations[usize::from(model.turns[p])];
+            (NAMES[p], (model.marks[p].map(M::mark), turn))
+        })
+        .collect();
+    prop_assert_eq!(held, want, "the sidecars");
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn marks_undo_and_clear_all_do_what_the_docs_say(case in case()) {
+        marks_hold(&case)?;
+    }
+}
