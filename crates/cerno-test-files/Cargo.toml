@@ -1,0 +1,17 @@
+[package]
+name = "cerno-test-files"
+description = "Small photo files made in code, for Cerno's benchmarks and fuzz tests (D-20)."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# The files' EXIF and pictures, made as cerno-core's tests make theirs. The same versions as
+# cerno-core's.
+[dependencies]
+kamadak-exif = "0.6.2"
+turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }

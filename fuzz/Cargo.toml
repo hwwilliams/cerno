@@ -14,10 +14,8 @@ cargo-fuzz = true
 [dependencies]
 cerno-core = { path = "../crates/cerno-core" }
 libfuzzer-sys = "0.4.10"
-# The seeds' EXIF and pictures, made as cerno-core's tests make theirs. The same versions as
-# cerno-core's.
-kamadak-exif = "0.6.2"
-turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
+# The seeds' photo files.
+cerno-test-files = { path = "../crates/cerno-test-files" }
 # A second XML reader, which Cerno doesn't use, to check the sidecars Cerno writes.
 roxmltree = "0.21.3"
 
