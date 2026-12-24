@@ -1,0 +1,38 @@
+# The package for Arch (D-175). build-packages.sh runs it, and gives the version and the folder with
+# the files, which are built already.
+# shellcheck shell=bash disable=SC2034,SC2154
+pkgname=cerno
+pkgver=$CERNO_ARCH_VERSION
+pkgrel=1
+pkgdesc='Sort through JPEG and Fujifilm RAF shoots'
+arch=('x86_64')
+url='https://github.com/hwwilliams/cerno'
+license=('GPL-3.0-or-later')
+# glibc and libgcc are linked. Cerno opens the libraries in the others while it runs.
+depends=(
+    'dbus'
+    'fontconfig'
+    'glibc'
+    'hicolor-icon-theme'
+    'libgcc'
+    'libglvnd'
+    'libx11'
+    'libxcb'
+    'libxcursor'
+    'libxi'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'vulkan-icd-loader'
+    'wayland'
+)
+optdepends=(
+    'ca-certificates: look for a newer version'
+    'xdg-desktop-portal: choose a folder in a dialog'
+    'xdg-utils: open a photo in another app'
+)
+# The same program as in the other downloads.
+options=('!strip' '!debug')
+
+package() {
+    cp -a "$CERNO_FILES/." "$pkgdir"
+}
