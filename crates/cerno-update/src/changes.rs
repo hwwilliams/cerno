@@ -46,6 +46,22 @@ pub(crate) fn of_release(notes: &str) -> String {
     kept.trim().to_owned()
 }
 
+/// The changes that `changelog`, the text of CHANGELOG.md, lists for `version`, cut as those of a
+/// release are. Empty when the version has no heading there, such as `## 0.2.0 – 2027-01-10`.
+pub fn of_version(changelog: &str, version: Version) -> String {
+    let version = version.to_string();
+    let is_heading = |line: &str| {
+        let words = line.strip_prefix("## ").map(str::split_whitespace);
+        words.and_then(|mut words| words.next()) == Some(&version)
+    };
+    let mut rest = changelog.split_inclusive('\n');
+    if rest.any(is_heading) {
+        of_release(&rest.collect::<String>())
+    } else {
+        String::new()
+    }
+}
+
 /// How long `text` is, in rows of 80 bytes. Each line starts a row, so a flood of short lines
 /// counts as well as one line without end.
 pub(crate) fn rows(text: &str) -> usize {
@@ -149,6 +165,31 @@ mod tests {
             assert_eq!(of_release(notes), "", "{notes:?}");
         }
         assert_eq!(lines(""), []);
+    }
+
+    #[test]
+    fn the_changelog_gives_one_versions_changes() {
+        let changelog = "\
+# Changelog
+
+## Unreleased
+
+- Not yet.
+
+## 0.10.0 – 2027-03-01
+
+### Added
+
+- Tenth.
+
+## 0.1.0
+
+- First.
+";
+        let of = |version| of_version(changelog, Version::parse(version).unwrap());
+        assert_eq!(of("0.10.0"), "### Added\n\n- Tenth.");
+        assert_eq!(of("0.1.0"), "- First.");
+        assert_eq!(of("0.2.0"), "");
     }
 
     #[test]
