@@ -15,8 +15,9 @@
 //!
 //! rawler also makes a buffer for as many pixels as the raw's width and height claim, and some of
 //! its decoders do that before they check the data (#249). So Cerno refuses a raw that claims more
-//! pixels than it develops. rawler takes the size from the Fujifilm IFD, or else from the RAF
-//! header's directory, so the walk checks both.
+//! pixels than it develops. rawler takes the size from the first IFD that holds the raw's strip
+//! offsets, or else from the RAF header's directory. So the walk checks the size in every IFD it
+//! walks, and in the directory.
 
 use std::collections::HashMap;
 
@@ -98,16 +99,18 @@ pub(crate) fn check(raf: &[u8]) -> Result<(), String> {
 
 /// An error when a raw `width` × `height` pixels is more than Cerno develops. rawler turns the raw
 /// of some older cameras by 45°, into a square as wide as the raw's width plus half its height.
-/// Such a square from a narrow raw can hold far more pixels than the raw, so it may hold at most
-/// four times the limit. A raw from the GFX 50, turned that way, would take about 129 million.
+/// Such a square from a narrow raw can hold far more pixels than the raw, even when one side is 0.
+/// The walk can't tell which cameras rawler turns, so the square may hold four times the limit.
+/// A raw from the GFX 50, turned that way, would take about 129 million. Cerno still refuses a
+/// turned raw over the limit once rawler has made it.
 fn pixels(width: u64, height: u64) -> Result<(), String> {
     let turned = |a: u64, b: u64| a.saturating_add(b / 2).saturating_pow(2);
     let most = MOST_PIXELS as u64;
     if width.saturating_mul(height) > most
-        || (width > 0 && height > 0 && turned(width, height).max(turned(height, width)) > 4 * most)
+        || turned(width, height).max(turned(height, width)) > 4 * most
     {
         return Err(format!(
-            "the raw claims {width} × {height} pixels, more than Cerno develops"
+            "the raw is {width} × {height} pixels, more than Cerno develops"
         ));
     }
     Ok(())
@@ -691,13 +694,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_narrow_raw_whose_turned_square_is_too_big_is_refused() {
-        // 65,535 × 1,024 is within the limit, but turned it takes 66,047 px a side.
-        let fuji = [
-            (RAW_WIDTH, TYPE_SHORT, 1, 65535),
-            (RAW_HEIGHT, TYPE_SHORT, 1, 1024),
-        ];
-        let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
-        assert!(check(&raf).is_err());
+        // 65,535 × 1,024 is within the limit, but turned it takes 66,047 px a side. A side of 0
+        // still leaves a square as wide as the other side.
+        for (width, height) in [(65535, 1024), (65535, 0), (0, 65535)] {
+            let fuji = [
+                (RAW_WIDTH, TYPE_SHORT, 1, width),
+                (RAW_HEIGHT, TYPE_SHORT, 1, height),
+            ];
+            let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
+            assert!(check(&raf).is_err(), "{width} × {height}");
+        }
         // A raw from the GFX 50.
         let fuji = [
             (RAW_WIDTH, TYPE_SHORT, 1, 8256),
@@ -705,6 +711,20 @@ pub(crate) mod tests {
         ];
         let raf = with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji);
         assert_eq!(check(&raf), Ok(()));
+    }
+
+    #[test]
+    fn a_size_in_floating_point_counts_as_any_size_and_one_in_text_as_none() {
+        // rawler turns a float into a size, and takes 0 from text.
+        let raw = |kind| {
+            let fuji = [
+                (RAW_WIDTH, kind, 1, 1e9f32.to_bits()),
+                (RAW_HEIGHT, TYPE_SHORT, 1, 5000),
+            ];
+            with_fuji_ifd(raf_with(&[(0x010f, 2, 4, 0)], &[]), &fuji)
+        };
+        assert!(check(&raw(TYPE_FLOAT)).is_err());
+        assert_eq!(check(&raw(2)), Ok(()));
     }
 
     #[test]
@@ -719,6 +739,13 @@ pub(crate) mod tests {
         raf.extend_from_slice(&[0x01, 0x00, 0x00, 0x04, 0xff, 0xff, 0xff, 0xff]);
         let err = check(&raf).unwrap_err();
         assert!(err.contains("65535 × 65535 pixels"), "{err}");
+        // A tag with only the height gives a width of 0.
+        let mut raf = raf_with(&[(0x010f, 2, 4, 0)], &[]);
+        let directory = raf.len() as u32;
+        raf[DIRECTORY_AT..DIRECTORY_AT + 4].copy_from_slice(&directory.to_be_bytes());
+        raf.extend_from_slice(&1u32.to_be_bytes());
+        raf.extend_from_slice(&[0x01, 0x00, 0x00, 0x02, 0xff, 0xff]);
+        assert!(check(&raf).is_err());
     }
 
     #[test]
