@@ -2,10 +2,12 @@
 """Writes the Benchmarks workflow's summary: a table of each benchmark's instruction count on the
 pull request's base and on the pull request, and the change (#233).
 
-    python3 tools/bench-summary.py <gungraun JSON lines> <base>
+    python3 tools/bench-summary.py <gungraun JSON lines> [--benchmarks-changed]
 
 The JSON comes from `cargo bench ... -- --baseline=base --output-format=json`, one benchmark a
-line. The base argument is "success" when the base was benchmarked, so the JSON holds its counts too.
+line. It holds the base's counts too when the base was benchmarked. `--benchmarks-changed` says
+that the pull request changes the benchmarks or the test files, so the two sides didn't run the
+same benchmarks.
 """
 
 import json
@@ -26,21 +28,32 @@ def counts(path):
 def change(old, new):
     if old is None:
         return ""
-    if old == 0:
-        return "+∞" if new else "0.00%"
     text = f"{(new - old) / old:+.2%}"
     # A change that rounds to nothing has no sign.
     return "0.00%" if text in ("+0.00%", "-0.00%") else text
 
 
 def main():
-    path, base = sys.argv[1:3]
+    rows = list(counts(sys.argv[1]))
     print("## Instruction counts")
     print()
-    if base != "success":
+    missing = [name for name, old, _ in rows if old is None]
+    if len(missing) == len(rows):
         print(
             "The base wasn't benchmarked: it may have no benchmarks, or they failed. "
             "The step's log says which."
+        )
+        print()
+    elif missing:
+        print(
+            f"No count on the base for {', '.join(missing)}. A benchmark without one is new or "
+            "renamed, or the base's run stopped before it, which the step's log shows."
+        )
+        print()
+    if "--benchmarks-changed" in sys.argv[2:]:
+        print(
+            "This pull request changes the benchmarks or the files they make, and each side ran "
+            "its own. So a change below can come from the benchmarks rather than from Cerno."
         )
         print()
     print(
@@ -51,9 +64,12 @@ def main():
     print()
     print("| Benchmark | Base | Pull request | Change |")
     print("|---|--:|--:|--:|")
-    for name, old, new in counts(path):
+    for name, old, new in rows:
         before = "" if old is None else f"{old:,}"
         print(f"| {name} | {before} | {new:,} | {change(old, new)} |")
+    # Every benchmark runs some instructions. A count of 0 means Callgrind found nothing to count.
+    if not rows or any(new == 0 for _, _, new in rows):
+        sys.exit("A benchmark has no count, or counted 0 instructions. Callgrind counted nothing.")
 
 
 if __name__ == "__main__":
