@@ -150,7 +150,7 @@ fn case() -> impl Strategy<Value = Case> {
 }
 
 /// A step that undo takes back.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Undo {
     /// A photo's mark, and the one it had before.
     Mark(usize, Option<M>),
@@ -159,7 +159,7 @@ enum Undo {
 }
 
 /// What the docs say the window shows, by the photos' places in `NAMES`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Model {
     marks: Vec<Option<M>>,
     /// Quarter turns to the right.
@@ -191,9 +191,21 @@ impl Model {
     }
 
     fn shown(&self) -> Vec<usize> {
-        (0..self.marks.len())
-            .filter(|&p| self.filter == F::All || self.settled[p])
-            .collect()
+        (0..self.marks.len()).filter(|&p| self.settled[p]).collect()
+    }
+
+    /// The names of the photos shown, with the current one's in capitals.
+    fn shown_text(&self) -> String {
+        let name = |p: usize| match self.current == Some(p) {
+            true => NAMES[p].to_uppercase(),
+            false => NAMES[p].to_owned(),
+        };
+        self.shown().into_iter().map(name).collect()
+    }
+
+    /// Whether each photo's mark fits the filter.
+    fn fits(&self) -> Vec<bool> {
+        self.marks.iter().map(|&m| self.filter.takes(m)).collect()
     }
 
     /// Takes the step. Then a current photo that isn't shown gives way to the first one shown. The
@@ -224,7 +236,7 @@ impl Model {
                 // first photo shown becomes the current one, as `step` does.
                 if filter != self.filter {
                     self.filter = filter;
-                    self.settled = self.marks.iter().map(|&m| filter.takes(m)).collect();
+                    self.settled = self.fits();
                 }
             }
             Step::ClearAll => self.clear_all(),
@@ -270,8 +282,8 @@ impl Model {
     /// While the filter shows no photo, each photo shows when its mark fits the filter now. The docs
     /// don't say so, but the window does it, so a photo whose mark changes can come into view.
     fn settle(&mut self) {
-        if self.filter != F::All && !self.settled.contains(&true) {
-            self.settled = self.marks.iter().map(|&m| self.filter.takes(m)).collect();
+        if !self.settled.contains(&true) {
+            self.settled = self.fits();
         }
     }
 
@@ -339,15 +351,16 @@ fn open(case: &Case, folder: &Path) -> App {
     let ctx = egui::Context::default();
     let app = App::new(&ctx, Some(folder.to_path_buf()), None);
     let mut app = app.with_settings(None, settings, None);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while app.is_scanning() || app.show.is_reading() {
-        assert!(Instant::now() < deadline, "the folder was never read");
-        std::thread::sleep(Duration::from_millis(1));
-        app.refresh();
-        app.poll_marks();
-        app.update_rows();
-    }
+    tests::settle(&mut app);
+    tests::read_marks(&mut app);
     app
+}
+
+/// Takes in the marks, the folder's changes and the photos shown, as each frame does.
+fn frame(app: &mut App) {
+    app.poll_marks();
+    app.refresh();
+    app.update_rows();
 }
 
 /// Takes in what has been written, as frames would.
@@ -355,8 +368,7 @@ fn written(app: &mut App) {
     (app.marks.when_written())
         .recv_timeout(Duration::from_secs(10))
         .expect("the marks were never written");
-    app.poll_marks();
-    app.update_rows();
+    frame(app);
 }
 
 /// Presses Clear all with the photos shown, as the Clear marks dialog does (D-30). Gives how many
@@ -371,7 +383,7 @@ fn clear_all(app: &mut App) -> usize {
         in_view: app.show.photos(),
         all: &|| list::rows(scanned, root),
         built_at: app.built_at,
-        looking: list::progress(scanned.is_listed(), scanned.is_done()),
+        looking: app.looking(scanned),
         filter: app.show.picked().map(Choice::label),
         root,
         marks: &mut app.marks,
@@ -379,6 +391,8 @@ fn clear_all(app: &mut App) -> usize {
     };
     let mut live = LivePlan::default();
     live.update(&mut window);
+    // Clear is on once every mark is read.
+    assert!(!live.is_waiting(window.looking), "Clear is off");
     let photos: Vec<_> = live.plan.included().collect();
     window
         .marks
@@ -400,8 +414,7 @@ fn press(app: &mut App, step: Step) -> Result<(), TestCaseError> {
             let folder = app.root.clone().unwrap();
             let was = sidecars(&[&folder]);
             let cleared = clear_all(app);
-            app.poll_marks();
-            app.update_rows();
+            frame(app);
             app.undo();
             written(app);
             // With nothing to clear, the undo takes back the step before.
@@ -409,14 +422,16 @@ fn press(app: &mut App, step: Step) -> Result<(), TestCaseError> {
                 prop_assert_eq!(sidecars(&[&folder]), was, "after Clear all and undo");
             }
         }
+        // As `click_photo` does without Ctrl or Cmd.
         Step::Click(i) => {
             if !app.rows.is_empty() {
+                app.selection.clear();
                 app.current.pick(&app.rows, i % app.rows.len());
+                app.in_view = true;
             }
         }
     }
-    app.poll_marks();
-    app.update_rows();
+    frame(app);
     Ok(())
 }
 
@@ -427,14 +442,10 @@ fn same(app: &App, model: &Model, root: &Path) -> Result<(), TestCaseError> {
         let want = model.marks[p].map(M::mark);
         prop_assert_eq!(app.marks.get(&key), want.as_ref(), "the mark of {}", name);
     }
-    let shown: Vec<&str> = app.rows.iter().map(|row| row.name.as_str()).collect();
-    let want: Vec<&str> = model.shown().into_iter().map(|p| NAMES[p]).collect();
-    prop_assert_eq!(shown, want, "the photos shown");
-    let current = app.current.index().map(|i| app.rows[i].name.as_str());
     prop_assert_eq!(
-        current,
-        model.current.map(|p| NAMES[p]),
-        "the current photo"
+        tests::shown(app),
+        model.shown_text(),
+        "the photos shown, with the current one in capitals"
     );
     Ok(())
 }
@@ -455,19 +466,16 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     written(&mut app);
     // The orientation each number of quarter turns to the right gives a photo the camera didn't turn.
     let orientations = [None, Some(6), Some(3), Some(8)];
-    let held: BTreeMap<&str, (Option<Mark>, Option<u16>)> = (app.show.photos().iter())
+    let held: BTreeMap<String, _> = (app.show.photos().iter())
         .map(|row| {
             let held = marks::try_read(&row.photo).expect("the sidecar reads");
-            (
-                NAMES.iter().find(|&&n| n == row.name).copied().unwrap(),
-                held,
-            )
+            (row.name.clone(), held)
         })
         .collect();
-    let want: BTreeMap<&str, (Option<Mark>, Option<u16>)> = (0..model.marks.len())
+    let want: BTreeMap<String, _> = (0..model.marks.len())
         .map(|p| {
             let turn = orientations[usize::from(model.turns[p])];
-            (NAMES[p], (model.marks[p].map(M::mark), turn))
+            (NAMES[p].to_owned(), (model.marks[p].map(M::mark), turn))
         })
         .collect();
     prop_assert_eq!(held, want, "the sidecars");
