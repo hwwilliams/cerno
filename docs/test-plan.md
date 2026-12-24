@@ -47,6 +47,7 @@ Branch protection on `main` holds these rules (#26, #122). They apply to the rep
 - A pull request merges only when `check (ubuntu-22.04)` and `check (macos)` have passed. A Mac check skipped for want of the label counts as passed.
 - Every review conversation on the pull request has to be resolved before it merges.
 - The Audit check isn't required. It runs on a pull request only when the dependencies change, so GitHub would wait for it forever on every other pull request.
+- The Benchmarks check isn't required either, since its result is information only (D-168).
 - GitHub refuses a force push to `main`. It also refuses to delete `main`.
 
 GitHub checks every pull request in a stack against these rules, as if each one targeted `main`. So when a stack merges, the chosen pull request and every one below it have to pass them.
@@ -242,7 +243,9 @@ Callgrind runs a program's threads one at a time. Threads that wait on each othe
 
 gungraun counts only inside the functions whose names hold its wrapper module, `__gungraun_wrapper_mod`, which holds each benchmark. A closure written inside a benchmark puts that name into the generic functions it's passed to, such as rayon's, and the count then stops inside them. This is why a benchmark passes a named function to `Files::run`.
 
-To run them, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
+The Benchmarks workflow (`.github/workflows/bench.yml`) runs them on each pull request that changes `crates/cerno-core`, `crates/cerno-test-files`, the summary script or the workflow. A pull request that changes only `Cargo.lock` starts no run. The workflow benchmarks the pull request's base first and then the pull request, on the same runner, so both counts come from the same computer. It then writes a table to the run's summary, with each benchmark's count on the base and on the pull request, and the change. Each side runs its own benchmarks and test files, so a change to a benchmark shows in its count too, and the summary says when one changed. A benchmark with no count on the base is new or renamed, or the base's run stopped before it, and the summary says so. A rise doesn't fail the run. It fails only when a benchmark on the pull request fails, or when Callgrind counts 0 instructions for one. The run uses the ubuntu-24.04 runner. The ubuntu-22.04 runner's Valgrind 3.18 can't read the v0 names that Rust now gives functions, so it counted nothing there (2026-12-23).
+
+To run them on a computer, install Valgrind and gungraun's runner. The runner has to be the version of gungraun in `Cargo.lock`, which `cargo pkgid gungraun-runner` prints after its `@`. Then start the benchmarks:
 
 ```
 cargo install gungraun-runner --locked --version "$(cargo pkgid gungraun-runner | sed 's/.*@//')"
