@@ -12,6 +12,8 @@ pub mod export;
 mod file;
 mod folders;
 pub mod instance;
+#[cfg(test)]
+mod kills;
 pub mod log_file;
 mod maker_notes;
 pub mod metadata;
