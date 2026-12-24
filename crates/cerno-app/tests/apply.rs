@@ -168,9 +168,26 @@ fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
     });
 }
 
+/// Clicks the plan's button until it takes the click. News of a file from the system can come at any
+/// time, and late on a Mac. Its mark is then read again, and the button is off for a moment.
 fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
-    wait_for_plan(harness, apply);
-    harness.get_by_label(apply).click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Back goes once the marks are being applied.
+    while harness.query_by_label("Back").is_some() {
+        assert!(Instant::now() < deadline, "{apply} never took a click");
+        wait_for_plan(harness, apply);
+        harness.get_by_label(apply).click();
+        harness.step();
+        // The frame that takes the click still draws Back.
+        harness.step();
+    }
+}
+
+/// Adds the marks in other folders to the plan, once they've been read and there are `count`.
+fn include_others(harness: &mut Harness<'_, App>, count: usize) {
+    let label = format!("Include marks in other folders ({count})");
+    wait_for(harness, &label);
+    harness.get_by_label(&label).click();
 }
 
 fn is_open(harness: &Harness<'_, App>) -> bool {
@@ -312,10 +329,8 @@ fn a_group_and_the_marks_in_other_folders_can_be_ticked() {
     harness.get_by_label("day1").click();
     harness.run();
     open_plan(&mut harness, "Apply 2 marks");
-    harness
-        .get_by_label("Include marks in other folders (1)")
-        .click();
-    wait_for(&mut harness, "Apply 3 marks");
+    include_others(&mut harness, 1);
+    wait_for_plan(&mut harness, "Apply 3 marks");
     harness.get_by_label("Move to the trash, day2, 1 photo, 1 file");
     harness
         .get_by_label("Move to the trash, day1, 1 photo, 1 file")
@@ -476,9 +491,7 @@ fn the_button_under_the_filters_opens_the_plan() {
     let button = "Apply 1 mark, shows the plan first";
     harness.get_by_label(button).click();
     wait_for(&mut harness, "Apply 1 mark");
-    harness
-        .get_by_label("Include marks in other folders (1)")
-        .click();
+    include_others(&mut harness, 1);
     click_apply(&mut harness, "Apply 2 marks");
     wait_for(&mut harness, "Done: 2 to the trash (2 files).");
     // Now no photo has one.
