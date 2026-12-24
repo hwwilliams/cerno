@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::DateTime;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::details::{Frame, ShotDetails, details_with};
@@ -715,8 +716,8 @@ impl Inner {
                     lens: r.get(4)?,
                     film_simulation: r.get(5)?,
                     taken: taken
-                        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-                        .map(|at| at.naive_utc()),
+                        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+                        .map(|at| TimeZone::UTC.to_datetime(at)),
                     focus: x.zip(y).map(<[f64; 2]>::from),
                     frame: number.map(|number| Frame {
                         number,
@@ -753,7 +754,10 @@ impl Inner {
                 details.lens,
                 details.film_simulation,
                 // The camera's clock, kept as if it were UTC.
-                details.taken.map(|at| at.and_utc().timestamp()),
+                details
+                    .taken
+                    .and_then(|at| TimeZone::UTC.to_timestamp(at).ok())
+                    .map(|at| at.as_second()),
                 details.focus.map(|[x, _]| x),
                 details.focus.map(|[_, y]| y),
                 details.frame.map(|frame| frame.number),

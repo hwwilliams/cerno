@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::capture::sort_time;
 use crate::pairing::Photo;
@@ -33,7 +33,7 @@ pub(crate) enum Update {
     Listed,
     /// Sort times (D-32, D-76) for photos already sent, by the path of the photo's JPEG, or its
     /// RAF when it has no JPEG.
-    Times(Vec<(PathBuf, DateTime<Utc>)>),
+    Times(Vec<(PathBuf, Timestamp)>),
     /// The top folder couldn't be read. Nothing follows.
     Failed(io::Error),
     /// Everything has been sent.
@@ -253,7 +253,7 @@ fn read_times(
     photos: &[Photo],
     out: &Out,
     threads: usize,
-    time: impl Fn(&Photo) -> DateTime<Utc> + Sync,
+    time: impl Fn(&Photo) -> Timestamp + Sync,
 ) -> bool {
     let next = AtomicUsize::new(0);
     thread::scope(|s| {
@@ -286,7 +286,7 @@ fn read_times(
 pub struct Scanned {
     tree: Option<Folder>,
     listed: bool,
-    times: HashMap<PathBuf, DateTime<Utc>>,
+    times: HashMap<PathBuf, Timestamp>,
     error: Option<io::Error>,
     done: bool,
     unsettled: HashSet<PathBuf>,
@@ -379,7 +379,7 @@ impl Scanned {
 
     /// The photo's sort time, once the scan has read it. A tree with no subfolders never sorts
     /// by time, so its times aren't read.
-    pub fn time(&self, photo: &Photo) -> Option<DateTime<Utc>> {
+    pub fn time(&self, photo: &Photo) -> Option<Timestamp> {
         self.times.get(photo.key()?).copied()
     }
 
@@ -394,7 +394,7 @@ impl Scanned {
     pub fn view_leaving_out(&self, path: &Path, export: &ExportFolder) -> Option<View<'_>> {
         let folder = self.tree.as_ref()?.find(path)?;
         Some(View::leaving_out(folder, export, |p| {
-            self.time(p).unwrap_or(DateTime::<Utc>::MAX_UTC)
+            self.time(p).unwrap_or(Timestamp::MAX)
         }))
     }
 }
@@ -413,14 +413,14 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             File::create(&path)
                 .unwrap()
-                .set_modified(at(*minute).into())
+                .set_modified(at(*minute).try_into().unwrap())
                 .unwrap();
         }
         tmp
     }
 
-    fn at(minute: i64) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH + chrono::TimeDelta::minutes(minute)
+    fn at(minute: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_mins(minute)
     }
 
     fn bases(view: &View) -> Vec<String> {

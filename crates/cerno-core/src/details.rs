@@ -4,8 +4,8 @@
 use std::io;
 use std::path::Path;
 
-use chrono::NaiveDateTime;
 use exif::{Exif, In, Tag, Value};
+use jiff::civil::DateTime;
 
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
@@ -40,7 +40,7 @@ pub struct ShotDetails {
     /// The Fujifilm film simulation's name.
     pub film_simulation: Option<String>,
     /// When the photo was taken, by the camera's own clock.
-    pub taken: Option<NaiveDateTime>,
+    pub taken: Option<DateTime>,
     /// Where a Fujifilm camera focused, as parts of the width and height of the photo as it's stored:
     /// from (0, 0) at its top left to (1, 1) at its bottom right. `orient_point` turns it as the
     /// photo's picture is turned.
@@ -152,7 +152,8 @@ impl ShotDetails {
 
     /// When the photo was taken, such as "2026-12-20 13:25".
     pub fn taken_text(&self) -> Option<String> {
-        self.taken.map(|at| at.format("%Y-%m-%d %H:%M").to_string())
+        self.taken
+            .map(|at| at.strftime("%Y-%m-%d %H:%M").to_string())
     }
 }
 
@@ -543,7 +544,11 @@ pub(crate) mod tests {
             assert!(near(ours.iso.map(Into::into), theirs[2]), "{name}: {line}");
             assert!(near(ours.focal_length, theirs[3]), "{name}: {line}");
             assert_eq!(ours.lens.as_deref().unwrap_or("-"), theirs[4], "{name}");
-            let taken = ours.taken.unwrap().format("%Y:%m:%d %H:%M:%S").to_string();
+            let taken = ours
+                .taken
+                .unwrap()
+                .strftime("%Y:%m:%d %H:%M:%S")
+                .to_string();
             assert_eq!(taken, theirs[5], "{name}");
             let codes = [(FILM_MODE, theirs[6]), (SATURATION, theirs[7])];
             let codes: Vec<(u16, u16)> = codes
