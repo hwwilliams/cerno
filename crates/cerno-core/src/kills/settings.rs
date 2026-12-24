@@ -75,5 +75,5 @@ kill_tests!(
     Saves,
     a_killed_settings_save_leaves_the_old_file_or_the_new,
     many_killed_settings_saves,
-    "kills settings saves 10,000 times, or as many as CERNO_KILLS says"
+    "kills settings saves as many times as CERNO_KILLS says"
 );

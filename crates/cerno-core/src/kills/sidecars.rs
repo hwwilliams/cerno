@@ -54,5 +54,5 @@ kill_tests!(
     Marks,
     a_killed_sidecar_write_leaves_the_old_sidecar_or_the_new,
     many_killed_sidecar_writes,
-    "kills sidecar writes 10,000 times, or as many as CERNO_KILLS says"
+    "kills sidecar writes as many times as CERNO_KILLS says"
 );
