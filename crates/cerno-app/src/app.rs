@@ -6611,6 +6611,7 @@ mod tests {
         harness.get_by_label(crate::updated::CLOSE).click();
         harness.run();
         assert!(harness.query_by_label(&message).is_none());
+        assert!(!harness.state().updated.is_dialog_open());
     }
 
     #[test]
