@@ -811,12 +811,6 @@ impl App {
         }
     }
 
-    /// The top folder, once its scan has read it.
-    fn opened_root(&self) -> Option<&Path> {
-        self.scan.as_ref()?.scanned().tree()?;
-        self.root.as_deref()
-    }
-
     fn selected_folder(&self) -> Option<&Folder> {
         let tree = self.scan.as_ref()?.scanned().tree()?;
         tree.find(self.selected.as_deref()?)
@@ -842,7 +836,7 @@ impl App {
         ui.spacing_mut().interact_size.y = tools::HEIGHT;
         ui.horizontal(|ui| {
             if ui.button(OPEN_FOLDER).clicked() {
-                self.pick_folder();
+                self.pick_folder(ui.ctx());
             }
             // The buttons keep their width and their place, and the path gets the rest.
             let gap = ui.spacing().item_spacing.x;
@@ -1220,7 +1214,7 @@ impl App {
             });
         }
         if clicked {
-            self.pick_folder();
+            self.pick_folder(ui.ctx());
             // Draw this frame again, so the button doesn't show for a frame once a folder is open.
             ui.ctx().request_discard("a folder may be open now");
         }
@@ -2278,7 +2272,7 @@ impl App {
     /// version on the same folder.
     fn update_clicked(&mut self, ctx: &egui::Context) {
         if self.installing.is_done() {
-            self.restart.ask(self.opened_root().map(Path::to_path_buf));
+            self.restart.ask(self.root.clone());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if let Some(newer) = self.updates.newer() {
             self.update_dialog.open(newer.clone());
@@ -2407,8 +2401,10 @@ impl App {
 }
 
 impl App {
-    /// Asks for a folder with the system's picker, and opens the one picked.
-    fn pick_folder(&mut self) {
+    /// Asks for a folder with the system's picker, and opens the one picked. An Enter that pressed the
+    /// button is spent, or it would open full view on the folder too.
+    fn pick_folder(&mut self, ctx: &egui::Context) {
+        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if let Some(folder) = (self.settings.pick_folder)(None) {
             self.open_picked(folder);
         }
@@ -2885,10 +2881,11 @@ fn forget_scroll(ui: &egui::Ui, salt: &str) {
 }
 
 /// Drops what egui keeps about the scroll area with `salt` when `count` went up since the area was last
-/// drawn. A new id for each count would do the same, but egui keeps each id until Cerno closes.
+/// drawn. A new id for each count would do the same, but egui keeps each id until Cerno closes. The
+/// first count has nothing to drop, since a start does that.
 fn start_afresh(ui: &egui::Ui, salt: &str, count: u64) {
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
-    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default(id), count));
+    let last = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 1), count));
     if last != count {
         forget_scroll(ui, salt);
     }
@@ -5635,6 +5632,22 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_the_top_bars_button_opens_the_folder_and_not_full_view() {
+        let tmp = shoot(&["a.jpg"]);
+        let folder = tmp.path().to_path_buf();
+        let mut harness = empty_window([900.0, 700.0]);
+        harness.state_mut().settings.pick_folder = Box::new(move |_| Some(folder.clone()));
+        harness.run();
+        // Tab reaches it first.
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.step();
+        assert_eq!(harness.state().root.as_deref(), Some(tmp.path()));
+        assert!(!harness.state().full_view);
+    }
+
+    #[test]
     fn a_window_with_no_folder_offers_a_drop_only_where_it_takes_one() {
         for takes_drops in [true, false] {
             let app = App::new(&egui::Context::default(), None, None).with_drops(takes_drops);
@@ -6592,14 +6605,23 @@ mod tests {
     }
 
     #[test]
-    fn with_no_folder_open_the_new_version_starts_with_none() {
-        let mut harness = offering_an_update(Arc::new(|_, _, _| Ok(())));
-        let restart = harness.state().restart.clone();
-        harness.get_by_label(crate::update_dialog::INSTALL).click();
-        step_until(&mut harness, |h| h.query_by_label(RESTART).is_some());
-        harness.get_by_label(RESTART).click();
-        harness.run_ok();
-        assert_eq!(restart.take(), Some(None));
+    fn the_new_version_starts_on_a_folder_that_cant_be_read_too_and_on_none_with_none_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        for folder in [None, Some(tmp.path().join("gone"))] {
+            let mut harness = offering_an_update(Arc::new(|_, _, _| Ok(())));
+            let restart = harness.state().restart.clone();
+            harness.get_by_label(crate::update_dialog::INSTALL).click();
+            step_until(&mut harness, |h| h.query_by_label(RESTART).is_some());
+            if let Some(folder) = &folder {
+                harness.state_mut().open(folder.clone());
+                step_until(&mut harness, |h| {
+                    h.query_by_label_contains("Can't open").is_some()
+                });
+            }
+            harness.get_by_label(RESTART).click();
+            harness.run_ok();
+            assert_eq!(restart.take(), Some(folder));
+        }
     }
 
     #[test]

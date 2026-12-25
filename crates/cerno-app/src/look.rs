@@ -313,7 +313,7 @@ pub fn name_for_readers(control: &egui::Response, name: String) {
     ctx.accesskit_node_builder(control.id, |node| node.set_label(name));
 }
 
-/// The button that finishes a dialog, which stands out from the others.
+/// The main button of a dialog or a view, which stands out from the others.
 pub fn finish_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(bold_text(text).color(ON_FINISH)).fill(FINISH)
 }
