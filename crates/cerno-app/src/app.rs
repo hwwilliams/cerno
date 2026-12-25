@@ -6441,10 +6441,13 @@ mod tests {
         assert!(is_open_on(&harness, photo.parent().unwrap()));
     }
 
-    /// The current photo's picture. The logo is an image too.
+    /// The current photo's picture. The logo and the focus point are images too (D-98), so it's
+    /// found by its label.
     fn the_picture<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
-        harness.get_by(|node| {
-            node.role() == egui::accesskit::Role::Image && node.label().as_deref() != Some("Cerno")
+        let starts = ["Picture of ", "Loading the picture of ", "Can't show "];
+        harness.get_by(move |node| {
+            let is_picture = |label: String| starts.iter().any(|start| label.starts_with(start));
+            node.role() == egui::accesskit::Role::Image && node.label().is_some_and(is_picture)
         })
     }
 
