@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::picture::{Picture, Size, invalid, upright};
+use crate::picture::{Picture, Size, invalid, pixel_count, upright};
 use crate::{gif, png, webp};
 
 /// A format that can only be looked at.
@@ -37,6 +37,8 @@ impl Format {
     }
 }
 
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
 /// The most pixels a file may have and still be read beside others for a thumbnail.
 const MOST_SHARED: usize = 4096 * 4096;
 
@@ -51,6 +53,15 @@ pub(crate) enum For {
 }
 
 impl For {
+    /// Checks the size that a file claims, then waits as `turn` does.
+    pub(crate) fn admit(
+        self,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<MutexGuard<'static, ()>>, Error> {
+        Ok(self.turn(pixel_count(width as usize, height as usize)?))
+    }
+
     /// Waits until a file of this many `pixels` may be read. The file's turn lasts as long as what
     /// this gives.
     pub(crate) fn turn(self, pixels: usize) -> Option<MutexGuard<'static, ()>> {
@@ -79,10 +90,39 @@ pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> i
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::picture::load_picture;
+    use crate::preview::tests::photo;
+    use crate::thumb::{Rgb, make_thumbnail};
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
+
+    /// The picture in a file of this `format`, at most 100 px long.
+    pub(crate) fn read(format: Format, bytes: &[u8]) -> io::Result<Rgb> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a");
+        std::fs::write(&path, bytes).unwrap();
+        Ok(picture(format, &path, Size::long_side(100), For::Picture)?.rgb)
+    }
+
+    #[test]
+    fn each_format_gives_a_picture_and_a_thumbnail() {
+        let red = [255, 0, 0];
+        for (name, file) in [
+            ("a.PNG", cerno_test_files::png(600, 300, red)),
+            ("a.WebP", cerno_test_files::webp(600, 300, red)),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let photo = photo(tmp.path(), &[(name, file)]);
+            let picture = load_picture(&photo, Size::long_side(200)).unwrap();
+            assert_eq!((picture.rgb.width, picture.rgb.height), (200, 100));
+            assert_eq!(picture.full, (600, 300));
+            assert!(picture.rgb.pixels.chunks(3).all(|pixel| pixel == red));
+            let thumbnail = make_thumbnail(&photo).unwrap();
+            assert_eq!((thumbnail.width, thumbnail.height), (512, 256));
+        }
+    }
 
     #[test]
     fn big_files_take_turns_for_thumbnails_alone() {

@@ -7,7 +7,7 @@ use std::path::Path;
 use image_webp::WebPDecoder;
 
 use crate::flat::{Channels, Decoded};
-use crate::picture::{invalid, pixel_count};
+use crate::picture::invalid;
 use crate::thumb::Rgb;
 use crate::view_only::For;
 
@@ -26,8 +26,7 @@ fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
     let mut decoder = WebPDecoder::new(BufReader::new(file))?;
     decoder.set_memory_limit(MOST_METADATA);
     let (width, height) = decoder.dimensions();
-    let count = pixel_count(width as usize, height as usize)?;
-    let _turn = whom.turn(count);
+    let _turn = whom.admit(width, height)?;
     let channels = if decoder.has_alpha() {
         Channels::Rgba
     } else {
@@ -45,26 +44,16 @@ fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
         pixels,
         // Damage in either leaves the picture as it is.
         icc: decoder.icc_profile().ok().flatten(),
-        exif: decoder.exif_metadata().ok().flatten().map(without_name),
+        exif: decoder.exif_metadata().ok().flatten(),
     };
     Ok(decoded.flat())
-}
-
-/// The EXIF block from its TIFF header on. Some programs put the name that a JPEG has before it.
-fn without_name(mut exif: Vec<u8>) -> Vec<u8> {
-    if exif.starts_with(b"Exif\0\0") {
-        exif.drain(..6);
-    }
-    exif
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::colour::tests::{ADOBE, adobe_in_srgb, near};
-    use crate::picture::{Size, load_picture};
-    use crate::preview::tests::{exif_block, photo};
-    use crate::thumb::make_thumbnail;
+    use crate::preview::tests::exif_block;
     use crate::view_only::{self, Format};
     use cerno_test_files::webp;
     use exif::{Tag, Value};
@@ -76,10 +65,7 @@ mod tests {
     const WHITE: [u8; 3] = [255; 3];
 
     fn read(bytes: &[u8]) -> io::Result<Rgb> {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("a.webp");
-        std::fs::write(&path, bytes).unwrap();
-        Ok(view_only::picture(Format::WebP, &path, Size::long_side(100), For::Picture)?.rgb)
+        view_only::tests::read(Format::WebP, bytes)
     }
 
     /// A WebP one pixel high, holding `data`, with what `add` puts in it.
@@ -107,18 +93,6 @@ mod tests {
     /// The bytes of `n`, as WebP holds sizes: three of them, the lowest first.
     fn three(n: u32) -> Vec<u8> {
         n.to_le_bytes()[..3].to_vec()
-    }
-
-    #[test]
-    fn a_webp_gives_a_picture_and_a_thumbnail() {
-        let tmp = tempfile::tempdir().unwrap();
-        let photo = photo(tmp.path(), &[("a.WebP", webp(600, 300, RED))]);
-        let picture = load_picture(&photo, Size::long_side(200)).unwrap();
-        assert_eq!((picture.rgb.width, picture.rgb.height), (200, 100));
-        assert_eq!(picture.full, (600, 300));
-        assert!(picture.rgb.pixels.chunks(3).all(|pixel| pixel == RED));
-        let thumbnail = make_thumbnail(&photo).unwrap();
-        assert_eq!((thumbnail.width, thumbnail.height), (512, 256));
     }
 
     #[test]

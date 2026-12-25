@@ -82,7 +82,8 @@ Unit tests sit next to their code. They cover:
 - **Selecting photos:** Ctrl/Cmd+click in both layouts, and what selects no photo: a plain click, Esc, another folder and another filter (#149). A photo that leaves the view leaves the selection, and one that gets or loses its JPEG stays. A mark with photos selected writes only the current photo's sidecar. Window tests check the outlines, the count in the status bar and the room it takes from the mark keys.
 - **GIFs:** the first frame of a still and an animated GIF, with see-through areas, a frame smaller or bigger than the picture, and interlaced lines (#360). A damaged GIF and one that claims a huge picture give an error. A GIF can't be marked, turned or exported, and it stays when a photo with its base name moves.
 - **PNGs:** pictures in color, in gray and with a palette, with 1, 8 and 16 bits, with see-through areas and with color profiles (#368). One with an orientation shows upright, and an animated one shows its first frame. A damaged PNG and one that claims a huge picture give an error.
-- **WebPs:** the same as for PNGs, but for the kinds of pixels (#368). Big view-only files are read one at a time for their thumbnails.
+- **WebPs:** the same cases as for PNGs, except the different kinds of pixels (#368).
+- **Every view-only file:** a big one is read alone for its thumbnail, so a folder of them can't use up the memory (#368).
 - **Going to unmarked photos:** U and Shift+U skip marked photos in both layouts and in full view, even ones whose marks haven't been read yet. They also skip photos that can't be marked (#46).
 - **Filter by mark:** the photos each filter shows and its count, photos that stay in view after a new mark or an undo, and a mark that can't be written (#11).
 - **The turn keys:** the picture and the thumbnail after a turn, after four turns and after a restart, a turn and a mark in the same moment, and a turn that can't be written (#50).

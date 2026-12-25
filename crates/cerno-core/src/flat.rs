@@ -6,6 +6,9 @@ use crate::colour::{built_in, convert, gray_levels};
 use crate::preview::exif_orientation;
 use crate::thumb::Rgb;
 
+/// What comes before the EXIF in a JPEG. Some programs put it in other formats too.
+const EXIF_NAME: &[u8] = b"Exif\0\0";
+
 /// What each pixel of a decoded picture holds, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Channels {
@@ -23,7 +26,7 @@ pub(crate) struct Decoded {
     pub pixels: Vec<u8>,
     /// The colour profile built into the file.
     pub icc: Option<Vec<u8>>,
-    /// The file's EXIF, from its TIFF header on.
+    /// The file's EXIF, with or without the name that a JPEG has before it.
     pub exif: Option<Vec<u8>>,
 }
 
@@ -58,7 +61,11 @@ impl Decoded {
                 pixels
             }
         };
-        let orientation = self.exif.and_then(exif_orientation).unwrap_or(1);
+        let exif = self.exif.map(|exif| match exif.strip_prefix(EXIF_NAME) {
+            Some(tiff) => tiff.to_vec(),
+            None => exif,
+        });
+        let orientation = exif.and_then(exif_orientation).unwrap_or(1);
         let rgb = Rgb {
             width: self.width,
             height: self.height,
