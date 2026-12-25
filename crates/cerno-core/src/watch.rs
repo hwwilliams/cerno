@@ -45,7 +45,8 @@ const FILLED_LATELY: Duration = Duration::from_secs(600);
 pub struct Change {
     /// The photo as it is now.
     pub photo: Photo,
-    /// Its RAF, its JPEG or its GIF changed, came or went, or the photo is new. Otherwise only its sidecar did.
+    /// Its RAF, its JPEG or its view-only file changed, came or went, or the photo is new.
+    /// Otherwise only its sidecar did.
     pub files: bool,
 }
 
@@ -674,10 +675,10 @@ impl<'a> Follower<'a> {
             };
             let kind = file_type(path);
             let files = !matches!(kind, Some(FileType::Xmp));
-            let is_gif = matches!(kind, Some(FileType::Gif));
-            // A GIF and a photo with its name change apart (D-180).
-            let of_kind = |photo: &&Photo| photo.gif().is_some() == is_gif;
-            for photo in named(photos, base).iter().filter(of_kind) {
+            let alone = matches!(kind, Some(FileType::ViewOnly(_))).then_some(path.as_path());
+            // A view-only file changes apart from the others with its name (D-180).
+            let has_it = |photo: &&Photo| photo.view_only_file() == alone;
+            for photo in named(photos, base).iter().filter(has_it) {
                 if let Some(key) = photo.key() {
                     let photo = photo.clone();
                     let change = Change {
@@ -994,15 +995,16 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_and_the_photo_with_its_name_change_apart() {
-        let tmp = shoot(&["a.jpg", "a.gif"]);
+    fn view_only_files_and_the_photo_with_their_name_change_apart() {
+        let tmp = shoot(&["a.jpg", "a.gif", "a.png"]);
         let mut scan = watch(tmp.path());
         let_late_news_pass(&mut scan);
-        for (file, is_gif) in [("a.gif", true), ("a.jpg", false), ("a.gif", true)] {
-            fs::write(tmp.path().join(file), b"other").unwrap();
+        for file in ["a.gif", "a.png", "a.jpg", "a.gif"] {
+            let path = tmp.path().join(file);
+            fs::write(&path, b"other").unwrap();
             let change = change(&mut scan, "a");
             assert!(change.files);
-            assert_eq!(change.photo.gif().is_some(), is_gif, "{file}");
+            assert_eq!(change.photo.key(), Some(&*path));
         }
     }
 

@@ -8,13 +8,13 @@ use std::time::Instant;
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::develop::{cut_to_shape, develop_raw};
-use crate::gif::first_frame;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, decompressor, scale_for};
+use crate::view_only::{self, For};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
@@ -79,14 +79,14 @@ pub struct Picture {
 /// is asked for than the preview holds, as at 100%, and when the preview won't load. A photo with
 /// only a RAF shows no more than its preview here, since the raw is slow to develop (D-22). A JPEG
 /// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
-/// filter. A GIF shows its first frame (D-180).
+/// filter. A view-only file, such as a GIF, shows its whole picture (D-180).
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     timed(photo, "load", || load(photo, wanted))
 }
 
 fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
-    if let Some(gif) = photo.gif() {
-        return still(gif, wanted);
+    if let Some((format, path)) = photo.view_only() {
+        return view_only::picture(format, path, wanted, For::Picture);
     }
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
@@ -228,16 +228,12 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     })
 }
 
-/// The first frame of the GIF.
-fn still(gif: &Path, wanted: Size) -> io::Result<Picture> {
-    let frame = first_frame(gif)?;
-    let full = (frame.width, frame.height);
-    Ok(Picture {
-        rgb: frame.shrunk(wanted.long(full)).map_err(invalid)?,
-        full,
-        preview: None,
-        orientation: 1,
-    })
+/// The number of pixels in a `width` × `height` picture. An error when it has none, or more than
+/// `MOST_PIXELS`.
+pub(crate) fn pixel_count(width: usize, height: usize) -> Result<usize, Error> {
+    (width.checked_mul(height))
+        .filter(|&n| n > 0 && n <= MOST_PIXELS)
+        .ok_or_else(|| "the picture is empty, or too big to show".into())
 }
 
 /// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
@@ -288,10 +284,7 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
         scale_for(header.width.max(header.height), long)
     };
     let header = header.scaled(factor);
-    let count = (header.width)
-        .checked_mul(header.height)
-        .filter(|&n| n > 0 && n <= MOST_PIXELS)
-        .ok_or("the picture is empty, or too big to show")?;
+    let count = pixel_count(header.width, header.height)?;
     d.set_scaling_factor(factor)?;
     let mut pixels = vec![0u8; count * 3];
     d.decompress(

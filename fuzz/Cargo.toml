@@ -64,6 +64,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "png"
+path = "fuzz_targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "develop"
 path = "fuzz_targets/develop.rs"
 test = false

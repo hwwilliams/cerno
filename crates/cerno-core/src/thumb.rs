@@ -7,11 +7,11 @@ use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
-use crate::gif::first_frame;
 use crate::pairing::Photo;
-use crate::picture::invalid;
+use crate::picture::{Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
+use crate::view_only::{self, For, Format};
 
 /// A thumbnail's long side, in pixels (D-55).
 pub const THUMBNAIL_SIZE: u32 = 512;
@@ -112,8 +112,8 @@ impl Rgb {
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
 /// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
-/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size. A GIF's
-/// thumbnail is made from its first frame (D-180).
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size. A
+/// view-only file's thumbnail is made from its whole picture (D-180).
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
     make_turned(photo, shown_orientation(photo))
 }
@@ -121,8 +121,8 @@ pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
 /// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
 /// the camera's when that's None.
 pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
-    if let Some(gif) = photo.gif() {
-        return gif_thumbnail(gif);
+    if let Some((format, path)) = photo.view_only() {
+        return view_only_thumbnail(format, path);
     }
     let turned = turned.or_else(|| camera_orientation(photo).ok());
     let preview = preview(photo)?.turned_by(turned);
@@ -136,8 +136,14 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
     made.map_err(invalid)
 }
 
-fn gif_thumbnail(gif: &Path) -> io::Result<Thumbnail> {
-    let small = first_frame(gif)?.shrunk(THUMBNAIL_SIZE).map_err(invalid)?;
+fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
+    let small = view_only::picture(
+        format,
+        path,
+        Size::long_side(THUMBNAIL_SIZE),
+        For::Thumbnail,
+    )?
+    .rgb;
     encoded(small.width, small.height, &small.pixels).map_err(invalid)
 }
 
