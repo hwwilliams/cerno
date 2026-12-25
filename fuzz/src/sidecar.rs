@@ -28,6 +28,15 @@ const TARGETS: [&str; 4] = [
     "été/üppig",
 ];
 
+const CROP_FIELDS: [&str; 6] = [
+    "HasCrop",
+    "CropLeft",
+    "CropTop",
+    "CropRight",
+    "CropBottom",
+    "CropAngle",
+];
+
 /// Crops to write: one at the photo's edges, one with every decimal, and the smallest.
 const CROPS: [[f64; 4]; 3] = [
     [0.0, 0.0, 1.0, 0.5],
@@ -67,6 +76,8 @@ pub fn check(data: &[u8]) {
     );
 
     let Some(marked) = marked else { return };
+    let crop_before = crop_fields(text);
+    assert_eq!(crop_fields(&marked), crop_before, "a mark leaves the crop");
     let Some(turned) = edited(&marked, with_orientation(Some(&marked), turn)) else {
         return;
     };
@@ -78,6 +89,7 @@ pub fn check(data: &[u8]) {
     );
 
     let Some(turned) = turned else { return };
+    assert_eq!(crop_fields(&turned), crop_before, "a turn leaves the crop");
     let result = with_crop(Some(&turned), crop);
     if expected.crop == Some(SavedCrop::Tilted) {
         assert!(result.is_err(), "a tilted crop is left alone");
@@ -92,6 +104,13 @@ pub fn check(data: &[u8]) {
         expected,
         "the new crop reads back, and the mark and the turn stay"
     );
+}
+
+/// The crop's fields in a sidecar's text as they're written, with a tilted crop's too, whose edges and
+/// angle `fields` doesn't give.
+fn crop_fields(xml: &str) -> Option<[Option<String>; 6]> {
+    let seen = Seen::read(xml)?;
+    Some(CROP_FIELDS.map(|field| seen.first(CRS_NS, field)))
 }
 
 /// The result of an edit of the sidecar `text` that Cerno reads, or None when Cerno refuses it. The
@@ -180,15 +199,7 @@ fn is_cernos(ns: &str, local: &str) -> bool {
     match ns {
         XMP_NS => local == "Rating",
         TIFF_NS => local == "Orientation",
-        CRS_NS => [
-            "HasCrop",
-            "CropLeft",
-            "CropTop",
-            "CropRight",
-            "CropBottom",
-            "CropAngle",
-        ]
-        .contains(&local),
+        CRS_NS => CROP_FIELDS.contains(&local),
         CERNO_NS => [
             "MoveTarget",
             "RatingBefore",
