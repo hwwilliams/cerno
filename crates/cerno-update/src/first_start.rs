@@ -148,3 +148,35 @@ mod tests {
         assert_eq!(after(tmp.path(), "0.3.0"), (true, "0.3.0".to_owned()));
     }
 }
+
+#[cfg(test)]
+mod stress_330 {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The failing test's steps, 5,000 times, while four threads start programs.
+    #[test]
+    fn stress() {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        std::process::Command::new("true").status().unwrap();
+                    }
+                });
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(NEWEST_RUN);
+            let mut failed = 0;
+            for _ in 0..5_000 {
+                fs::write(&path, [0xff, 0xfe]).unwrap();
+                first_start_after_update(tmp.path(), Version::parse("0.2.0").unwrap()).unwrap();
+                failed += usize::from(fs::read(&path).unwrap() != b"0.2.0\n");
+            }
+            stop.store(true, Ordering::Relaxed);
+            println!("== stress: {failed} of 5000 failed");
+            assert_eq!(failed, 0);
+        });
+    }
+}

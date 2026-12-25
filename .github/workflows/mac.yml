@@ -43,7 +43,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked
+      # For #330. This branch is never merged. First without the fix, to show the failure on a Mac.
+      - run: |
+          f=crates/cerno-update/src/first_start.rs
+          cp $f first_start.fixed
+          perl -pi -e 's/^    let _ = file\.unlock\(\);$//' $f
+          ! cmp -s $f first_start.fixed
+          echo "== without the fix"
+          if cargo test -p cerno-update --lib --locked stress_330 -- --nocapture; then echo "== passed without the fix"; fi
+          mv first_start.fixed $f
+          touch $f
+      - run: |
+          failed=0
+          for i in $(seq 10); do
+            echo "== run $i of 10"
+            if cargo test -p cerno-update --locked -- --nocapture; then echo "== run $i passed"; else echo "== run $i failed"; failed=$((failed + 1)); fi
+          done
+          echo "== $failed of 10 runs failed"
+          test "$failed" -eq 0
       # A failed picture test leaves its new picture and the difference beside the saved one (#236).
       - name: Keep the pictures of the window
         if: failure() && hashFiles('crates/cerno-app/tests/snapshots/*.new.png') != ''
