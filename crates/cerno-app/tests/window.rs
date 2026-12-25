@@ -2330,9 +2330,15 @@ fn a_view_only_file_shows_but_cant_be_marked_or_turned() {
     let svg = cerno_test_files::svg(300, 200, r#"<path fill="blue" d="M0 0H300V200H0Z"/>"#);
     for (ext, name, file) in [
         ("gif", "GIF", gif),
-        ("png", "PNG", png),
+        ("png", "PNG", png.clone()),
         ("webp", "WebP", webp),
         ("svg", "SVG", svg.into_bytes()),
+        ("bmp", "BMP", cerno_test_files::bmp(300, 200, BLUE)),
+        (
+            "ico",
+            "ICO",
+            cerno_test_files::ico(&[(0, 0, 32, png.clone())]),
+        ),
     ] {
         let tmp = in_order(&[
             (&*format!("0.{ext}"), file),

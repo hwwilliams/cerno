@@ -185,6 +185,7 @@ version = "0.1.0"
 dependencies = [
  "fast_image_resize",
  "gif",
+ "image",
  "image-webp",
  "jiff",
  "kamadak-exif",
@@ -648,6 +649,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
+ "png",
  "zune-core",
  "zune-jpeg",
 ]

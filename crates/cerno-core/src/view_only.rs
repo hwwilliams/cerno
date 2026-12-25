@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::picture::{Picture, Size, invalid, pixel_count, upright};
-use crate::{gif, png, svg, webp};
+use crate::{bmp, gif, ico, png, svg, webp};
 
 /// A format that can only be looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,6 +15,8 @@ pub enum Format {
     Png,
     WebP,
     Svg,
+    Bmp,
+    Ico,
 }
 
 impl Format {
@@ -25,6 +27,8 @@ impl Format {
             "png" => Some(Format::Png),
             "webp" => Some(Format::WebP),
             "svg" => Some(Format::Svg),
+            "bmp" => Some(Format::Bmp),
+            "ico" => Some(Format::Ico),
             _ => None,
         }
     }
@@ -36,6 +40,8 @@ impl Format {
             Format::Png => "PNG",
             Format::WebP => "WebP",
             Format::Svg => "SVG",
+            Format::Bmp => "BMP",
+            Format::Ico => "ICO",
         }
     }
 }
@@ -81,6 +87,8 @@ pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> i
         Format::Gif => (gif::first_frame(path, whom)?, 1),
         Format::Png => png::whole(path, whom)?,
         Format::WebP => webp::whole(path, whom)?,
+        Format::Bmp => bmp::whole(path, whom)?,
+        Format::Ico => ico::whole(path, whom)?,
         Format::Svg => {
             let svg::Drawn { rgb, full } = svg::picture(path, wanted, whom)?;
             return Ok(Picture {
@@ -118,12 +126,19 @@ pub(crate) mod tests {
         Ok(picture(format, &path, Size::long_side(100), For::Picture)?.rgb)
     }
 
+    /// An ICO with this PNG alone.
+    fn one_ico(png: Vec<u8>) -> Vec<u8> {
+        cerno_test_files::ico(&[(0, 0, 32, png)])
+    }
+
     #[test]
     fn each_format_gives_a_picture_and_a_thumbnail() {
         let red = [255, 0, 0];
         for (name, file) in [
             ("a.PNG", cerno_test_files::png(600, 300, red)),
             ("a.WebP", cerno_test_files::webp(600, 300, red)),
+            ("a.Bmp", cerno_test_files::bmp(600, 300, red)),
+            ("a.ICO", one_ico(cerno_test_files::png(600, 300, red))),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let photo = photo(tmp.path(), &[(name, file)]);
