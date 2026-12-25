@@ -78,6 +78,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bmp"
+path = "fuzz_targets/bmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ico"
+path = "fuzz_targets/ico.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "develop"
 path = "fuzz_targets/develop.rs"
 test = false

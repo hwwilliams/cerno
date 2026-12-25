@@ -1,6 +1,7 @@
 //! Cerno's photo model and file handling. The UI lives in another crate and builds on this one.
 
 pub mod apply;
+mod bmp;
 pub mod burst;
 pub mod cache;
 pub mod capture;
@@ -13,6 +14,7 @@ mod file;
 mod flat;
 mod folders;
 mod gif;
+mod ico;
 pub mod instance;
 #[cfg(test)]
 mod kills;

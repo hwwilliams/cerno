@@ -50,6 +50,44 @@ pub fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     file
 }
 
+/// A BMP of `width` × `height` pixels, all one colour, with 24 bits each.
+pub fn bmp(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let mut row = [b, g, r].repeat(width as usize);
+    row.resize(row.len().next_multiple_of(4), 0);
+    let pixels = row.repeat(height as usize);
+    let length = pixels.len() as u32;
+    let mut file = b"BM".to_vec();
+    // The file's length, a gap, where the pixels start, and the length of the header from here.
+    file.extend(
+        [54 + length, 0, 54, 40, width, height]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
+    file.extend([1u16, 24].map(u16::to_le_bytes).concat());
+    // Not packed, then the pixels' length, their size in print twice, and no palette.
+    file.extend([0, length, 0, 0, 0, 0].map(u32::to_le_bytes).concat());
+    file.extend(pixels);
+    file
+}
+
+/// An ICO that holds `pictures`, each with the width, height and bits per pixel that the ICO gives for
+/// it.
+pub fn ico(pictures: &[(u8, u8, u8, Vec<u8>)]) -> Vec<u8> {
+    let mut file = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+    let mut offset = 6 + 16 * pictures.len();
+    for (width, height, bits, picture) in pictures {
+        file.extend([*width, *height, 0, 0, 1, 0, *bits, 0]);
+        file.extend(
+            [picture.len(), offset]
+                .map(|n| (n as u32).to_le_bytes())
+                .concat(),
+        );
+        offset += picture.len();
+    }
+    file.extend(pictures.iter().flat_map(|(.., picture)| picture));
+    file
+}
+
 /// An SVG of `width` × `height`, with `parts` in it.
 pub fn svg(width: u32, height: u32, parts: &str) -> String {
     format!(

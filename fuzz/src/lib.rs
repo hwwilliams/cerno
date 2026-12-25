@@ -6,8 +6,8 @@ use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use cerno_test_files::{
-    camera_jpeg, camera_raf, developable_raf, gif, lossy_webp, png, private_jpeg, private_raf, raf,
-    solid_jpeg, webp,
+    bmp, camera_jpeg, camera_raf, developable_raf, gif, ico, lossy_webp, png, private_jpeg,
+    private_raf, raf, solid_jpeg, webp,
 };
 
 pub mod export;
@@ -68,6 +68,14 @@ pub fn crash_on_panics_outside_rawler() {
     });
 }
 
+/// An ICO with a bitmap of 24 × 16 pixels. It has no file header, and the height counts the mask that
+/// may follow.
+fn bitmap_ico() -> Vec<u8> {
+    let mut bitmap = bmp(24, 16, [180, 90, 40]).split_off(14);
+    bitmap[8] = 32;
+    ico(&[(24, 16, 24, bitmap)])
+}
+
 /// The files the fuzz tests start from, as the test, the file's name and its bytes. The photos come
 /// from cerno-test-files, and the sidecars and settings from this crate. Some are files that broke
 /// a fuzz test before. None comes from the sample photos (D-20).
@@ -82,6 +90,13 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("png", "plain.png", png(24, 16, [180, 90, 40])),
         ("webp", "plain.webp", webp(24, 16, [180, 90, 40])),
         ("webp", "lossy.webp", lossy_webp(24, 16, [180, 90, 40, 99])),
+        ("bmp", "plain.bmp", bmp(24, 16, [180, 90, 40])),
+        (
+            "ico",
+            "png.ico",
+            ico(&[(24, 16, 32, png(24, 16, [180, 90, 40]))]),
+        ),
+        ("ico", "bitmap.ico", bitmap_ico()),
         ("develop", "x-t5.raf", developable_raf()),
     ];
     for (name, choices, file) in export::seeds() {
@@ -136,6 +151,9 @@ mod tests {
             ("x.gif", gif(24, 16, &[colour])),
             ("x.png", png(24, 16, colour)),
             ("x.webp", webp(24, 16, colour)),
+            ("x.bmp", bmp(24, 16, colour)),
+            ("x.ico", ico(&[(24, 16, 32, png(24, 16, colour))])),
+            ("x.ico", bitmap_ico()),
         ];
         for (name, file) in files {
             let photo = photo("seed-view-only", &[(name, &file)]);
