@@ -285,19 +285,19 @@ fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
     near.find_map(|row| files(row).find_map(|file| there.get(file).copied()))
 }
 
-/// The photo's RAF and JPEG, as far as it has them, or its GIF. The RAF comes first, since a photo that
-/// gets another JPEG is still the same one.
+/// The photo's RAF and JPEG, as far as it has them, or its view-only file. The RAF comes
+/// first, since a photo that gets another JPEG is still the same one.
 fn files(row: &Row) -> impl Iterator<Item = &Path> {
     row.photo.images()
 }
 
 /// The kind of a photo that has the other file of a pair than one of this `kind`. A pair has none, and
-/// neither has a GIF, which never pairs (D-180).
+/// neither has a view-only file, which never pairs (D-180).
 fn other_half(kind: Kind) -> Option<Kind> {
     match kind {
         Kind::Raf => Some(Kind::Jpg),
         Kind::Jpg => Some(Kind::Raf),
-        Kind::RafJpg | Kind::Gif => None,
+        Kind::RafJpg | Kind::ViewOnly(_) => None,
     }
 }
 
@@ -313,7 +313,7 @@ fn with_file(rows: &[Row], path: &Path) -> Option<usize> {
 
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
 /// other one, a RAF for a JPEG or a JPEG for a RAF, with the same base name (D-01). A second file of
-/// the same kind is another photo (D-72), and so is a GIF (D-180).
+/// the same kind is another photo (D-72), and so is a view-only file (D-180).
 pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());

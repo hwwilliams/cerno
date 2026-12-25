@@ -2335,7 +2335,7 @@ fn a_gif_shows_but_cant_be_marked_or_turned() {
     ] {
         press(&mut harness, key);
         harness.get_by_label(&format!(
-            "{message} Cerno only shows GIFs, and can't mark, turn or export them."
+            "{message} Cerno only shows GIF files, and can't mark, turn or export them."
         ));
         assert_eq!(pictured(&harness), "0");
     }
@@ -2360,7 +2360,7 @@ fn the_export_dialog_picks_no_photos_on_a_gif() {
     let tmp = in_order(&[("0.gif", gif), ("1.jpg", jpeg(30, 20, BLUE))]);
     let mut harness = open(tmp.path());
     press(&mut harness, egui::Key::E);
-    harness.get_by_label("GIFs can't be exported.");
+    harness.get_by_label("GIF files can't be exported.");
     harness.get_by_label("No photos to export.");
 }
 

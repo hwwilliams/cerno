@@ -9,7 +9,9 @@ use std::thread;
 use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
-use cerno_core::{ExportFolder, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings};
+use cerno_core::{
+    ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings,
+};
 
 use eframe::egui;
 
@@ -71,14 +73,14 @@ pub enum Which {
 }
 
 impl Window<'_> {
-    /// The photos in view that can be exported, which leaves out the GIFs (D-180).
+    /// The photos in view that can be exported, which leaves out the view-only files (D-180).
     fn in_view(&self) -> impl Iterator<Item = &Row> {
         (self.show.photos().iter()).filter(|row| row.photo.can_be_exported())
     }
 
-    /// Whether the current photo is one that can't be exported.
-    fn is_on_gif(&self) -> bool {
-        (self.current).is_some_and(|row| !row.photo.can_be_exported())
+    /// The current photo's format, when it's one that can only be looked at (D-180).
+    fn view_only(&self) -> Option<Format> {
+        self.current?.photo.view_only().map(|(format, _)| format)
     }
 
     /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
@@ -95,7 +97,7 @@ impl Window<'_> {
         }
         for choice in self.show.choices() {
             let count = match &choice.filter {
-                // Only this one can have GIFs, since they can't be marked.
+                // Only this one can have view-only files, since they can't be marked.
                 Filter::Unmarked => self.photos(&Which::Group(Filter::Unmarked)).len(),
                 _ => choice.count,
             };
@@ -117,7 +119,8 @@ impl Window<'_> {
     }
 
     /// The choice the dialog starts with: the selection when there is one, then the group the filter
-    /// shows, then the first choice. None on a GIF, so that no photos are exported in its place.
+    /// shows, then the first choice. None on a view-only file, so that no photos are
+    /// exported in its place.
     pub fn first_choice(&self, choices: &[(Which, String)]) -> Option<Which> {
         let offered = |which: &Which| offers(choices, which);
         let group = Which::Group(self.show.filter().clone());
@@ -125,7 +128,7 @@ impl Window<'_> {
             .into_iter()
             .find(offered)
             .or_else(|| {
-                let first = choices.first().filter(|_| !self.is_on_gif());
+                let first = choices.first().filter(|_| self.view_only().is_none());
                 first.map(|(which, _)| which.clone())
             })
     }
@@ -835,8 +838,10 @@ impl Open {
             })
             .response
             .labelled_by(title.id);
-        if picked.which.is_none() && window.is_on_gif() {
-            ui.weak("GIFs can't be exported.");
+        if picked.which.is_none()
+            && let Some(format) = window.view_only()
+        {
+            ui.weak(format!("{} files can't be exported.", format.name()));
         }
 
         ui.add_space(12.0);

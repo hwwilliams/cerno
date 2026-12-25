@@ -8,13 +8,13 @@ use std::time::Instant;
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::develop::{cut_to_shape, develop_raw};
-use crate::gif::first_frame;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, decompressor, scale_for};
+use crate::view_only::{self, Format};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
@@ -79,14 +79,14 @@ pub struct Picture {
 /// is asked for than the preview holds, as at 100%, and when the preview won't load. A photo with
 /// only a RAF shows no more than its preview here, since the raw is slow to develop (D-22). A JPEG
 /// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
-/// filter. A GIF shows its first frame (D-180).
+/// filter. A view-only file, such as a GIF, shows as it is (D-180).
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     timed(photo, "load", || load(photo, wanted))
 }
 
 fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
-    if let Some(gif) = photo.gif() {
-        return still(gif, wanted);
+    if let Some((format, path)) = photo.view_only() {
+        return view_only(format, path, wanted);
     }
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
@@ -228,12 +228,12 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     })
 }
 
-/// The first frame of the GIF.
-fn still(gif: &Path, wanted: Size) -> io::Result<Picture> {
-    let frame = first_frame(gif)?;
-    let full = (frame.width, frame.height);
+/// The picture in a view-only file.
+fn view_only(format: Format, path: &Path, wanted: Size) -> io::Result<Picture> {
+    let whole = view_only::picture(format, path)?;
+    let full = (whole.width, whole.height);
     Ok(Picture {
-        rgb: frame.shrunk(wanted.long(full)).map_err(invalid)?,
+        rgb: whole.shrunk(wanted.long(full)).map_err(invalid)?,
         full,
         preview: None,
         orientation: 1,
