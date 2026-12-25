@@ -54,6 +54,8 @@ pub const ROW: Color32 = Color32::from_gray(0x3d);
 pub const CURRENT_BAR: f32 = 3.0;
 /// A control held down, or with keyboard focus.
 const PRESSED: Color32 = Color32::from_gray(0x4a);
+/// The layout in use, in the top bar.
+pub const LIT: Color32 = PRESSED;
 /// The lines between areas of the window.
 const LINE: Color32 = Color32::from_gray(0x38);
 /// An outline that has to be seen, such as a menu's.

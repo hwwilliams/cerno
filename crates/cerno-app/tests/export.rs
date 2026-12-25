@@ -139,7 +139,7 @@ fn names_that_would_repeat_with_numbering_off_keep_export_off() {
 }
 
 #[test]
-fn the_title_bar_button_opens_it_and_cancel_or_esc_closes_it() {
+fn the_top_bar_button_opens_it_and_cancel_or_esc_closes_it() {
     let tmp = shoot(&[("a", None)]);
     let mut harness = open(tmp.path(), Settings::default());
     harness.get_by_label("Export").click();

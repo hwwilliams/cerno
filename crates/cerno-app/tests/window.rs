@@ -132,6 +132,145 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
     harness.get_by_label("a_share  ·  JPG only");
 }
 
+/// The buttons at the right end of the top bar, from left to right, each with the key it shows.
+const TOOLS: [(&str, &str); 6] = [
+    ("Strip", "G"),
+    ("Grid", "G"),
+    ("Full view", "Enter"),
+    ("Export", "E"),
+    ("Settings", ","),
+    ("Keys", "?"),
+];
+
+/// The button called `name` in the top bar. A dialog can have the same word lower down.
+fn tool<'a>(harness: &'a Harness<'_, App>, name: &'a str) -> egui_kittest::Node<'a> {
+    let mut nodes = harness.get_all_by_role_and_label(egui::accesskit::Role::Button, name);
+    nodes.find(|node| node.rect().bottom() < 44.0).unwrap()
+}
+
+/// Whether Strip and Grid are lit in the top bar.
+fn lit_layouts(harness: &Harness<'_, App>) -> [bool; 2] {
+    use egui::accesskit::Toggled;
+    ["Strip", "Grid"].map(|name| {
+        let toggled = tool(harness, name).accesskit_node().toggled();
+        toggled == Some(Toggled::True)
+    })
+}
+
+#[test]
+fn the_top_bars_buttons_do_what_their_keys_do() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    assert_eq!(lit_layouts(&harness), [true, false]);
+    // A click on the layout in use leaves it.
+    for (name, lit) in [
+        ("Strip", [true, false]),
+        ("Grid", [false, true]),
+        ("Grid", [false, true]),
+        ("Strip", [true, false]),
+    ] {
+        tool(&harness, name).click();
+        harness.run();
+        assert_eq!(lit_layouts(&harness), lit, "after a click on {name}");
+    }
+    harness.key_press(egui::Key::G);
+    harness.run();
+    assert_eq!(lit_layouts(&harness), [false, true]);
+
+    for (name, shows) in [
+        ("Export", "Output folder"),
+        ("Settings", "Move targets"),
+        ("Keys", "Moving around"),
+    ] {
+        assert!(harness.query_by_label(shows).is_none());
+        tool(&harness, name).click();
+        harness.run();
+        assert!(harness.query_all_by_label(shows).next().is_some(), "{name}");
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.query_by_label(shows).is_none());
+    }
+
+    tool(&harness, "Full view").click();
+    harness.run();
+    assert!(harness.query_by_label("Open folder").is_none());
+    harness.get_by_label("Exit full view").click();
+    harness.run();
+    harness.get_by_label("Open folder");
+}
+
+#[test]
+fn a_button_in_the_top_bar_shows_its_key_under_the_mouse() {
+    let tmp = numbered(1);
+    let mut harness = open(tmp.path());
+    for (name, key) in TOOLS {
+        assert!(harness.query_by_label(key).is_none(), "{name}");
+        tool(&harness, name).hover();
+        let_pass(&mut harness, 1.0);
+        harness.get_by_label(key);
+        harness.hover_at(egui::pos2(500.0, 300.0));
+        let_pass(&mut harness, 1.0);
+    }
+}
+
+#[test]
+fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
+    let folder = "a folder with a name that goes on and on ".repeat(5);
+    let names: Vec<_> = (0..1000).map(|i| format!("{folder}/{i}.jpg")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), 0)).collect();
+    let tmp = shoot(&files);
+    let mut settings = with_targets(&["./picks"]);
+    settings.targets[0].name = "The best ones of the whole trip, to print for the family".into();
+    let shoot = tmp.path().join(folder);
+    for path in ["0.jpg", "1.jpg"] {
+        mark(&shoot.join(path), cerno_core::Mark::Move("./picks".into()));
+    }
+    let mut harness = open_with(&shoot, |app| app.with_settings(None, settings, None));
+    let picks = "Show 1 The best ones of the whole trip, to print for the family, 2 photos";
+    for filter in ["Show All, 1000 photos", "Show Unmarked, 998 photos", picks] {
+        wait_for_label(&mut harness, filter);
+        pick_filter(&mut harness, filter);
+        for size in [[1200.0, 800.0], cerno_app::app::MIN_SIZE] {
+            harness.set_size(size.into());
+            harness.run();
+            let mut parts = vec![harness.get_by_label("Open folder").rect()];
+            let in_the_bar = |label| {
+                let nodes = harness.query_all_by_label_contains(label);
+                let mut rects = nodes.map(|node| node.rect());
+                rects.find(|rect| rect.bottom() < 44.0)
+            };
+            // The path starts with the temp folder. The filter and its count follow it.
+            parts.push(in_the_bar(tmp.path().to_str().unwrap()).unwrap());
+            if !filter.contains("All") {
+                parts.push(in_the_bar("Show: ").unwrap());
+                parts.push(in_the_bar(" photos)").unwrap());
+            }
+            parts.extend(TOOLS.map(|(name, _)| tool(&harness, name).rect()));
+            let at = format!("at {size:?} with {filter}: {parts:?}");
+            for pair in parts.windows(2) {
+                assert!(pair[0].right() <= pair[1].left(), "{at}");
+            }
+            assert!(parts.iter().all(|part| part.width() > 5.0), "{at}");
+            assert!(parts[parts.len() - 1].right() <= size[0], "{at}");
+        }
+    }
+}
+
+#[test]
+fn with_no_folder_only_export_is_off_in_the_top_bar() {
+    let mut harness = Harness::builder()
+        .with_max_steps(MOST_FRAMES)
+        .with_step_dt(FRAME)
+        .build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
+    for (name, _) in TOOLS {
+        let is_off = tool(&harness, name).accesskit_node().is_disabled();
+        assert_eq!(is_off, name == "Export", "{name}");
+    }
+    tool(&harness, "Keys").click();
+    harness.run();
+    harness.get_by_label("Moving around");
+}
+
 #[test]
 fn the_list_sorts_across_folders_by_time() {
     let tmp = shoot(&[("a.jpg", 3), ("x/b.jpg", 2), ("x/y/c.raf", 1)]);
@@ -471,19 +610,19 @@ fn a_tiny_window_squeezes_the_picture_out() {
     for size in [egui::vec2(1000.0, 150.0), egui::vec2(230.0, 700.0)] {
         harness.set_size(size);
         harness.run();
-        // The strip stays under the title bar, and the picture shows only when it has room,
+        // The strip stays under the top bar, and the picture shows only when it has room,
         // above the strip.
         let cell = harness.get_by_label_contains("p0000  ·").rect();
         let title = harness.get_by_label("Open folder").rect();
         assert!(
             cell.top() >= title.bottom(),
-            "the strip is over the title bar"
+            "the strip is over the top bar"
         );
         if let Some(picture) = harness.query_by_role(egui::accesskit::Role::Image) {
             let picture = picture.rect();
             assert!(
                 picture.top() >= title.bottom(),
-                "the picture is over the title bar"
+                "the picture is over the top bar"
             );
             assert!(
                 picture.bottom() <= cell.top(),
@@ -1905,7 +2044,7 @@ fn a_filter_shows_its_photos_and_the_bars_name_it() {
         assert!(harness.query_by_label_contains("Show: ").is_none());
         pick_filter(&mut harness, "Show Delete, 2 photos");
         assert_eq!(cells(&harness), ["p0001", "p0003"]);
-        // In the title bar and the status bar.
+        // In the top bar and the status bar.
         assert_eq!(harness.get_all_by_label("Show: Delete").count(), 2);
         harness.get_by_label("(2 photos)");
         // Keys and full view go only through these.
