@@ -50,7 +50,10 @@ body.full header,body.full footer,body.full #tree,body.full #thumbs{display:none
 #none{display:none;margin:auto;color:var(--dim)}
 #viewer.empty #none{display:block}
 .lab .mc{font-size:12px}
-body.full.info #ov{display:flex}
+body.info #ov{display:flex}
+body:not(.full) #ov .pos{display:none}
+body.grid:not(.full) #ov{padding:18px 8px 6px;gap:2px 10px;font-size:12px}
+body.grid:not(.full) #ov b{font-size:12px}
 #viewer.bordering #ov,#viewer.bordering #crop{display:none}
 #ov b{font-size:16px}
 #ov .pos{margin-left:auto;color:var(--dim)}
@@ -274,7 +277,7 @@ input[type=radio]{accent-color:#cfcfcf}
 /* side by side: captions under each picture */
 #viewer:has(#paneB:not([hidden])){background:var(--view)}
 #viewer:has(#paneB:not([hidden])) .pane img{height:calc(100% - 38px)}
-body.full.info #viewer:has(#paneB:not([hidden])) #ov{display:none}
+body.info #viewer:has(#paneB:not([hidden])) #ov{display:none}
 .pane+.pane{border-left:1px solid var(--film)}
 .lab{position:absolute;display:flex;align-items:center;white-space:nowrap;top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--dim);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}
 .pane.act .lab{top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--ink);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}

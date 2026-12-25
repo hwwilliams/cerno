@@ -48,8 +48,10 @@ pub fn lit(mark: Option<&Mark>, targets: &[MoveTarget]) -> Option<MarkKey> {
 pub struct Room {
     /// When every key has its name.
     pub named: f32,
-    /// When they don't all have one.
-    pub unnamed: f32,
+    /// When only the lit one's name shows, after the last key.
+    pub short: f32,
+    /// When only the lit one shows.
+    pub lit_only: f32,
 }
 
 /// How much of the keys shows.
@@ -215,11 +217,11 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
         return (Form::Named, named);
     }
     let short = all(false) + widest(Key::name_width);
-    if short <= room.unnamed {
+    if short <= room.short {
         return (Form::Short, short);
     }
     let lit_only = widest(|key| key.width(true));
-    if lit_only <= room.unnamed {
+    if lit_only <= room.lit_only {
         return (Form::LitOnly, lit_only);
     }
     (Form::LitCap, widest(|key| key.width(false)))
@@ -357,7 +359,8 @@ mod tests {
         let of = |keys: &[Key], width: f32| {
             let room = Room {
                 named: width,
-                unnamed: width,
+                short: width,
+                lit_only: width,
             };
             form(keys, &room)
         };

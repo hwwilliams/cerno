@@ -175,10 +175,21 @@ pub struct Warning {
 impl Warning {
     /// Lays out `text`, wrapped at `width`.
     pub fn new(ui: &egui::Ui, text: &str, width: f32) -> Warning {
+        Warning::laid_out(ui, text, egui::text::TextWrapping::wrap_at_width(width))
+    }
+
+    /// Lays out `text` on one line, cut short at `width`.
+    pub fn one_line(ui: &egui::Ui, text: &str, width: f32) -> Warning {
+        Warning::laid_out(ui, text, egui::text::TextWrapping::truncate_at_width(width))
+    }
+
+    fn laid_out(ui: &egui::Ui, text: &str, wrap: egui::text::TextWrapping) -> Warning {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let line = ui.text_style_height(&egui::TextStyle::Body);
-        let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = width;
+        let mut job = egui::text::LayoutJob {
+            wrap,
+            ..Default::default()
+        };
         let format = egui::TextFormat::simple(font, WARNING);
         // The first line leaves room for the triangle.
         job.append(text, line * 1.25, format);
