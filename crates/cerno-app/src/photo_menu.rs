@@ -45,11 +45,16 @@ pub struct PhotoMenu {
     /// Which of two popups it is to egui. It changes each time the menu opens, so the click that
     /// opens it on another photo doesn't close it too.
     second: bool,
+    /// Where the photo was drawn that had the keyboard when the menu opened on it. It gets the keyboard
+    /// back in the frame after the menu closes, since the menu's cover holds it until then.
+    focus: Option<egui::Id>,
 }
 
 struct Open {
     photo: Photo,
     at: egui::Pos2,
+    /// What the photo is drawn in: the window, or a dialog over it.
+    behind: egui::LayerId,
 }
 
 impl PhotoMenu {
@@ -59,6 +64,7 @@ impl PhotoMenu {
 
     pub fn close(&mut self) {
         self.open = None;
+        self.focus = None;
     }
 
     /// Opens it for `photo` when `response`, where the photo shows, was right-clicked.
@@ -69,16 +75,22 @@ impl PhotoMenu {
         self.open = Some(Open {
             photo: photo.clone(),
             at,
+            behind: response.layer_id,
         });
         self.second = !self.second;
+        self.focus = response.has_focus().then_some(response.id);
     }
 
     /// Where `response` was right-clicked. An open menu takes the clicks on what's behind it, so
     /// the click is looked up there.
     fn right_click(&self, response: &egui::Response) -> Option<egui::Pos2> {
-        if !self.is_open() {
+        let Some(open) = &self.open else {
             let at = response.interact_pointer_pos();
             return at.filter(|_| response.secondary_clicked());
+        };
+        // With the menu over a dialog, the photos behind the dialog don't take the click.
+        if open.behind != response.layer_id {
+            return None;
         }
         let backdrop = response.ctx.read_response(backdrop_id())?;
         let at = backdrop.interact_pointer_pos()?;
@@ -87,11 +99,16 @@ impl PhotoMenu {
 
     /// Draws it when it's open. Gives what was picked.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Picked> {
-        let Open { photo, at } = self.open.as_ref()?;
+        let Some(Open { photo, at, behind }) = &self.open else {
+            if let Some(focus) = self.focus.take() {
+                ctx.memory_mut(|memory| memory.request_focus(focus));
+            }
+            return None;
+        };
         let mut open = true;
         let mut picked = None;
-        cover_window(ctx);
         let id = egui::Id::unique("photo menu").with(self.second);
+        cover(ctx, *behind, id);
         egui::Popup::new(id, ctx.clone(), *at, egui::LayerId::background())
             .kind(egui::PopupKind::Menu)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
@@ -121,6 +138,7 @@ impl PhotoMenu {
             });
         if !open || picked.is_some() {
             self.open = None;
+            ctx.request_repaint();
         }
         picked
     }
@@ -130,12 +148,14 @@ fn backdrop_id() -> egui::Id {
     egui::Id::unique("behind the photo menu")
 }
 
-/// Covers the window with a layer under the menu that can't be seen. It takes the clicks and the
-/// keyboard focus from everything behind it, as egui's `Modal` does for a dialog. It isn't an
-/// `egui::Area`, which would let a click through in the first frame it's drawn.
-fn cover_window(ctx: &egui::Context) {
+/// Covers the window with a layer under the menu that can't be seen, and over `behind`, which the
+/// menu was opened in. It takes the clicks and the keyboard focus from everything behind it, as
+/// egui's `Modal` does for a dialog. It isn't an `egui::Area`, which would let a click through in the
+/// first frame it's drawn.
+fn cover(ctx: &egui::Context, behind: egui::LayerId, menu: egui::Id) {
     let window = ctx.content_rect();
-    let layer = egui::LayerId::new(egui::Order::Middle, backdrop_id());
+    let order = behind.order.max(egui::Order::Middle);
+    let layer = egui::LayerId::new(order, backdrop_id());
     let state = egui::AreaState {
         pivot_pos: Some(window.min),
         size: Some(window.size()),
@@ -143,6 +163,13 @@ fn cover_window(ctx: &egui::Context) {
     };
     ctx.memory_mut(|memory| {
         memory.areas_mut().set_state(layer, state);
+        if order == behind.order {
+            // A dialog and a menu are in the same order, where a click on the dialog would move it to
+            // the top.
+            for above in [layer, egui::LayerId::new(order, menu)] {
+                memory.areas_mut().set_sublayer(behind, above);
+            }
+        }
         memory.set_modal_layer(layer);
     });
     let ui = egui::UiBuilder::new().layer_id(layer).max_rect(window);

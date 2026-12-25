@@ -17,6 +17,7 @@ use crate::dialog;
 use crate::list::Row;
 use crate::look;
 use crate::marks::{Marks, base};
+use crate::photo_menu::PhotoMenu;
 use crate::plan::{Action, Group, Included, Plan, Planned, Source};
 use crate::run::{Outcome, Places, Run, count};
 use crate::thumbs::{Thumb, Thumbs};
@@ -224,6 +225,7 @@ impl ApplyDialog {
         ctx: &egui::Context,
         mut window: Window<'_>,
         thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
     ) -> Option<thread::Result<(Outcome, usize)>> {
         let open = self.open.as_mut()?;
         if let Some(outcome) = open.run.as_mut().and_then(Run::poll) {
@@ -247,11 +249,18 @@ impl ApplyDialog {
             filter: window.filter,
         };
         let room = dialog::room(ctx);
+        if menu.is_open() {
+            dialog::yield_to_menu(ctx, "apply marks");
+        }
         let modal = dialog::show(ctx, "apply marks", |ui| {
-            open.contents(ui, room, &look, thumbs)
+            open.contents(ui, room, &look, thumbs, menu)
         });
         if !open.live.plan.is_changed() {
             open.ask = false;
+        }
+        if menu.is_open() {
+            // Its keys and clicks aren't for the plan, also in the frame it opens in.
+            return None;
         }
         match modal.inner {
             Some(Click::Stop) => open.run.iter().for_each(Run::stop),
@@ -344,6 +353,7 @@ impl Open {
         room: egui::Vec2,
         look: &Look,
         thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
     ) -> Option<Click> {
         let top = ui.cursor().top();
         ui.set_width(room.x.min(WIDTH));
@@ -391,7 +401,7 @@ impl Open {
         };
         let list_top = ui.cursor().top();
         let list = dialog::list_area(height.min(room)).show(ui, |ui| {
-            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, &mut toggles))
+            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
         });
         let in_view = list.inner.inner;
         let height = self.keep_height(if with_others {
@@ -436,6 +446,7 @@ impl Open {
         ui: &mut egui::Ui,
         look: &Look,
         thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
         toggles: &mut Vec<Toggle>,
     ) -> f32 {
         if self.live.plan.groups().is_empty() {
@@ -463,7 +474,7 @@ impl Open {
             if self.header(ui, group, look.root) {
                 toggles.push(Toggle::Group(i));
             }
-            self.photos(ui, group, thumbs, &mut wanted, toggles);
+            self.photos(ui, group, thumbs, menu, &mut wanted, toggles);
             if !group.is_other {
                 in_view += ui.cursor().top() - top;
             }
@@ -551,6 +562,7 @@ impl Open {
         ui: &mut egui::Ui,
         group: &'a Group,
         thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
         wanted: &mut Vec<&'a Row>,
         toggles: &mut Vec<Toggle>,
     ) {
@@ -588,6 +600,7 @@ impl Open {
             if response.clicked() {
                 toggles.push(Toggle::Photo(photo.row.key.clone()));
             }
+            menu.open_on(&response, &photo.row.photo);
             if ui.is_rect_visible(rect) {
                 thumbnail(ui, &response, thumbs.get(&photo.row.key), photo, has);
                 wanted.push(&photo.row);
