@@ -19,6 +19,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 use crate::details::{Frame, ShotDetails, details_with};
 use crate::file::folder_of;
 use crate::folders::cerno_folder;
+use crate::lock::Locked;
 use crate::pairing::Photo;
 use crate::preview::jpeg_header;
 use crate::sidecar::shown_orientation;
@@ -418,26 +419,26 @@ fn rebuild(path: &Path, old: Inner) -> io::Result<Inner> {
 }
 
 /// Waits until no other Cerno is opening or removing the database at `path`. The others then wait
-/// until the file this gives is dropped. SQLite can't cope with its files being removed while it
+/// until the lock this gives is dropped. SQLite can't cope with its files being removed while it
 /// opens them: it fails in several ways, some only after 10 seconds.
 ///
 /// The lock is on the folder itself, so it leaves no file behind. None when the folder can't be
 /// locked, as on some network disks: there the open goes ahead, and tries again when it meets
 /// another Cerno. An error when the wait is longer than a write would wait, since the other Cerno
 /// is still using the files.
-fn take_turn(path: &Path) -> io::Result<Option<File>> {
+fn take_turn(path: &Path) -> io::Result<Option<Locked>> {
     let folder = folder_of(path);
     // A "folder" that is a file isn't the cache's to lock.
     if !folder.is_dir() {
         return Ok(None);
     }
-    let Ok(folder) = File::open(folder) else {
-        return Ok(None);
-    };
     let start = Instant::now();
     loop {
-        match folder.try_lock() {
-            Ok(()) => return Ok(Some(folder)),
+        let Ok(file) = File::open(folder) else {
+            return Ok(None);
+        };
+        match Locked::new(file) {
+            Ok(turn) => return Ok(Some(turn)),
             Err(TryLockError::Error(_)) => return Ok(None),
             Err(TryLockError::WouldBlock) if start.elapsed() >= BUSY_WAIT => {
                 return Err(io::Error::new(

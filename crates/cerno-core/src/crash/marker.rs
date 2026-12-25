@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::report_key;
+use crate::lock::Locked;
 
 /// The start of a marker's name. The process ID follows.
 const RUNNING: &str = ".running-";
@@ -59,7 +60,7 @@ impl Ending {
 #[derive(Debug)]
 pub struct Marker {
     /// Open while Cerno runs, with the lock on it.
-    file: File,
+    file: Locked,
     finished: AtomicBool,
 }
 
@@ -78,15 +79,16 @@ impl Marker {
             .append(true)
             .create_new(true)
             .open(&starting)?;
-        let locked = file.try_lock().map_err(io::Error::from);
-        if let Err(e) = locked.and_then(|()| fs::rename(&starting, &path)) {
-            let _ = fs::remove_file(&starting);
-            return Err(e);
-        }
-        Ok(Marker {
-            file,
-            finished: AtomicBool::new(false),
-        })
+        Locked::new(file)
+            .map_err(io::Error::from)
+            .and_then(|file| fs::rename(&starting, &path).map(|()| file))
+            .map(|file| Marker {
+                file,
+                finished: AtomicBool::new(false),
+            })
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&starting);
+            })
     }
 
     /// Notes the report named `name`. One noted after `finish` still counts.
@@ -104,7 +106,7 @@ impl Marker {
 
     fn write(&self, line: &str) {
         // A file opened to append takes each write whole, and needs no lock of Cerno's.
-        if let Err(e) = (&self.file).write_all(line.as_bytes()) {
+        if let Err(e) = self.file.file().write_all(line.as_bytes()) {
             eprintln!("cerno: can't write to the marker, so the next start may warn wrongly: {e}");
         }
     }
@@ -184,7 +186,7 @@ mod tests {
     use std::thread;
     use std::time::SystemTime;
 
-    use crate::crash::hook::tests::{child_folder, no_spawns, run_child};
+    use crate::crash::hook::tests::{child_folder, run_child};
     use crate::crash::{Reports, reports};
     use crate::log_file::Homes;
     use crate::system_info::{Details, Latest};
@@ -201,7 +203,6 @@ mod tests {
 
     #[test]
     fn a_running_cernos_marker_is_left_alone() {
-        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("crashes");
         let marker = Marker::begin(&folder).unwrap();
@@ -221,7 +222,6 @@ mod tests {
 
     #[test]
     fn a_marker_with_no_close_is_a_cerno_that_didnt_close_properly() {
-        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let marker = Marker::begin(tmp.path()).unwrap();
         // As the system does when the process ends.
@@ -240,7 +240,6 @@ mod tests {
 
     #[test]
     fn the_reports_a_marker_lists_say_how_it_ended() {
-        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         // The second is named for an earlier time, as after the clocks go back.
         let (first, second) = (report(tmp.path(), 2), report(tmp.path(), 1));
@@ -273,7 +272,6 @@ mod tests {
 
     #[test]
     fn of_several_markers_the_worst_ending_wins() {
-        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let (first, second) = (report(tmp.path(), 1), report(tmp.path(), 2));
         let later = SystemTime::now() + Duration::from_secs(10);
@@ -295,7 +293,6 @@ mod tests {
 
     #[test]
     fn a_half_made_marker_is_deleted_only_once_it_is_stale() {
-        let _quiet = no_spawns();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(".starting-4");
         fs::write(&path, "").unwrap();
