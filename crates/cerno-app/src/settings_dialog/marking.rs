@@ -398,7 +398,7 @@ mod tests {
         let (_tmp, _file, mut harness) = open("");
         let row = harness.get_by_label(name(DeleteMark::Cross)).rect();
         let image = harness.render().unwrap();
-        // Half of the circle's outline is outside the row.
+        // The circle's outline is outside the row.
         let (left, middle) = (row.left().round() as u32, row.center().y as u32);
         let [outline, behind] = [1, 4].map(|by| image.get_pixel(left - by, middle).0[0]);
         assert!(outline > behind + 16, "{outline} on {behind}");
