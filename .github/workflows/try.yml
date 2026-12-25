@@ -1,0 +1,57 @@
+# A trial for #312, removed before the merge: which way of naming RAF keeps the Mac's default app.
+name: Try
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-26"') }}
+    steps:
+      - name: Try each way with an app that does nothing
+        run: |
+          set +e
+          ls=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          cd "$(mktemp -d)" && here=$(pwd -P)
+          printf 'FUJIFILMCCD-RAW ' >a.RAF; printf 'II*\0' >b.CR2; printf '\xff\xd8\xff\xe0' >c.jpg
+          cat >apps.js <<'END'
+          ObjC.import('AppKit');
+          function run(argv) {
+              const w = $.NSWorkspace.sharedWorkspace, f = $.NSURL.fileURLWithPath(argv[0]);
+              const d = w.URLForApplicationToOpenURL(f), all = w.URLsForApplicationsToOpenURL(f), l = [];
+              for (let i = 0; i < all.count; i++) l.push(all.objectAtIndex(i).lastPathComponent.js);
+              return 'default ' + (d.isNil() ? 'none' : d.lastPathComponent.js) + ' of ' + l.join(', ');
+          }
+          END
+          show() { for f in a.RAF b.CR2 c.jpg; do echo "  $f: $(osascript -l JavaScript apps.js "$here/$f")"; done; }
+          mdls -name kMDItemContentType -name kMDItemContentTypeTree a.RAF
+          "$ls" -dump Type | grep -A12 -i 'com.fuji.raw-image' | head -40
+          plutil -extract CFBundleDocumentTypes json -o - /System/Applications/Preview.app/Contents/Info.plist
+          echo; echo "nothing"; show
+          try() {
+              app="$here/$1.app"; mkdir -p "$app/Contents/MacOS"
+              printf '#!/bin/sh\n' >"$app/Contents/MacOS/x"; chmod +x "$app/Contents/MacOS/x"
+              cat >"$app/Contents/Info.plist" <<END
+          <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>io.github.hwwilliams.try.$1</string><key>CFBundleName</key><string>$1</string>
+          <key>CFBundleExecutable</key><string>x</string><key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleDocumentTypes</key><array>$2</array></dict></plist>
+          END
+              codesign --force --sign - "$app" 2>/dev/null
+              "$ls" -f "$app"; sleep 2; echo "$1"; show; "$ls" -u "$app"; sleep 1
+          }
+          dict() { echo "<dict><key>CFBundleTypeName</key><string>Photo</string><key>CFBundleTypeRole</key><string>$1</string><key>LSHandlerRank</key><string>$2</string>$3</dict>"; }
+          uti() { echo "<key>LSItemContentTypes</key><array>"; for t in "$@"; do echo "<string>$t</string>"; done; echo "</array>"; }
+          raf=com.fuji.raw-image
+          try ExactAlternate "$(dict Viewer Alternate "$(uti $raf)")"
+          try ExactNone "$(dict Viewer None "$(uti $raf)")"
+          try ExactRoleNone "$(dict None Alternate "$(uti $raf)")"
+          try Extension "$(dict Viewer Alternate "<key>CFBundleTypeExtensions</key><array><string>raf</string></array>")"
+          try CameraRaw "$(dict Viewer Alternate "$(uti public.camera-raw-image)")"
+          try CameraRawAndExact "$(dict Viewer Alternate "$(uti public.camera-raw-image $raf)")"
+          try Image "$(dict Viewer Alternate "$(uti public.image)")"
+          echo "after"; show
+          exit 0
