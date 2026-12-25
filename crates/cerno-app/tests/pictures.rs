@@ -287,6 +287,26 @@ fn full_view_with_clipped_highlights() {
 }
 
 #[test]
+fn full_view_zoomed_in() {
+    let mut harness = open_shoot("zoomed", |app| app);
+    harness.key_press(egui::Key::Enter);
+    harness.key_press(egui::Key::Z);
+    harness.run();
+    // 4 times 100%, so the photo is wider than the window.
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 260.0)));
+    harness.event(egui::Event::Zoom(4.0));
+    wait_for_colours(&mut harness, "the zoomed photo", |harness| {
+        harness.query_by_label("Zoomed to 400%")?;
+        Some(vec![(egui::pos2(400.0, 100.0), [196, 92, 60])])
+    });
+    // Full view's button hides two seconds after the mouse is gone.
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(150);
+    assert!(harness.query_by_label("Exit full view").is_none());
+    compare(&mut harness, "full-view-zoomed");
+}
+
+#[test]
 fn the_apply_marks_dialog() {
     let mut harness = open_shoot("apply", |app| app);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);

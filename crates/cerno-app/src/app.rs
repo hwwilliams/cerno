@@ -29,7 +29,7 @@ use crate::key_list::{COMMAND_Z, KeyList};
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
 use crate::look;
-use crate::mark_keys;
+use crate::mark_keys::{self, MarkKeys};
 use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
 use crate::other_apps::{Action, OtherApps};
@@ -48,6 +48,7 @@ use crate::update::{Checker, Updates};
 use crate::update_dialog::{Asked, UpdateDialog};
 use crate::updated::Updated;
 use crate::zoom::Zoom;
+use crate::zoom_level;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
 use cerno_core::system_info::{self, CacheUse, Latest};
@@ -150,8 +151,9 @@ const EXPORT_BAR: f32 = 160.0;
 /// The export's Stop button once it has been pressed, which is its widest.
 const STOPPING: &str = "Stopping…";
 
-/// The space left of the mark keys in the status bar, besides the one between any two parts of it.
-const KEYS_LEFT: f32 = 8.0;
+/// The space at each side of the mark keys in the status bar, besides the one between any two parts of
+/// it.
+const AROUND_KEYS: f32 = 8.0;
 
 /// How long full view's "Exit full view" button and the pointer stay after the mouse last moved
 /// (D-62).
@@ -1078,6 +1080,10 @@ impl App {
         // At its widest for the export's count, so the keys don't change as it goes on.
         let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
+        // As wide for every photo, and with a filter on. So the keys stay put.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let place_slot = (photos > 0).then(|| slots::fit(ui, &list::place(photos, photos), &font));
+        let place = (self.current.index()).map(|i| list::place(i + 1, self.rows.len()));
         let mut clicked = None;
         let mut stop_export = false;
         let update_text = self.update_text();
@@ -1090,8 +1096,15 @@ impl App {
             }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
             let room = room_for_keys(ui, &slots, photos, parts);
-            clicked = mark_keys::show(ui, targets, lit, row.is_some(), &room);
-            ui.add_space(KEYS_LEFT);
+            let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
+            let place_room = place_slot.map_or(0.0, |slot| slot + gap);
+            let keys = MarkKeys::new(ui, targets, &room, place_room);
+            if let Some(slot) = place_slot.filter(|_| keys.has_place) {
+                show_place(ui, place.as_deref(), slot, font);
+                ui.add_space(AROUND_KEYS);
+            }
+            clicked = mark_keys::show(ui, &keys, lit, row.is_some());
+            ui.add_space(AROUND_KEYS);
             // Whether a part is shown, for the dot after it.
             let mut shown = !counts.is_empty();
             if shown {
@@ -1642,6 +1655,8 @@ impl App {
             Shown::Failed => format!("Can't show {name}"),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        // While the picture loads, the thumbnail shows at fit.
+        let zoomed_to = (self.zoom.scale()).filter(|_| matches!(shown, Shown::Ready(_)));
         let painter = ui.painter().with_clip_rect(space);
         match shown {
             Shown::Ready(texture) => {
@@ -1659,6 +1674,9 @@ impl App {
             Shown::Failed => look::warn_in(ui, space, &label),
         }
         self.overlay(ui, space);
+        if let Some(scale) = zoomed_to {
+            zoom_level::show(ui, space, scale);
+        }
         self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
@@ -2996,6 +3014,23 @@ fn photo_status(
     line.finish()
 }
 
+/// The current photo's `place` in the view, at the right of a slot `slot` wide. The slot stays empty
+/// while the filter shows no photo.
+fn show_place(ui: &mut egui::Ui, place: Option<&str>, slot: f32, font: egui::FontId) {
+    // As high as the keys beside it, so their texts are on one line.
+    let size = egui::vec2(slot, mark_keys::HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let Some(place) = place else {
+        return;
+    };
+    let colour = ui.visuals().weak_text_color();
+    let right = egui::Align2::RIGHT_CENTER;
+    ui.painter()
+        .text(rect.right_center(), right, place, font, colour);
+    let label = format!("Photo {place}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+}
+
 /// The export's Stop button and its progress bar, from the right, for the export's
 /// `(done, total, stopping)`. Gives whether Stop was clicked.
 fn export_part(ui: &mut egui::Ui, (done, total, stopping): (usize, usize, bool)) -> bool {
@@ -3031,7 +3066,7 @@ fn export_width(ui: &egui::Ui, total: usize) -> f32 {
 /// such as the filter's name. So the keys stay as they are while stepping and marking.
 fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
-    let gaps = 2.0 * ui.spacing().item_spacing.x + KEYS_LEFT;
+    let gaps = 2.0 * ui.spacing().item_spacing.x + AROUND_KEYS;
     let room = ui.available_width() - counts - parts - gaps;
     // No name has a slot when they're all too long for one.
     let name = match slots.name {

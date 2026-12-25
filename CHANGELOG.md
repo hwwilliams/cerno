@@ -10,6 +10,8 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
 - Open a photo in Cerno from your file manager, or pick Cerno as the app that opens JPEG and Fujifilm RAF files. On Linux, this needs one of the packages, because the system doesn't know about an AppImage.
+- The status bar shows the current photo's place among the photos in view, such as 31 of 48.
+- Full view shows how far a photo is zoomed, such as 100%, in its top right corner.
 - F shows or hides the square that marks where the camera focused. A switch in Settings decides whether it shows when Cerno starts.
 - Mark photos for delete, or to move to one of nine folders. Cerno shows the whole plan before it changes a file, and photos marked for delete go to the system trash.
 - Marks are kept in XMP sidecars beside the photos.

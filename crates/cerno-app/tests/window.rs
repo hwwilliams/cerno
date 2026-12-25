@@ -1506,6 +1506,135 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
     }
 }
 
+/// What the one node whose label starts with `start` says after that.
+fn text_after(harness: &Harness<'_, App>, start: &str) -> Option<String> {
+    let node = harness.query_by(|node| node.value().is_some_and(|text| text.starts_with(start)))?;
+    Some(node.accesskit_node().value()?[start.len()..].to_owned())
+}
+
+/// The current photo's place in the status bar, such as "3 of 12".
+fn place(harness: &Harness<'_, App>) -> Option<String> {
+    text_after(harness, "Photo ")
+}
+
+#[test]
+fn the_status_bar_gives_the_current_photos_place_in_the_view() {
+    let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2), ("x/c.jpg", 3), ("x/d.jpg", 4)]);
+    let root = tmp.path();
+    mark(&root.join("b.jpg"), cerno_core::Mark::Delete);
+    mark(&root.join("x/d.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(root);
+    wait_for_label(&mut harness, "2 to delete");
+    assert_eq!(place(&harness).as_deref(), Some("1 of 4"));
+    press(&mut harness, egui::Key::D);
+    assert_eq!(place(&harness).as_deref(), Some("2 of 4"));
+    press(&mut harness, egui::Key::End);
+    assert_eq!(place(&harness).as_deref(), Some("4 of 4"));
+    // The filter keeps the photo, and counts only those it shows.
+    pick_filter(&mut harness, "Show Delete, 2 photos");
+    assert_eq!(place(&harness).as_deref(), Some("2 of 2"));
+    pick_filter(&mut harness, "Show All, 4 photos");
+    assert_eq!(place(&harness).as_deref(), Some("4 of 4"));
+    harness.get_by_label("x").click();
+    harness.run();
+    assert_eq!(place(&harness).as_deref(), Some("1 of 2"));
+    // Another app adds a photo before it, and removes one after it.
+    put(&root.join("x"), "0.jpg", b"");
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1);
+    File::options()
+        .write(true)
+        .open(root.join("x/0.jpg"))
+        .and_then(|file| file.set_modified(old))
+        .unwrap();
+    until(&mut harness, "2 of 3", |h| {
+        place(h).as_deref() == Some("2 of 3")
+    });
+    fs::remove_file(root.join("x/d.jpg")).unwrap();
+    until(&mut harness, "2 of 2", |h| {
+        place(h).as_deref() == Some("2 of 2")
+    });
+}
+
+#[test]
+fn with_no_photo_in_view_the_status_bar_gives_no_place() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let keys = mark_keys(&harness);
+    assert_eq!(place(&harness).as_deref(), Some("1 of 3"));
+    pick_filter(&mut harness, "Show Delete, 0 photos");
+    assert_eq!(place(&harness), None);
+    let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
+    assert_eq!(rects(&mark_keys(&harness)), rects(&keys), "the keys move");
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(place(&open(empty.path())), None);
+}
+
+#[test]
+fn the_text_beside_the_place_stays_put_while_stepping() {
+    let tmp = numbered(112);
+    let settings = with_targets(&["./a", "./b", "./c"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    let seen = |harness: &Harness<'_, App>| {
+        let place = harness
+            .get_by_label(&format!("Photo {}", place(harness).unwrap()))
+            .rect();
+        (
+            place,
+            mark_keys(harness)
+                .iter()
+                .map(|key| key.rect)
+                .collect::<Vec<_>>(),
+        )
+    };
+    harness.set_size(egui::vec2(1200.0, 500.0));
+    harness.run();
+    let first = seen(&harness);
+    // Past 9 to 10, and back past 100 to 99.
+    let forward = std::iter::repeat_n(egui::Key::D, 11);
+    let back = std::iter::repeat_n(egui::Key::A, 14);
+    for key in forward.chain([egui::Key::End]).chain(back) {
+        press(&mut harness, key);
+        assert_eq!(seen(&harness), first, "at {:?}", place(&harness));
+    }
+    assert_eq!(place(&harness).as_deref(), Some("98 of 112"));
+}
+
+#[test]
+fn in_the_smallest_window_the_place_takes_no_key_and_not_the_photos_name() {
+    let folders = [
+        "./a", "./b", "./c", "./d", "./e", "./f", "./g", "./h", "./i",
+    ];
+    let tmp = numbered(48);
+    let [width, height] = cerno_app::app::MIN_SIZE;
+    for (targets, width, has_place) in [
+        (5, width, true),
+        (6, width, true),
+        // The keys leave it no room there, and have room for it in a wider window.
+        (9, width, false),
+        (9, 800.0, true),
+    ] {
+        let mut harness = open_to_mark(tmp.path(), with_targets(&folders[..targets]));
+        harness.set_size(egui::vec2(width, height));
+        harness.run();
+        let at = format!("{targets} targets at {width}");
+        let keys = mark_keys(&harness);
+        assert_eq!(keys.len(), targets + 2, "{at}");
+        let name = harness.get_by_label("p0000 · JPG only").rect();
+        assert!(name.width() > 40.0, "{at}: {name}");
+        assert!(name.right() <= keys[0].rect.left(), "{at}: {name}");
+        let last = keys.last().unwrap().rect.right();
+        assert!(last <= width, "{at}: {last}");
+        let place = harness.query_by_label("Photo 1 of 48");
+        assert_eq!(place.is_some(), has_place, "{at}");
+        if let Some(place) = place.map(|place| place.rect()) {
+            assert!(
+                place.left() >= last && place.right() <= width,
+                "{at}: {place}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
     let tmp = four_with_marks();
@@ -1628,7 +1757,10 @@ fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
             let keys = mark_keys(&harness);
             assert_eq!(keys.len(), targets + 2);
             let after = keys.last().unwrap().rect;
-            let after = after.with_min_x(after.right().ceil()).with_max_x(width);
+            // The narrow window has no room for the photo's place.
+            let place = harness.query_by_label_contains("Photo ");
+            let end = place.map_or(width, |place| place.rect().left());
+            let after = after.with_min_x(after.right().ceil()).with_max_x(end);
             let pixels = pixels(&mut harness, after);
             press(&mut harness, egui::Key::D);
             let across = after.width() as usize;
@@ -3699,6 +3831,122 @@ fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
     wait_for_split_photo_at_4_times_fit(&mut harness);
     harness.event(egui::Event::Zoom(0.01));
     wait_for_split_photo_at_fit(&mut harness);
+}
+
+/// How far in full view says it's zoomed, such as "100%".
+fn zoom_level(harness: &Harness<'_, App>) -> Option<String> {
+    text_after(harness, "Zoomed to ")
+}
+
+#[test]
+fn full_view_shows_how_far_its_zoomed_with_z_the_wheel_and_a_pinch() {
+    // It fits at 25%.
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    assert_eq!(zoom_level(&harness), None);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    assert!(level.top() < 20.0 && level.right() > 980.0 && level.right() <= 1000.0);
+    // It lines up with the button in the other corner.
+    let exit = harness.get_by_label("Exit full view").rect();
+    assert_eq!((level.top(), level.bottom()), (exit.top(), exit.bottom()));
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness), None);
+    // 200 points of the wheel double it, also with the pointer on the zoom level.
+    harness.event(egui::Event::PointerMoved(level.center()));
+    let wheel = egui::MouseWheelSource::Unknown;
+    for (points, expected) in [(200.0, Some("50%")), (200.0, Some("100%")), (-800.0, None)] {
+        harness.event(scroll(wheel, egui::vec2(0.0, points)));
+        let_pass(&mut harness, 1.0);
+        assert_eq!(zoom_level(&harness).as_deref(), expected);
+    }
+    for (factor, expected) in [(3.0, Some("75%")), (100.0, Some("800%")), (0.01, None)] {
+        harness.event(egui::Event::Zoom(factor));
+        harness.run();
+        assert_eq!(zoom_level(&harness).as_deref(), expected);
+    }
+    // 100% is one screen pixel to a photo pixel on a high-density screen too.
+    harness.set_pixels_per_point(2.0);
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    // The browser view is never zoomed.
+    press(&mut harness, egui::Key::Enter);
+    harness.get_by_label("Open folder");
+    assert_eq!(zoom_level(&harness), None);
+}
+
+#[test]
+fn the_zoom_level_stays_while_stepping_and_a_drag_from_it_pans() {
+    let photo = split_jpeg(RED, BLUE);
+    let tmp = in_order(&[("a.jpg", photo.clone()), ("b.jpg", photo)]);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    // Both are loaded once b has shown.
+    for (key, picture) in [
+        (egui::Key::Home, "Picture of a"),
+        (egui::Key::D, "Picture of b"),
+        (egui::Key::A, "Picture of a"),
+    ] {
+        press(&mut harness, key);
+        wait_for_label(&mut harness, picture);
+    }
+    press(&mut harness, egui::Key::Z);
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    harness.key_press(egui::Key::D);
+    until(&mut harness, "Picture of b", |h| {
+        assert_eq!(zoom_level(h).as_deref(), Some("100%"));
+        h.query_by_label("Picture of b").is_some()
+    });
+    // The seam goes left with the drag, from 800 points to 300.
+    let from = level.center();
+    let to = from - egui::vec2(500.0, 0.0);
+    drag(&mut harness, egui::PointerButton::Primary, from, to);
+    wait_for_pixels(
+        &mut harness,
+        &[((294.0, 200.0), RED), ((306.0, 200.0), BLUE)],
+        |_| true,
+    );
+}
+
+#[test]
+fn a_photo_shown_at_fit_as_it_loads_or_that_cant_show_has_no_zoom_level() {
+    // The last one is too far from the first to have loaded with it.
+    let photo = split_jpeg(RED, BLUE);
+    let names: Vec<String> = (0..8).map(|i| format!("p{i}.jpg")).collect();
+    let mut files: Vec<_> = (names.iter())
+        .map(|name| (name.as_str(), photo.clone()))
+        .collect();
+    files[1].1 = b"not a photo".to_vec();
+    let tmp = in_order(&files);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Picture of p0");
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    harness.key_press(egui::Key::End);
+    let mut was_loading = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while harness.query_by_label("Picture of p7").is_none() {
+        assert!(Instant::now() < deadline, "p7 never showed");
+        if harness
+            .query_by_label("Loading the picture of p7")
+            .is_some()
+        {
+            was_loading = true;
+            assert_eq!(zoom_level(&harness), None);
+        }
+        harness.step();
+    }
+    assert!(was_loading);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    press(&mut harness, egui::Key::Home);
+    wait_for_label(&mut harness, "Picture of p0");
+    press(&mut harness, egui::Key::D);
+    wait_for_label(&mut harness, "Can't show p1");
+    assert_eq!(zoom_level(&harness), None);
 }
 
 #[test]

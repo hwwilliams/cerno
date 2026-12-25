@@ -7,7 +7,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
-- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind and each shot detail in the status bar have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind, each shot detail and the photo's place in the status bar have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -103,7 +103,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │ Show        │ [ ][ ][■][ ][✕][ ][ ][ ]  thumbnails    │
 │ [Apply]     │ 31 32 33 34 35 36 2 Family              │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  f/2.8   [X] Delete [1] Picks  [0]  │
+│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -119,7 +119,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │   preview   │ 43  44  45  46  47  48                  │
 │  (selected) │                                         │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  f/2.8   [X] Delete [1] Picks  [0]  │
+│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -131,10 +131,16 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 
 - A click on a key does what the key does.
 - Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
-- The keys sit at the right end of the bar and take the same width for every photo, so stepping doesn't move the text beside them (D-110).
+- The keys sit near the right end of the bar, before the photo's place. They take the same width for every photo, so stepping doesn't move the text beside them (D-110).
 - In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
 - When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
 - No key is lit until Cerno has read the photo's mark, or when it can't be read.
+
+The current photo's place in the view comes after the keys, such as "31 of 48" (#313).
+- It counts the photos shown. With a filter on, those are only the photos that the filter shows. When no photo shows, there's no place.
+- It takes the same width for every photo in the folder, whatever the filter shows. So the keys stay where they are while stepping.
+- It takes its room from the photo's shot details, which are cut short in a narrow window. The keys show as much as they would without it.
+- It's left out where the photo's file name has no room beside it. That happens when many keys show in a narrow window, or when the filter's name, the count of selected photos or an export takes room too. When only the lit key shows, there can be room for the place again.
 
 ### Bursts and brackets
 
@@ -201,7 +207,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 ```
 ┌───────────────────────────────────────────────────────┐
-│                                                       │
+│                                                  100% │ ← only while zoomed
 │              picture fills the window                 │
 │                                                       │
 │ DSCF1234  1/250  f/2.8  ISO 400              Delete   │ ← overlay, can be hidden
@@ -209,6 +215,8 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 ```
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
+
+While the photo is zoomed, the zoom level sits in the top right corner (#313). At 100%, one pixel of the photo takes one pixel of the screen. The level doesn't show at fit, and it doesn't fade out with the button. It stays while stepping, because the next photo has the same zoom. While a photo's picture is still loading, its thumbnail shows at fit, so there's no level. Clicks, drags and the mouse wheel go through it to the picture.
 
 While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
 
