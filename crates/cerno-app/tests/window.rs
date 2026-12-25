@@ -284,6 +284,15 @@ fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mou
             harness.set_size(egui::vec2(width, 480.0));
             harness.run();
             assert_eq!(tips(&harness, &whole), 0, "{folder} at {width}");
+            if short.is_some() {
+                // A screen reader gets the whole path without the mouse.
+                let node = harness.get_by_label(&in_bar).accesskit_node();
+                assert_eq!(
+                    node.description().as_ref(),
+                    Some(&whole),
+                    "{folder} at {width}"
+                );
+            }
             harness.get_by_label(&in_bar).hover();
             let_pass(&mut harness, 1.0);
             let has_tip = short.is_some() || width == 720.0;
