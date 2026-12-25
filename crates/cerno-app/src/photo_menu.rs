@@ -143,11 +143,7 @@ fn backdrop_id() -> egui::Id {
 /// first frame it's drawn.
 fn cover(ctx: &egui::Context, behind: egui::LayerId, menu: egui::Id) {
     let window = ctx.content_rect();
-    let over_dialog = behind.order == egui::Order::Foreground;
-    let order = match over_dialog {
-        true => egui::Order::Foreground,
-        false => egui::Order::Middle,
-    };
+    let order = behind.order.max(egui::Order::Middle);
     let layer = egui::LayerId::new(order, backdrop_id());
     let state = egui::AreaState {
         pivot_pos: Some(window.min),
@@ -156,7 +152,7 @@ fn cover(ctx: &egui::Context, behind: egui::LayerId, menu: egui::Id) {
     };
     ctx.memory_mut(|memory| {
         memory.areas_mut().set_state(layer, state);
-        if over_dialog {
+        if order == behind.order {
             // A dialog and a menu are in the same order, where a click on the dialog would move it to
             // the top.
             for above in [layer, egui::LayerId::new(order, menu)] {
