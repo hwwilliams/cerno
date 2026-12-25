@@ -4544,6 +4544,8 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
 /// Draws frames until the photo has loaded since it last turned or changed. Shift+Z does nothing
 /// before that.
 fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
+    // Takes in the news since the last frame, which can be a while ago.
+    harness.step();
     until(harness, "the photo as it is now", |harness| {
         !harness.state().is_outdated()
     });
@@ -4553,7 +4555,6 @@ fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
 /// at any time, so the key is pressed again when that came in the key's own frame.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
-    harness.step();
     for _ in 0..10 {
         wait_until_up_to_date(harness);
         press_in_one_frame(harness, &[SHIFT_Z]);
