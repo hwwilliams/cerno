@@ -4127,11 +4127,11 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
 }
 
 #[test]
-fn h_i_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
+fn h_i_f_and_opening_a_dialog_leave_a_scrolled_strip_where_it_is() {
     let tmp = numbered(3000);
     let mut harness = open(tmp.path());
     scroll_to_the_end(&mut harness, "p0000  ·");
-    for key in [egui::Key::H, egui::Key::I] {
+    for key in [egui::Key::H, egui::Key::I, egui::Key::F] {
         press(&mut harness, key);
         assert!(harness.query_by_label_contains("p0000  ·").is_none());
     }
@@ -4485,25 +4485,6 @@ fn i_hides_and_shows_the_shot_details_in_every_view() {
 }
 
 #[test]
-fn i_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
-    let tmp = exposed_then_plain();
-    let mut harness = open(tmp.path());
-    for repeat in [false, true, true] {
-        harness.event(key_down(egui::Key::I, repeat));
-        harness.run();
-        assert!(!overlay_shows(&harness));
-    }
-    harness.event(key(egui::Key::I, false, egui::Modifiers::NONE));
-    press(&mut harness, egui::Key::I);
-    for (opens, _) in DIALOGS {
-        press(&mut harness, opens);
-        press(&mut harness, egui::Key::I);
-        press(&mut harness, egui::Key::Escape);
-        assert!(overlay_shows(&harness));
-    }
-}
-
-#[test]
 fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
     let tmp = exposed_then_plain();
     let file = tmp.path().join("settings.toml");
@@ -4677,7 +4658,7 @@ fn fitted(harness: &Harness<'_, App>, name: &str, width: f32, height: f32) -> eg
 }
 
 #[test]
-fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
+fn a_square_marks_the_focus_point_in_every_view() {
     let tmp = in_order(&[
         (
             "a.jpg",
@@ -4712,9 +4693,6 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
             .expand2(egui::vec2(3.0, 0.0));
         let shades = pixels(&mut harness, row);
         assert!(shades.iter().any(|px| px[0] < 0x90), "{view}: {shades:?}");
-        press(&mut harness, egui::Key::I);
-        assert!(harness.query_by_label(FOCUS).is_none(), "{view}");
-        press(&mut harness, egui::Key::I);
 
         press(&mut harness, egui::Key::D);
         wait_for_label(&mut harness, "Picture of b");
@@ -4729,6 +4707,126 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
         assert!(harness.query_by_label(FOCUS).is_none(), "{view}");
         press(&mut harness, egui::Key::Home);
     }
+}
+
+/// Two photos with a focus point, with the details of both loaded and the picture of the first.
+fn open_two_focused(
+    set_up: impl FnOnce(App) -> App + 'static,
+) -> (tempfile::TempDir, Harness<'static, App>) {
+    let photo = focused(&jpeg(600, 400, WHITE), [600, 400], [150, 100], 1);
+    let tmp = in_order(&[("a.jpg", photo.clone()), ("b.jpg", photo)]);
+    let mut harness = open_with(tmp.path(), set_up);
+    wait_for_label(&mut harness, "Picture of a");
+    until(&mut harness, "the shot details", |harness| {
+        harness.state().has_all_details()
+    });
+    (tmp, harness)
+}
+
+fn square_shows(harness: &Harness<'_, App>) -> bool {
+    harness.query_by_label(FOCUS).is_some()
+}
+
+#[test]
+fn f_and_i_each_hide_only_their_own_part_in_every_view() {
+    let (_tmp, mut harness) = open_two_focused(|app| app);
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        wait_for_label(&mut harness, "Picture of a");
+        wait_for_label(&mut harness, FOCUS);
+        press(&mut harness, egui::Key::F);
+        assert!(!square_shows(&harness) && overlay_shows(&harness), "{view}");
+        // It stays off while stepping.
+        press(&mut harness, egui::Key::D);
+        wait_for_label(&mut harness, "Picture of b");
+        assert!(!square_shows(&harness), "{view}");
+        press(&mut harness, egui::Key::F);
+        assert!(square_shows(&harness), "{view}");
+        press(&mut harness, egui::Key::I);
+        assert!(square_shows(&harness) && !overlay_shows(&harness), "{view}");
+        press(&mut harness, egui::Key::I);
+        press(&mut harness, egui::Key::A);
+    }
+}
+
+#[test]
+fn i_and_f_held_down_act_once_and_not_at_all_while_a_dialog_is_open() {
+    let (_tmp, mut harness) = open_two_focused(|app| app);
+    type Shows = fn(&Harness<'_, App>) -> bool;
+    let parts: [(_, Shows); 2] = [(egui::Key::I, overlay_shows), (egui::Key::F, square_shows)];
+    for (pressed, shows) in parts {
+        for repeat in [false, true, true] {
+            harness.event(key_down(pressed, repeat));
+            harness.run();
+            assert!(!shows(&harness), "{pressed:?}");
+        }
+        harness.event(key(pressed, false, egui::Modifiers::NONE));
+        press(&mut harness, pressed);
+        for (opens, _) in DIALOGS {
+            press(&mut harness, opens);
+            press(&mut harness, pressed);
+            press(&mut harness, egui::Key::Escape);
+            assert!(shows(&harness), "{pressed:?}");
+        }
+    }
+}
+
+#[test]
+fn settings_says_whether_the_square_shows_at_the_start_and_a_save_of_it_acts_at_once() {
+    const SWITCH: &str = "Show the focus point";
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.toml");
+    let settings = cerno_core::Settings {
+        show_focus_point: false,
+        ..cerno_core::Settings::default()
+    };
+    settings.save(&file).unwrap();
+    let (_tmp, mut harness) =
+        open_two_focused(move |app| app.with_settings(Some(file), settings, None));
+    assert!(!square_shows(&harness));
+    press(&mut harness, egui::Key::F);
+    assert!(square_shows(&harness));
+
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Viewing").click();
+    harness.run();
+    // A save of another switch leaves what F did.
+    let mut save_with = |switch| {
+        harness.get_by_label(switch).click();
+        harness.run();
+        save_settings(&mut harness);
+        let shows = square_shows(&harness);
+        press(&mut harness, egui::Key::Comma);
+        shows
+    };
+    assert!(save_with("Sharpen developed raws"));
+    assert!(save_with(SWITCH));
+    assert!(!save_with(SWITCH));
+    assert!(save_with(SWITCH));
+}
+
+#[test]
+fn a_save_that_turns_the_square_on_shows_it_also_when_the_file_changed_since_the_start() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.toml");
+    let kept = file.clone();
+    let (_tmp, mut harness) = open_two_focused(move |app| {
+        app.with_settings(Some(kept), cerno_core::Settings::default(), None)
+    });
+    press(&mut harness, egui::Key::F);
+    assert!(!square_shows(&harness));
+    fs::write(&file, "[viewing]\nshow_focus_point = false\n").unwrap();
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Viewing").click();
+    harness.run();
+    harness.get_by_label("Show the focus point").click();
+    harness.run();
+    save_settings(&mut harness);
+    assert!(square_shows(&harness));
 }
 
 /// Waits until macOS has told of the photos written a moment before the folder opened, which then load
@@ -4813,10 +4911,11 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     // The next photo opens at the same place, and goes to its own point.
     press(&mut harness, egui::Key::D);
     wait_for_label(&mut harness, "Picture of b");
-    // With the shot details hidden too.
-    press(&mut harness, egui::Key::I);
+    // With the square hidden, which stays hidden.
+    press(&mut harness, egui::Key::F);
     press_shift_z(&mut harness, egui::pos2(100.0, 350.0));
-    press(&mut harness, egui::Key::I);
+    assert!(!square_shows(&harness));
+    press(&mut harness, egui::Key::F);
     assert!(focus_at(&harness, middle));
     // Esc goes back to fit, then to the browser view.
     press(&mut harness, egui::Key::Escape);
@@ -4845,7 +4944,6 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [1999, 500], 1);
     let (_tmp, mut harness) = open_full_photo(photo);
     let_late_news_pass(&mut harness);
-    press(&mut harness, egui::Key::I);
     wait_for_label(&mut harness, FOCUS);
     let press_all = |harness: &mut Harness<'_, App>, keys: &[Pressed]| {
         wait_until_up_to_date(harness);
@@ -5088,15 +5186,11 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
     for (keys, top, bottom, down) in turns {
         press_in_one_frame(&mut harness, keys);
         wait_for_upright(&mut harness, top, bottom);
-        press(&mut harness, egui::Key::I);
         wait_for_label(&mut harness, FOCUS);
         let photo = fitted(&harness, "photo", 1000.0, 4000.0);
         assert!(focus_at(&harness, photo.lerp_inside(egui::vec2(0.5, down))));
-        press(&mut harness, egui::Key::I);
         press_shift_z(&mut harness, egui::pos2(100.0, 100.0));
-        press(&mut harness, egui::Key::I);
         assert!(focus_at(&harness, egui::pos2(500.0, 350.0)));
-        press(&mut harness, egui::Key::I);
         wait_for_pixels(&mut harness, &[((300.0, 350.0), RED)], |_| true);
     }
 }

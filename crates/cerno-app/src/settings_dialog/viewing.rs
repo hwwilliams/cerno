@@ -1,12 +1,15 @@
 //! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), whether
-//! developed raws are sharpened (D-108), whether edited copies show as part of a burst (D-131), and
-//! whether Cerno starts on the last folder (D-77).
+//! the focus point shows at the start (D-98), whether developed raws are sharpened (D-108), whether
+//! edited copies show as part of a burst (D-131), and whether Cerno starts on the last folder (D-77).
 
 use cerno_core::Detail;
 use eframe::egui;
 
 use super::Open;
 use crate::look;
+
+/// The switch for the square on the focus point.
+const FOCUS: &str = "Show the focus point";
 
 /// The switch for sharpening.
 const SHARPEN: &str = "Sharpen developed raws";
@@ -48,6 +51,12 @@ impl Open {
                 }
             }
         }
+
+        ui.add_space(16.0);
+        ui.label(look::bold_text("Focus point"));
+        ui.weak("A square marks where the camera focused. F shows or hides it. This is for when Cerno starts.");
+        ui.add_space(8.0);
+        look::checkbox(ui, &mut self.draft.show_focus_point, FOCUS);
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Raws"));
@@ -112,6 +121,13 @@ mod tests {
     }
 
     #[test]
+    fn the_focus_point_can_be_turned_off_and_on() {
+        switch_is_kept(Section::Viewing, FOCUS, true, |settings| {
+            settings.show_focus_point
+        });
+    }
+
+    #[test]
     fn sharpening_can_be_turned_off_and_on() {
         switch_is_kept(Section::Viewing, SHARPEN, true, |settings| {
             settings.sharpen_raws
@@ -150,6 +166,7 @@ mod tests {
         for detail in Detail::ALL {
             assert!(is_off(&harness, name(detail)), "{detail:?}");
         }
+        assert!(is_off(&harness, FOCUS));
         assert!(is_off(&harness, SHARPEN));
         assert!(is_off(&harness, COPIES));
     }

@@ -112,6 +112,8 @@ pub struct SettingsDialog {
     pub(crate) copy_asked: bool,
     /// Whether settings were saved since the window last took this.
     pub(crate) saved: bool,
+    /// Whether the focus point shows, when a save changed that since the window last took this (D-98).
+    pub(crate) focus_saved: Option<bool>,
     open: Option<Open>,
     /// None when Cerno runs without a cache.
     held: Option<Held>,
@@ -248,6 +250,7 @@ impl SettingsDialog {
             logs_asked: false,
             copy_asked: false,
             saved: false,
+            focus_saved: None,
             open: None,
             held: cache.map(Held::new),
         }
@@ -338,8 +341,14 @@ impl SettingsDialog {
         };
         let folder = open.folder(self.default_folder.as_deref());
         let moved_to = folder.map(Path::to_path_buf);
+        // The file can have another value than the one in use, when it changed since Cerno started.
+        let focus_before = [&self.in_use, &open.saved].map(|settings| settings.show_focus_point);
         let saved = open.take_in_save();
         if saved {
+            let focus = open.saved.show_focus_point;
+            if focus_before.contains(&!focus) {
+                self.focus_saved = Some(focus);
+            }
             self.in_use.clone_from(&open.saved);
             self.saved = true;
             // What's behind the dialog is drawn already, with the old settings.
