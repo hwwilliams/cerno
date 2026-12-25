@@ -9,6 +9,9 @@
 # Usage: packaging/linux/test-package.sh <older package> <package>
 set -euo pipefail
 
+# shellcheck source=packaging/test/open-photos.sh
+source "$(dirname "$0")/../test/open-photos.sh"
+
 older=$(realpath "$1")
 package=$(realpath "$2")
 
@@ -18,10 +21,6 @@ if [[ ! -e /.dockerenv && ! -e /run/.containerenv ]]; then
     exit 1
 fi
 
-fail() {
-    echo "FAILED: $*" >&2
-    exit 1
-}
 step() {
     echo "== $*"
 }
@@ -137,14 +136,9 @@ step "Open photos as a file manager does"
 grep -qx "Exec=cerno %F" "$desktop" || fail "the desktop entry has another command"
 useradd --create-home tester
 state=/home/tester/.local/state/cerno
+logs=$state/logs
 install -d -o tester -m 700 /home/tester/run
-shoot=/tmp/shoot
-mkdir "$shoot"
-# gio goes by the first bytes too. Cerno can't show these photos, but it opens their folder at them.
-for name in "Été #1 100%.jpg" "Été #2.jpg"; do
-    printf '\xff\xd8\xff\xe0\x00\x10JFIF\x00' >"$shoot/$name"
-done
-printf 'FUJIFILMCCD-RAW ' >"$shoot/Été #3.RAF"
+make_shoot /tmp/shoot
 Xvfb :99 -screen 0 1280x800x24 &
 for _ in {1..20}; do
     if [[ -S /tmp/.X11-unix/X99 ]]; then break; fi
@@ -154,50 +148,26 @@ done
 as_tester() {
     runuser -u tester -- env HOME=/home/tester DISPLAY=:99 LANG=C.UTF-8 XDG_RUNTIME_DIR=/home/tester/run "$@"
 }
-# The process IDs of every Cerno that runs.
-running() {
-    grep -lx cerno /proc/[0-9]*/comm 2>/dev/null | cut -d/ -f3 || true
-}
-# Cerno writes the file as its window opens, and logs what the window draws with.
-window_opened() {
-    [[ -s $state/newest-version ]] && grep -qE '^[0-9].* Graphics: .+, (Vulkan|Gl)$' "$state"/logs/*
-}
-# Whether Cerno's window is open, and the last thing it opened is $1.
-opened() {
-    window_opened && [[ $(sed -n 's/^[0-9].* Opening //p' "$state"/logs/* | tail -n 1) == "$1" ]]
-}
-# Waits until Cerno has opened $1. A start that hands its photo over ends soon after, and one Cerno
-# is left.
-wait_until_opened() {
-    for _ in {1..60}; do
-        if opened "$1" && [[ $(running | wc -l) == 1 ]]; then break; fi
-        sleep 0.5
-    done
-    # It has to stay so.
-    sleep 1
-    if ! opened "$1" || [[ $(running | wc -l) != 1 ]]; then
-        cat "$state"/logs/* || true
-        fail "not one Cerno that opened $1, but: $(running | xargs)"
-    fi
-}
 for type in "${types[@]}"; do
     # Picks Cerno as the user's default.
     as_tester gio mime "$type" cerno.desktop
 done
-as_tester gio open "$shoot/Été #1 100%.jpg"
-wait_until_opened "$shoot at $shoot/Été #1 100%.jpg"
-echo "Opened a JPEG with Cerno closed"
-cerno=$(running)
-as_tester gio open "$shoot/Été #3.RAF"
-wait_until_opened "$shoot at $shoot/Été #3.RAF"
-as_tester gio launch "$desktop" "$shoot/Été #2.jpg" "$shoot/Été #1 100%.jpg"
-wait_until_opened "$shoot at $shoot/Été #2.jpg"
-as_tester gio open "$shoot"
-wait_until_opened "$shoot"
-[[ $(running) == "$cerno" ]] || fail "the open window didn't take the photos"
-echo "Opened a RAF, the first of two JPEGs, and a folder in the open window"
-kill "$cerno"
-log=$(cat "$state"/logs/*)
+# One path goes to the user's default app for it, as a double-click does. `gio open` would start an app
+# for each of several.
+open_with_cerno() {
+    if [[ $# == 1 ]]; then as_tester gio open "$1"; else as_tester gio launch "$desktop" "$@"; fi
+}
+running() {
+    grep -lx cerno /proc/[0-9]*/comm 2>/dev/null | cut -d/ -f3 || true
+}
+open_photos /tmp/shoot
+# Cerno writes the file as its window opens, and logs what the window draws with.
+if [[ ! -s $state/newest-version ]] || ! grep -qE '^[0-9].* Graphics: .+, (Vulkan|Gl)$' "$logs"/*; then
+    cat "$logs"/* || true
+    fail "Cerno didn't open its window"
+fi
+kill "$(running)"
+log=$(cat "$logs"/*)
 echo "$log"
 grep -qx ' *Installed: package' <<<"$log" || fail "the log doesn't say that a package installed Cerno"
 
