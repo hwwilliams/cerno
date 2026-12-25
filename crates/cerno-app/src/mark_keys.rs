@@ -203,10 +203,8 @@ fn keys(ui: &egui::Ui, targets: &[MoveTarget]) -> Vec<Key> {
         .collect()
 }
 
-/// The form that fits in `room`, the width the keys take in it whichever is lit, and whether the photo's
-/// place, `place` wide, shows beside them. The place may take the names of the keys. It's left out where
-/// it would take a key, the lit one's name or the photo's name.
-fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32, bool) {
+/// The form that fits in `room`, and the width the keys take in it, whichever is lit.
+fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     let all = |named: bool| {
         let widths: f32 = keys.iter().map(|key| key.width(named)).sum();
         widths + KEY_GAP * (keys.len() - 1) as f32
@@ -215,21 +213,18 @@ fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32, bool) {
     // All but X and 0.
     let targets = keys.len() - 2;
     let named = all(true);
-    if targets <= MOST_NAMED && named + place <= room.named {
-        return (Form::Named, named, true);
+    if targets <= MOST_NAMED && named <= room.named {
+        return (Form::Named, named);
     }
-    // The photo's name keeps its room.
-    let has_place = |width: f32| width + place <= room.short;
     let short = all(false) + widest(Key::name_width);
     if short <= room.short {
-        return (Form::Short, short, has_place(short));
+        return (Form::Short, short);
     }
     let lit_only = widest(|key| key.width(true));
     if lit_only <= room.lit_only {
-        return (Form::LitOnly, lit_only, has_place(lit_only));
+        return (Form::LitOnly, lit_only);
     }
-    let lit_cap = widest(|key| key.width(false));
-    (Form::LitCap, lit_cap, has_place(lit_cap))
+    (Form::LitCap, widest(|key| key.width(false)))
 }
 
 /// The keys, laid out for the room they have.
@@ -242,16 +237,17 @@ pub struct MarkKeys {
 }
 
 impl MarkKeys {
-    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place takes
-    /// `place` of that room where it can.
+    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place, `place`
+    /// wide, takes its room from the photo's shot details. It's left out where it would take room from
+    /// the photo's name, so the keys are the same with it and without it.
     pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
         let keys = keys(ui, targets);
-        let (form, width, has_place) = form(&keys, room, place);
+        let (form, width) = form(&keys, room);
         MarkKeys {
             keys,
             form,
             width,
-            has_place,
+            has_place: width + place <= room.short,
         }
     }
 }
@@ -374,8 +370,7 @@ mod tests {
                 short: width,
                 lit_only: width,
             };
-            let (form, width, _) = form(keys, &room, 0.0);
-            (form, width)
+            form(keys, &room)
         };
         let (all, named) = of(&five, f32::INFINITY);
         assert_eq!(all, Form::Named);
@@ -393,33 +388,37 @@ mod tests {
     }
 
     #[test]
-    fn the_photos_place_takes_the_keys_names_and_no_key() {
+    fn the_keys_are_the_same_with_the_photos_place_and_it_leaves_the_name_its_room() {
         let targets: Vec<_> = (1..=5)
             .map(|i| target(&format!("Name {i}"), &format!("./{i}")))
             .collect();
-        let keys = laid_out(&targets);
-        // The photo's name takes 80, and its details 200.
-        let room = |width: f32| Room {
-            named: width - 280.0,
-            short: width - 80.0,
-            lit_only: width,
-        };
         const PLACE: f32 = 60.0;
-        let width_in = |width: f32| form(&keys, &room(width), 0.0).1;
-        let named = width_in(f32::INFINITY) + 280.0;
-        let short = width_in(named - 1.0) + 80.0;
-        let alone = width_in(short - 1.0) + 80.0;
-        let of = |width: f32| {
-            let (form, _, has_place) = form(&keys, &room(width), PLACE);
-            (form, has_place)
-        };
-        assert_eq!(of(named + PLACE), (Form::Named, true));
-        assert_eq!(of(named + PLACE - 1.0), (Form::Short, true));
-        assert_eq!(of(short + PLACE), (Form::Short, true));
-        // Every key still shows, as it does without the place.
-        assert_eq!(of(short + PLACE - 1.0), (Form::Short, false));
-        assert_eq!(of(short - 1.0), (Form::LitOnly, true));
-        assert_eq!(of(alone + PLACE - 1.0), (Form::LitOnly, false));
+        let mut seen = Vec::new();
+        in_a_window(|ui| {
+            for width in (50..1200).rev().step_by(5).map(|width| width as f32) {
+                // The photo's name takes 80, and its details 200.
+                let room = Room {
+                    named: width - 280.0,
+                    short: width - 80.0,
+                    lit_only: width,
+                };
+                let [without, with] =
+                    [0.0, PLACE].map(|place| MarkKeys::new(ui, &targets, &room, place));
+                assert_eq!((with.form, with.width), (without.form, without.width));
+                assert_eq!(with.has_place, with.width + PLACE + 80.0 <= width);
+                seen.push((with.form, with.has_place));
+            }
+        });
+        seen.dedup();
+        let expected = [
+            (Form::Named, true),
+            (Form::Short, true),
+            (Form::Short, false),
+            (Form::LitOnly, true),
+            (Form::LitOnly, false),
+            (Form::LitCap, false),
+        ];
+        assert_eq!(seen, expected);
     }
 
     #[test]

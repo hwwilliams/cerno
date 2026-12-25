@@ -138,8 +138,9 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 
 The current photo's place in the view comes after the keys, such as "31 of 48" (#313).
 - It counts the photos shown. With a filter on, those are only the photos that the filter shows. When no photo shows, there's no place.
-- It takes the same width for every photo in the folder, also with a filter on. So the keys stay where they are.
-- In a narrow window, the keys lose their names before the place goes. The place is left out where it would take the room of a key, of the lit key's name or of the photo's file name.
+- It takes the same width for every photo in the folder, whatever the filter shows. So the keys stay where they are while stepping.
+- It takes its room from the photo's shot details, which are cut short in a narrow window. The keys show as much as they would without it.
+- It's left out where the photo's file name has no room beside it. That happens when many keys show in a narrow window, or when the filter's name, the count of selected photos or an export takes room too. When only the lit key shows, there can be room for the place again.
 
 ### Bursts and brackets
 
@@ -215,7 +216,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 
 An "Exit full view" button sits in the top left corner. It shows when the mouse moves and fades out after two seconds without movement, as in a video player. The pointer hides with it. The button stays while the pointer is over it (D-62).
 
-While the photo is zoomed, the zoom level sits in the top right corner (#313). At 100%, one pixel of the photo takes one pixel of the screen. The level doesn't show at fit, and it doesn't fade out with the button. It stays while stepping, because the next photo has the same zoom. Clicks, drags and the mouse wheel go through it to the picture.
+While the photo is zoomed, the zoom level sits in the top right corner (#313). At 100%, one pixel of the photo takes one pixel of the screen. The level doesn't show at fit, and it doesn't fade out with the button. It stays while stepping, because the next photo has the same zoom. While a photo's picture is still loading, its thumbnail shows at fit, so there's no level. Clicks, drags and the mouse wheel go through it to the picture.
 
 While an export runs, a slim bar along the bottom of full view shows its count and a Stop button. They work as they do in the status bar (D-158). The picture fits above the bar, so the bar covers neither the picture nor the shot details overlay. The pointer doesn't hide while it rests on the bar. The bar goes away when the export ends.
 
