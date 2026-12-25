@@ -77,6 +77,10 @@ impl UpdateDialog {
         });
     }
 
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
     /// The release the dialog is open for.
     pub fn release(&self) -> Option<&Release> {
         self.open.as_ref().map(|open| &open.release)
@@ -97,7 +101,6 @@ impl UpdateDialog {
         dialog::only_new_presses(ctx);
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "update", |ui| contents(ui, room, open, offer, state));
-        let busy = matches!(state, State::Running { .. } | State::Replacing);
         match modal.inner {
             Some(Click::NotNow) => self.open = None,
             Some(Click::OpenPage) => {
@@ -106,8 +109,8 @@ impl UpdateDialog {
             }
             Some(Click::Install) => return Some(Asked::Install),
             Some(Click::Stop) => return Some(Asked::Stop),
-            // A download that runs is stopped with Stop, so it never goes on unseen.
-            None if modal.should_close() && !busy => self.open = None,
+            // A download that runs is stopped with Stop.
+            None if modal.should_close() && !state.is_running() => self.open = None,
             None => {}
         }
         None
