@@ -6,7 +6,6 @@ use eframe::egui;
 use crate::apply_dialog::{LivePlan, Window};
 use crate::dialog;
 use crate::key_list::COMMAND_Z;
-use crate::look;
 use crate::run::count;
 
 /// The width of what's in the dialog, in a window with room for it.
@@ -24,11 +23,7 @@ struct Open {
     /// The photos whose marks it clears. None are left out, so the plan's groups don't matter here.
     live: LivePlan,
     /// Cancel has the keyboard focus in place of Clear, and the user didn't move it there.
-    on_cancel: bool,
-    /// The most height that what the dialog says has taken, and the dialog's width then. It keeps that
-    /// height, so its buttons stay where they are while a mark is read again.
-    text_height: f32,
-    text_width: f32,
+    on_cancel: Option<egui::Id>,
 }
 
 enum Click {
@@ -92,56 +87,55 @@ impl Open {
         ui.heading("Clear marks");
         let marks = self.live.plan.included().count();
         let waiting = self.live.is_waiting(window.looking);
-        if self.text_width != width {
-            (self.text_width, self.text_height) = (width, ui.spacing().interact_size.y);
-        }
-        let text = ui.scope(|ui| {
-            ui.set_min_height(self.text_height);
+        let filter = window.filter.as_deref();
+        let height = self.text_height(ui, width, window);
+        ui.scope(|ui| {
+            ui.set_min_height(height);
             if waiting {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.weak(window.looking.unwrap_or("Reading marks…"));
                 });
             } else {
-                ui.label(self.summary(marks, window.filter.as_deref()));
+                ui.label(self.summary(marks, filter));
             }
         });
-        self.text_height = text.response.rect.height();
         self.live.others_checkbox(ui, true);
         ui.separator();
         self.foot(ui, marks > 0 && !waiting)
     }
 
+    /// The height of the longest text the dialog can have for these photos. It always has that much
+    /// room, so its buttons stay where they are while a mark is read again, and whatever is read.
+    fn text_height(&self, ui: &egui::Ui, width: f32, window: &Window) -> f32 {
+        let filter = window.filter.as_deref();
+        let most = window.in_view.len() + self.live.plan.others();
+        let others = self.live.with_others;
+        let texts = [
+            clears(most.max(2), filter, true, others),
+            nothing(filter, !others),
+        ];
+        let heights = texts.map(|text| {
+            let wrap = Some(egui::TextWrapMode::Wrap);
+            let text = egui::WidgetText::from(text);
+            let text = text.into_galley(ui, wrap, width, egui::TextStyle::Body);
+            text.size().y
+        });
+        // The line that says it's reading is this high.
+        heights
+            .into_iter()
+            .fold(ui.spacing().interact_size.y, f32::max)
+    }
+
     /// What Clear will do, once every mark it may take off is known. `filter` names the filter that's on.
     fn summary(&self, marks: usize, filter: Option<&str>) -> String {
-        let with_others = self.live.with_others && self.live.plan.others() > 0;
+        let others = self.live.plan.others();
+        let with_others = self.live.with_others && others > 0;
         if marks == 0 {
-            let place = match filter {
-                Some(_) => "among the photos shown",
-                None => "in this folder",
-            };
-            return match self.live.plan.others() > 0 && !self.live.with_others {
-                true => {
-                    format!("Nothing is marked {place}. Tick the box to clear the other folders.")
-                }
-                false => format!("Nothing is marked {place}."),
-            };
+            return nothing(filter, others > 0 && !self.live.with_others);
         }
-        let here = match with_others {
-            true => marks.saturating_sub(self.live.plan.others()) > 0,
-            false => true,
-        };
-        let place = match (filter, here, with_others) {
-            (_, false, _) => " in other folders".to_owned(),
-            (Some(filter), true, false) => format!(" on the photos shown ({filter})"),
-            (Some(filter), true, true) => {
-                format!(" on the photos shown ({filter}) and in other folders")
-            }
-            (None, true, true) => " here and in other folders".to_owned(),
-            (None, true, false) => String::new(),
-        };
-        let marks = count(marks, "mark");
-        format!("This clears {marks}{place}. Crops stay. {COMMAND_Z} brings the marks back.")
+        let here = !with_others || marks > others;
+        clears(marks, filter, here, with_others)
     }
 
     /// The line at the foot of the dialog: Clear and Cancel. Clear is on when `ready`.
@@ -163,4 +157,32 @@ impl Open {
         });
         clicked
     }
+}
+
+/// Says that no photo in view has a mark. With `tick`, those in other folders have some.
+fn nothing(filter: Option<&str>, tick: bool) -> String {
+    let place = match filter {
+        Some(_) => "among the photos shown",
+        None => "in this folder",
+    };
+    let tick = match tick {
+        true => " Tick the box to clear the other folders.",
+        false => "",
+    };
+    format!("Nothing is marked {place}.{tick}")
+}
+
+/// Says how many marks go, and whether they're on photos in view (`here`), in other folders, or both.
+fn clears(marks: usize, filter: Option<&str>, here: bool, with_others: bool) -> String {
+    let place = match (filter, here, with_others) {
+        (_, false, _) => " in other folders".to_owned(),
+        (Some(filter), true, false) => format!(" on the photos shown ({filter})"),
+        (Some(filter), true, true) => {
+            format!(" on the photos shown ({filter}) and in other folders")
+        }
+        (None, true, true) => " here and in other folders".to_owned(),
+        (None, true, false) => String::new(),
+    };
+    let marks = count(marks, "mark");
+    format!("This clears {marks}{place}. Crops stay. {COMMAND_Z} brings the marks back.")
 }

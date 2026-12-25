@@ -50,30 +50,33 @@ pub fn finish_button(ui: &mut egui::Ui, ready: bool, text: &str) -> egui::Respon
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
 /// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
 /// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. `on_back`
-/// holds whether `back` has the focus only because this put it there.
+/// holds `back` while it has the focus only because this put it there.
 pub fn focus_finish(
     ui: &egui::Ui,
-    on_back: &mut bool,
+    on_back: &mut Option<egui::Id>,
     ready: bool,
     (finish, back): (&egui::Response, &egui::Response),
 ) {
     let focus = ui.ctx().memory(egui::Memory::focused);
-    *on_back &= focus == Some(back.id);
-    if ready && (focus.is_none() || *on_back) {
+    if focus != *on_back {
+        *on_back = None;
+    }
+    if ready && (focus.is_none() || on_back.is_some()) {
         finish.request_focus();
-        *on_back = false;
+        *on_back = None;
     } else if !ready && focus.is_none_or(|id| id == finish.id) {
         back.request_focus();
-        *on_back = true;
+        *on_back = Some(back.id);
     }
 }
 
-/// Takes the keyboard focus off `back` when `focus_finish` put it there. Call it in place of that one
-/// while Enter shouldn't leave the dialog. Then no button has the focus, unless the user moves it.
-pub fn focus_nothing(ui: &egui::Ui, on_back: &mut bool, back: &egui::Response) {
-    let focus = ui.ctx().memory(egui::Memory::focused);
-    if std::mem::take(on_back) && focus == Some(back.id) {
-        back.surrender_focus();
+/// Takes the keyboard focus off the button that `focus_finish` put it on in place of the one that
+/// finishes the dialog. Call it in place of that one while Enter shouldn't leave the dialog, and before
+/// the buttons, since egui presses a button with the focus as it's drawn. Then no button has the focus,
+/// unless the user moves it.
+pub fn focus_nothing(ui: &egui::Ui, on_back: &mut Option<egui::Id>) {
+    if let Some(back) = on_back.take() {
+        ui.memory_mut(|memory| memory.surrender_focus(back));
     }
 }
 
@@ -131,5 +134,42 @@ pub fn scroll_with_keys(ui: &egui::Ui, arrows: bool) {
     });
     if down != 0.0 {
         ui.scroll_with_delta(egui::vec2(0.0, -down));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
+
+    #[test]
+    fn the_keyboard_follows_the_finishing_button_unless_the_user_moved_it() {
+        for moved in [false, true] {
+            // Whether Finish is on, and the button that `focus_finish` gave the focus.
+            let mut harness = Harness::new_ui_state(
+                |ui, (ready, on_back): &mut (bool, Option<egui::Id>)| {
+                    let _ = ui.button("Other");
+                    let finish = ui.add_enabled(*ready, egui::Button::new("Finish"));
+                    let back = ui.button("Back");
+                    focus_finish(ui, on_back, *ready, (&finish, &back));
+                },
+                (false, None),
+            );
+            harness.run();
+            let focused = |harness: &Harness<'_, _>, label: &str| {
+                harness.get_by_label(label).accesskit_node().is_focused()
+            };
+            assert!(focused(&harness, "Back"));
+            if moved {
+                // Away from Back and there again.
+                for label in ["Other", "Back"] {
+                    harness.get_by_label(label).focus();
+                    harness.run();
+                }
+            }
+            harness.state_mut().0 = true;
+            harness.run();
+            assert!(focused(&harness, if moved { "Back" } else { "Finish" }));
+        }
     }
 }

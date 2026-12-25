@@ -56,7 +56,7 @@ struct Open {
     /// Every photo and mark was known at some time since the dialog opened.
     was_known: bool,
     /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
-    on_back: bool,
+    on_back: Option<egui::Id>,
     run: Option<Run>,
 }
 
@@ -553,6 +553,13 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
+            // Enter on Back would throw away what was left out.
+            let reading_again = waiting
+                && (self.was_known || self.live.plan.groups().iter().any(Group::is_reading));
+            if reading_again {
+                dialog::focus_nothing(ui, &mut self.on_back);
+            }
+            self.was_known |= !waiting;
             let apply = dialog::finish_button(ui, ready, &text);
             if apply.clicked() {
                 clicked = Some(Click::Apply);
@@ -561,14 +568,9 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            // While a mark is read again, Enter on Back would throw away what was left out.
-            let again = self.was_known || self.live.plan.groups().iter().any(Group::is_reading);
-            if waiting && again {
-                dialog::focus_nothing(ui, &mut self.on_back, &back);
-            } else {
+            if !reading_again {
                 dialog::focus_finish(ui, &mut self.on_back, ready, (&apply, &back));
             }
-            self.was_known |= !waiting;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
                 if waiting {
