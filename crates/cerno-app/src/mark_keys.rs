@@ -2,7 +2,8 @@
 //! (D-112). The current photo's is lit, and a click on one does what the key does.
 //!
 //! How much of them shows depends on the window and the targets, and never on the current photo. So
-//! they always take the same width, and the text beside them stays put while stepping (D-110).
+//! they always take the same width, and the text beside them stays put while stepping (D-110). The
+//! current photo's place in the view shows beside them where there's room.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ const MOST_NAMED: usize = 5;
 const NAME_MAX: f32 = 120.0;
 
 /// The height of a key, and of the cap in it.
-const HEIGHT: f32 = 24.0;
+pub const HEIGHT: f32 = 24.0;
 const CAP_HEIGHT: f32 = 18.0;
 
 /// The narrowest a cap gets, and the space at each side of its letter in a wider one.
@@ -51,6 +52,17 @@ pub struct Room {
     pub short: f32,
     /// When only the lit one shows. The photo's name gives way to it.
     pub lit_only: f32,
+}
+
+impl Room {
+    /// What's left of it beside something `width` wide.
+    fn beside(&self, width: f32) -> Room {
+        Room {
+            named: self.named - width,
+            short: self.short - width,
+            lit_only: self.lit_only - width,
+        }
+    }
 }
 
 /// How much of the keys shows.
@@ -226,17 +238,56 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     (Form::LitCap, widest(|key| key.width(false)))
 }
 
+/// The form that fits in `room`, the width the keys take in it, and whether the photo's place, `place`
+/// wide, shows beside them. The place may take the names of the keys. It's left out where it would
+/// take a key, the lit one's name or the photo's name.
+fn form_beside(keys: &[Key], room: &Room, place: f32) -> (Form, f32, bool) {
+    let (beside, width) = form(keys, &room.beside(place));
+    if matches!(beside, Form::Named | Form::Short) {
+        return (beside, width, true);
+    }
+    let (alone, width) = form(keys, room);
+    (alone, width, width + place <= room.short)
+}
+
+/// The keys, laid out for the room they have.
+pub struct MarkKeys {
+    keys: Vec<Key>,
+    form: Form,
+    width: f32,
+    /// Whether the photo's place shows beside them.
+    pub has_place: bool,
+}
+
+impl MarkKeys {
+    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place takes
+    /// `place` of that room where it can.
+    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
+        let keys = keys(ui, targets);
+        let (form, width, has_place) = form_beside(&keys, room, place);
+        MarkKeys {
+            keys,
+            form,
+            width,
+            has_place,
+        }
+    }
+}
+
 /// Adds the keys to `ui`, with `lit` lit, and gives the one clicked. They don't take clicks when no
 /// photo is there to mark.
 pub fn show(
     ui: &mut egui::Ui,
-    targets: &[MoveTarget],
+    keys: &MarkKeys,
     lit: Option<MarkKey>,
     has_photo: bool,
-    room: &Room,
 ) -> Option<MarkKey> {
-    let keys = keys(ui, targets);
-    let (form, width) = form(&keys, room);
+    let &MarkKeys {
+        ref keys,
+        form,
+        width,
+        ..
+    } = keys;
     let mut clicked = None;
     ui.add_enabled_ui(has_photo, |ui| {
         let size = egui::vec2(width, HEIGHT);
@@ -253,7 +304,7 @@ pub fn show(
         match form {
             Form::Named | Form::Short => {
                 let mut right = space.left() - KEY_GAP;
-                for key in &keys {
+                for key in keys {
                     right = show(key, right + KEY_GAP, form == Form::Named);
                 }
                 if form == Form::Short
@@ -356,6 +407,35 @@ mod tests {
         assert_eq!(cap, Form::LitCap);
         assert!(narrowest < alone);
         assert_eq!(of(&six, f32::INFINITY).0, Form::Short);
+    }
+
+    #[test]
+    fn the_photos_place_takes_the_keys_names_and_no_key() {
+        let targets: Vec<_> = (1..=5)
+            .map(|i| target(&format!("Name {i}"), &format!("./{i}")))
+            .collect();
+        let keys = laid_out(&targets);
+        // The photo's name takes 80, and its details 200.
+        let room = |width: f32| Room {
+            named: width - 280.0,
+            short: width - 80.0,
+            lit_only: width,
+        };
+        const PLACE: f32 = 60.0;
+        let named = form(&keys, &room(f32::INFINITY)).1 + 280.0;
+        let short = form(&keys, &room(named - 1.0)).1 + 80.0;
+        let alone = form(&keys, &room(short - 1.0)).1 + 80.0;
+        let of = |width: f32| {
+            let (form, _, has_place) = form_beside(&keys, &room(width), PLACE);
+            (form, has_place)
+        };
+        assert_eq!(of(named + PLACE), (Form::Named, true));
+        assert_eq!(of(named + PLACE - 1.0), (Form::Short, true));
+        assert_eq!(of(short + PLACE), (Form::Short, true));
+        // Every key still shows, as it does without the place.
+        assert_eq!(of(short + PLACE - 1.0), (Form::Short, false));
+        assert_eq!(of(short - 1.0), (Form::LitOnly, true));
+        assert_eq!(of(alone + PLACE - 1.0), (Form::LitOnly, false));
     }
 
     #[test]
