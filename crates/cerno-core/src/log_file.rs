@@ -178,7 +178,7 @@ fn remove(path: &Path) -> bool {
     }
 }
 
-/// The home folders that a log line shows as `~` (D-151).
+/// The home folders that show as `~`, in a log line (D-151) and in the top bar's path.
 #[derive(Debug, Clone, Default)]
 pub struct Homes {
     /// Each as text, longest first, without a `/` at the end.
@@ -221,6 +221,15 @@ impl Homes {
             }
         }
         text
+    }
+
+    /// `path` with the home it's in shown as `~`, such as `~/Pictures`. None when it's in no home.
+    /// This compares whole names in the path, where `hide` has to look for a home in a text.
+    pub fn short(&self, path: &Path) -> Option<String> {
+        let mut homes = self.texts.iter();
+        let inside = homes.find_map(|home| path.strip_prefix(home).ok())?;
+        let short: PathBuf = Path::new("~").iter().chain(inside).collect();
+        Some(short.display().to_string())
     }
 }
 
@@ -748,6 +757,35 @@ pub(crate) mod tests {
         // A home inside another goes after it, so the longer one is never cut in half.
         let homes = Homes::new(&[PathBuf::from("/home"), PathBuf::from("/home/ana")]);
         assert_eq!(homes.hide("/home/ana/x and /home/bo"), "~/x and ~/bo");
+    }
+
+    #[test]
+    fn a_path_in_a_home_folder_is_short_and_any_other_is_not() {
+        let homes = ["/home", "/home/anna/", "/var/home/anna", "/"];
+        let homes = Homes::new(&homes.map(PathBuf::from));
+        let short = |path: &str| homes.short(Path::new(path));
+        assert_eq!(short("/home/anna/Pictures/a b").unwrap(), "~/Pictures/a b");
+        assert_eq!(short("/home/anna").unwrap(), "~");
+        assert_eq!(short("/home/anna/").unwrap(), "~");
+        // The real path of a home behind a link.
+        assert_eq!(short("/var/home/anna/x").unwrap(), "~/x");
+
+        let homes = Homes::new(&["/home/anna".into(), "/".into()]);
+        for path in [
+            "/home/annabel",
+            "/home/annabel/x",
+            "/home/anna.old",
+            "/home/anna and bo/x",
+            "/home",
+            "/",
+            "/mnt/home/anna/x",
+            // `hide` takes the home here for one, since it only sees text.
+            "/mnt/a /home/anna/x",
+            "home/anna",
+        ] {
+            assert_eq!(homes.short(Path::new(path)), None, "{path}");
+        }
+        assert_eq!(Homes::default().short(Path::new("/home/anna")), None);
     }
 
     /// A log at `level` in a new temp folder, with that folder as its home.
