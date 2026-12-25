@@ -92,6 +92,8 @@ pub struct CropMode {
     kind: Kind,
     /// The size and the orientation that the picture has. None until it has loaded.
     shape: Option<Shape>,
+    /// The saved crop, as last seen.
+    saved: Option<Crop>,
     /// The crop's box. None until it's drawn, and until the picture has loaded.
     area: Option<CropBox>,
     drag: Option<Drag>,
@@ -111,6 +113,19 @@ fn size_of(shape: Shape) -> Point {
     [f64::from(shape.0.0), f64::from(shape.0.1)]
 }
 
+/// The box of `crop`, a crop of the stored photo, on the photo as it shows. It has the pixels that export
+/// keeps, which are counted on the stored photo.
+fn box_of(crop: Crop, shape: Shape) -> CropBox {
+    let [width, height] = size_of(shape);
+    // These orientations turn the photo by a quarter.
+    let stored = match shape.1 {
+        5..=8 => [height, width],
+        _ => [width, height],
+    };
+    let exact = CropBox::of(crop, stored).crop();
+    CropBox::of(exact.upright(shape.1), size_of(shape))
+}
+
 impl CropMode {
     /// Crop mode on the photo of the row with this key.
     pub fn new(key: &Path) -> CropMode {
@@ -118,6 +133,7 @@ impl CropMode {
             base: marks::base(key),
             kind: Kind::FREE,
             shape: None,
+            saved: None,
             area: None,
             drag: None,
         }
@@ -137,19 +153,34 @@ impl CropMode {
         }
         let photo = size_of(shape);
         let before = self.shape.replace(shape);
+        self.saved = saved;
         self.drag = None;
         self.area = match (before, self.kind.ratio()) {
-            (None, None) => saved.map(|crop| CropBox::of(crop.upright(shape.1), photo)),
+            (None, None) => saved.map(|crop| box_of(crop, shape)),
             (None, Some(ratio)) => Some(CropBox::largest(photo, ratio)),
             (Some(before), ratio) => self.area.map(|area| {
                 let stored = area.crop().stored(before.1);
-                let turned = CropBox::of(stored.upright(shape.1), photo);
+                let turned = box_of(stored, shape);
                 match ratio {
                     Some(ratio) => CropBox::largest(photo, ratio).centred_on(&turned),
                     None => turned,
                 }
             }),
         };
+    }
+
+    /// Takes in the crop that's `saved` now. A box that still is the saved crop's follows a change that another
+    /// app made to it, so that saving it can't bring the old crop back.
+    pub fn take_saved(&mut self, saved: Option<Crop>) {
+        let Some(shape) = self.shape.filter(|_| saved != self.saved) else {
+            return;
+        };
+        let before = self.saved.map(|crop| box_of(crop, shape));
+        self.saved = saved;
+        if self.kind == Kind::FREE && self.area == before {
+            self.area = saved.map(|crop| box_of(crop, shape));
+            self.drag = None;
+        }
     }
 
     /// Goes on to the next kind of crop (D-53).
@@ -168,7 +199,7 @@ impl CropMode {
     /// What saving the box comes to, given the crop that's `saved` now. None until the picture has loaded.
     pub fn to_save(&self, saved: Option<Crop>) -> Option<ToSave> {
         let shape = self.shape?;
-        let saved = saved.map(|crop| CropBox::of(crop.upright(shape.1), size_of(shape)));
+        let saved = saved.map(|crop| box_of(crop, shape));
         Some(match self.area {
             None => ToSave::NoBox,
             area if area == saved => ToSave::Same,
@@ -541,6 +572,44 @@ mod tests {
         ratio.lay_out(turned, None);
         assert_eq!(ratio.area.unwrap().size(), [300.0, 450.0]);
         assert_eq!(ratio.area.unwrap().crop().edges(), [0.0, 0.0, 1.0, 0.75]);
+    }
+
+    #[test]
+    fn the_box_has_the_pixels_that_export_keeps_of_a_turned_photo() {
+        // Half of 601 pixels, which export counts on the stored photo.
+        let right = Crop::new([0.5, 0.0, 1.0, 1.0]);
+        let kept = f64::from(right.unwrap().pixels((601, 400))[2]);
+        for (shape, size) in [
+            (((601, 400), 1), [kept, 400.0]),
+            (((601, 400), 3), [kept, 400.0]),
+            (((400, 601), 6), [400.0, kept]),
+            (((400, 601), 8), [400.0, kept]),
+        ] {
+            let mut mode = CropMode::new(Path::new("a.jpg"));
+            mode.lay_out(shape, right);
+            assert_eq!(mode.area.unwrap().size(), size, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_box_follows_another_apps_change_until_the_user_changes_it() {
+        let [old, new] = [0.5, 0.75].map(|right| Crop::new([0.0, 0.0, right, 1.0]));
+        for (before, after) in [(old, new), (old, None), (None, new)] {
+            let mut mode = mode(0, before);
+            mode.take_saved(after);
+            let saved = after.map(|crop| box_of(crop, SHAPE));
+            assert_eq!(mode.area, saved);
+        }
+        let mut changed = mode(0, old);
+        changed.area = changed.area.map(|area| area.moved([30.0, 0.0]));
+        let area = changed.area;
+        changed.take_saved(new);
+        assert_eq!(changed.area, area);
+        // One that was cleared stays cleared.
+        let mut cleared = mode(0, old);
+        cleared.pick(Kind::FREE);
+        cleared.take_saved(new);
+        assert_eq!(cleared.area, None);
     }
 
     #[test]
