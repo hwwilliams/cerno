@@ -676,8 +676,9 @@ struct FullSize {
     from_raf: bool,
     /// Whether the crop is applied.
     crop: bool,
-    /// Whether the sidecar could be read then, and its crop, which may change while the dialog is open.
-    sidecar: (Option<bool>, Option<SavedCrop>),
+    /// Whether the sidecar could be read then, its orientation and its crop. Another app may change it
+    /// while the dialog is open.
+    sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>),
     /// None when it can't be read.
     size: Option<(u32, u32)>,
 }
@@ -921,7 +922,8 @@ impl Open {
         let full = first.and_then(|row| {
             let crop = picked.crop;
             let read = window.marks.known(&row.key).map(|known| known.is_ok());
-            let sidecar = (read, window.marks.crop(&row.key));
+            let marks = window.marks;
+            let sidecar = (read, marks.orientation(&row.key), marks.crop(&row.key));
             let known = (self.full.as_ref()).filter(|full| {
                 full.key == row.key
                     && full.from_raf == from_raf
