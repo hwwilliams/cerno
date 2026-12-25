@@ -20,8 +20,9 @@ use crate::plan::Source;
 
 /// The base names photos may have. Two differ only in letter case, and one starts like another.
 const BASES: [&str; 4] = ["a", "A", "b", "ab"];
-/// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72).
-const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
+/// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72). A GIF is an
+/// item of its own, which always stays (D-180).
+const IMAGES: [&str; 6] = ["raf", "RAF", "jpg", "JPG", "jpeg", "gif"];
 /// The extensions of the files already in a target folder.
 const FILLED_WITH: [&str; 6] = ["raf", "RAF", "jpg", "JPG", "jpeg", "xmp"];
 /// The folders the photos are in, under the temp folder.
@@ -257,7 +258,7 @@ fn make(case: &Case, root: &Path) -> BTreeMap<PathBuf, Mark> {
         };
         let photo = photos[spec.shoot]
             .iter()
-            .find(|p| p.base() == spec.base && !p.is_duplicate());
+            .find(|p| p.base() == spec.base && p.can_be_marked());
         let Some(photo) = photo else {
             continue;
         };

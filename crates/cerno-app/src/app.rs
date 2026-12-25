@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Scanned, Settings, Size,
-    Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, Scan, Scanned, Settings,
+    Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -2219,14 +2219,16 @@ impl App {
     /// Goes to the next unmarked photo in view, or the previous one when `back`. With none that way,
     /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
     /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
-    /// that can't be read doesn't count as unmarked, as in the filter. A duplicate is passed over,
-    /// since it can't be marked (D-86).
+    /// that can't be read doesn't count as unmarked, as in the filter. A duplicate (D-86)
+    /// and a GIF (D-180) are passed over, since they can't be marked.
     fn go_to_unmarked(&mut self, back: bool) {
         if self.rows.is_empty() {
             return;
         }
         let unmarked = |row: &Row| {
-            !row.duplicate && self.marks.read_now(row).is_none() && self.marks.is_known(&row.key)
+            row.can_be_marked()
+                && self.marks.read_now(row).is_none()
+                && self.marks.is_known(&row.key)
         };
         if self.current.seek(&self.rows, back, unmarked) {
             self.reveal = true;
@@ -2270,8 +2272,8 @@ impl App {
             }
             MarkKey::Target(i) => Some(Mark::Move(settings.targets[i].folder.clone())),
         };
-        if row.duplicate && mark.is_some() {
-            return self.refuse_duplicate(index, "marked");
+        if !row.can_be_marked() && mark.is_some() {
+            return self.refuse(index, "marked");
         }
         let now = self.marks.read_now(row);
         let same = match (&now, &mark) {
@@ -2308,18 +2310,22 @@ impl App {
         let Some(row) = self.rows.get(index) else {
             return;
         };
-        if row.duplicate {
-            return self.refuse_duplicate(index, "turned");
+        if !row.can_be_marked() {
+            return self.refuse(index, "turned");
         }
         self.marks.turn(row, turn);
         // It stays current, even as a scan brings in photos before it.
         self.current.pick(&self.rows, index);
     }
 
-    /// Says why the photo of the row at `index`, a duplicate, can't be `done`.
-    fn refuse_duplicate(&mut self, index: usize, done: &str) {
-        let name = display_name(&self.rows[index].key);
-        let text = "Another file here has the same name, and they would share a sidecar.";
+    /// Says why the photo of the row at `index`, a duplicate or a GIF, can't be `done`.
+    fn refuse(&mut self, index: usize, done: &str) {
+        let row = &self.rows[index];
+        let name = display_name(&row.key);
+        let text = match row.kind {
+            Kind::Gif => "Cerno only shows GIFs, and can't mark, turn or export them.",
+            _ => "Another file here has the same name, and they would share a sidecar.",
+        };
         self.notice.warn(format!("{name} can't be {done}. {text}"));
     }
 

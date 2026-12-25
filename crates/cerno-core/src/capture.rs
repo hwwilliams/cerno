@@ -32,12 +32,13 @@ pub fn sort_time(photo: &Photo) -> Timestamp {
         .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-/// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read.
+/// The JPEG's modified time, or the RAF's when the JPEG has none or can't be read. Or the GIF's.
 pub(crate) fn modified(photo: &Photo) -> Option<Timestamp> {
     photo
         .jpg()
         .into_iter()
         .chain(photo.raf())
+        .chain(photo.gif())
         .find_map(|p| std::fs::metadata(p).ok()?.modified().ok())
         .and_then(|time| Timestamp::try_from(time).ok())
 }
@@ -442,6 +443,15 @@ mod tests {
         let p = photo(tmp.path(), &[("a.raf", b"not a raf".to_vec())]);
         let when = utc("2025-03-04T05:06:07Z");
         set_modified(p.raf().unwrap(), when);
+        assert_eq!(sort_time(&p), when);
+    }
+
+    #[test]
+    fn a_gif_uses_its_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.gif", b"GIF89a".to_vec())]);
+        let when = utc("2025-03-04T05:06:07Z");
+        set_modified(p.gif().unwrap(), when);
         assert_eq!(sort_time(&p), when);
     }
 

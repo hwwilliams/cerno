@@ -369,11 +369,7 @@ impl Scanned {
 
     /// Whether another app may still be writing one of the photo's files, so it may be only half there.
     pub fn is_unsettled(&self, photo: &Photo) -> bool {
-        !self.unsettled.is_empty()
-            && [photo.jpg(), photo.raf()]
-                .into_iter()
-                .flatten()
-                .any(|file| self.unsettled.contains(file))
+        !self.unsettled.is_empty() && (photo.images()).any(|file| self.unsettled.contains(file))
     }
 
     /// Why the top folder couldn't be read.

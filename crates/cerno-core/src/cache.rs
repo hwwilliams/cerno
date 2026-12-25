@@ -946,10 +946,9 @@ fn goes_by_raf(photo: &Photo) -> bool {
     photo.jpg().is_some_and(|jpg| !own(jpg))
 }
 
-/// The file the photo's thumbnail is made from: its JPEG, or its RAF if it has no JPEG.
+/// The file the photo's thumbnail is made from: its JPEG, or its RAF if it has no JPEG, or its GIF.
 fn thumbnail_file(photo: &Photo) -> io::Result<&Path> {
-    (photo.jpg().or(photo.raf()))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))
+    (photo.key()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the photo has no files"))
 }
 
 /// The key for a file or a folder: its full path, so a path relative to one folder never matches

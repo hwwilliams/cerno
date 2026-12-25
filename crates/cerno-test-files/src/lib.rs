@@ -25,6 +25,19 @@ pub fn solid_jpeg(width: usize, height: usize, rgb: [u8; 3]) -> Vec<u8> {
     picture_jpeg(width, height, &pixels)
 }
 
+/// A GIF of `width` × `height` pixels, with a frame for each of `colours`, all one colour.
+pub fn gif(width: u16, height: u16, colours: &[[u8; 3]]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = gif::Encoder::new(&mut file, width, height, &[]).expect("the GIF starts");
+    for colour in colours {
+        let pixels = vec![0; usize::from(width) * usize::from(height)];
+        let frame = gif::Frame::from_palette_pixels(width, height, pixels, *colour, None);
+        encoder.write_frame(&frame).expect("the frame encodes");
+    }
+    drop(encoder);
+    file
+}
+
 /// A JPEG of `width` × `height` pixels, with the RGB `pixels` given row by row.
 pub fn picture_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     assert_eq!(

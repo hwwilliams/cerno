@@ -45,7 +45,7 @@ const FILLED_LATELY: Duration = Duration::from_secs(600);
 pub struct Change {
     /// The photo as it is now.
     pub photo: Photo,
-    /// Its RAF or its JPEG changed, came or went, or the photo is new. Otherwise only its sidecar did.
+    /// Its RAF, its JPEG or its GIF changed, came or went, or the photo is new. Otherwise only its sidecar did.
     pub files: bool,
 }
 
@@ -672,8 +672,12 @@ impl<'a> Follower<'a> {
             let (Some(photos), Some(base)) = (photos, path.file_stem()) else {
                 continue;
             };
-            let files = !matches!(file_type(path), Some(FileType::Xmp));
-            for photo in named(photos, base) {
+            let kind = file_type(path);
+            let files = !matches!(kind, Some(FileType::Xmp));
+            let is_gif = matches!(kind, Some(FileType::Gif));
+            // A GIF and a photo with its name change apart (D-180).
+            let of_kind = |photo: &&Photo| photo.gif().is_some() == is_gif;
+            for photo in named(photos, base).iter().filter(of_kind) {
                 if let Some(key) = photo.key() {
                     let photo = photo.clone();
                     let change = Change {
@@ -987,6 +991,19 @@ mod tests {
         assert_eq!(b.photo.sidecar(), Some(root.join("b.xmp").as_path()));
         fs::remove_file(root.join("b.xmp")).unwrap();
         assert_eq!(change(&mut scan, "b").photo.sidecar(), None);
+    }
+
+    #[test]
+    fn a_gif_and_the_photo_with_its_name_change_apart() {
+        let tmp = shoot(&["a.jpg", "a.gif"]);
+        let mut scan = watch(tmp.path());
+        let_late_news_pass(&mut scan);
+        for (file, is_gif) in [("a.gif", true), ("a.jpg", false), ("a.gif", true)] {
+            fs::write(tmp.path().join(file), b"other").unwrap();
+            let change = change(&mut scan, "a");
+            assert!(change.files);
+            assert_eq!(change.photo.gif().is_some(), is_gif, "{file}");
+        }
     }
 
     #[test]
