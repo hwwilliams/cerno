@@ -1,7 +1,7 @@
 //! Reads a PNG's picture (D-180), and writes one for the clipboard (D-183).
 
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufRead, BufReader, Seek};
 use std::path::Path;
 
 use png::{ColorType, Compression, Decoder, Encoder, SrgbRenderingIntent, Transformations};
@@ -30,13 +30,13 @@ pub fn to_png(rgb: &Rgb) -> io::Result<Vec<u8>> {
 /// animated PNG gives the picture that programs without animation show, which is most often its
 /// first frame.
 pub(crate) fn whole(path: &Path, whom: For) -> io::Result<(Rgb, u16)> {
-    decode(File::open(path)?, whom).map_err(invalid)
+    decode(BufReader::new(File::open(path)?), whom).map_err(invalid)
 }
 
-fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
+pub(crate) fn decode(png: impl BufRead + Seek, whom: For) -> Result<(Rgb, u16), Error> {
     // Its own limit of 64 MB covers what the decoder takes for itself, such as a colour profile.
     // The picture isn't part of that, so its size is checked here.
-    let mut decoder = Decoder::new(BufReader::new(file));
+    let mut decoder = Decoder::new(png);
     decoder.set_ignore_text_chunk(true);
     // Palettes become colours, and 16 bits become 8.
     decoder.set_transformations(Transformations::normalize_to_color8());

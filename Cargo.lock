@@ -709,6 +709,7 @@ dependencies = [
  "fast_image_resize",
  "gif",
  "gungraun",
+ "image",
  "image-webp",
  "jiff",
  "kamadak-exif",
