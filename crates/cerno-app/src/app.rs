@@ -1040,7 +1040,7 @@ impl App {
             };
             egui::RichText::new(text).weak()
         };
-        let whole = text(path.display().to_string());
+        let whole = || text(path.display().to_string());
         let short = self.homes.short(path).map(text);
         // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
         // window, the name is cut short too, and the count always shows.
@@ -1059,10 +1059,18 @@ impl App {
                 Some(short) => {
                     // egui's own tooltip for a text that's cut short would show the `~`.
                     let label = egui::Label::new(short).truncate();
-                    ui.add(label.show_tooltip_when_elided(false))
-                        .on_hover_text(whole)
+                    let response = ui.add(label.show_tooltip_when_elided(false));
+                    // Like `on_hover_text`, but the whole path is only put together when the
+                    // tooltip shows or a screen reader is on.
+                    let describe =
+                        |node: &mut egui::accesskit::Node| node.set_description(whole().text());
+                    ui.ctx().accesskit_node_builder(response.id, describe);
+                    response.on_hover_ui(|ui| {
+                        ui.set_max_width(ui.spacing().tooltip_width);
+                        ui.label(whole());
+                    })
                 }
-                None => ui.add(egui::Label::new(whole).truncate()),
+                None => ui.add(egui::Label::new(whole()).truncate()),
             }
         });
         for text in filter {
