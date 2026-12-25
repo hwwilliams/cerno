@@ -678,6 +678,7 @@ dependencies = [
 name = "cerno-app"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "cerno-core",
  "cerno-mac-open",
  "cerno-test-files",
