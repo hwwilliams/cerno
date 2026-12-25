@@ -7,18 +7,18 @@ use std::path::Path;
 use png::{ColorType, Decoder, Transformations};
 
 use crate::flat::{Channels, Decoded};
-use crate::picture::{MOST_PIXELS, invalid};
+use crate::picture::{invalid, pixel_count};
 use crate::thumb::Rgb;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The picture in the PNG at `path`, at its full size. An animated PNG gives the picture that
+/// The picture in the PNG at `path`, at its full size, and the orientation to turn it by. An animated PNG gives the picture that
 /// programs without animation show, which is most often its first frame.
-pub(crate) fn whole(path: &Path) -> io::Result<Rgb> {
+pub(crate) fn whole(path: &Path) -> io::Result<(Rgb, u16)> {
     decode(File::open(path)?).map_err(invalid)
 }
 
-fn decode(file: File) -> Result<Rgb, Error> {
+fn decode(file: File) -> Result<(Rgb, u16), Error> {
     // Its own limit of 64 MB covers what the decoder takes for itself, such as a colour profile.
     // The picture isn't part of that, so its size is checked here.
     let mut decoder = Decoder::new(BufReader::new(file));
@@ -27,9 +27,7 @@ fn decode(file: File) -> Result<Rgb, Error> {
     decoder.set_transformations(Transformations::normalize_to_color8());
     let header = decoder.read_header_info()?;
     let (width, height) = (header.width, header.height);
-    if (width as usize).saturating_mul(height as usize) > MOST_PIXELS {
-        return Err("the picture is too big to show".into());
-    }
+    pixel_count(width as usize, height as usize)?;
     let mut reader = decoder.read_info()?;
     let size = reader
         .output_buffer_size()
@@ -38,7 +36,9 @@ fn decode(file: File) -> Result<Rgb, Error> {
     let frame = reader.next_frame(&mut pixels)?;
     pixels.truncate(frame.buffer_size());
     // The EXIF may come after the picture. Damage there leaves the picture as it is.
-    let _ = reader.finish();
+    if reader.info().exif_metadata.is_none() {
+        let _ = reader.finish();
+    }
     let info = reader.info();
     let channels = match frame.color_type {
         ColorType::Grayscale => Channels::Gray,
@@ -61,9 +61,11 @@ fn decode(file: File) -> Result<Rgb, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colour::tests::{ADOBE, adobe_in_srgb, near};
     use crate::picture::{Size, load_picture};
     use crate::preview::tests::{exif_block, photo};
     use crate::thumb::make_thumbnail;
+    use crate::view_only::{self, Format};
     use ::png::{BitDepth, Encoder, Info};
     use cerno_test_files::png;
     use exif::{Tag, Value};
@@ -77,7 +79,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.png");
         std::fs::write(&path, bytes).unwrap();
-        whole(&path)
+        Ok(view_only::picture(Format::Png, &path, Size::long_side(100))?.rgb)
     }
 
     /// A PNG whose header is `info`, holding `data`.
@@ -155,28 +157,22 @@ mod tests {
         let with = |color_type, profile: ColorProfile, data: &[u8]| {
             let mut info = info(1, 1, color_type, BitDepth::Eight);
             info.icc_profile = Some(profile.encode().unwrap().into());
-            read(&encoded(info, data)).unwrap().pixels
-        };
-        // (100, 150, 50) in Adobe RGB, as the tests of the colours work it out.
-        let near = |got: &[u8], expected: [u8; 3]| {
-            let close = got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
-            assert!(close, "{got:?}, not {expected:?}");
+            <[u8; 3]>::try_from(read(&encoded(info, data)).unwrap().pixels).unwrap()
         };
         let adobe = ColorProfile::new_adobe_rgb;
-        let expected = crate::colour::tests::adobe_in_srgb();
-        near(&with(ColorType::Rgb, adobe(), &[100, 150, 50]), expected);
-        let clear = with(ColorType::Rgba, adobe(), &[100, 150, 50, 255]);
-        near(&clear, expected);
-        assert_eq!(with(ColorType::Rgba, adobe(), &[100, 150, 50, 0]), WHITE);
+        let [r, g, b] = ADOBE;
+        let got = with(ColorType::Rgb, adobe(), &ADOBE);
+        assert!(near(got, adobe_in_srgb()), "{got:?}");
+        let got = with(ColorType::Rgba, adobe(), &[r, g, b, 255]);
+        assert!(near(got, adobe_in_srgb()), "{got:?}");
+        assert_eq!(with(ColorType::Rgba, adobe(), &[r, g, b, 0]), WHITE);
 
         // Linear light: half of it is a light gray in sRGB.
         let linear = || ColorProfile::new_gray_with_gamma(1.0);
-        near(&with(ColorType::Grayscale, linear(), &[128]), [188; 3]);
+        let got = with(ColorType::Grayscale, linear(), &[128]);
+        assert!(near(got, [188; 3]), "{got:?}");
         // A profile for the wrong kind of picture is passed over.
-        near(
-            &with(ColorType::Rgb, linear(), &[100, 150, 50]),
-            [100, 150, 50],
-        );
+        assert_eq!(with(ColorType::Rgb, linear(), &ADOBE), ADOBE);
     }
 
     #[test]
@@ -219,6 +215,6 @@ mod tests {
         let writer = Encoder::new(&mut huge, 100_000, 100_000).write_header();
         drop(writer.unwrap());
         let error = read(&huge).unwrap_err().to_string();
-        assert_eq!(error, "the picture is too big to show");
+        assert_eq!(error, "the picture is empty, or too big to show");
     }
 }

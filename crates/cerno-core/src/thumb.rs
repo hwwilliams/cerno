@@ -8,7 +8,7 @@ use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
 use crate::pairing::Photo;
-use crate::picture::invalid;
+use crate::picture::{Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
 use crate::view_only::{self, Format};
@@ -137,8 +137,7 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
 }
 
 fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
-    let whole = view_only::picture(format, path)?;
-    let small = whole.shrunk(THUMBNAIL_SIZE).map_err(invalid)?;
+    let small = view_only::picture(format, path, Size::long_side(THUMBNAIL_SIZE))?.rgb;
     encoded(small.width, small.height, &small.pixels).map_err(invalid)
 }
 
