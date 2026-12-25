@@ -40,11 +40,38 @@ pub fn show<T>(
 /// The button that finishes a dialog about marks, on when `ready`. It has another id while it's off. A
 /// press from before a mark was read again would otherwise act on the marks read since, which nobody has
 /// seen.
-pub fn finish_button(ui: &mut egui::Ui, ready: bool, text: &str) -> egui::Response {
-    ui.push_id(("finish", ready), |ui| {
-        ui.add_enabled(ready, look::finish_button(text))
-    })
-    .inner
+pub fn finish_button(ui: &mut egui::Ui, ready: bool, button: egui::Button<'_>) -> egui::Response {
+    ui.push_id(("finish", ready), |ui| ui.add_enabled(ready, button))
+        .inner
+}
+
+/// The width of a finishing button that counts photos or marks, with room for any count up to `most`.
+/// So another count doesn't move the button beside it. `text` gives what the button says for a count.
+/// While `looking`, the scan may still find many more.
+pub fn count_width(
+    ui: &egui::Ui,
+    most: usize,
+    looking: bool,
+    text: impl FnOnce(&str) -> String,
+) -> f32 {
+    let digits = most.to_string().len().max(if looking { 4 } else { 1 });
+    // 0 is the widest digit.
+    let widest = text(&"0".repeat(digits));
+    look::button_width(ui, look::bold_text(&widest))
+}
+
+/// The height of `text` as a label that wraps at `width`.
+pub fn text_height(ui: &egui::Ui, text: String, width: f32) -> f32 {
+    let wrap = Some(egui::TextWrapMode::Wrap);
+    let text = egui::WidgetText::from(text);
+    let text = text.into_galley(ui, wrap, width, egui::TextStyle::Body);
+    text.size().y
+}
+
+/// Whether `button` was clicked, other than by the second click of a double click. That one was meant for
+/// the button that was in the same place before.
+pub fn is_single_click(button: &egui::Response) -> bool {
+    button.clicked() && !button.double_clicked() && !button.triple_clicked()
 }
 
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
@@ -71,7 +98,7 @@ pub fn focus_finish(
 }
 
 /// Takes the keyboard focus off the button that `focus_finish` put it on in place of the one that
-/// finishes the dialog. Call it in place of that one while Enter shouldn't leave the dialog, and before
+/// finishes the dialog. Call it in place of `focus_finish` while Enter shouldn't leave the dialog, and before
 /// the buttons, since egui presses a button with the focus as it's drawn. Then no button has the focus,
 /// unless the user moves it.
 pub fn focus_nothing(ui: &egui::Ui, on_back: &mut Option<egui::Id>) {

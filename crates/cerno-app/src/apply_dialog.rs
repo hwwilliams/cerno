@@ -34,6 +34,10 @@ const DASH: f32 = 5.0;
 /// How wide the spinner is on a photo whose mark is being read again.
 const SPINNER: f32 = 24.0;
 
+/// The least height of the list when the marks in other folders may join it: one row of photos and the
+/// next group's line. More would leave a large gap under a short list.
+const LEAST_LIST: f32 = 150.0;
+
 /// The dialog, open or closed.
 #[derive(Default)]
 pub struct ApplyDialog {
@@ -53,8 +57,14 @@ struct Open {
     marked_from: Option<(Option<Instant>, u64)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
-    /// Every photo and mark was known at some time since the dialog opened.
-    was_known: bool,
+    /// The height the list of groups has in a window with room for it. It follows the groups until
+    /// `list_is_kept`, so nothing the user ticks moves the buttons or the dialog's edges (#365).
+    list_height: f32,
+    /// Every photo and mark was known at some time since the dialog opened, or the box for the marks in
+    /// other folders was ticked.
+    list_is_kept: bool,
+    /// The width of Apply, with room for any number of the marks. It's set when the dialog opens.
+    apply_width: Option<f32>,
     /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
     on_back: Option<egui::Id>,
     run: Option<Run>,
@@ -103,6 +113,16 @@ impl LivePlan {
         looking.is_some() || self.plan.is_reading()
     }
 
+    /// How many marks the plan can have at most.
+    pub fn most(&self) -> usize {
+        self.all.len()
+    }
+
+    /// Whether other folders have marks that can join the plan, as far as that's known.
+    fn may_have_others(&self) -> bool {
+        self.with_others || self.plan.others() > 0 || self.plan.is_reading_others()
+    }
+
     /// The checkbox that adds the marks in other folders, with their count. It's off when `enabled` is
     /// false, and when no other folder has a mark.
     pub fn others_checkbox(&mut self, ui: &mut egui::Ui, enabled: bool) {
@@ -111,7 +131,7 @@ impl LivePlan {
             true => "Include marks in other folders (reading…)".to_owned(),
             false => format!("Include marks in other folders ({})", plan.others()),
         };
-        let some = self.with_others || plan.others() > 0 || plan.is_reading_others();
+        let some = self.may_have_others();
         ui.add_enabled_ui(enabled && some, |ui| {
             look::checkbox(ui, &mut self.with_others, &others);
         });
@@ -331,32 +351,48 @@ impl Open {
              marks. Sidecar (.xmp) files go with their photos.",
         );
         if let Some(filter) = &look.filter {
-            let others = match self.live.with_others {
-                true => ", and every mark in other folders",
-                false => "",
+            let text = |with_others| {
+                let others = match with_others {
+                    true => ", and every mark in other folders",
+                    false => "",
+                };
+                format!(
+                    "The filter is on, so the plan covers only the photos shown ({filter}){others}."
+                )
             };
-            let text = format!(
-                "The filter is on, so the plan covers only the photos shown ({filter}){others}."
-            );
             egui::Frame::NONE
                 .fill(look::RAISED)
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(text)
+                    let width = ui.available_width();
+                    ui.set_min_width(width);
+                    // The longer text may take one more line.
+                    ui.set_min_height(dialog::text_height(ui, text(true), width));
+                    ui.label(text(self.live.with_others))
                 });
         }
         let idle = self.run.is_none();
         self.live.others_checkbox(ui, idle);
         ui.separator();
         let mut toggles = Vec::new();
-        let height = dialog::list_height(ui, room, top);
-        dialog::list_area(height).show(ui, |ui| {
+        let room = dialog::list_height(ui, room, top);
+        let kept = self.list_is_kept || self.live.with_others;
+        let height = if kept {
+            self.list_height
+        } else {
+            f32::INFINITY
+        };
+        let list_top = ui.cursor().top();
+        let list = dialog::list_area(height.min(room)).show(ui, |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 self.groups(ui, look, thumbs, &mut toggles);
             });
         });
+        self.keep_height(list.content_size.y, kept);
+        self.list_is_kept = kept || !self.is_waiting(look);
+        let drawn = ui.cursor().top() - list_top - ui.spacing().item_spacing.y;
+        ui.add_space((self.list_height.min(room) - drawn).max(0.0));
         for toggle in toggles {
             match toggle {
                 Toggle::Photo(key) => self.live.plan.toggle(&key),
@@ -365,6 +401,16 @@ impl Open {
         }
         ui.separator();
         self.foot(ui, look)
+    }
+
+    /// Sets the height of the list, whose groups are `groups` high. Once it's `kept`, it grows only when
+    /// another app's marks come to a list too low to show them.
+    fn keep_height(&mut self, groups: f32, kept: bool) {
+        let mut least = if kept { groups.min(LEAST_LIST) } else { groups };
+        if self.live.may_have_others() {
+            least = least.max(LEAST_LIST);
+        }
+        self.list_height = self.list_height.max(least);
     }
 
     fn groups(
@@ -536,7 +582,7 @@ impl Open {
                 let stop = ui.push_id("stop", |ui| {
                     ui.add_enabled(!run.is_stopping(), egui::Button::new("Stop"))
                 });
-                if stop.inner.clicked() {
+                if dialog::is_single_click(&stop.inner) {
                     clicked = Some(Click::Stop);
                 }
                 let (done, total) = run.progress();
@@ -553,14 +599,16 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            // Enter on Back would throw away what was left out.
-            let reading_again = waiting
-                && (self.was_known || self.live.plan.groups().iter().any(Group::is_reading));
-            if reading_again {
+            if waiting {
+                // Enter on Back would throw away what was left out.
                 dialog::focus_nothing(ui, &mut self.on_back);
             }
-            self.was_known |= !waiting;
-            let apply = dialog::finish_button(ui, ready, &text);
+            let width = *self.apply_width.get_or_insert_with(|| {
+                let (most, looking) = (self.live.most(), look.looking.is_some());
+                dialog::count_width(ui, most, looking, |n| format!("Apply {n} marks"))
+            });
+            let button = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
+            let apply = dialog::finish_button(ui, ready, button);
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
@@ -568,7 +616,7 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            if !reading_again {
+            if !waiting {
                 dialog::focus_finish(ui, &mut self.on_back, ready, (&apply, &back));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

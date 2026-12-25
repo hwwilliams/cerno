@@ -6,6 +6,7 @@ use eframe::egui;
 use crate::apply_dialog::{LivePlan, Window};
 use crate::dialog;
 use crate::key_list::COMMAND_Z;
+use crate::look;
 use crate::run::count;
 
 /// The width of what's in the dialog, in a window with room for it.
@@ -88,7 +89,7 @@ impl Open {
         let marks = self.live.plan.included().count();
         let waiting = self.live.is_waiting(window.looking);
         let filter = window.filter.as_deref();
-        let height = self.text_height(ui, width, window);
+        let height = self.text_height(ui, width, filter);
         ui.scope(|ui| {
             ui.set_min_height(height);
             if waiting {
@@ -102,25 +103,18 @@ impl Open {
         });
         self.live.others_checkbox(ui, true);
         ui.separator();
-        self.foot(ui, marks > 0 && !waiting)
+        self.foot(ui, marks > 0, waiting)
     }
 
     /// The height of the longest text the dialog can have for these photos. It always has that much
-    /// room, so its buttons stay where they are while a mark is read again, and whatever is read.
-    fn text_height(&self, ui: &egui::Ui, width: f32, window: &Window) -> f32 {
-        let filter = window.filter.as_deref();
-        let most = window.in_view.len() + self.live.plan.others();
-        let others = self.live.with_others;
+    /// room, so its buttons stay where they are while a mark is read again, whatever is read, and when
+    /// the marks in other folders join.
+    fn text_height(&self, ui: &egui::Ui, width: f32, filter: Option<&str>) -> f32 {
         let texts = [
-            clears(most.max(2), filter, true, others),
-            nothing(filter, !others),
+            clears(self.live.most().max(2), filter, true, true),
+            nothing(filter, true),
         ];
-        let heights = texts.map(|text| {
-            let wrap = Some(egui::TextWrapMode::Wrap);
-            let text = egui::WidgetText::from(text);
-            let text = text.into_galley(ui, wrap, width, egui::TextStyle::Body);
-            text.size().y
-        });
+        let heights = texts.map(|text| dialog::text_height(ui, text, width));
         // The line that says it's reading is this high.
         heights
             .into_iter()
@@ -138,14 +132,20 @@ impl Open {
         clears(marks, filter, here, with_others)
     }
 
-    /// The line at the foot of the dialog: Clear and Cancel. Clear is on when `ready`.
-    fn foot(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Click> {
+    /// The line at the foot of the dialog: Clear and Cancel. Clear is on when there are `some` marks to
+    /// clear, unless it's `waiting` for marks to be read.
+    fn foot(&mut self, ui: &mut egui::Ui, some: bool, waiting: bool) -> Option<Click> {
         let mut clicked = None;
         // One line high. By itself, it would take all the height that's left.
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            let clear = dialog::finish_button(ui, ready, "Clear marks");
+            if waiting {
+                // An Enter pressed too early would close the dialog.
+                dialog::focus_nothing(ui, &mut self.on_cancel);
+            }
+            let ready = some && !waiting;
+            let clear = dialog::finish_button(ui, ready, look::finish_button("Clear marks"));
             if clear.clicked() {
                 clicked = Some(Click::Clear);
             }
@@ -153,7 +153,9 @@ impl Open {
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
             }
-            dialog::focus_finish(ui, &mut self.on_cancel, ready, (&clear, &cancel));
+            if !waiting {
+                dialog::focus_finish(ui, &mut self.on_cancel, ready, (&clear, &cancel));
+            }
         });
         clicked
     }
