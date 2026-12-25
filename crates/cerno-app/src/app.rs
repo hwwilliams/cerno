@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan, Scanned,
-    Settings, Size, Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, Scan, Scanned, Settings,
+    Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -1576,7 +1576,7 @@ impl App {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
         };
-        let crop = self.marks.crop(&row.key).and_then(SavedCrop::straight);
+        let crop = self.marks.applied_crop(&row.key);
         // The way the picture on screen is turned, so the two match while a turn is on its way.
         if let (Some(crop), Some(orientation)) = (crop, self.picture.orientation(&row.key)) {
             crop::show(ui, space, picture, crop.upright(orientation));
@@ -1909,7 +1909,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
-                    cropped: is_cropped(marks, row),
+                    cropped: marks.applied_crop(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -1991,7 +1991,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
-                    cropped: is_cropped(marks, row),
+                    cropped: marks.applied_crop(&row.key).is_some(),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -3199,7 +3199,7 @@ fn photo_cell(
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
-    photo_line(ui, line, (row, cropped), tag, on);
+    photo_line(ui, line, row, cropped, tag, on);
     if let Some((_, shared)) = burst {
         burst_line(ui, rect, shared);
     }
@@ -3265,17 +3265,13 @@ fn photo_cell(
     response.on_hover_text(&row.name)
 }
 
-/// Whether the photo has a saved crop that Cerno applies.
-fn is_cropped(marks: &Marks, row: &Row) -> bool {
-    marks.crop(&row.key).and_then(SavedCrop::straight).is_some()
-}
-
 /// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind and of a crop,
 /// and at the right the first of the `tag` texts that fits.
 fn photo_line(
     ui: &egui::Ui,
     line: egui::Rect,
-    (row, cropped): (&Row, bool),
+    row: &Row,
+    cropped: bool,
     tag: Option<TagTexts<'_>>,
     on: bool,
 ) {
