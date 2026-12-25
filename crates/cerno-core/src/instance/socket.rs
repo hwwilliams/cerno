@@ -433,8 +433,9 @@ mod tests {
         let (_tmp, folder) = runtime();
         make_private(&folder).unwrap();
         let left = UnixListener::bind(folder.join(SOCKET)).unwrap();
-        // Another test may be starting a program, which holds a copy of the socket until it runs.
-        // The copy would still take the connection if the socket were only closed (#330).
+        // As a program that another test is starting holds until it runs. It would still take the
+        // connection if the socket were only closed (#330).
+        let _copy = left.try_clone().unwrap();
         rustix::net::shutdown(&left, rustix::net::Shutdown::Read).unwrap();
         drop(left);
         assert!(UnixStream::connect(folder.join(SOCKET)).is_err());
@@ -689,12 +690,13 @@ mod tests {
         let (server, _) = serve(&folder);
         let mut late = UnixStream::connect(folder.join(SOCKET)).unwrap();
         server.stop.store(true, Ordering::SeqCst);
-        late.write_all(FRONT).unwrap();
-        late.shutdown(Shutdown::Write).unwrap();
-        // Read or not, the request gets no reply, which a later start takes as a Cerno between two.
         late.set_read_timeout(Some(WAIT)).unwrap();
+        // Read or not, the request gets no reply, which a later start takes as a Cerno between two. The
+        // server may even close the connection before the request is written.
         let mut reply = String::new();
-        match late.read_to_string(&mut reply) {
+        let written = late.write_all(FRONT);
+        let ended = written.and_then(|()| late.shutdown(Shutdown::Write));
+        match ended.and_then(|()| late.read_to_string(&mut reply)) {
             Ok(_) => assert_eq!(reply, ""),
             Err(e) => assert!(is_between_cernos(&e), "{e}"),
         }
