@@ -142,10 +142,15 @@ const TOOLS: [(&str, &str); 6] = [
     ("Keys", "?"),
 ];
 
+/// Where the top bar ends, with a little to spare.
+const TOP_BAR_BOTTOM: f32 = 44.0;
+
 /// The button called `name` in the top bar. A dialog can have the same word lower down.
 fn tool<'a>(harness: &'a Harness<'_, App>, name: &'a str) -> egui_kittest::Node<'a> {
     let mut nodes = harness.get_all_by_role_and_label(egui::accesskit::Role::Button, name);
-    nodes.find(|node| node.rect().bottom() < 44.0).unwrap()
+    nodes
+        .find(|node| node.rect().bottom() < TOP_BAR_BOTTOM)
+        .unwrap()
 }
 
 /// Whether Strip and Grid are lit in the top bar.
@@ -173,8 +178,7 @@ fn the_top_bars_buttons_do_what_their_keys_do() {
         harness.run();
         assert_eq!(lit_layouts(&harness), lit, "after a click on {name}");
     }
-    harness.key_press(egui::Key::G);
-    harness.run();
+    press(&mut harness, egui::Key::G);
     assert_eq!(lit_layouts(&harness), [false, true]);
 
     for (name, shows) in [
@@ -186,8 +190,7 @@ fn the_top_bars_buttons_do_what_their_keys_do() {
         tool(&harness, name).click();
         harness.run();
         assert!(harness.query_all_by_label(shows).next().is_some(), "{name}");
-        harness.key_press(egui::Key::Escape);
-        harness.run();
+        press(&mut harness, egui::Key::Escape);
         assert!(harness.query_by_label(shows).is_none());
     }
 
@@ -209,7 +212,7 @@ fn a_button_in_the_top_bar_shows_its_key_under_the_mouse() {
         let_pass(&mut harness, 1.0);
         harness.get_by_label(key);
         harness.hover_at(egui::pos2(500.0, 300.0));
-        let_pass(&mut harness, 1.0);
+        harness.run();
     }
 }
 
@@ -228,7 +231,6 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
     let mut harness = open_with(&shoot, |app| app.with_settings(None, settings, None));
     let picks = "Show 1 The best ones of the whole trip, to print for the family, 2 photos";
     for filter in ["Show All, 1000 photos", "Show Unmarked, 998 photos", picks] {
-        wait_for_label(&mut harness, filter);
         pick_filter(&mut harness, filter);
         for size in [[1200.0, 800.0], cerno_app::app::MIN_SIZE] {
             harness.set_size(size.into());
@@ -237,7 +239,7 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
             let in_the_bar = |label| {
                 let nodes = harness.query_all_by_label_contains(label);
                 let mut rects = nodes.map(|node| node.rect());
-                rects.find(|rect| rect.bottom() < 44.0)
+                rects.find(|rect| rect.bottom() < TOP_BAR_BOTTOM)
             };
             // The path starts with the temp folder. The filter and its count follow it.
             parts.push(in_the_bar(tmp.path().to_str().unwrap()).unwrap());

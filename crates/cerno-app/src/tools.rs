@@ -16,14 +16,20 @@ pub enum Tool {
     Keys,
 }
 
+/// A button's tool, its name, and the key that does the same, as the key list writes it.
+type Button = (Tool, &'static str, &'static str);
+
 /// The two layouts share an outline, since one of them is always in use.
-const LAYOUTS: [Tool; 2] = [Tool::Layout(Layout::Strip), Tool::Layout(Layout::Grid)];
+const LAYOUTS: [Button; 2] = [
+    (Tool::Layout(Layout::Strip), "Strip", "G"),
+    (Tool::Layout(Layout::Grid), "Grid", "G"),
+];
 
 /// The other buttons, in groups with more space between them.
-const GROUPS: [&[Tool]; 3] = [
-    &[Tool::FullView],
-    &[Tool::Export],
-    &[Tool::Settings, Tool::Keys],
+const GROUPS: [&[Button]; 3] = [
+    &[(Tool::FullView, "Full view", "Enter")],
+    &[(Tool::Export, "Export", "E")],
+    &[(Tool::Settings, "Settings", ","), (Tool::Keys, "Keys", "?")],
 ];
 
 /// The space between two groups, and at each end of a button's name.
@@ -36,37 +42,14 @@ pub const HEIGHT: f32 = 28.0;
 /// The space between the layouts' outline and the buttons in it.
 const OUTLINE_GAP: f32 = 2.0;
 
-impl Tool {
-    fn name(self) -> &'static str {
-        match self {
-            Tool::Layout(Layout::Strip) => "Strip",
-            Tool::Layout(Layout::Grid) => "Grid",
-            Tool::FullView => "Full view",
-            Tool::Export => "Export",
-            Tool::Settings => "Settings",
-            Tool::Keys => "Keys",
-        }
-    }
-
-    /// The key that does the same, as the key list writes it.
-    fn key(self) -> &'static str {
-        match self {
-            Tool::Layout(_) => "G",
-            Tool::FullView => "Enter",
-            Tool::Export => "E",
-            Tool::Settings => ",",
-            Tool::Keys => "?",
-        }
-    }
-}
-
 /// How wide the buttons are together.
 pub fn width(ui: &egui::Ui) -> f32 {
-    let buttons = |tools: &[Tool]| -> f32 {
-        let widths = tools
+    let buttons = |buttons: &[Button]| -> f32 {
+        let text = |name| look::text_width(ui, name, egui::TextStyle::Button);
+        buttons
             .iter()
-            .map(|tool| look::text_width(ui, tool.name(), egui::TextStyle::Button) + 2.0 * PADDING);
-        widths.sum()
+            .map(|(_, name, _)| text(*name) + 2.0 * PADDING)
+            .sum()
     };
     let groups: f32 = GROUPS.iter().map(|group| GROUP_GAP + buttons(group)).sum();
     2.0 * OUTLINE_GAP + buttons(&LAYOUTS) + groups
@@ -78,15 +61,16 @@ pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool>
     let mut clicked = None;
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.spacing_mut().button_padding.x = PADDING;
-    let mut add = |ui: &mut egui::Ui, tool: Tool| {
-        let button = egui::Button::new(tool.name());
+    let mut add = |ui: &mut egui::Ui, (tool, name, key): Button| {
         let button = match tool {
-            Tool::Layout(this) if this == layout => button.selected(true).fill(look::LIT),
-            Tool::Layout(_) => button.selected(false).frame_when_inactive(false),
-            _ => button.frame_when_inactive(false),
+            Tool::Layout(this) if this == layout => {
+                egui::Button::selectable(true, name).fill(look::LIT)
+            }
+            Tool::Layout(_) => egui::Button::selectable(false, name),
+            _ => egui::Button::new(name).frame_when_inactive(false),
         };
         let response = ui.add_enabled(tool != Tool::Export || has_folder, button);
-        let response = response.on_hover_ui(|ui| key_list::show_cap(ui, tool.key()));
+        let response = response.on_hover_ui(|ui| key_list::show_cap(ui, key));
         if response.clicked() {
             clicked = Some(tool);
         }
@@ -97,14 +81,14 @@ pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool>
         .inner_margin(OUTLINE_GAP - 1.0)
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = HEIGHT - 2.0 * OUTLINE_GAP;
-            for tool in LAYOUTS {
-                add(ui, tool);
+            for button in LAYOUTS {
+                add(ui, button);
             }
         });
     for group in GROUPS {
         ui.add_space(GROUP_GAP);
-        for &tool in group {
-            add(ui, tool);
+        for &button in group {
+            add(ui, button);
         }
     }
     clicked
