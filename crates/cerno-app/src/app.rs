@@ -1571,7 +1571,7 @@ impl App {
     }
 
     /// The outline of the current photo's saved crop, while the shot details show. The picture is drawn in
-    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (O-20).
+    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (D-184).
     fn crop_outline(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
