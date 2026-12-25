@@ -1793,7 +1793,7 @@ fn the_filters_name_gives_way_to_the_place_in_the_smallest_window() {
     let name = status_texts(&harness)
         .into_iter()
         .find(|(text, _)| text.starts_with("Show: "));
-    assert!(name.unwrap().1 >= 0.0);
+    assert!(name.unwrap().1.left() >= 0.0);
 }
 
 #[test]
@@ -2885,18 +2885,18 @@ fn mixed_notes() -> tempfile::TempDir {
     tmp
 }
 
-/// The texts in the status bar and where they start, from the left. A photo's cell and the shot details
-/// are above it.
-fn status_texts(harness: &Harness<'_, App>) -> Vec<(String, f32)> {
-    let bar = mark_keys(harness)[0].rect.y_range();
+/// The texts in the status bar and where they are, from the left. Each is whole even where it's drawn cut
+/// short. A photo's cell and the shot details are above it.
+fn status_texts(harness: &Harness<'_, App>) -> Vec<(String, egui::Rect)> {
+    let bar = harness.get_by_label_contains("Photo ").rect().y_range();
     let mut texts: Vec<_> = (harness.query_all_by_role(egui::accesskit::Role::Label))
         .filter(|node| bar.contains(node.rect().center().y))
         .filter_map(|node| {
             let text = node.accesskit_node().value()?;
-            (!text.is_empty()).then(|| (text, node.rect().left()))
+            (!text.is_empty()).then(|| (text, node.rect()))
         })
         .collect();
-    texts.sort_by(|a, b| a.1.total_cmp(&b.1));
+    texts.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
     texts
 }
 
@@ -2921,7 +2921,9 @@ fn stepping_moves_nothing_in_the_status_bar_that_shows_for_both_photos() {
         ];
         let mut seen: Vec<(&str, f32)> = Vec::new();
         for _ in 0..harness.state().rows().len() {
-            for (text, left) in status_texts(&harness) {
+            for (text, rect) in status_texts(&harness) {
+                let left = rect.left();
+                assert!(rect.width() >= LEAST_NOTE, "{text:?} at {width}: {rect}");
                 let kind = kinds.into_iter().find(|kind| text.starts_with(kind));
                 let kind = kind.unwrap_or_else(|| panic!("{text:?} at {width}"));
                 match seen.iter().find(|(other, _)| *other == kind) {
@@ -2932,6 +2934,67 @@ fn stepping_moves_nothing_in_the_status_bar_that_shows_for_both_photos() {
             press(&mut harness, egui::Key::D);
         }
         assert_eq!(seen.len(), kinds.len(), "{seen:?} at {width}");
+    }
+}
+
+/// The least width of a note that still says something when it's cut short.
+const LEAST_NOTE: f32 = 20.0;
+
+#[test]
+fn a_subfolder_with_no_note_after_it_has_the_whole_line() {
+    let subfolder = "2026-12-14 a trip to the coast";
+    let tmp = shoot(&[(&format!("{subfolder}/a.jpg"), 1)]);
+    let gone = cerno_core::Mark::Delete;
+    mark(&tmp.path().join(subfolder).join("a.jpg"), gone);
+    let mut harness = open_to_mark(tmp.path(), with_targets(&["./a", "./b"]));
+    let note = format!("in {subfolder}");
+    wait_for_label(&mut harness, "1 to delete");
+    let whole = harness.get_by_label(&note).rect().width();
+    let mut is_cut = false;
+    for width in (360..=1200).step_by(20).map(|width| width as f32) {
+        harness.set_size(egui::vec2(width, 480.0));
+        harness.run();
+        let Some(shown) = harness.query_by_label(&note).map(|note| note.rect()) else {
+            continue;
+        };
+        let end = harness.get_by_label("1 to delete").rect().left();
+        // A cut text ends within a letter or two of its room.
+        let has_line = (shown.width() - whole).abs() < 0.5 || end - shown.right() < 30.0;
+        assert!(has_line, "at {width}: {shown}, up to {end}");
+        is_cut |= shown.width() < whole - 0.5;
+    }
+    assert!(is_cut, "it's never cut short");
+}
+
+#[test]
+fn keys_without_names_leave_room_for_the_photos_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let day = tmp.path().join("day1");
+    fs::create_dir(&day).unwrap();
+    for i in 0..300 {
+        fs::write(day.join(format!("p{i:04}.jpg")), []).unwrap();
+    }
+    for name in ["z.jpeg", "z.jpg"] {
+        fs::write(day.join(name), []).unwrap();
+    }
+    mark(&day.join("p0000.jpg"), cerno_core::Mark::Delete);
+    mark(&day.join("p0001.jpg"), cerno_core::Mark::Move("./1".into()));
+    let nine = [
+        "./1", "./2", "./3", "./4", "./5", "./6", "./7", "./8", "./9",
+    ];
+    let mut harness = open_to_mark(tmp.path(), with_targets(&nine));
+    wait_for_label(&mut harness, "1 to delete · 1 to move");
+    press(&mut harness, egui::Key::End);
+    let [narrowest, height] = cerno_app::app::MIN_SIZE;
+    for width in [narrowest, 760.0, 800.0, 840.0, 880.0, 1000.0] {
+        harness.set_size(egui::vec2(width, height));
+        harness.run();
+        assert!(place(&harness).is_some(), "at {width}");
+        let texts = status_texts(&harness);
+        for (note, (text, rect)) in ["in day1", "duplicate name"].into_iter().zip(&texts) {
+            assert!(text.starts_with(note), "{texts:?} at {width}");
+            assert!(rect.width() >= LEAST_NOTE, "{text:?} at {width}: {rect}");
+        }
     }
 }
 
@@ -2962,6 +3025,9 @@ fn a_long_subfolder_leaves_room_for_the_note_after_it() {
         for _ in 0..harness.state().rows().len() {
             let texts = status_texts(&harness);
             assert!(texts[0].0.starts_with("in a trip"), "{texts:?} at {width}");
+            for (text, rect) in &texts[..2] {
+                assert!(rect.width() >= LEAST_NOTE, "{text:?} at {width}: {rect}");
+            }
             for (seen, note) in seen.iter_mut().zip(["duplicate", "marked to move"]) {
                 *seen |= texts[1].0.starts_with(note);
             }

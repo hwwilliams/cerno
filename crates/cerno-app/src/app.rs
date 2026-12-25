@@ -1095,13 +1095,15 @@ impl App {
         // Of the hidden photos too, so the notes stay put while a filter's photos come in.
         let widths =
             (self.note_widths).get_or_insert_with(|| NoteWidths::new(ui, self.show.photos()));
-        let notes = widths.with_bursts(ui, &self.bursts);
         let progress = self.scan.as_ref().and_then(|s| {
             let scanned = s.scanned();
             list::progress(scanned.is_listed(), scanned.is_done())
         });
         let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
         let targets = &self.settings.in_use.targets;
+        let mut marks = (self.show.photos().iter()).filter_map(|r| self.marks.get(&r.key));
+        let has_unlit = marks.any(|mark| mark_keys::lit(Some(mark), targets).is_none());
+        let notes = widths.with(ui, &self.bursts, has_unlit);
         let row = self.current_row();
         let mark = row.and_then(|row| self.marks.get(&row.key));
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
@@ -1140,12 +1142,22 @@ impl App {
             let room = room_beside_counts(ui, photos, parts);
             let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
             let place_room = place_slot.map_or(0.0, |slot| slot + gap);
+            let keys_beside = |place_room: f32| {
+                let lit_only = room - filter_room - place_room;
+                let room = mark_keys::Room {
+                    named: lit_only - notes.room(),
+                    short: lit_only - notes.least(),
+                    lit_only,
+                };
+                MarkKeys::new(ui, targets, &room)
+            };
             // The place comes before the keys' names and before the keys that aren't lit. The filter's
             // name gives way to the place, and to the narrowest of the keys (D-179).
-            let unnamed = room - filter_room - place_room;
-            let named = unnamed - notes.room();
-            let keys = MarkKeys::new(ui, targets, &mark_keys::Room { named, unnamed });
+            let mut keys = keys_beside(place_room);
             let has_place = keys.width + place_room <= room;
+            if !has_place {
+                keys = keys_beside(0.0);
+            }
             if let Some(slot) = place_slot.filter(|_| has_place) {
                 show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);

@@ -105,7 +105,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │ Show        │ [ ][ ][■][ ][✕][ ][ ][ ]  thumbnails    │
 │ [Apply]     │ 31 32 33 34 35 36 2 Family              │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
+│                    [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -121,7 +121,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │   preview   │ 43  44  45  46  47  48                  │
 │  (selected) │                                         │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
+│                    [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -134,7 +134,7 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 - A click on a key does what the key does.
 - Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
 - The keys sit near the right end of the bar, before the photo's place. They take the same width for every photo, so stepping doesn't move the text beside them (D-110).
-- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
+- In a window too narrow for all the keys beside the photo's place and notes, only the lit one shows. In a narrower one still, it has no name.
 - When no target has the mark's folder, no key is lit (D-121). The status bar then says where the photo moves to, after [its other notes](#notes-about-the-photo). A narrow window cuts that short or leaves it out, but the line under the thumbnail still shows the folder.
 - No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
@@ -148,10 +148,11 @@ The current photo's place in the view comes after the keys, such as "31 of 48" (
 
 The left end of the status bar has what the [shot details](#shot-details) don't say about the current photo (D-179). Most photos have none of these notes, and the space is then empty.
 - The photo's subfolder comes first, such as "in day1".
-- Its place in its burst comes next, such as "Burst 2 of 5". A photo with a duplicate name has the warning "duplicate name, not paired" there instead (D-72).
+- Its place in its burst comes next, such as "Burst 2 of 5". A photo with a duplicate name has the warning "duplicate name, not paired" there instead, in orange and with a triangle (D-72, D-109).
 - A mark that no key is lit for comes last (D-121).
 - Each note starts at the same place for every photo in the folder. So a note that shows for two photos stays where it is while stepping between them.
-- The names of the mark keys leave room for the subfolder, the burst and the warning. In a narrow window, the last note is cut short first, and the subfolder next. Hovering over a note that is cut shows all of it.
+- The names of the mark keys leave room for the subfolder, the burst and the warning. The keys that aren't lit leave enough to show each of these cut short.
+- In a narrow window, the last note is cut short first, and the subfolder next. Hovering over a note that is cut shows all of it.
 
 ### Bursts and brackets
 
