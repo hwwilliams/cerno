@@ -7,6 +7,7 @@ pub mod cache;
 pub mod capture;
 mod colour;
 pub mod crash;
+pub mod crop;
 pub mod details;
 mod develop;
 pub mod export;
@@ -51,6 +52,7 @@ pub use apply::{Moved, move_photo, target_folder, trash_photo};
 pub use burst::{Run, bursts};
 pub use cache::{Cache, DEFAULT_LIMIT};
 pub use capture::{capture_time, sort_time};
+pub use crop::{Crop, SavedCrop};
 pub use details::{Frame, ShotDetails, shot_details};
 pub use file::touched;
 pub use metadata::{LeftOut, MetadataChoices};
@@ -63,8 +65,8 @@ pub use settings::{
     Preset, PresetProblem, Settings, ShutterUnit, TargetProblem, full_folder,
 };
 pub use sidecar::{
-    Before, put_back, read_mark, read_orientation, read_sidecar, sidecar_path, turn_photo,
-    write_mark, write_mark_keeping,
+    Before, put_back, read_crop, read_mark, read_orientation, read_sidecar, sidecar_path,
+    turn_photo, write_crop, write_mark, write_mark_keeping,
 };
 pub use stream::{Scan, Scanned};
 pub use thumb::{Rgb, THUMBNAIL_SIZE, Thumbnail, Turn, make_thumbnail, orient_point};
@@ -72,4 +74,4 @@ pub use trash::Trash;
 pub use view::{Entry, ExportFolder, View};
 pub use view_only::Format;
 pub use watch::{Change, Unwatched};
-pub use xmp::Mark;
+pub use xmp::{Fields, Mark};

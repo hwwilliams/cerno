@@ -1,4 +1,4 @@
-//! Reads and writes a photo's mark (D-16) and turn (D-105) in its XMP sidecar file. The text
+//! Reads and writes a photo's mark (D-16), turn (D-105) and crop (D-04) in its XMP sidecar file. The text
 //! inside is the `xmp` module's job. This one finds the file, and writes it whole or not at all.
 
 use std::ffi::OsStr;
@@ -7,11 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::crop::{Crop, SavedCrop};
 use crate::file::{self, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
 use crate::preview::camera_orientation;
 use crate::thumb::{Turn, turned};
-use crate::xmp::{self, Mark};
+use crate::xmp::{self, Fields, Mark};
 
 /// How many times a write starts again when the sidecar changes while Cerno writes it.
 const TRIES: usize = 3;
@@ -33,23 +34,29 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// The photo's mark, and its EXIF orientation from 1 to 8, read from its sidecar, whichever app wrote
-/// them. The photo shows turned by that orientation in place of its file's own (D-105). A photo with
-/// no sidecar has neither, and neither has a duplicate (D-86) or a view-only file (D-180).
-pub fn read_sidecar(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
-    find(photo)?.map_or(Ok((None, None)), |(_, sidecar)| {
-        xmp::mark_and_orientation(&sidecar.text)
+/// The photo's mark, its EXIF orientation from 1 to 8 and its crop, read from its sidecar, whichever
+/// app wrote them. The photo shows turned by that orientation in place of its file's own (D-105). A
+/// photo with no sidecar has none of them, and neither has a duplicate (D-86) or a view-only file
+/// (D-180).
+pub fn read_sidecar(photo: &Photo) -> io::Result<Fields> {
+    find(photo)?.map_or(Ok(Fields::default()), |(_, sidecar)| {
+        xmp::fields(&sidecar.text)
     })
 }
 
 /// The mark that `read_sidecar` gives.
 pub fn read_mark(photo: &Photo) -> io::Result<Option<Mark>> {
-    Ok(read_sidecar(photo)?.0)
+    Ok(read_sidecar(photo)?.mark)
 }
 
 /// The orientation that `read_sidecar` gives.
 pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
-    Ok(read_sidecar(photo)?.1)
+    Ok(read_sidecar(photo)?.orientation)
+}
+
+/// The crop that `read_sidecar` gives.
+pub fn read_crop(photo: &Photo) -> io::Result<Option<SavedCrop>> {
+    Ok(read_sidecar(photo)?.crop)
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -178,6 +185,14 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
     Ok(has)
 }
 
+/// Writes `crop` to the photo's sidecar, or clears its crop when `crop` is `None` (D-04). The sidecar is
+/// made and deleted as `write_mark` does it. The crop is one of the photo as its files store it
+/// (`Crop::stored`). A tilted crop from another app is left as it is, which is an error (O-20). So is a
+/// crop of a duplicate or a view-only file.
+pub fn write_crop(photo: &Photo, crop: Option<Crop>) -> io::Result<()> {
+    write(photo, |old| xmp::with_crop(old, crop))
+}
+
 /// Writes the photo's sidecar, unless it can't have one (`Photo::can_be_marked`). `edit` gives its new text from its
 /// old, with `None` for no file. It runs again when the sidecar changes during the write.
 fn write(
@@ -246,8 +261,9 @@ pub(crate) fn refuse_unmarkable(photo: &Photo) -> io::Result<()> {
         return Ok(());
     }
     let why = match photo.view_only() {
-        Some((format, _)) => format!("{} files can't be marked or turned", format.name()),
-        None => "a duplicate has no sidecar of its own, so it can't be marked or turned".to_owned(),
+        Some((format, _)) => format!("{} files can't be marked, turned or cropped", format.name()),
+        None => "a duplicate has no sidecar of its own, so it can't be marked, turned or cropped"
+            .to_owned(),
     };
     Err(io::Error::new(io::ErrorKind::InvalidInput, why))
 }
@@ -567,14 +583,46 @@ pub(crate) mod tests {
         assert_eq!(read_mark(&a).unwrap(), Some(moved("./picks")));
     }
 
+    fn fields(mark: Option<Mark>, orientation: Option<u16>, crop: Option<Crop>) -> Fields {
+        Fields {
+            mark,
+            orientation,
+            crop: crop.map(SavedCrop::Straight),
+        }
+    }
+
+    #[test]
+    fn a_crop_is_written_beside_a_mark_and_a_turn_and_never_into_the_photo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = turnable(tmp.path(), Some(8));
+        let jpeg = fs::read(a.jpg().unwrap()).unwrap();
+        let crop = Crop::new([0.1, 0.2, 0.7, 0.9]);
+        write_crop(&a, crop).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        let turned = read_orientation(&a).unwrap();
+        assert!(turned.is_some());
+        let all = fields(Some(Mark::Delete), turned, crop);
+        assert_eq!(read_sidecar(&a).unwrap(), all, "the crop's fields stay");
+        write_mark(&a, None).unwrap();
+        turn_photo(&a, Turn::Left).unwrap();
+        assert_eq!(read_sidecar(&a).unwrap(), fields(None, None, crop));
+        write_crop(&a, None).unwrap();
+        assert!(!sidecar_path(&a).unwrap().exists(), "Cerno made it (D-42)");
+        assert_eq!(fs::read(a.jpg().unwrap()).unwrap(), jpeg);
+    }
+
     #[test]
     fn a_mark_and_a_turn_are_read_together() {
         let tmp = folder(&[]);
         let a = turnable(tmp.path(), Some(1));
-        assert_eq!(read_sidecar(&a).unwrap(), (None, None));
+        assert_eq!(read_sidecar(&a).unwrap(), Fields::default());
         write_mark(&a, Some(&Mark::Delete)).unwrap();
         turn_photo(&a, Turn::Right).unwrap();
-        assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(6)));
+        assert_eq!(
+            read_sidecar(&a).unwrap(),
+            fields(Some(Mark::Delete), Some(6), None)
+        );
     }
 
     #[test]
@@ -756,7 +804,7 @@ pub(crate) mod tests {
         let was = fs::read(&path).unwrap();
         let before = write_mark_keeping(&a, None).unwrap();
         assert_eq!(before.mark(), Some(&Mark::Delete));
-        assert_eq!(read_sidecar(&a).unwrap(), (None, Some(6)));
+        assert_eq!(read_sidecar(&a).unwrap(), fields(None, Some(6), None));
         put_back(&a, &before).unwrap();
         assert_eq!(fs::read(&path).unwrap(), was);
     }
@@ -777,7 +825,10 @@ pub(crate) mod tests {
         let before = write_mark_keeping(&a, None).unwrap();
         turn_photo(&a, Turn::Right).unwrap();
         put_back(&a, &before).unwrap();
-        assert_eq!(read_sidecar(&a).unwrap(), (Some(Mark::Delete), Some(3)));
+        assert_eq!(
+            read_sidecar(&a).unwrap(),
+            fields(Some(Mark::Delete), Some(3), None)
+        );
     }
 
     #[test]
@@ -866,7 +917,7 @@ pub(crate) mod tests {
     fn a_gif_has_no_sidecar_and_cant_be_marked_or_turned() {
         let tmp = folder(&[("x.gif", ""), ("x.xmp", &OTHER_APP.replace("RATING", "-1"))]);
         let gif = scan_folder(tmp.path()).unwrap().remove(0);
-        assert_eq!(read_sidecar(&gif).unwrap(), (None, None));
+        assert_eq!(read_sidecar(&gif).unwrap(), Fields::default());
         assert_eq!(sidecar_path(&gif), None);
         let err = write_mark(&gif, Some(&Mark::Delete)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);

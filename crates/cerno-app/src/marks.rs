@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Mark, Photo, Turn, put_back, read_sidecar, turn_photo, write_mark_keeping,
+    Before, Fields, Mark, Photo, Turn, put_back, read_sidecar, turn_photo, write_mark_keeping,
 };
 use eframe::egui;
 
@@ -987,9 +987,9 @@ impl Writer {
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
 fn read(photo: &Photo) -> Held {
     let read = try_read(photo);
-    let orientation = read.as_ref().ok().and_then(|&(_, orientation)| orientation);
+    let orientation = read.as_ref().ok().and_then(|fields| fields.orientation);
     Held {
-        mark: read.map(|(mark, _)| mark).map_err(|_| Unreadable),
+        mark: read.map(|fields| fields.mark).map_err(|_| Unreadable),
         writing: None,
         orientation,
         written: match photo.sidecar() {
@@ -1002,8 +1002,8 @@ fn read(photo: &Photo) -> Held {
     }
 }
 
-/// The mark and the orientation in the photo's sidecar, or why it can't be read.
-pub fn try_read(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
+/// What the photo's sidecar holds, or why it can't be read.
+pub fn try_read(photo: &Photo) -> io::Result<Fields> {
     guarded("read", || read_sidecar(photo))
 }
 
@@ -1251,7 +1251,7 @@ pub(crate) mod tests {
 
     /// Whether the sidecar of `row`'s photo holds `mark`.
     fn holds(row: &Row, mark: Option<&Mark>) -> bool {
-        try_read(&row.photo).unwrap().0.as_ref() == mark
+        try_read(&row.photo).unwrap().mark.as_ref() == mark
     }
 
     #[test]

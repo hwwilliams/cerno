@@ -67,7 +67,7 @@ Unit tests sit next to their code. They cover:
 
 - **Pairing:** each photo kind, mixed-case extensions, and other files in the folder (#1).
 - **Folder scan:** the recursive view, folder counts, and sorting by capture time with the file name breaking ties (#2). The background scan sends folders before times, and stops when cancelled.
-- **Sidecars:** a mark written and read back, fields from other apps kept, and the rule for deleting an empty sidecar (#3, D-42).
+- **Sidecars:** a mark written and read back, fields from other apps kept, and the rule for deleting an empty sidecar (#3, D-42). A mark, a turn and a crop in one sidecar are each cleared in every order, and the others stay (#314). A sidecar shaped like Lightroom's gets a new crop and keeps its other settings, and a tilted crop stays as it is.
 - **Turns:** each turn written and read back, four turns that remove the field, and a mark and a turn that keep each other (#50, D-105). An ignored test has exiftool read the field, and needs it installed.
 - **Cache:** the size limit, dropping the photos viewed longest ago, and rebuilding after the cache folder is deleted (#4). Emptying and moving it while thumbnails load (#60).
 - **The last photo viewed:** each folder returns to it after another folder and after a restart, and to its first photo once the cache is emptied (#49).
@@ -219,7 +219,7 @@ The fuzz tests feed Cerno's file readers thousands of damaged and unusual files 
 - **jpeg** and **raf** read the capture time, the shot details, the thumbnail and the picture from a damaged file. Each reads the file alone, then paired with an intact one.
 - **gif**, **png**, **webp**, **bmp** and **ico** read the same from a damaged GIF, PNG, WebP, BMP or ICO (#360, #368, #369).
 - **develop** develops the raw in a damaged RAF.
-- **sidecar** reads a mark and a turn from any text, then writes a mark and a turn into it. Both have to read back the same. roxmltree, a second XML reader, checks that every byte outside Cerno's fields stays as it was (D-85), and that valid XML stays valid.
+- **sidecar** reads a mark, a turn and a crop from any text, then writes a mark, a turn and a crop into it. Each has to read back the same. roxmltree, a second XML reader, checks that every byte outside Cerno's fields stays as it was (D-85), and that valid XML stays valid.
 - **settings** opens any text as `settings.toml`, saves it and opens it again. The settings it saved have to load back the same.
 - **export** exports a damaged JPEG or RAF, alone and then paired with an intact file (#230). The first five bytes of the input pick whether the damaged file is a JPEG or a RAF, and whether a pair starts from its RAF. They pick the metadata to remove, the artist and copyright, the quality, a size limit and whether a developed raw is sharpened. They also pick the long side, which is at most 511 px so that the run doesn't spend its time developing big raws. Each exported file has to decode as a JPEG at the size Cerno gives. Then two EXIF readers read it: kamadak-exif, which Cerno uses, and rexif, which Cerno doesn't. Both have to find orientation 1 and the picture's width and height. Neither may find a tag that the choices remove, the names of faces, or a block of the photo's own, such as its FlashPix preview (D-12, D-136). The seeds carry a GPS location, serial numbers, an artist and copyright, and maker notes with face names and a serial number.
 
