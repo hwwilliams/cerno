@@ -185,7 +185,7 @@ A message like these shows near the bottom of the window and goes away by itself
 ### Right-click menu
 
 Right-clicking the picture or a thumbnail opens a menu (D-102):
-- **Open with the default app** opens the file in the app the system uses for its type.
+- **Open with the default app** opens the file in the app the system uses for its type. When that app is Cerno, the window stays as it is and a message says so (D-176).
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
 
 Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG. The file's name stands over its entries.
