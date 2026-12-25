@@ -48,7 +48,7 @@ impl Crop {
 
     /// The part of a `width` × `height` picture that this crop keeps, in whole pixels: its left and top,
     /// then its width and height, which are at least 1.
-    pub(crate) fn pixels(&self, (width, height): (u32, u32)) -> [u32; 4] {
+    pub fn pixels(&self, (width, height): (u32, u32)) -> [u32; 4] {
         let side = |start: f64, end: f64, long: u32| {
             let at = |edge: f64| (edge * f64::from(long)).round() as u32;
             let first = at(start).min(long.saturating_sub(1));

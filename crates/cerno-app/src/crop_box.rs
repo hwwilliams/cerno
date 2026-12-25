@@ -73,13 +73,13 @@ impl CropBox {
         }
     }
 
-    /// The box of `crop`, a crop of the photo as it shows.
+    /// The box of `crop`, a crop of the photo as it shows: the pixels that export keeps.
     pub fn of(crop: Crop, photo: Point) -> CropBox {
-        let [left, top, right, bottom] = crop.edges();
-        let low = [0, 1].map(|i| ([left, top][i] * photo[i]).round().min(photo[i] - 1.0));
+        let [left, top, width, height] =
+            (crop.pixels((photo[0] as u32, photo[1] as u32))).map(f64::from);
         CropBox {
-            low,
-            high: [0, 1].map(|i| ([right, bottom][i] * photo[i]).round().max(low[i] + 1.0)),
+            low: [left, top],
+            high: [left + width, top + height],
             photo,
         }
     }
