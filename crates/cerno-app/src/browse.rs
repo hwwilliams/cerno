@@ -89,8 +89,8 @@ impl Move {
     }
 }
 
-/// The current photo: the one the picture shows and the status bar names. Held by its row's
-/// key, so it stays current as the rows are rebuilt.
+/// The current photo: the one the picture shows. Held by its row's key, so it stays current as the
+/// rows are rebuilt.
 #[derive(Debug, Default)]
 pub struct Current {
     key: Option<PathBuf>,

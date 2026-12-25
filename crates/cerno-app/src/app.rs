@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Scanned, Settings,
-    ShotDetails, Size, Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Mark, Photo, Scan, Scanned, Settings, Size,
+    Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -36,6 +36,7 @@ use crate::notice::Notice;
 use crate::other_apps::{Action, OtherApps};
 use crate::overlay::{self, Tag};
 use crate::photo_menu::PhotoMenu;
+use crate::photo_notes::{self, DOT, Widths as NoteWidths};
 use crate::picture::{self, Picture, Shown, Wanted};
 use crate::run::{self, Places};
 use crate::selection::Selection;
@@ -140,13 +141,6 @@ const DROP_LINE: &str = "You can also drop a folder on this window.";
 /// The most of the space over the preview that the Show section takes. The tree gets the rest.
 const SHOW_SECTION_MAX: f32 = 0.6;
 
-/// The widest slot that the file names in the status bar share. A longer name gets its own.
-const NAME_SLOT_MAX: f32 = 220.0;
-
-/// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
-/// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
-const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
-
 /// The least width of the export's progress bar in the status bar.
 const EXPORT_BAR: f32 = 160.0;
 
@@ -238,8 +232,8 @@ pub struct App {
     rows: Vec<Row>,
     /// Every photo of the folder picked, and the filter.
     show: Show,
-    /// The width of the file name's slot in the status bar, once it's drawn for these rows.
-    name_slot: Option<f32>,
+    /// The widths that the photos' notes need in the status bar, once it's drawn for these rows.
+    note_widths: Option<NoteWidths>,
     current: Current,
     /// The photos selected with Ctrl/Cmd+click, of those shown.
     selection: Selection,
@@ -418,7 +412,7 @@ impl App {
             homes: Homes::default(),
             rows: Vec::new(),
             show: Show::default(),
-            name_slot: None,
+            note_widths: None,
             current: Current::default(),
             selection: Selection::default(),
             layout: Layout::default(),
@@ -754,7 +748,7 @@ impl App {
                 self.show
                     .set_photos(list::rows_leaving_out(scan.scanned(), selected, export));
             self.marks.forget(&gone);
-            self.name_slot = None;
+            self.note_widths = None;
         }
         for key in self.changed.drain() {
             self.thumbs.renew(&key);
@@ -1097,19 +1091,19 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
-        let name_slot = *self.name_slot.get_or_insert_with(|| {
-            // Of the hidden photos too, so the slot stays as wide while a filter's photos come in.
-            let names = self.show.photos().iter().map(|row| row.name.as_str());
-            slots::widest(ui, names, &bold, NAME_SLOT_MAX)
-        });
-        let slots = StatusSlots::new(ui, name_slot);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        // Of the hidden photos too, so the notes stay put while a filter's photos come in.
+        let widths =
+            (self.note_widths).get_or_insert_with(|| NoteWidths::new(ui, self.show.photos()));
         let progress = self.scan.as_ref().and_then(|s| {
             let scanned = s.scanned();
             list::progress(scanned.is_listed(), scanned.is_done())
         });
         let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
         let targets = &self.settings.in_use.targets;
+        let mut marks = (self.show.photos().iter()).filter_map(|r| self.marks.get(&r.key));
+        let has_unlit = marks.any(|mark| mark_keys::lit(Some(mark), targets).is_none());
+        let notes = widths.with(ui, &self.bursts, has_unlit);
         let row = self.current_row();
         let mark = row.and_then(|row| self.marks.get(&row.key));
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
@@ -1117,17 +1111,21 @@ impl App {
         let lit = mark_keys::lit(mark, targets).filter(|_| known);
         let photos = self.show.photos().len();
         // Each of these parts of the bar is a dot and a text, with a gap after each.
-        let part = |text: f32| text + slots.dot + 2.0 * ui.spacing().item_spacing.x;
+        let dot = slots::fit(ui, DOT, &font);
+        let part = |text: f32| text + dot + 2.0 * ui.spacing().item_spacing.x;
         // At its widest, so selecting another photo doesn't change the keys.
-        let selected_room = (!self.selection.is_empty())
-            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
-        let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
+        let selected_room = if self.selection.is_empty() {
+            0.0
+        } else {
+            part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)])))
+        };
+        let filter_room =
+            (self.filter_name(ui, FILTER_MAX)).map_or(0.0, |name| part(name.size().x));
         let exporting = self.export.progress();
         // At its widest for the export's count, so the keys don't change as it goes on.
         let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
-        let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
+        let parts = selected_room + export_room;
         // As wide for every photo, and with a filter on. So the keys stay put.
-        let font = egui::TextStyle::Body.resolve(ui.style());
         let place_slot = (photos > 0).then(|| slots::fit(ui, &self.longest_place(), &font));
         let place = self.place();
         let mut clicked = None;
@@ -1141,11 +1139,26 @@ impl App {
                 update_clicked = button.inner.clicked();
             }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, &slots, photos, parts);
+            let room = room_beside_counts(ui, photos, parts);
             let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
             let place_room = place_slot.map_or(0.0, |slot| slot + gap);
-            let keys = MarkKeys::new(ui, targets, &room, place_room);
-            if let Some(slot) = place_slot.filter(|_| keys.has_place) {
+            let keys_beside = |place_room: f32| {
+                let lit_only = room - filter_room - place_room;
+                let room = mark_keys::Room {
+                    named: lit_only - notes.room(),
+                    short: lit_only - notes.least(),
+                    lit_only,
+                };
+                MarkKeys::new(ui, targets, &room)
+            };
+            // The place comes before the keys' names and before the keys that aren't lit. The filter's
+            // name gives way to the place, and to the narrowest of the keys (D-179).
+            let mut keys = keys_beside(place_room);
+            let has_place = keys.width + place_room <= room;
+            if !has_place {
+                keys = keys_beside(0.0);
+            }
+            if let Some(slot) = place_slot.filter(|_| has_place) {
                 show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);
             }
@@ -1179,19 +1192,15 @@ impl App {
             if let Some(progress) = exporting {
                 stop_export = export_part(ui, progress);
             }
-            // The photo's text gets the rest of the line, and is cut short to fit.
+            // The photo's notes get the rest of the line, and are cut short to fit.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                match row {
-                    Some(row) => {
-                        let details = self.details.get(&row.key);
-                        let burst = self.bursts.place(&row.key);
-                        // The lit key says it for the others.
-                        let unlit = mark.filter(|_| lit.is_none());
-                        let text = photo_status(ui, row, unlit, details, burst, &slots, &bold);
-                        ui.add(egui::Label::new(text).truncate())
-                    }
-                    None => ui.weak("No photo selected"),
+                let Some(row) = row else {
+                    ui.weak("No photo selected");
+                    return;
                 };
+                // The lit key says it for the other marks.
+                let unlit = mark.filter(|_| lit.is_none());
+                photo_notes::show(ui, row, self.bursts.place(&row.key), unlit, notes);
             });
         };
         ui.horizontal(|ui| {
@@ -1560,7 +1569,8 @@ impl App {
             return;
         };
         let settings = &self.settings.in_use;
-        let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
+        let details = self.details.get(&row.key);
+        let texts = list::overlay(row, details, &settings.overlay, settings.shutter_unit);
         let tag =
             self.marks
                 .get(&row.key)
@@ -2980,90 +2990,8 @@ fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
     released.unwrap_or(input.modifiers)
 }
 
-/// The width of each slot in the status bar's text about a photo. They keep the text still while
-/// stepping (D-110).
-struct StatusSlots {
-    /// The least width of the name's.
-    name: f32,
-    kind: f32,
-    exposure: [f32; 3],
-    /// The dot before each slot after the name's.
-    dot: f32,
-}
-
-/// What stands between the parts of the status bar's text.
-const DOT: &str = " · ";
-
 /// After the number of photos selected, in the status bar.
 const SELECTED_WORD: &str = "selected";
-
-impl StatusSlots {
-    fn new(ui: &egui::Ui, name: f32) -> StatusSlots {
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let fit = |text: &str| slots::fit(ui, text, &font);
-        StatusSlots {
-            name,
-            kind: (list::KINDS.iter())
-                .map(|&kind| fit(list::kind_label(kind)))
-                .fold(0.0, f32::max),
-            exposure: EXPOSURE_SLOTS.map(fit),
-            dot: fit(DOT),
-        }
-    }
-
-    /// The width of those after the name's.
-    fn after_name(&self) -> f32 {
-        let slots = std::iter::once(&self.kind).chain(&self.exposure);
-        slots.map(|slot| self.dot + slot).sum()
-    }
-}
-
-/// The status bar's text for `row`: its name, its kind, its exposure, and then what only some photos
-/// have. `burst` is its place in its burst. `mark` is one that no mark key is lit for. Details that
-/// haven't loaded, or that the photo doesn't have, leave their slots empty.
-fn photo_status(
-    ui: &egui::Ui,
-    row: &Row,
-    mark: Option<&Mark>,
-    details: Option<&ShotDetails>,
-    burst: Option<Place>,
-    slots: &StatusSlots,
-    bold: &egui::FontId,
-) -> egui::text::LayoutJob {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let (text, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let mut line = Slots::new(ui);
-    // A name too long for the others' slot still gets one that fits it whatever its digits.
-    let own_slot = slots::fit(ui, &row.name, bold);
-    line.slot(&row.name, own_slot.max(slots.name), bold, text);
-    line.text(DOT, &font, weak);
-    line.slot(list::kind_label(row.kind), slots.kind, &font, weak);
-    let exposure = details.map(list::exposure).unwrap_or_default();
-    for (detail, slot) in exposure.iter().zip(slots.exposure) {
-        match detail {
-            Some(detail) => {
-                line.text(DOT, &font, weak);
-                line.slot(detail, slot, &font, text);
-            }
-            None => line.gap(slots.dot + slot),
-        }
-    }
-    if let Some(burst) = burst {
-        // What follows stays put from frame to frame.
-        let slot = slots::fit(ui, &burst.longest_label(), &font);
-        line.text(DOT, &font, weak);
-        line.slot(&burst.label(), slot, &font, weak);
-    }
-    if let Some(mark) = mark {
-        line.text(DOT, &font, weak);
-        line.text(&list::mark_label(mark), &font, text);
-    }
-    for note in list::status_notes(row) {
-        line.text(DOT, &font, weak);
-        line.text(&note, &font, weak);
-    }
-    line.finish()
-}
 
 /// The current photo's `place` in the view, at the right of a slot `slot` wide. The slot stays empty
 /// while the filter shows no photo.
@@ -3112,23 +3040,13 @@ fn export_width(ui: &egui::Ui, total: usize) -> f32 {
     look::button_width(ui, STOPPING) + export_bar_width(ui, total) + gaps
 }
 
-/// The room the status bar has for the mark keys. It's what the photo's text and the mark counts
-/// leave at their widest for this many `photos`, less the room that the other `parts` shown take,
-/// such as the filter's name. So the keys stay as they are while stepping and marking.
-fn room_for_keys(ui: &egui::Ui, slots: &StatusSlots, photos: usize, parts: f32) -> mark_keys::Room {
+/// The room the status bar has for the mark keys, the photo's place and the filter's name. It's what the
+/// mark counts leave at their widest for this many `photos`, less the room that the other `parts` shown
+/// take. So the keys stay as they are while stepping and marking.
+fn room_beside_counts(ui: &egui::Ui, photos: usize, parts: f32) -> f32 {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
     let gaps = 2.0 * ui.spacing().item_spacing.x + AROUND_KEYS;
-    let room = ui.available_width() - counts - parts - gaps;
-    // No name has a slot when they're all too long for one.
-    let name = match slots.name {
-        0.0 => NAME_SLOT_MAX,
-        name => name,
-    };
-    mark_keys::Room {
-        named: room - name - slots.after_name(),
-        short: room - name,
-        lit_only: room,
-    }
+    ui.available_width() - counts - parts - gaps
 }
 
 /// How wide `job` is, laid out on one line.
@@ -7220,6 +7138,11 @@ mod tests {
         harness.run_ok();
         assert!(!harness.state().picture.sharpens_raws());
         harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        // It's below the edge of this window until it's scrolled into view.
+        harness
+            .get_by_label("Sharpen developed raws")
+            .scroll_to_me();
         harness.run_ok();
         harness.get_by_label("Sharpen developed raws").click();
         harness.run_ok();

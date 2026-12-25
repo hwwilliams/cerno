@@ -250,7 +250,7 @@ mod tests {
         let details = [
             (Detail::FileName, "DSCF0001-a-name-given-by-another-app"),
             (Detail::FileKind, "RAF+JPG"),
-            (Detail::Exposure, "1/250"),
+            (Detail::Exposure, "1/250 s"),
             (Detail::Lens, "XF16-55mmF2.8 R LM WR II"),
             (Detail::CaptureTime, "2026-12-20 14:03:27"),
         ]
