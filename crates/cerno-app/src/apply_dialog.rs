@@ -57,12 +57,14 @@ struct Open {
     marked_from: Option<(Option<Instant>, u64)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
-    /// The height the list of groups has in a window with room for it. It follows the groups until
-    /// `list_is_kept`, so nothing the user ticks moves the buttons or the dialog's edges (#365).
+    /// The height the list of groups has in a window with room for it. It follows the groups in view until
+    /// `list_is_kept`, and those in other folders scroll. So nothing the user ticks moves the buttons or
+    /// the dialog's edges (#365).
     list_height: f32,
-    /// Every photo and mark was known at some time since the dialog opened, or the box for the marks in
-    /// other folders was ticked.
+    /// Every photo and mark was known at some time since the dialog opened.
     list_is_kept: bool,
+    /// The list's width when its height was last set. Another width can take more or fewer rows.
+    list_width: f32,
     /// The width of Apply, with room for any number of the marks. It's set when the dialog opens.
     apply_width: Option<f32>,
     /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
@@ -377,22 +379,29 @@ impl Open {
         ui.separator();
         let mut toggles = Vec::new();
         let room = dialog::list_height(ui, room, top);
-        let kept = self.list_is_kept || self.live.with_others;
-        let height = if kept {
-            self.list_height
-        } else {
-            f32::INFINITY
+        let width = ui.available_width();
+        if self.list_width != width {
+            (self.list_width, self.list_height) = (width, 0.0);
+            self.list_is_kept = false;
+        }
+        let with_others = self.live.with_others;
+        let height = match self.list_is_kept || with_others {
+            true => self.list_height,
+            false => f32::INFINITY,
         };
         let list_top = ui.cursor().top();
         let list = dialog::list_area(height.min(room)).show(ui, |ui| {
-            ui.add_enabled_ui(idle, |ui| {
-                self.groups(ui, look, thumbs, &mut toggles);
-            });
+            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, &mut toggles))
         });
-        self.keep_height(list.content_size.y, kept);
-        self.list_is_kept = kept || !self.is_waiting(look);
+        let in_view = list.inner.inner;
+        let height = self.keep_height(if with_others {
+            in_view
+        } else {
+            list.content_size.y
+        });
+        self.list_is_kept |= !self.is_waiting(look);
         let drawn = ui.cursor().top() - list_top - ui.spacing().item_spacing.y;
-        ui.add_space((self.list_height.min(room) - drawn).max(0.0));
+        ui.add_space((height.min(room) - drawn).max(0.0));
         for toggle in toggles {
             match toggle {
                 Toggle::Photo(key) => self.live.plan.toggle(&key),
@@ -403,23 +412,32 @@ impl Open {
         self.foot(ui, look)
     }
 
-    /// Sets the height of the list, whose groups are `groups` high. Once it's `kept`, it grows only when
-    /// another app's marks come to a list too low to show them.
-    fn keep_height(&mut self, groups: f32, kept: bool) {
-        let mut least = if kept { groups.min(LEAST_LIST) } else { groups };
-        if self.live.may_have_others() {
+    /// Sets the height of the list, whose groups in view are `groups` high, and gives the one to draw. Once
+    /// it's kept, it grows only when another app's marks come to a list too low to show them.
+    fn keep_height(&mut self, groups: f32) -> f32 {
+        let mut least = match self.list_is_kept {
+            true => groups.min(LEAST_LIST),
+            false => groups,
+        };
+        if self.live.with_others || self.live.plan.others() > 0 {
             least = least.max(LEAST_LIST);
         }
         self.list_height = self.list_height.max(least);
+        // The marks still being read may turn out to be none, and then the room for them goes.
+        match self.live.may_have_others() {
+            true => self.list_height.max(LEAST_LIST),
+            false => self.list_height,
+        }
     }
 
+    /// Draws the groups. Gives how high they are together without the ones in other folders.
     fn groups(
         &self,
         ui: &mut egui::Ui,
         look: &Look,
         thumbs: &mut Thumbs,
         toggles: &mut Vec<Toggle>,
-    ) {
+    ) -> f32 {
         if self.live.plan.groups().is_empty() {
             // While it waits, the line at the foot says so.
             if !self.is_waiting(look) {
@@ -428,23 +446,33 @@ impl Open {
                     false => "Nothing is marked in this folder.",
                 });
             }
-            return;
+            return 0.0;
         }
+        let mut in_view = 0.0;
         // The photos on screen, whose thumbnails load unless they're here already.
         let mut wanted = Vec::new();
         for (i, group) in self.live.plan.groups().iter().enumerate() {
+            let mut top = ui.cursor().top();
             if i > 0 {
                 ui.separator();
+            }
+            if in_view == 0.0 {
+                // Alone, the first one in view has no separator over it, nor a gap.
+                top = ui.cursor().top() + ui.spacing().item_spacing.y;
             }
             if self.header(ui, group, look.root) {
                 toggles.push(Toggle::Group(i));
             }
             self.photos(ui, group, thumbs, &mut wanted, toggles);
+            if !group.is_other {
+                in_view += ui.cursor().top() - top;
+            }
         }
         if !wanted.is_empty() {
             // In place of those that the window behind the dialog asked for.
             thumbs.want(wanted.iter().map(|row| (&*row.key, &row.photo)));
         }
+        in_view
     }
 
     /// The line over a group: its checkbox, what happens to it, and how many photos and files it has.

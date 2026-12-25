@@ -93,13 +93,19 @@ pub fn finish_and_back(
     (finish, back)
 }
 
+/// Whether `button` was clicked, other than by the second click of a double click. That one was meant for
+/// the button that was in the same place before.
+pub fn is_single_click(button: &egui::Response) -> bool {
+    button.clicked() && !button.double_clicked() && !button.triple_clicked()
+}
+
 /// The button that stops what the finishing button started, in the same place. Gives whether it was
 /// clicked too. It has an id of its own, or it would take over the focus and a press from the other
-/// button. The second click of a double click was meant for that one, so it doesn't count.
+/// button.
 pub fn stop_button(ui: &mut egui::Ui, on: bool, text: &str) -> (egui::Response, bool) {
     let stop = ui.push_id("stop", |ui| ui.add_enabled(on, egui::Button::new(text)));
     let stop = stop.inner;
-    let clicked = stop.clicked() && !stop.double_clicked() && !stop.triple_clicked();
+    let clicked = is_single_click(&stop);
     (stop, clicked)
 }
 

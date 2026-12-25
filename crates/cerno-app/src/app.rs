@@ -4578,6 +4578,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_plan_gets_as_high_as_its_photos_need_when_the_box_was_ticked_before_they_were_read() {
+        let names: Vec<String> = (0..14).map(|i| format!("x/{i:02}")).collect();
+        let others: Vec<String> = (0..14).map(|i| format!("w/{i:02}")).collect();
+        let all: Vec<&str> = names.iter().chain(&others).map(String::as_str).collect();
+        let tmp = shoot(
+            &all.iter()
+                .map(|n| format!("{n}.jpg"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        mark_deletes(tmp.path(), &all);
+        let tick = "Include marks in other folders (14)";
+        let heights = [false, true].map(|early| {
+            let mut app = with_picks(tmp.path());
+            app.select_folder(tmp.path().join("x"));
+            read_marks(&mut app);
+            let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+            harness.set_size(egui::vec2(1000.0, 800.0));
+            harness.run();
+            let keys: Vec<_> = names
+                .iter()
+                .map(|n| tmp.path().join(format!("{n}.jpg")))
+                .collect();
+            harness.state_mut().marks.forget(&keys);
+            harness.state_mut().apply.open();
+            harness.step();
+            harness.state_mut().marks.forget(&keys);
+            harness.run_steps(4);
+            if early {
+                harness.get_by_label(tick).click();
+                harness.run_steps(4);
+            }
+            read_afresh(&mut harness);
+            let before = crate::dialog::rect(&harness.ctx, "apply marks");
+            harness.get_by_label(tick).click();
+            harness.run();
+            assert_eq!(crate::dialog::rect(&harness.ctx, "apply marks"), before);
+            // Three rows of photos.
+            assert!(before.height() > 3.0 * 88.0, "{early}: {before:?}");
+            before
+        });
+        assert_eq!(heights[0], heights[1]);
+    }
+
+    #[test]
+    fn the_plan_leaves_no_room_for_other_folders_that_turn_out_to_have_no_marks() {
+        let tmp = shoot(&["w/a.jpg", "x/b.jpg"]);
+        let mut app = with_picks(tmp.path());
+        app.select_folder(tmp.path().join("x"));
+        read_marks(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let height = |harness: &mut Harness<'_, App>| {
+            harness.run_steps(4);
+            crate::dialog::rect(&harness.ctx, "apply marks").height()
+        };
+        harness.state_mut().apply.open();
+        let before = height(&mut harness);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        let a = tmp.path().join("w/a.jpg");
+        harness.state_mut().marks.forget([&a]);
+        harness.state_mut().apply.open();
+        harness.step();
+        harness.state_mut().marks.forget([&a]);
+        assert!(height(&mut harness) > before);
+        rebuild_next(&mut harness);
+        step_until(&mut harness, |harness| {
+            let none = harness.query_by_label("Include marks in other folders (0)");
+            none.is_some()
+        });
+        assert_eq!(height(&mut harness), before);
+    }
+
     /// The window on `a.jpg` and `b.jpg`, both marked for delete, once `open` has opened a dialog. The
     /// mark of `a.jpg` isn't read yet, and stays so until `read_afresh`.
     fn opened_before_a_is_read(

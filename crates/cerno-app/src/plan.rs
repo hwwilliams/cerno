@@ -36,6 +36,8 @@ pub struct Group {
     pub folder: PathBuf,
     place: Place,
     pub action: Action,
+    /// Whether it's in another folder than the one in view.
+    pub is_other: bool,
     pub photos: Vec<Planned>,
 }
 
@@ -181,6 +183,7 @@ impl Plan {
                     folder,
                     place,
                     action,
+                    is_other: other,
                     photos: Vec::new(),
                 });
             group.photos.push(Planned {
