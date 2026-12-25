@@ -216,7 +216,7 @@ A message like these shows near the bottom of the window and goes away by itself
 
 ### Right-click menu
 
-Right-clicking the picture or a thumbnail opens a menu (D-102):
+Right-clicking the picture or a thumbnail opens a menu (D-102). The thumbnails in the Apply marks plan have it too:
 - **Copy image** puts the file's picture on the clipboard, to paste into another app (D-182). A JPEG gives its full size, and a RAF gives the preview that the camera saved inside it. The picture is turned the way Cerno shows it. The copy is made in the background, so culling can go on. A message says when the picture is copied, and a warning says why it can't be. When another copy starts before the first one is ready, the last one is what ends up on the clipboard.
 - **Open with the default app** opens the file in the app the system uses for its type. When that app is Cerno, the window stays as it is and a message says so (D-176).
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
@@ -351,6 +351,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 - The plan covers the photos in view, which includes subfolders. A checkbox adds the marks in other folders. When the plan spans more than one folder, or holds photos that aren't in view, each group names its folder (D-21).
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
+- Right-clicking a thumbnail opens the photo's menu over the plan (D-102). The plan stays as it is, and Enter and Esc act only on the menu until it closes.
 - When the filter is on, the plan covers only the photos shown (D-38). A line at the top says so and names the filter. The checkbox still adds every mark in other folders.
 - The Apply button counts the marks it will act on. It stays off until the scan has finished and every mark is read.
 - When another app changes a photo, Cerno may have to read its mark again. The photo then keeps its place in the plan, with a spinner on it, so the dialog and its buttons don't move. Its group says "reading…" in place of the counts. The plan changes only once the mark is read, and an old mark is never applied.

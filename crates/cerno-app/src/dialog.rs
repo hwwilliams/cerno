@@ -112,13 +112,17 @@ pub fn stop_button(ui: &mut egui::Ui, on: bool, text: &str) -> (egui::Response, 
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
 /// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
 /// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. `on_back`
-/// holds `back` while it has the focus only because this put it there.
+/// holds `back` while it has the focus only because this put it there. With a photo's menu over the
+/// dialog, the keyboard is the menu's.
 pub fn focus_finish(
     ui: &egui::Ui,
     on_back: &mut Option<egui::Id>,
     ready: bool,
     (finish, back): (&egui::Response, &egui::Response),
 ) {
+    if !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id())) {
+        return;
+    }
     let focus = ui.ctx().memory(egui::Memory::focused);
     if focus != *on_back {
         *on_back = None;
