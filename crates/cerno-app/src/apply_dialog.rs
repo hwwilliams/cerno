@@ -401,7 +401,9 @@ impl Open {
         };
         let list_top = ui.cursor().top();
         let list = dialog::list_area(height.min(room)).show(ui, |ui| {
-            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
+            dialog::follow_focus(ui, |ui| {
+                ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
+            })
         });
         let in_view = list.inner.inner;
         let height = self.keep_height(if with_others {
@@ -594,9 +596,6 @@ impl Open {
                 let role = egui::Role::CheckBox;
                 egui::WidgetInfo::selected(role, ui.is_enabled(), has, &name)
             });
-            if response.gained_focus() {
-                response.scroll_to_me(None);
-            }
             if response.clicked() {
                 toggles.push(Toggle::Photo(photo.row.key.clone()));
             }
