@@ -21,7 +21,7 @@ use crate::clear_dialog::ClearDialog;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::crop;
-use crate::crop_mode::{self, CropMode, Pressed as CropBar, ToSave};
+use crate::crop_mode::{self, BarButton, CropMode, ToSave};
 use crate::details::Details;
 use crate::dialog;
 use crate::export_dialog::{self, ExportDialog};
@@ -198,7 +198,7 @@ enum Act {
     /// C: crop mode, or in it, the next kind of crop (D-53).
     Crop,
     /// A button of the crop bar, or its key.
-    CropBar(CropBar),
+    CropBar(BarButton),
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -1570,7 +1570,8 @@ impl App {
         }
     }
 
-    /// Whether full view is zoomed, or will be once it's laid out. A photo with no size stays as it is.
+    /// Whether full view or crop mode is zoomed, or will be once it's laid out. A photo with no size
+    /// stays as it is.
     fn zoomed(&self) -> bool {
         !self.zoom.is_fit() || self.zoom_key && self.picture_size().is_some()
     }
@@ -1739,12 +1740,7 @@ impl App {
                 self.focus_square(ui, space, rect);
             }
             Shown::Loading => {
-                // Asked for here too, since a photo stepped to in full view may never have
-                // been on screen in the browser.
-                self.thumbs.want(std::iter::once((key.as_path(), &photo)));
-                if let Thumb::Ready(texture) = self.thumbs.get(&key) {
-                    paint_fitted(ui, texture, rect, egui::Color32::WHITE);
-                }
+                self.stand_in(ui, &key, &photo, rect);
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
@@ -1756,6 +1752,16 @@ impl App {
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
+        }
+    }
+
+    /// Draws the photo's thumbnail at fit in `rect`, while its picture loads.
+    fn stand_in(&mut self, ui: &egui::Ui, key: &Path, photo: &Photo, rect: egui::Rect) {
+        // Asked for here too, since a photo stepped to in full view may never have been on screen in the
+        // browser.
+        self.thumbs.want(std::iter::once((key, photo)));
+        if let Thumb::Ready(texture) = self.thumbs.get(key) {
+            paint_fitted(ui, texture, rect, egui::Color32::WHITE);
         }
     }
 
@@ -1838,10 +1844,7 @@ impl App {
             }
             // A picture that failed ends crop mode in the next frame (`check_crop_mode`).
             Shown::Loading | Shown::Failed => {
-                self.thumbs.want(std::iter::once((key.as_path(), &photo)));
-                if let Thumb::Ready(texture) = self.thumbs.get(&key) {
-                    paint_fitted(ui, texture, space, egui::Color32::WHITE);
-                }
+                self.stand_in(ui, &key, &photo, space);
             }
         }
         let shape = self.picture.shape(&key).filter(|_| is_ready);
@@ -1892,7 +1895,10 @@ impl App {
         let name = row.photo.base().to_string_lossy();
         // Read now if it hasn't been, so the saved crop shows.
         self.marks.read_now(row);
-        if let Err(error) = marks::try_read(&row.photo) {
+        // Read once more for the reason it can't be.
+        if let Some(Err(_)) = self.marks.known(&row.key)
+            && let Err(error) = marks::try_read(&row.photo)
+        {
             return self.notice.warn(format!("Can't crop {name}: {error}"));
         }
         if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
@@ -1906,15 +1912,11 @@ impl App {
         // It stays current, even as a scan brings in photos before it.
         self.current.pick(&self.rows, index);
         // Enter saves the crop, unless the user moves the focus to a button of the bar.
-        ctx.memory_mut(|memory| {
-            if let Some(id) = memory.focused() {
-                memory.surrender_focus(id);
-            }
-        });
+        give_up_focus(ctx);
     }
 
     /// Does what a button of the crop bar does.
-    fn crop_bar(&mut self, pressed: CropBar, ctx: &egui::Context) {
+    fn crop_bar(&mut self, pressed: BarButton, ctx: &egui::Context) {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
@@ -1923,11 +1925,11 @@ impl App {
         };
         let saved = self.marks.applied_crop(&row.key);
         match pressed {
-            CropBar::Kind(kind) => {
+            BarButton::Kind(kind) => {
                 mode.pick(kind);
                 return self.fit();
             }
-            CropBar::Save => {
+            BarButton::Save => {
                 match mode.to_save(saved) {
                     // Its picture is still loading.
                     None => return,
@@ -1942,10 +1944,10 @@ impl App {
                     Some(ToSave::Crop(crop)) => self.marks.set_crop(row, Some(crop)),
                 }
             }
-            CropBar::Cancel => {}
+            BarButton::Cancel => {}
             // Its button isn't there.
-            CropBar::Remove if saved.is_none() => return,
-            CropBar::Remove => self.marks.set_crop(row, None),
+            BarButton::Remove if saved.is_none() => return,
+            BarButton::Remove => self.marks.set_crop(row, None),
         }
         self.leave_crop_mode(ctx);
     }
@@ -2251,13 +2253,10 @@ impl App {
 
     /// Whether Enter with `modifiers` is a key of the window, rather than a click on the control with
     /// the focus. Alone, it switches full view, which has nothing to show with no folder open. With
-    /// Ctrl or Cmd, it opens Apply marks. In crop mode, it saves the crop when no control has the focus,
-    /// which `has_focus` says.
-    fn takes_enter(&self, modifiers: egui::Modifiers, has_focus: bool) -> bool {
-        if self.crop_mode.is_some() && modifiers.is_none() {
-            return !has_focus;
-        }
-        modifiers.is_none() && self.scan.is_some()
+    /// Ctrl or Cmd, it opens Apply marks. In crop mode, a control with the focus keeps Enter, and
+    /// `keys` saves the crop with it when there's none.
+    fn takes_enter(&self, modifiers: egui::Modifiers) -> bool {
+        modifiers.is_none() && self.scan.is_some() && self.crop_mode.is_none()
             || modifiers.matches_exact(egui::Modifiers::COMMAND)
     }
 
@@ -2306,9 +2305,11 @@ impl App {
             if self.dialog_open() || !plain && !undo && !apply {
                 return true;
             }
-            let has_focus = || ctx.memory(|memory| memory.focused().is_some());
-            if *key == egui::Key::Enter && !self.takes_enter(*modifiers, has_focus()) {
-                return true;
+            if *key == egui::Key::Enter && !self.takes_enter(*modifiers) {
+                let has_focus = ctx.memory(|memory| memory.focused().is_some());
+                if self.crop_mode.is_none() || has_focus {
+                    return true;
+                }
             }
             // Held down, these act once, rather than back and forth, or past fit and out.
             let once = |act| (!*repeat).then_some(act);
@@ -2403,11 +2404,11 @@ impl App {
             egui::Key::Enter if command => Act::Open(Dialog::Apply),
             egui::Key::Z if command => return None,
             egui::Key::C => Act::Crop,
-            egui::Key::Enter => Act::CropBar(CropBar::Save),
+            egui::Key::Enter => Act::CropBar(BarButton::Save),
             // Esc leaves zoom first.
             egui::Key::Escape if self.zoomed() => Act::Fit,
-            egui::Key::Escape => Act::CropBar(CropBar::Cancel),
-            egui::Key::Backspace => Act::CropBar(CropBar::Remove),
+            egui::Key::Escape => Act::CropBar(BarButton::Cancel),
+            egui::Key::Backspace => Act::CropBar(BarButton::Remove),
             egui::Key::Z if modifiers.shift => Act::ZoomToFocus,
             egui::Key::Z => Act::Zoom,
             egui::Key::Comma => Act::Open(Dialog::Settings),
@@ -3218,20 +3219,14 @@ impl eframe::App for App {
         // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
         // that widget gives up its focus first when the key is the window's.
         let ctx = ui.ctx().clone();
-        // Asked first, since egui can't be asked for it while it gives its input.
-        let has_focus = ctx.memory(|memory| memory.focused().is_some());
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
-                    if self.takes_enter(*modifiers, has_focus))
+                    if self.takes_enter(*modifiers))
             })
         });
         if enter && self.has_keys(&ctx) {
-            ctx.memory_mut(|memory| {
-                if let Some(id) = memory.focused() {
-                    memory.surrender_focus(id);
-                }
-            });
+            give_up_focus(&ctx);
         }
         if self.full_view {
             self.export_bar(ui);
@@ -3858,6 +3853,15 @@ fn folder_row(
             }
         }
     }
+}
+
+/// Takes the keyboard focus from the control that has it.
+fn give_up_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
 }
 
 /// Shows `text` in the middle of `ui`. One that wraps is centred too, rather than stretched to both
