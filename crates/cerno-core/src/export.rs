@@ -6,20 +6,15 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::apply::{make_folder, missing_folder};
-use crate::colour::to_srgb;
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
 use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
 use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
-use crate::picture::{
-    RafSizes, Size, invalid, is_bigger, picture, raf_sizes, raw_size, size, upright,
-};
-use crate::preview::{
-    Preview, camera_orientation, exif_block, jpeg_header, raf_preview_header, whole_jpeg,
-};
+use crate::picture::{RafSizes, Size, is_bigger, raf_sizes, raw_size, srgb_picture, upright};
+use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
-use crate::sidecar::{shown_orientation, sidecar_path};
+use crate::sidecar::{sidecar_path, turn_of};
 use crate::thumb::{Rgb, fit};
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
@@ -98,12 +93,6 @@ fn refuse_view_only(photo: &Photo) -> io::Result<()> {
 /// the photo has no JPEG (D-23).
 fn start_raf(photo: &Photo, from_raf: bool) -> Option<&Path> {
     photo.raf().filter(|_| from_raf || photo.jpg().is_none())
-}
-
-/// The orientation an export turns the picture by: the one in the sidecar, or else the camera's
-/// (D-105). None leaves the picture's own.
-fn turn_of(photo: &Photo) -> Option<u16> {
-    shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
 /// The width and height of an export at most `long` px on its long side, of a picture `full` in size.
@@ -191,7 +180,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     let (rgb, source, jpeg) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?.turned_by(turned);
-            (jpeg_picture(&jpeg, export)?, Source::Jpeg, jpeg)
+            (srgb_picture(&jpeg, export.size())?, Source::Jpeg, jpeg)
         }
         (Some(raf), _) => {
             let RafSizes {
@@ -202,7 +191,11 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
             } = raf_sizes(raf, turned)?;
             let long = export.size().long(full);
             if long <= w.max(h) {
-                (jpeg_picture(&preview, export)?, Source::RafPreview, preview)
+                (
+                    srgb_picture(&preview, export.size())?,
+                    Source::RafPreview,
+                    preview,
+                )
             } else {
                 let rgb = develop_raw(raf, &preview, (w, h), long, export.sharpen)?;
                 (rgb, Source::Raw, preview)
@@ -216,14 +209,6 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         exif: exif_block(&jpeg.jpeg),
         turned: jpeg.orientation != 1,
     })
-}
-
-/// The JPEG's picture at the size `export` asks for, upright and in sRGB.
-fn jpeg_picture(jpeg: &Preview, export: &Export) -> io::Result<Rgb> {
-    let full = upright(size(jpeg).map_err(invalid)?, jpeg.orientation);
-    let mut rgb = picture(jpeg, export.size().long(full)).map_err(invalid)?;
-    to_srgb(&mut rgb, &jpeg.jpeg);
-    Ok(rgb)
 }
 
 /// `rgb` as a JPEG file at `export`'s quality, with `header` after the JPEG's first blocks. The
@@ -424,7 +409,10 @@ fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::capture::text;
+    use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
+    use crate::picture::picture;
+    use crate::preview::Preview;
     use crate::preview::tests::{
         camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
@@ -693,16 +681,7 @@ mod tests {
     #[test]
     fn a_jpeg_or_preview_in_adobe_rgb_comes_out_in_srgb() {
         let tmp = tempfile::tempdir().unwrap();
-        let adobe = jpeg_with(
-            &solid_jpeg(60, 40, [100, 150, 50]),
-            &[
-                (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
-                (
-                    Tag::InteroperabilityIndex,
-                    Value::Ascii(vec![b"R03".to_vec()]),
-                ),
-            ],
-        );
+        let adobe = adobe_jpeg(&solid_jpeg(60, 40, ADOBE));
         let jpg = photo(tmp.path(), &[("a.jpg", adobe.clone())]);
         let raf = photo(tmp.path(), &[("b.raf", raf_with(&adobe))]);
         for p in [jpg, raf] {

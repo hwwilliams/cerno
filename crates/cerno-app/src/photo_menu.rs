@@ -15,10 +15,26 @@ const WIDTH: f32 = 280.0;
 /// The space around the text of an entry, and of the name over them.
 const PADDING: egui::Vec2 = egui::vec2(8.0, 4.0);
 
+/// What an entry does with its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// Puts its picture on the clipboard (D-183).
+    Copy,
+    OtherApp(Action),
+}
+
+/// The entry that was picked, with its file and the photo that has it.
+pub struct Picked {
+    pub entry: Entry,
+    pub file: PathBuf,
+    pub photo: Photo,
+}
+
 /// The entries for each file, from the top.
-const ENTRIES: [(Action, &str); 2] = [
-    (Action::Open, "Open with the default app"),
-    (Action::ShowInFolder, SHOW_IN_FOLDER),
+const ENTRIES: [(Entry, &str); 3] = [
+    (Entry::Copy, "Copy image"),
+    (Entry::OtherApp(Action::Open), "Open with the default app"),
+    (Entry::OtherApp(Action::ShowInFolder), SHOW_IN_FOLDER),
 ];
 
 /// The menu, open or closed. It's drawn apart from the photo it was opened on, so it stays as it is
@@ -32,7 +48,7 @@ pub struct PhotoMenu {
 }
 
 struct Open {
-    files: Vec<PathBuf>,
+    photo: Photo,
     at: egui::Pos2,
 }
 
@@ -51,7 +67,7 @@ impl PhotoMenu {
             return;
         };
         self.open = Some(Open {
-            files: photo.images().map(Path::to_path_buf).collect(),
+            photo: photo.clone(),
             at,
         });
         self.second = !self.second;
@@ -69,9 +85,9 @@ impl PhotoMenu {
         (backdrop.secondary_clicked() && response.interact_rect.contains(at)).then_some(at)
     }
 
-    /// Draws it when it's open. Gives the entry that was picked, with its file.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<(Action, PathBuf)> {
-        let Open { files, at } = self.open.as_ref()?;
+    /// Draws it when it's open. Gives what was picked.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Picked> {
+        let Open { photo, at } = self.open.as_ref()?;
         let mut open = true;
         let mut picked = None;
         cover_window(ctx);
@@ -89,12 +105,16 @@ impl PhotoMenu {
                 // For a window too short for all of it.
                 let scroll = egui::ScrollArea::vertical().min_scrolled_height(0.0);
                 scroll.show(ui, |ui| {
-                    for (i, file) in files.iter().enumerate() {
+                    for (i, file) in photo.images().enumerate() {
                         if i > 0 {
                             ui.separator();
                         }
-                        if let Some(action) = entries(ui, file) {
-                            picked = Some((action, file.clone()));
+                        if let Some(entry) = entries(ui, file) {
+                            picked = Some(Picked {
+                                entry,
+                                file: file.to_path_buf(),
+                                photo: photo.clone(),
+                            });
                         }
                     }
                 });
@@ -131,7 +151,7 @@ fn cover_window(ctx: &egui::Context) {
 }
 
 /// The name of `file` and its entries. Gives the one that was picked.
-fn entries(ui: &mut egui::Ui, file: &Path) -> Option<Action> {
+fn entries(ui: &mut egui::Ui, file: &Path) -> Option<Entry> {
     let name = display_name(file);
     // Wrapped, not cut short, since the extension at the end tells a pair's two files apart.
     let heading = egui::Label::new(egui::RichText::new(&name).weak()).wrap();
@@ -139,15 +159,15 @@ fn entries(ui: &mut egui::Ui, file: &Path) -> Option<Action> {
         .inner_margin(PADDING)
         .show(ui, |ui| ui.add(heading));
     let mut picked = None;
-    for (action, label) in ENTRIES {
-        let entry = ui.button(label);
-        look::name_for_readers(&entry, format!("{label}: {name}"));
-        if entry.gained_focus() {
+    for (entry, label) in ENTRIES {
+        let button = ui.button(label);
+        look::name_for_readers(&button, format!("{label}: {name}"));
+        if button.gained_focus() {
             // It can be out of view in a short window.
-            entry.scroll_to_me(None);
+            button.scroll_to_me(None);
         }
-        if entry.clicked() {
-            picked = Some(action);
+        if button.clicked() {
+            picked = Some(entry);
         }
     }
     picked

@@ -217,6 +217,7 @@ A message like these shows near the bottom of the window and goes away by itself
 ### Right-click menu
 
 Right-clicking the picture or a thumbnail opens a menu (D-102):
+- **Copy image** puts the file's picture on the clipboard, to paste into another app (D-183). A JPEG gives its full size, and a RAF gives the preview that the camera saved inside it. The picture is turned the way Cerno shows it. The copy is made in the background, so culling can go on. A message says when the picture is copied, and a warning says why it can't be. When another copy starts before the first one is ready, the last one is what ends up on the clipboard.
 - **Open with the default app** opens the file in the app the system uses for its type. When that app is Cerno, the window stays as it is and a message says so (D-176).
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
 

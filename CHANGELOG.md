@@ -18,6 +18,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - F shows or hides the square that marks where the camera focused. A switch in Settings decides whether it shows when Cerno starts.
 - Mark photos for delete, or to move to one of nine folders. Cerno shows the whole plan before it changes a file, and photos marked for delete go to the system trash.
 - Marks are kept in XMP sidecars beside the photos.
+- Right-click a photo and pick Copy image to paste its picture into another app. A RAF and JPEG pair has one entry for each file.
 - Show only the photos with one mark, or go straight to the next unmarked photo.
 - Photos taken in a burst or a bracket show as a group.
 - Turn a photo by 90°.
