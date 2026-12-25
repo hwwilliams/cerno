@@ -166,6 +166,8 @@ impl Plan {
             }
             let (place, action) = match mark {
                 Some(mark) => source.action(mark),
+                // It has the marked photo's name, but never a mark (D-86).
+                None if row.duplicate => continue,
                 None => match before.get(base_text(&row.key)) {
                     Some(group) => (group.place.clone(), group.action.clone()),
                     None => continue,
@@ -423,6 +425,25 @@ mod tests {
             assert!(!shoot.plan.is_reading());
             assert!(shoot.plan.included().all(|photo| photo.mark.is_some()));
         }
+    }
+
+    #[test]
+    fn a_duplicate_takes_no_place_while_the_marks_are_read_again() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete, None], &[]);
+        // As a.JPG would be beside a.jpg. It has no sidecar, so it's never marked (D-86).
+        let duplicate = Row {
+            key: shoot.key("a").with_extension("JPG"),
+            duplicate: true,
+            ..shoot.rows[0].clone()
+        };
+        shoot.rows.push(duplicate);
+        shoot.update("ab", "ab");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        shoot.marks.forget(&[shoot.key("a")]);
+        shoot.update("ab", "ab");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        assert!(shoot.plan.is_reading());
     }
 
     #[test]
