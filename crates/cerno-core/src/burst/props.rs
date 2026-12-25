@@ -183,8 +183,9 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
 /// The photos that the pairing decisions give for these `files` of the shoot, by folder and base
 /// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg`, `.jpe` and `.jfif` are
 /// JPEGs. A RAF and a JPEG with one base name in one folder are one photo, with the sidecar of that
-/// name. Of two RAFs or two JPEGs, the first in byte order pairs. Each other one is a photo of its
-/// own, with no sidecar. So is each view-only file, after the others (D-180).
+/// name. Of two RAFs or two JPEGs, the first in byte order pairs, and a `.jpe` or `.jfif` only when
+/// there's no other. Each other one is a photo of its own, with no sidecar. So is each view-only
+/// file, after the others (D-180).
 fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &(folder, base) in shoot.names.keys() {
@@ -198,7 +199,14 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
                     stem == base && extensions.contains(&ext.to_ascii_lowercase().as_str())
                 })
                 .collect();
-            names.sort();
+            // The rarer endings of a JPEG come last.
+            names.sort_by_key(|name| {
+                let lower = name.to_ascii_lowercase();
+                (
+                    lower.ends_with(".jpe") || lower.ends_with(".jfif"),
+                    name.clone(),
+                )
+            });
             names.into_iter()
         };
         let (mut rafs, mut jpegs) = (of_kind(&["raf"]), of_kind(&["jpg", "jpeg", "jpe", "jfif"]));

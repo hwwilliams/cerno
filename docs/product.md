@@ -89,7 +89,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
 | D-70 | `.jpeg`, `.jpe` and `.jfif` count as JPEG extensions, like `.jpg`. Some browsers save a JPEG as `.jfif` (user, 2026-12-25). Extensions match in any case. |
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
-| D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. The others come right after the photo that paired, the RAFs first, each in byte order. |
+| D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. A `.jpe` or `.jfif` comes after the others, since it's most often a copy that a browser saved. The other shows as a photo of its own with no sidecar, and the status bar warns about it. The others come right after the photo that paired, the RAFs first, each in byte order. |
 | D-73 | Files whose names start with a dot are hidden and never count as photos or sidecars. That leaves out the `._DSCF0001.JPG` files macOS writes on memory cards. |
 | D-74 | Folders whose names start with a dot are hidden, and the folder tree skips them with everything inside. |
 | D-75 | The folder tree doesn't follow links to folders, so a link back up the tree can't make it loop. A link to a file still counts as that file. |
