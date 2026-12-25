@@ -17,7 +17,7 @@ use crate::file::{
     remove_when, rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
-use crate::pairing::Photo;
+use crate::pairing::{JPEGS, Photo, pairs_first};
 use crate::settings::folder_problem;
 use crate::sidecar::{self, Sidecar};
 use crate::trash::{Trash, Trashed};
@@ -282,7 +282,7 @@ fn move_into(
 /// would pair up with this photo, or give it its sidecar.
 fn refuse_company(photo: &Photo, folder: &Path, own: &[PathBuf]) -> io::Result<()> {
     let id = |path: &Path| fs::symlink_metadata(path).map(|meta| Id::of_meta(&meta));
-    for ext in ["raf", "jpg", "jpeg", "xmp"] {
+    for ext in ["raf", "xmp"].into_iter().chain(JPEGS) {
         for path in sidecar::spellings(folder, photo.base(), ext) {
             if own.contains(&path) || !exists(&path)? {
                 continue;
@@ -310,10 +310,10 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     // A file that a new scan would pair instead, or as well, would be left behind. One that sorts after
     // the photo's own is a photo by itself (D-72).
     let folder = folder_of(photo.images().next().expect("a photo has a file"));
-    for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &["jpg", "jpeg"])] {
+    for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &JPEGS)] {
         for ext in extensions {
             if let Some(found) = sidecar::file_named(folder, photo.base(), ext)?
-                && own.is_none_or(|own| found.file_name() < own.file_name())
+                && own.is_none_or(|own| pairs_first(&found, own).is_lt())
             {
                 let why = format!("{} has come since the plan was made", name(&found));
                 return Err(io::Error::other(why));
@@ -1006,7 +1006,9 @@ mod tests {
 
     #[test]
     fn a_taken_name_moves_nothing_and_overwrites_nothing() {
-        for taken in ["a.raf", "a.jpg", "a.xmp", "a.RAF", "a.jpeg", "a.Xmp"] {
+        for taken in [
+            "a.raf", "a.jpg", "a.xmp", "a.RAF", "a.jpeg", "a.Xmp", "a.jpe", "a.JFIF",
+        ] {
             let (tmp, a) = marked("./picks");
             fs::create_dir(tmp.path().join("picks")).unwrap();
             fs::write(tmp.path().join("picks").join(taken), "old").unwrap();
@@ -1123,7 +1125,13 @@ mod tests {
     #[test]
     fn a_photo_whose_other_file_came_since_the_plan_stays() {
         // A scan would pair the last one in place of the JPEG that is there.
-        for (first, second) in [("a.raf", "a.JPG"), ("a.jpg", "a.raf"), ("a.jpg", "a.jpeg")] {
+        for (first, second) in [
+            ("a.raf", "a.JPG"),
+            ("a.jpg", "a.raf"),
+            ("a.jpg", "a.jpeg"),
+            ("a.jfif", "a.jpg"),
+            ("a.jpe", "a.JFIF"),
+        ] {
             let tmp = folder(&[(first, "")]);
             mark(tmp.path(), "./picks");
             let a = photo(tmp.path(), "a");

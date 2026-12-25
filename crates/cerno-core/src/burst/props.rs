@@ -23,8 +23,9 @@ use crate::view_only::Format;
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
-const IMAGES: [&str; 13] = [
-    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG", "webp", "WEBP", "svg", "SVG",
+const IMAGES: [&str; 15] = [
+    "raf", "RAF", "jpg", "JPG", "jpeg", "jpe", "jfif", "gif", "GIF", "png", "PNG", "webp", "WEBP",
+    "svg", "SVG",
 ];
 /// The extensions of the view-only files among them, and their formats (D-180).
 const VIEW_ONLY: [(&str, Format); 4] = [
@@ -180,10 +181,11 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
 }
 
 /// The photos that the pairing decisions give for these `files` of the shoot, by folder and base
-/// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg` is a JPEG. A RAF and a JPEG
-/// with one base name in one folder are one photo, with the sidecar of that name. Of two RAFs or two
-/// JPEGs, the first in byte order pairs. Each other one is a photo of its own, with no sidecar.
-/// So is each view-only file, after the others (D-180).
+/// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg`, `.jpe` and `.jfif` are
+/// JPEGs. A RAF and a JPEG with one base name in one folder are one photo, with the sidecar of that
+/// name. Of two RAFs or two JPEGs, the first in byte order pairs, and a `.jpe` or `.jfif` only when
+/// there's no other. Each other one is a photo of its own, with no sidecar. So is each view-only
+/// file, after the others (D-180).
 fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &(folder, base) in shoot.names.keys() {
@@ -197,10 +199,17 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
                     stem == base && extensions.contains(&ext.to_ascii_lowercase().as_str())
                 })
                 .collect();
-            names.sort();
+            // The rarer endings of a JPEG come last.
+            names.sort_by_key(|name| {
+                let lower = name.to_ascii_lowercase();
+                (
+                    lower.ends_with(".jpe") || lower.ends_with(".jfif"),
+                    name.clone(),
+                )
+            });
             names.into_iter()
         };
-        let (mut rafs, mut jpegs) = (of_kind(&["raf"]), of_kind(&["jpg", "jpeg"]));
+        let (mut rafs, mut jpegs) = (of_kind(&["raf"]), of_kind(&["jpg", "jpeg", "jpe", "jfif"]));
         let (raf, jpeg) = (rafs.next(), jpegs.next());
         let kind = match (&raf, &jpeg) {
             (Some(_), Some(_)) => Some(Kind::RafJpg),
