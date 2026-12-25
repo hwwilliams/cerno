@@ -1,5 +1,5 @@
-//! What the sidecar fuzz test checks: Cerno reads a mark and a turn from any text, and writes them
-//! into it so they read back the same. Every byte outside Cerno's own fields stays as it was
+//! What the sidecar fuzz test checks: Cerno reads a mark, a turn and a crop from any text, and writes
+//! them into it so they read back the same. Every byte outside Cerno's own fields stays as it was
 //! (D-85), and a sidecar that was valid XML still is.
 //!
 //! roxmltree checks the last two. It is strict about XML, so those two checks cover only text that
@@ -9,12 +9,13 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use cerno_core::Mark;
-use cerno_core::xmp::{CERNO_NS, mark_and_orientation, with_mark, with_orientation};
+use cerno_core::xmp::{CERNO_NS, fields, with_crop, with_mark, with_orientation};
+use cerno_core::{Crop, Fields, Mark, SavedCrop};
 use roxmltree::{Document, ExpandedName, Node, ParsingOptions};
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
+const CRS_NS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const BOM: char = '\u{feff}';
 
@@ -27,8 +28,15 @@ const TARGETS: [&str; 4] = [
     "été/üppig",
 ];
 
+/// Crops to write: one at the photo's edges, one with every decimal, and the smallest.
+const CROPS: [[f64; 4]; 3] = [
+    [0.0, 0.0, 1.0, 0.5],
+    [0.123_456, 0.05, 0.8, 0.950_001],
+    [0.999_999, 0.0, 1.0, 0.000_001],
+];
+
 /// Checks Cerno's reading and editing of the sidecar text in `data`. Its first byte picks the
-/// mark and the turn to write, and the rest is the text.
+/// mark, the turn and the crop to write, and the rest is the text.
 pub fn check(data: &[u8]) {
     let Some((&pick, text)) = data.split_first() else {
         return;
@@ -37,10 +45,10 @@ pub fn check(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(text) else {
         return;
     };
-    let (mark, turn) = picked(pick);
-    let Ok((_, before_turn)) = mark_and_orientation(text) else {
+    let (mark, turn, crop) = picked(pick);
+    let Ok(before) = fields(text) else {
         assert!(
-            with_mark(Some(text), mark.as_ref()).is_err(),
+            with_mark(Some(text), mark.as_ref()).is_err() && with_crop(Some(text), crop).is_err(),
             "a sidecar Cerno can't read is left alone"
         );
         return;
@@ -48,20 +56,41 @@ pub fn check(data: &[u8]) {
     let Some(marked) = edited(text, with_mark(Some(text), mark.as_ref())) else {
         return;
     };
+    let mut expected = Fields {
+        mark: mark.clone(),
+        ..before
+    };
     assert_eq!(
         read_back(text, marked.as_deref(), mark.is_none()),
-        (mark.clone(), before_turn),
-        "the new mark reads back, and the turn stays"
+        expected,
+        "the new mark reads back, and the turn and the crop stay"
     );
 
     let Some(marked) = marked else { return };
     let Some(turned) = edited(&marked, with_orientation(Some(&marked), turn)) else {
         return;
     };
+    expected.orientation = turn;
     assert_eq!(
         read_back(&marked, turned.as_deref(), turn.is_none()),
-        (mark, turn),
-        "the new turn reads back, and the mark stays"
+        expected,
+        "the new turn reads back, and the mark and the crop stay"
+    );
+
+    let Some(turned) = turned else { return };
+    let result = with_crop(Some(&turned), crop);
+    if expected.crop == Some(SavedCrop::Tilted) {
+        assert!(result.is_err(), "a tilted crop is left alone");
+        return;
+    }
+    let Some(cropped) = edited(&turned, result) else {
+        return;
+    };
+    expected.crop = crop.map(SavedCrop::Straight);
+    assert_eq!(
+        read_back(&turned, cropped.as_deref(), crop.is_none()),
+        expected,
+        "the new crop reads back, and the mark and the turn stay"
     );
 }
 
@@ -81,9 +110,9 @@ fn edited(text: &str, result: std::io::Result<Option<String>>) -> Option<Option<
     }
 }
 
-/// The mark and the turn that the byte `pick` picks: no mark, a delete mark or a move to one of
-/// the targets, and no turn or an orientation from 1 to 8.
-fn picked(pick: u8) -> (Option<Mark>, Option<u16>) {
+/// The mark, the turn and the crop that the byte `pick` picks: no mark, a delete mark or a move to one
+/// of the targets, no turn or an orientation from 1 to 8, and no crop or one of `CROPS`.
+fn picked(pick: u8) -> (Option<Mark>, Option<u16>, Option<Crop>) {
     let mark = match usize::from(pick % 6) {
         0 => None,
         1 => Some(Mark::Delete),
@@ -93,13 +122,17 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>) {
         0 => None,
         n => Some(u16::from(n)),
     };
-    (mark, turn)
+    let crop = match usize::from(pick / 54) % 4 {
+        0 => None,
+        n => Some(Crop::new(CROPS[n - 1]).expect("the crops can be written")),
+    };
+    (mark, turn, crop)
 }
 
 /// What the edited sidecar reads as, after checking it against the text `before` the edit. None
-/// as the edit's result means Cerno deletes the sidecar. `clears` says the edit took a mark or a
-/// turn away.
-fn read_back(before: &str, after: Option<&str>, clears: bool) -> (Option<Mark>, Option<u16>) {
+/// as the edit's result means Cerno deletes the sidecar. `clears` says the edit took a mark, a
+/// turn or a crop away.
+fn read_back(before: &str, after: Option<&str>, clears: bool) -> Fields {
     let old = Seen::read(before);
     let Some(after) = after else {
         if let Some(old) = old {
@@ -108,12 +141,12 @@ fn read_back(before: &str, after: Option<&str>, clears: bool) -> (Option<Mark>, 
                 "Cerno deletes only a sidecar it made that has nothing else in it (D-42)"
             );
         }
-        return (None, None);
+        return Fields::default();
     };
-    let read = mark_and_orientation(after).expect("Cerno reads the sidecar it wrote");
+    let read = fields(after).expect("Cerno reads the sidecar it wrote");
     if let Some(old) = old {
         let new = Seen::read(after).expect("a sidecar that was valid XML still is");
-        let left_empty = read == (None, None) && new.made_and_empty(&[CERNO_NS]);
+        let left_empty = read == Fields::default() && new.made_and_empty(&[CERNO_NS]);
         assert!(
             !(clears && old.flag("Created") && left_empty),
             "Cerno deletes a sidecar it made once nothing else is in it (D-88)"
@@ -147,12 +180,22 @@ fn is_cernos(ns: &str, local: &str) -> bool {
     match ns {
         XMP_NS => local == "Rating",
         TIFF_NS => local == "Orientation",
+        CRS_NS => [
+            "HasCrop",
+            "CropLeft",
+            "CropTop",
+            "CropRight",
+            "CropBottom",
+            "CropAngle",
+        ]
+        .contains(&local),
         CERNO_NS => [
             "MoveTarget",
             "RatingBefore",
             "Created",
             "AddedXmp",
             "AddedTiff",
+            "AddedCrs",
         ]
         .contains(&local),
         _ => false,
@@ -227,6 +270,7 @@ impl<'a> Seen<'a> {
         let mut added = vec![CERNO_NS];
         added.extend(self.flag("AddedXmp").then_some(XMP_NS));
         added.extend(self.flag("AddedTiff").then_some(TIFF_NS));
+        added.extend(self.flag("AddedCrs").then_some(CRS_NS));
         added
     }
 
@@ -253,8 +297,8 @@ impl<'a> Seen<'a> {
     }
 
     /// The text after any byte order mark, without Cerno's fields and without the declarations of
-    /// the namespaces in `added`, each with the white space before it. Cerno declares xmp and tiff
-    /// only on the first description, and its own namespace on any.
+    /// the namespaces in `added`, each with the white space before it. Cerno declares xmp, tiff and
+    /// crs only on the first description, and its own namespace on any.
     fn without_cernos_fields(&self, added: &[&str]) -> String {
         let mut cuts: Vec<Range<usize>> = Vec::new();
         for (n, description) in self.descriptions().enumerate() {
@@ -382,16 +426,41 @@ pub(crate) const CERNOS: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 </x:xmpmeta>
 "#;
 
-/// The seeds, each with the byte that picks the mark and the turn: a delete mark, a move mark with a
-/// turn, and no mark.
-pub(crate) const SEEDS: [(&str, u8, &str); 3] = [
+/// Shaped like Lightroom's: a tilted crop among other settings, and a look inside with settings of its
+/// own, which aren't the photo's. An angle of 0 makes it a crop that Cerno can change.
+pub(crate) const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   tiff:Orientation="8"
+   crs:Exposure2012="+0.35"
+   crs:CropTop="0.064286"
+   crs:CropLeft="0.125"
+   crs:CropBottom="0.935714"
+   crs:CropRight="0.75"
+   crs:CropAngle="1.25"
+   crs:HasCrop="True"
+   crs:HasSettings="True">
+   <crs:Look>
+    <rdf:Description crs:Name="Provia" crs:HasCrop="False"/>
+   </crs:Look>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#;
+
+/// The seeds, each with the byte that picks the mark, the turn and the crop: a delete mark, a move mark
+/// with a turn, no mark, and a crop alone.
+pub(crate) const SEEDS: [(&str, u8, &str); 4] = [
     ("bridge.xmp", 1, BRIDGE),
     ("digikam.xmp", 0x29, DIGIKAM),
     ("cernos.xmp", 0, CERNOS),
+    ("lightroom.xmp", 108, LIGHTROOM),
 ];
 
-/// Files that broke the fuzz test, by their issue, each with the byte that picks the mark and the
-/// turn first. Each goes in the corpus, so a run starts from the bugs found before. The unit tests
+/// Files that broke the fuzz test, by their issue, each with the byte that picks what to
+/// write first. Each goes in the corpus, so a run starts from the bugs found before. The unit tests
 /// in `cerno-core` hold the smallest file for each bug.
 pub(crate) const FOUND: [(&str, &[u8]); 3] = [
     (
@@ -458,10 +527,16 @@ mod tests {
     }
 
     #[test]
-    fn every_mark_and_turn_passes_on_each_seed() {
-        for (_, _, xml) in SEEDS {
+    fn every_mark_turn_and_crop_passes_on_each_seed() {
+        let straight = LIGHTROOM.replace("CropAngle=\"1.25\"", "CropAngle=\"0\"");
+        assert_ne!(straight, LIGHTROOM);
+        for xml in SEEDS
+            .map(|(_, _, xml)| xml)
+            .into_iter()
+            .chain([straight.as_str()])
+        {
             // Both readers take it, so every check runs.
-            mark_and_orientation(xml).unwrap();
+            fields(xml).unwrap();
             without_cernos_fields(xml).unwrap();
             for pick in 0..=u8::MAX {
                 check(&[[pick].as_slice(), xml.as_bytes()].concat());
@@ -483,7 +558,7 @@ mod tests {
         for (name, data) in FOUND {
             let text = std::str::from_utf8(&data[1..]).expect(name);
             // Cerno refuses each one, so the check's write is refused too.
-            assert!(mark_and_orientation(text).is_err(), "{name}");
+            assert!(fields(text).is_err(), "{name}");
             check(data);
         }
     }
@@ -531,10 +606,14 @@ mod tests {
     #[test]
     fn each_mark_reads_back_from_a_new_sidecar() {
         for pick in 0..6 {
-            let (mark, _) = picked(pick);
+            let (mark, ..) = picked(pick);
             let new = with_mark(None, mark.as_ref()).unwrap();
-            let read = new.as_deref().map(|xml| mark_and_orientation(xml).unwrap());
-            assert_eq!(read.unwrap_or_default(), (mark, None));
+            let read = new.as_deref().map(|xml| fields(xml).unwrap());
+            let expected = Fields {
+                mark,
+                ..Fields::default()
+            };
+            assert_eq!(read.unwrap_or_default(), expected);
         }
     }
 }
