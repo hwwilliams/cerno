@@ -712,6 +712,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "png",
  "proptest",
  "quick-xml 0.43.0",
  "rawler",
@@ -741,6 +742,7 @@ version = "0.1.0"
 dependencies = [
  "gif",
  "kamadak-exif",
+ "png",
  "turbojpeg",
 ]
 

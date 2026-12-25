@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked or turned (D-86). A GIF has none either (D-180).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked or turned (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 ## What it holds
 

@@ -294,7 +294,7 @@ impl Open {
     /// hasn't been read for the first time.
     fn still_marked(&self, outcome: &Outcome, window: &Window) -> usize {
         let marks = &*window.marks;
-        // A GIF can have the name of a photo that's gone.
+        // A view-only file can have the name of a photo that's gone.
         let there: HashSet<PathBuf> = ((window.all)().iter())
             .filter(|row| row.can_be_marked())
             .map(|row| base(&row.key))

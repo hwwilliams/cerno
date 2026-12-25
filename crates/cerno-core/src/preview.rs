@@ -44,14 +44,24 @@ impl Preview {
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
-/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview. A GIF
-/// has none.
+/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview. A
+/// view-only file has none.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     match (photo.jpg(), photo.raf()) {
         (Some(jpg), _) => jpeg_preview(jpg),
         (None, Some(raf)) => raf_preview(raf),
-        (None, None) => Err(invalid("a GIF has no preview")),
+        (None, None) => Err(invalid("a view-only file has no preview")),
     }
+}
+
+/// The orientation in an EXIF block, from its TIFF header on. None when the block won't parse, or its
+/// orientation is missing or out of range.
+pub(crate) fn exif_orientation(tiff: Vec<u8>) -> Option<u16> {
+    let exif = Reader::new().read_raw(tiff).ok()?;
+    exif.get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .and_then(|o| u16::try_from(o).ok())
+        .filter(|o| (1..=8).contains(o))
 }
 
 /// The EXIF orientation the camera gave the photo, from 1 to 8: its JPEG's, or its RAF's when the
@@ -70,7 +80,7 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
         (Some(Ok(orientation)), _) => Ok(orientation),
         (_, Some(Ok(_))) => Ok(1),
         (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
-        // A GIF, which has no orientation.
+        // A view-only file, which its own reader turns upright.
         (None, None) => Ok(1),
     }
 }
@@ -359,11 +369,7 @@ impl Headers {
     /// The EXIF orientation, or None when there's no EXIF, it won't parse, or its orientation is
     /// missing or out of range.
     fn read_orientation(&self) -> Option<u16> {
-        let exif = Reader::new().read_raw(self.exif.clone()?).ok()?;
-        exif.get_field(Tag::Orientation, In::PRIMARY)
-            .and_then(|f| f.value.get_uint(0))
-            .and_then(|o| u16::try_from(o).ok())
-            .filter(|o| (1..=8).contains(o))
+        exif_orientation(self.exif.clone()?)
     }
 
     /// The JPEG in the FlashPix stream `/FUJIFILM/Preview`, or `None` when there's none.
@@ -536,6 +542,12 @@ pub(crate) mod tests {
     }
 
     fn exif_segment(out: &mut Vec<u8>, fields: &[(Tag, Value)]) {
+        let tiff = exif_block(fields);
+        segment(out, 0xE1, &[b"Exif\0\0".as_slice(), &tiff].concat());
+    }
+
+    /// An EXIF block holding these fields, from its TIFF header on.
+    pub(crate) fn exif_block(fields: &[(Tag, Value)]) -> Vec<u8> {
         let field = |(tag, value): &(Tag, Value)| Field {
             tag: *tag,
             ifd_num: In::PRIMARY,
@@ -548,11 +560,7 @@ pub(crate) mod tests {
         }
         let mut tiff = Cursor::new(Vec::new());
         w.write(&mut tiff, false).unwrap();
-        segment(
-            out,
-            0xE1,
-            &[b"Exif\0\0".as_slice(), &tiff.into_inner()].concat(),
-        );
+        tiff.into_inner()
     }
 
     fn utf16(s: &str) -> Vec<u8> {

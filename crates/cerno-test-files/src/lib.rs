@@ -38,6 +38,18 @@ pub fn gif(width: u16, height: u16, colours: &[[u8; 3]]) -> Vec<u8> {
     file
 }
 
+/// A PNG of `width` × `height` pixels, all one colour.
+pub fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().expect("the PNG starts");
+    let pixels = rgb.repeat(width as usize * height as usize);
+    (writer.write_image_data(&pixels)).expect("the picture encodes");
+    writer.finish().expect("the PNG ends");
+    file
+}
+
 /// A JPEG of `width` × `height` pixels, with the RGB `pixels` given row by row.
 pub fn picture_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     assert_eq!(

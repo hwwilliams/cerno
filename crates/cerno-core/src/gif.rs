@@ -7,23 +7,25 @@ use std::path::Path;
 
 use gif::{DecodeOptions, MemoryLimit};
 
-use crate::picture::{MOST_PIXELS, invalid};
+use crate::picture::{MOST_PIXELS, invalid, pixel_count};
 use crate::thumb::Rgb;
+use crate::view_only::For;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// The first frame of the GIF at `path`, at its full size. What the frame leaves see-through is white.
-pub(crate) fn first_frame(path: &Path) -> io::Result<Rgb> {
-    decode(File::open(path)?).map_err(invalid)
+pub(crate) fn first_frame(path: &Path, whom: For) -> io::Result<Rgb> {
+    decode(File::open(path)?, whom).map_err(invalid)
 }
 
-fn decode(file: File) -> Result<Rgb, Error> {
+fn decode(file: File, whom: For) -> Result<Rgb, Error> {
     let mut options = DecodeOptions::new();
     // A frame takes a byte for each pixel here.
     options.set_memory_limit(MemoryLimit::Bytes(
         NonZeroU64::new(MOST_PIXELS as u64).expect("it isn't 0"),
     ));
     let mut decoder = options.read_info(file)?;
+    let _turn = whom.turn(usize::from(decoder.width()) * usize::from(decoder.height()));
     let (mut w, mut h) = (usize::from(decoder.width()), usize::from(decoder.height()));
     let global = decoder.global_palette().map(<[u8]>::to_vec);
     let frame = (decoder.read_next_frame()?).ok_or("the GIF has no picture")?;
@@ -34,11 +36,8 @@ fn decode(file: File) -> Result<Rgb, Error> {
     if frame_w > w || frame_h > h {
         (w, h, left, top) = (frame_w, frame_h, 0, 0);
     }
-    if w * h == 0 || w * h > MOST_PIXELS {
-        return Err("the picture is empty, or too big to show".into());
-    }
     let palette = (frame.palette.as_deref().or(global.as_deref())).unwrap_or_default();
-    let mut pixels = vec![255; w * h * 3];
+    let mut pixels = vec![255; pixel_count(w, h)? * 3];
     let lines = pixels.chunks_exact_mut(w * 3).skip(top);
     for (line, indexes) in lines.zip(frame.buffer.chunks_exact(frame_w.max(1))) {
         let (line, _) = line.as_chunks_mut::<3>();
@@ -76,7 +75,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.gif");
         std::fs::write(&path, bytes).unwrap();
-        first_frame(&path)
+        first_frame(&path, For::Picture)
     }
 
     /// A GIF whose screen is `width` × `height`, with one frame. Its colours are red, then blue.

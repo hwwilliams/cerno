@@ -20,8 +20,8 @@ const TRIES: usize = 3;
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// Where a photo's sidecar is, or goes when it has none yet: the base name with `.xmp`, in the
-/// photo's folder. A duplicate has no sidecar of its own (D-86) and neither has a GIF (D-180), so they get
-/// `None`.
+/// photo's folder. A duplicate has no sidecar of its own (D-86) and neither has a view-only file
+/// (D-180), so they get `None`.
 pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     if !photo.can_be_marked() {
         return None;
@@ -35,7 +35,7 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
 
 /// The photo's mark, and its EXIF orientation from 1 to 8, read from its sidecar, whichever app wrote
 /// them. The photo shows turned by that orientation in place of its file's own (D-105). A photo with
-/// no sidecar has neither, and neither has a duplicate (D-86) or a GIF (D-180).
+/// no sidecar has neither, and neither has a duplicate (D-86) or a view-only file (D-180).
 pub fn read_sidecar(photo: &Photo) -> io::Result<(Option<Mark>, Option<u16>)> {
     find(photo)?.map_or(Ok((None, None)), |(_, sidecar)| {
         xmp::mark_and_orientation(&sidecar.text)
@@ -58,7 +58,8 @@ pub(crate) fn shown_orientation(photo: &Photo) -> Option<u16> {
     read_orientation(photo).ok().flatten()
 }
 
-/// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor has a GIF (D-180).
+/// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor
+/// has a view-only file (D-180).
 pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
     if !photo.can_be_marked() {
         return Ok(None);
@@ -81,8 +82,9 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
 /// mark the photo had before.
 ///
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
-/// photo that paired (D-86). A GIF can't be marked either (D-180). A read-only sidecar is left as it is. A photo that was moved, trashed or
-/// deleted since isn't marked either, so that no sidecar is left where it was.
+/// photo that paired (D-86). A view-only file can't be marked either (D-180). A read-only
+/// sidecar is left as it is. A photo that was moved, trashed or deleted since isn't marked either,
+/// so that no sidecar is left where it was.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     Ok(write_mark_keeping(photo, mark)?.mark)
 }
@@ -155,8 +157,8 @@ pub fn put_back(photo: &Photo, before: &Before) -> io::Result<()> {
 
 /// Turns the photo 90° from the way it shows now, and writes its new orientation to the sidecar.
 /// Turning it back to the camera's orientation removes the field (D-105). The photo's files never
-/// change. Gives the orientation the sidecar has now. A duplicate or a GIF can't be turned, as
-/// it can't be marked (`write_mark`).
+/// change. Gives the orientation the sidecar has now. A duplicate or a view-only file can't
+/// be turned, as it can't be marked (`write_mark`).
 pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
     refuse_unmarkable(photo)?;
     let camera = camera_orientation(photo)?;
@@ -232,14 +234,14 @@ fn refuse_gone(photo: &Photo) -> io::Result<()> {
 }
 
 /// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
-/// (D-86), and for a GIF, which can only be looked at (D-180).
+/// (D-86), and for a view-only file, such as a GIF (D-180).
 pub(crate) fn refuse_unmarkable(photo: &Photo) -> io::Result<()> {
     if photo.can_be_marked() {
         return Ok(());
     }
-    let why = match photo.gif() {
-        Some(_) => "a GIF can't be marked or turned",
-        None => "a duplicate has no sidecar of its own, so it can't be marked or turned",
+    let why = match photo.view_only() {
+        Some((format, _)) => format!("{} files can't be marked or turned", format.name()),
+        None => "a duplicate has no sidecar of its own, so it can't be marked or turned".to_owned(),
     };
     Err(io::Error::new(io::ErrorKind::InvalidInput, why))
 }

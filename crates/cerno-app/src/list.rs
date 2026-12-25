@@ -28,7 +28,8 @@ pub struct Row {
 }
 
 impl Row {
-    /// Whether the photo can be marked and turned. A duplicate can't (D-86), and a GIF can't (D-180).
+    /// Whether the photo can be marked and turned. A duplicate can't (D-86), and a view-only
+    /// file can't (D-180).
     pub fn can_be_marked(&self) -> bool {
         !self.duplicate && self.photo.can_be_marked()
     }
@@ -81,7 +82,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::RafJpg => "RAF+JPG",
         Kind::Raf => "RAF only",
         Kind::Jpg => "JPG only",
-        Kind::Gif => "GIF",
+        Kind::ViewOnly(format) => format.name(),
     }
 }
 
@@ -98,13 +99,13 @@ pub fn name_end(name: &str) -> &str {
     }
 }
 
-/// The badge for a GIF, and for a photo with only a RAF or only a JPEG. A pair has none.
+/// The badge for a view-only file, and for a photo with only a RAF or only a JPEG. A pair has none.
 pub fn kind_badge(kind: Kind) -> Option<&'static str> {
     match kind {
         Kind::RafJpg => None,
         Kind::Raf => Some("RAF"),
         Kind::Jpg => Some("JPG"),
-        Kind::Gif => Some("GIF"),
+        Kind::ViewOnly(format) => Some(format.name()),
     }
 }
 

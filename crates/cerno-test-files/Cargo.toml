@@ -15,4 +15,5 @@ workspace = true
 [dependencies]
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 kamadak-exif = "0.6.2"
+png = "0.18.1"
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }

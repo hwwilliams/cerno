@@ -1,10 +1,12 @@
 //! Groups the files in a folder into photos. A RAF and a JPEG with the same base name are one photo
-//! (D-01), and the XMP sidecar with that base name belongs to it (D-16). A GIF is an item of its own
-//! (D-180).
+//! (D-01), and the XMP sidecar with that base name belongs to it (D-16). A view-only file, such
+//! as a GIF, is an item of its own (D-180).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+
+use crate::view_only::Format;
 
 /// Which files a photo has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,17 +14,18 @@ pub enum Kind {
     RafJpg,
     Raf,
     Jpg,
-    Gif,
+    /// A file that can only be looked at (D-180).
+    ViewOnly(Format),
 }
 
-/// One photo: a RAF, a JPEG or both, and its sidecar if there is one. Or a GIF on its own, which can
-/// only be looked at (D-180).
+/// One photo: a RAF, a JPEG or both, and its sidecar if there is one. Or a file on its own that
+/// can only be looked at, such as a GIF (D-180).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Photo {
     base: OsString,
     raf: Option<PathBuf>,
     jpg: Option<PathBuf>,
-    gif: Option<PathBuf>,
+    view_only: Option<(Format, PathBuf)>,
     sidecar: Option<PathBuf>,
     duplicate: bool,
 }
@@ -41,14 +44,20 @@ impl Photo {
         self.jpg.as_deref()
     }
 
-    /// The GIF. A photo with one has no other file.
-    pub fn gif(&self) -> Option<&Path> {
-        self.gif.as_deref()
+    /// The view-only file, such as a GIF, and its format. A photo with one has no other file.
+    pub fn view_only(&self) -> Option<(Format, &Path)> {
+        (self.view_only.as_ref()).map(|(format, path)| (*format, path.as_path()))
     }
 
-    /// The RAF, then the JPEG. Or the GIF. `files` has the sidecar as well.
+    pub(crate) fn view_only_file(&self) -> Option<&Path> {
+        self.view_only().map(|(_, path)| path)
+    }
+
+    /// The RAF, then the JPEG. Or the view-only file. `files` has the sidecar as well.
     pub fn images(&self) -> impl Iterator<Item = &Path> {
-        [self.raf(), self.jpg(), self.gif()].into_iter().flatten()
+        [self.raf(), self.jpg(), self.view_only_file()]
+            .into_iter()
+            .flatten()
     }
 
     /// The sidecar, when one exists already.
@@ -56,16 +65,22 @@ impl Photo {
         self.sidecar.as_deref()
     }
 
-    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none, or its GIF.
+    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none, or its
+    /// view-only file.
     pub fn key(&self) -> Option<&Path> {
-        self.jpg().or(self.raf()).or(self.gif())
+        self.jpg().or(self.raf()).or(self.view_only_file())
     }
 
-    /// Every file the photo has: its JPEG, its RAF, its GIF and its sidecar.
+    /// Every file the photo has: its JPEG, its RAF, its view-only file and its sidecar.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        [self.jpg(), self.raf(), self.gif(), self.sidecar()]
-            .into_iter()
-            .flatten()
+        [
+            self.jpg(),
+            self.raf(),
+            self.view_only_file(),
+            self.sidecar(),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// Whether `other` is this photo with the same image files. Their sidecars may differ.
@@ -80,23 +95,25 @@ impl Photo {
         self.duplicate
     }
 
-    /// Whether the photo can have a sidecar, for a mark or a turn. A duplicate can't (D-86), and a GIF
-    /// can't (D-180).
+    /// Whether the photo can have a sidecar, for a mark or a turn. A duplicate can't (D-86), and a
+    /// view-only file can't (D-180).
     pub fn can_be_marked(&self) -> bool {
-        !self.duplicate && self.gif.is_none()
+        !self.duplicate && self.view_only.is_none()
     }
 
-    /// Whether the photo can be exported. A GIF can't (D-180).
+    /// Whether the photo can be exported. A view-only file can't (D-180).
     pub fn can_be_exported(&self) -> bool {
-        self.gif.is_none()
+        self.view_only.is_none()
     }
 
     pub fn kind(&self) -> Kind {
+        if let Some((format, _)) = self.view_only {
+            return Kind::ViewOnly(format);
+        }
         match (&self.raf, &self.jpg) {
             (Some(_), Some(_)) => Kind::RafJpg,
             (Some(_), None) => Kind::Raf,
-            (None, Some(_)) => Kind::Jpg,
-            (None, None) => Kind::Gif,
+            (None, _) => Kind::Jpg,
         }
     }
 }
@@ -105,7 +122,7 @@ impl Photo {
 pub(crate) enum FileType {
     Raf,
     Jpg,
-    Gif,
+    ViewOnly(Format),
     Xmp,
 }
 
@@ -120,9 +137,8 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     match ext.as_str() {
         "raf" => Some(FileType::Raf),
         "jpg" | "jpeg" => Some(FileType::Jpg),
-        "gif" => Some(FileType::Gif),
         "xmp" => Some(FileType::Xmp),
-        _ => None,
+        ext => Format::of(ext).map(FileType::ViewOnly),
     }
 }
 
@@ -130,14 +146,15 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
 struct Group {
     raf: Vec<PathBuf>,
     jpg: Vec<PathBuf>,
-    gif: Vec<PathBuf>,
+    view_only: Vec<(Format, PathBuf)>,
     xmp: Vec<PathBuf>,
 }
 
 /// Groups files into photos. Files pair when they are in the same folder and their base names
-/// match exactly, letter case included (D-71). A GIF pairs with nothing, and comes after the photos
-/// that share its base name. Other files, and sidecars with no photo, are left out. Photos come back
-/// sorted by folder, then base name.
+/// match exactly, letter case included (D-71). A view-only file pairs with nothing. It comes after
+/// the photos that share its base name, in byte order with others like it (D-180). Other
+/// files, and sidecars with no photo, are left out. Photos come back sorted by folder, then base
+/// name.
 ///
 /// Paths in one folder must name it the same way: `a.raf` and `./a.jpg` count as two folders.
 /// `scan_folder` always passes them that way.
@@ -159,7 +176,7 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
         match t {
             FileType::Raf => g.raf.push(path),
             FileType::Jpg => g.jpg.push(path),
-            FileType::Gif => g.gif.push(path),
+            FileType::ViewOnly(format) => g.view_only.push((format, path)),
             FileType::Xmp => g.xmp.push(path),
         }
     }
@@ -174,22 +191,22 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
                 base: base.clone(),
                 raf: first_raf,
                 jpg: first_jpg,
-                gif: None,
+                view_only: None,
                 sidecar: g.xmp.into_iter().next(),
                 duplicate: false,
             });
         }
-        let alone = |raf, jpg, gif, duplicate| Photo {
+        let alone = |raf, jpg, view_only, duplicate| Photo {
             base: base.clone(),
             raf,
             jpg,
-            gif,
+            view_only,
             sidecar: None,
             duplicate,
         };
         photos.extend(raf.map(|p| alone(Some(p), None, None, true)));
         photos.extend(jpg.map(|p| alone(None, Some(p), None, true)));
-        photos.extend((g.gif.into_iter()).map(|p| alone(None, None, Some(p), false)));
+        photos.extend((g.view_only.into_iter()).map(|file| alone(None, None, Some(file), false)));
     }
     photos
 }
@@ -348,22 +365,23 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_is_an_item_of_its_own_with_no_sidecar() {
+    fn a_view_only_file_is_an_item_of_its_own_with_no_sidecar() {
         let photos = pair(paths(&[
-            "a.gif", "a.jpg", "a.GIF", "a.raf", "a.xmp", "b.gif", "b.xmp",
+            "a.gif", "a.jpg", "a.GIF", "a.raf", "a.png", "a.xmp", "b.gif", "b.xmp",
         ]));
         assert_eq!(
             summary(&photos),
             [
                 ("a".into(), Kind::RafJpg, false),
-                ("a".into(), Kind::Gif, false),
-                ("a".into(), Kind::Gif, false),
-                ("b".into(), Kind::Gif, false),
+                ("a".into(), Kind::ViewOnly(Format::Gif), false),
+                ("a".into(), Kind::ViewOnly(Format::Gif), false),
+                ("a".into(), Kind::ViewOnly(Format::Png), false),
+                ("b".into(), Kind::ViewOnly(Format::Gif), false),
             ]
         );
-        let names = ["a.GIF", "a.gif", "b.gif"].map(|name| Path::new("/shoot").join(name));
+        let names = ["a.GIF", "a.gif", "a.png", "b.gif"].map(|name| Path::new("/shoot").join(name));
         for (photo, name) in photos[1..].iter().zip(&names) {
-            assert_eq!(photo.gif(), Some(&**name));
+            assert_eq!(photo.view_only_file(), Some(&**name));
             assert_eq!(photo.key(), Some(&**name));
             assert!(photo.images().eq([name]) && photo.files().eq([name]));
             assert!(!photo.can_be_marked());
