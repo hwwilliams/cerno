@@ -146,6 +146,20 @@ pub fn focus_nothing(ui: &egui::Ui, on_back: &mut Option<egui::Id>) {
     }
 }
 
+/// Takes the keyboard focus off what's in the dialog called `name`, for the frame in which a photo's menu
+/// opens over it. egui puts the menu's cover over the dialog only a frame later. Call it before the
+/// dialog is drawn, while the menu is open.
+pub fn yield_to_menu(ctx: &egui::Context, name: &str) {
+    let dialog = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name));
+    ctx.memory_mut(|memory| {
+        if memory.top_modal_layer() == Some(dialog)
+            && let Some(focused) = memory.focused()
+        {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
 /// Drops each Enter or Space that repeats while the key is held, or that has another key with it. egui
 /// takes them all for a click on the button with the focus. So holding the keys that open a dialog would
 /// press its button before anybody has seen it.
