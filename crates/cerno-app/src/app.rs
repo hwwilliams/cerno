@@ -48,6 +48,7 @@ use crate::update::{Checker, Updates};
 use crate::update_dialog::{Asked, UpdateDialog};
 use crate::updated::Updated;
 use crate::zoom::Zoom;
+use crate::zoom_level;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
 use cerno_core::system_info::{self, CacheUse, Latest};
@@ -1656,6 +1657,11 @@ impl App {
             Shown::Failed => format!("Can't show {name}"),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        // Also while the next photo loads, so it doesn't flicker while stepping.
+        let zoomed_to = self
+            .zoom
+            .scale()
+            .filter(|_| !matches!(shown, Shown::Failed));
         let painter = ui.painter().with_clip_rect(space);
         match shown {
             Shown::Ready(texture) => {
@@ -1673,6 +1679,9 @@ impl App {
             Shown::Failed => look::warn_in(ui, space, &label),
         }
         self.overlay(ui, space);
+        if let Some(scale) = zoomed_to {
+            zoom_level::show(ui, space, scale);
+        }
         self.flash.show(ui, space);
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {

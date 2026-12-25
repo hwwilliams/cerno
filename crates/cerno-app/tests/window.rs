@@ -3835,6 +3835,76 @@ fn a_pinch_zooms_about_the_pointer_and_back_to_fit() {
     wait_for_split_photo_at_fit(&mut harness);
 }
 
+/// How far in full view says it's zoomed, such as "100%".
+fn zoom_level(harness: &Harness<'_, App>) -> Option<String> {
+    text_after(harness, "Zoomed to ")
+}
+
+#[test]
+fn full_view_shows_how_far_its_zoomed_with_z_the_wheel_and_a_pinch() {
+    // It fits at 25%.
+    let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
+    wait_for_split_photo_at_fit(&mut harness);
+    assert_eq!(zoom_level(&harness), None);
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    assert!(level.top() < 20.0 && level.right() > 980.0 && level.right() <= 1000.0);
+    // It lines up with the button in the other corner.
+    let exit = harness.get_by_label("Exit full view").rect();
+    assert_eq!((level.top(), level.bottom()), (exit.top(), exit.bottom()));
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness), None);
+    // 200 points of the wheel double it, also with the pointer on the zoom level.
+    harness.event(egui::Event::PointerMoved(level.center()));
+    let wheel = egui::MouseWheelSource::Unknown;
+    for (points, expected) in [(200.0, Some("50%")), (200.0, Some("100%")), (-800.0, None)] {
+        harness.event(scroll(wheel, egui::vec2(0.0, points)));
+        let_pass(&mut harness, 1.0);
+        assert_eq!(zoom_level(&harness).as_deref(), expected);
+    }
+    for (factor, expected) in [(3.0, Some("75%")), (100.0, Some("800%")), (0.01, None)] {
+        harness.event(egui::Event::Zoom(factor));
+        harness.run();
+        assert_eq!(zoom_level(&harness).as_deref(), expected);
+    }
+    // 100% is one screen pixel to a photo pixel on a high-density screen too.
+    harness.set_pixels_per_point(2.0);
+    press(&mut harness, egui::Key::Z);
+    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
+    // The browser view is never zoomed.
+    press(&mut harness, egui::Key::Enter);
+    harness.get_by_label("Open folder");
+    assert_eq!(zoom_level(&harness), None);
+}
+
+#[test]
+fn the_zoom_level_stays_while_stepping_and_a_drag_from_it_pans() {
+    let photo = split_jpeg(RED, BLUE);
+    let tmp = in_order(&[("a.jpg", photo.clone()), ("b.jpg", photo)]);
+    let mut harness = open(tmp.path());
+    enter_full_view(&mut harness);
+    wait_for_label(&mut harness, "Picture of a");
+    harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
+    press(&mut harness, egui::Key::Z);
+    let level = harness.get_by_label("Zoomed to 100%").rect();
+    harness.key_press(egui::Key::D);
+    until(&mut harness, "Picture of b", |h| {
+        assert_eq!(zoom_level(h).as_deref(), Some("100%"));
+        h.query_by_label("Picture of b").is_some()
+    });
+    // The seam goes left with the drag, from 800 points to 300.
+    let from = level.center();
+    let to = from - egui::vec2(500.0, 0.0);
+    drag(&mut harness, egui::PointerButton::Primary, from, to);
+    wait_for_pixels(
+        &mut harness,
+        &[((294.0, 200.0), RED), ((306.0, 200.0), BLUE)],
+        |_| true,
+    );
+}
+
 #[test]
 fn a_two_finger_swipe_does_nothing_at_fit() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
