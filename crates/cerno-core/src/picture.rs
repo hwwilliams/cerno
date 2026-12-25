@@ -9,12 +9,11 @@ use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::colour::to_srgb;
 use crate::develop::{cut_to_shape, develop_raw};
-use crate::export::turn_of;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
-use crate::sidecar::shown_orientation;
+use crate::sidecar::{shown_orientation, turn_of};
 use crate::thumb::{Rgb, decompressor, scale_for};
 use crate::view_only::{self, For};
 
@@ -233,8 +232,8 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
 /// The picture to copy from `file`, which is one of the photo's (D-182): the whole of it, in sRGB and
 /// turned the way the photo shows. A RAF gives its preview, which keeps the film simulation.
 pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
+    let whole = Size::long_side(u32::MAX);
     if let Some((format, path)) = photo.view_only() {
-        let whole = Size::long_side(u32::MAX);
         return view_only::picture(format, path, whole, For::Picture).map(|picture| picture.rgb);
     }
     let jpeg = if photo.raf() == Some(file) {
@@ -242,8 +241,13 @@ pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
     } else {
         whole_jpeg(file)?
     };
-    let jpeg = jpeg.turned_by(turn_of(photo));
-    let mut rgb = picture(&jpeg, u32::MAX).map_err(invalid)?;
+    srgb_picture(&jpeg.turned_by(turn_of(photo)), whole)
+}
+
+/// The JPEG's picture at the `wanted` size, upright and in sRGB.
+pub(crate) fn srgb_picture(jpeg: &Preview, wanted: Size) -> io::Result<Rgb> {
+    let full = upright(size(jpeg).map_err(invalid)?, jpeg.orientation);
+    let mut rgb = picture(jpeg, wanted.long(full)).map_err(invalid)?;
     to_srgb(&mut rgb, &jpeg.jpeg);
     Ok(rgb)
 }
@@ -328,12 +332,9 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::colour::tests::{ADOBE, adobe_in_srgb, near};
-    use crate::preview::tests::{
-        camera_jpeg, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
-    };
+    use crate::colour::tests::{ADOBE, adobe_in_srgb, adobe_jpeg, near};
+    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
     use crate::thumb::{Turn, orient};
-    use exif::{Tag, Value};
 
     fn px(long: u32) -> Size {
         Size::long_side(long)
@@ -398,14 +399,7 @@ mod tests {
     #[test]
     fn a_copy_is_in_srgb() {
         let tmp = tempfile::tempdir().unwrap();
-        let fields = [
-            (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
-            (
-                Tag::InteroperabilityIndex,
-                Value::Ascii(vec![b"R03".to_vec()]),
-            ),
-        ];
-        let adobe = jpeg_with(&solid_jpeg(60, 40, ADOBE), &fields);
+        let adobe = adobe_jpeg(&solid_jpeg(60, 40, ADOBE));
         let p = photo(
             tmp.path(),
             &[("a.raf", raf_with(&adobe)), ("a.jpg", adobe.clone())],

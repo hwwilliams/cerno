@@ -58,6 +58,12 @@ pub(crate) fn shown_orientation(photo: &Photo) -> Option<u16> {
     read_orientation(photo).ok().flatten()
 }
 
+/// The orientation to turn the photo's files by: the one in its sidecar, or else the camera's (D-105).
+/// None leaves each file's own.
+pub(crate) fn turn_of(photo: &Photo) -> Option<u16> {
+    shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
+}
+
 /// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor
 /// has a view-only file (D-180).
 pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {

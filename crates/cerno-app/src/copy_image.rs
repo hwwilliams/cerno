@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cerno_core::{Photo, Rgb, picture_to_copy};
@@ -58,18 +58,14 @@ impl CopyImage {
         let Some(copied) = task.poll() else {
             return;
         };
-        let why = match copied {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(e.to_string()),
-            Err(_) => Some("the copy stopped partway".to_owned()),
-        };
+        let stopped = |_| Err(io::Error::other("the copy stopped partway"));
         // With another one waiting, the message about that one stays.
         if self.next.is_none() {
-            match why {
-                None => notice.say(format!("Copied {name}.")),
-                Some(why) => {
+            match copied.unwrap_or_else(stopped) {
+                Ok(()) => notice.say(format!("Copied {name}.")),
+                Err(e) => {
                     notice.withdraw(&format!("Copying {name}…"));
-                    notice.warn(format!("Can't copy {name}: {why}"));
+                    notice.warn(format!("Can't copy {name}: {e}"));
                 }
             }
         }
@@ -85,14 +81,12 @@ impl CopyImage {
             let name = display_name(&file);
             let put = self.put.clone();
             // Closing Cerno doesn't wait for it, since it changes no files.
-            let task = Task::start_detached(ctx, "copy image", move || copy(&photo, &file, &*put));
+            let task = Task::start_detached(ctx, "copy image", move || {
+                put(picture_to_copy(&photo, &file)?)
+            });
             self.running = Some((name, task));
         }
     }
-}
-
-fn copy(photo: &Photo, file: &Path, put: &Put) -> io::Result<()> {
-    put(picture_to_copy(photo, file)?)
 }
 
 /// On Linux, other apps get the picture from Cerno when they paste it. On X11, it stays there after
