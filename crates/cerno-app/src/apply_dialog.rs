@@ -53,8 +53,10 @@ struct Open {
     marked_from: Option<(Option<Instant>, u64)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
-    /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
-    waiting: bool,
+    /// Every photo and mark was known at some time since the dialog opened.
+    was_known: bool,
+    /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
+    on_back: Option<egui::Id>,
     run: Option<Run>,
 }
 
@@ -551,12 +553,14 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            // With another id while it's off. A press from before a mark was read again would otherwise
-            // apply the plan made since, which nobody has seen.
-            let apply = ui.push_id(("apply", ready), |ui| {
-                ui.add_enabled(ready, look::finish_button(&text))
-            });
-            let apply = apply.inner;
+            // Enter on Back would throw away what was left out.
+            let reading_again = waiting
+                && (self.was_known || self.live.plan.groups().iter().any(Group::is_reading));
+            if reading_again {
+                dialog::focus_nothing(ui, &mut self.on_back);
+            }
+            self.was_known |= !waiting;
+            let apply = dialog::finish_button(ui, ready, &text);
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
@@ -564,7 +568,9 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            dialog::focus_finish(ui, &mut self.waiting, ready, (&apply, &back));
+            if !reading_again {
+                dialog::focus_finish(ui, &mut self.on_back, ready, (&apply, &back));
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
                 if waiting {
