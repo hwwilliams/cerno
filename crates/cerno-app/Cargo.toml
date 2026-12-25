@@ -33,7 +33,7 @@ zbus = { version = "5.19.0", default-features = false, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Asks a Wayland system how large the window can be. egui-winit's clipboard uses the same version.
 smithay-client-toolkit = { version = "0.20.0", default-features = false }
-# Put a photo's picture on the clipboard, on Wayland and on X11 (D-182). egui's arboard can't: on X11
+# Put a photo's picture on the clipboard, on Wayland and on X11 (D-183). egui's arboard can't: on X11
 # it sends a picture in one piece, and a full-size one is over the most that X11 takes. arboard uses
 # the same version of the first.
 wl-clipboard-rs = { version = "0.9.5", default-features = false }
@@ -58,7 +58,7 @@ eframe = { version = "0.38", default-features = false, features = [
 cerno-mac-open = { path = "../cerno-mac-open" }
 # The menu bar.
 muda = { version = "0.22.3", default-features = false }
-# Put a photo's picture on the clipboard (D-182). The same versions as in cerno-mac-open.
+# Put a photo's picture on the clipboard (D-183). The same versions as in cerno-mac-open.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSData",

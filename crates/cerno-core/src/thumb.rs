@@ -112,8 +112,8 @@ impl Rgb {
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
 /// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
-/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size. A
-/// view-only file's thumbnail is made from its whole picture (D-180).
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size, except
+/// an SVG. A view-only file's thumbnail is made from its whole picture (D-180).
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
     make_turned(photo, shown_orientation(photo))
 }

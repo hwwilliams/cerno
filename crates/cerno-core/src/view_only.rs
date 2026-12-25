@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::picture::{Picture, Size, invalid, pixel_count, upright};
-use crate::{gif, png, webp};
+use crate::{gif, png, svg, webp};
 
 /// A format that can only be looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,7 @@ pub enum Format {
     Gif,
     Png,
     WebP,
+    Svg,
 }
 
 impl Format {
@@ -23,6 +24,7 @@ impl Format {
             "gif" => Some(Format::Gif),
             "png" => Some(Format::Png),
             "webp" => Some(Format::WebP),
+            "svg" => Some(Format::Svg),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ impl Format {
             Format::Gif => "GIF",
             Format::Png => "PNG",
             Format::WebP => "WebP",
+            Format::Svg => "SVG",
         }
     }
 }
@@ -72,12 +75,21 @@ impl For {
 }
 
 /// The still picture in the file at `path`, at the `wanted` size and upright. A smaller picture stays
-/// its own size. See-through areas are white.
+/// its own size, except an SVG, which is sharp at any size. See-through areas are white.
 pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> io::Result<Picture> {
     let (whole, orientation) = match format {
         Format::Gif => (gif::first_frame(path, whom)?, 1),
         Format::Png => png::whole(path, whom)?,
         Format::WebP => webp::whole(path, whom)?,
+        Format::Svg => {
+            let svg::Drawn { rgb, full } = svg::picture(path, wanted, whom)?;
+            return Ok(Picture {
+                rgb,
+                full,
+                preview: None,
+                orientation: 1,
+            });
+        }
     };
     let full = upright((whole.width, whole.height), orientation);
     let rgb = whole.shrunk_and_turned(wanted.long(full), orientation);
