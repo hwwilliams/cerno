@@ -7,6 +7,9 @@
 # Usage: packaging/macos/test-app.sh <Cerno.app>
 set -euo pipefail
 
+# shellcheck source=packaging/test/open-photos.sh
+source "$(dirname "$0")/../test/open-photos.sh"
+
 if [[ ${CI:-} != true ]]; then
     echo "This registers Cerno with the system, so it only runs in CI." >&2
     exit 1
@@ -18,10 +21,6 @@ logs=$HOME/Library/Logs/Cerno
 # The path with links resolved, since Cerno resolves them too.
 work=$(cd "$(mktemp -d)" && pwd -P)
 
-fail() {
-    echo "FAILED: $*" >&2
-    exit 1
-}
 # shellcheck disable=SC2329 # The trap calls it.
 clean_up() {
     pkill -x cerno || true
@@ -30,14 +29,8 @@ clean_up() {
 }
 trap clean_up EXIT
 
-# The first bytes and the name are enough for the system. Cerno can't show these photos, but it opens
-# their folder at them.
 shoot=$work/shoot
-mkdir "$shoot"
-for name in "Été #1 100%.jpg" "Été #2.jpg"; do
-    printf '\xff\xd8\xff\xe0\x00\x10JFIF\x00' >"$shoot/$name"
-done
-printf 'FUJIFILMCCD-RAW ' >"$shoot/Été #3.RAF"
+make_shoot "$shoot"
 
 # Prints the default app for the file $1, and then every app that the Finder offers for it.
 apps_for() {
@@ -76,29 +69,12 @@ for i in "${!files[@]}"; do
     [[ $now == "${before[i]}" ]] || fail "the default app for $file went from ${before[i]} to $now"
 done
 
-# Whether the last thing that Cerno opened is $1.
-opened() {
-    [[ $(sed -n 's/^[0-9].* info  Opening //p' "$logs"/*.log 2>/dev/null | tail -n 1) == "$1" ]]
-}
-wait_until_opened() {
-    for _ in {1..60}; do
-        if opened "$1"; then break; fi
-        sleep 0.5
-    done
-    if ! opened "$1" || [[ $(pgrep -x cerno | wc -l) -ne 1 ]]; then
-        cat "$logs"/*.log || true
-        fail "not one Cerno that opened $1"
-    fi
-}
 # `open` sends the same event as a double-click in the Finder.
-open -a "$app" "$shoot/Été #1 100%.jpg"
-wait_until_opened "$shoot at $shoot/Été #1 100%.jpg"
-echo "Opened a JPEG with Cerno closed"
-cerno=$(pgrep -x cerno)
-open -a "$app" "$shoot/Été #3.RAF"
-wait_until_opened "$shoot at $shoot/Été #3.RAF"
-open -a "$app" "$shoot/Été #2.jpg" "$shoot/Été #1 100%.jpg"
-wait_until_opened "$shoot at $shoot/Été #2.jpg"
-[[ $(pgrep -x cerno) == "$cerno" ]] || fail "the open window didn't take the photos"
-echo "Opened a RAF, and the first of two JPEGs, in the open window"
+open_with_cerno() {
+    open -a "$app" "$@"
+}
+running() {
+    pgrep -x cerno || true
+}
+open_photos "$shoot"
 echo "Passed: $app"

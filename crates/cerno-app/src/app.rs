@@ -492,7 +492,7 @@ impl App {
             memory.data.remove_by_type::<egui::scroll_area::State>();
         });
         if let Some(path) = path {
-            // A folder opens by the path it was given.
+            // `main` has resolved the path of a folder, so it opens as it is.
             let (folder, photo) = match path.is_file() {
                 true => folder_and_photo(path),
                 false => (path, None),
@@ -2602,7 +2602,7 @@ impl App {
         if let Some(said) = self.waiting.take().and_then(|waiting| waiting.said) {
             self.notice.withdraw(&said);
         }
-        self.open(folder);
+        self.open_at(folder, None);
     }
 
     /// Takes a request from a later start (D-140). The window comes to the front, and the folder opens
@@ -3533,13 +3533,17 @@ fn folder_of_file(path: &Path) -> Option<&Path> {
 
 /// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
 /// (D-161). Links are resolved first, as for a folder given on the command line, so the tree and the
-/// title show real names. The key is the photo's JPEG when it has one, so the photo's other files
-/// are looked for.
+/// title show real names. The key is the photo's JPEG when it has one, so a RAF's JPEG is looked for.
 fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
     let path = std::fs::canonicalize(&path).unwrap_or(path);
     let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
         return (path, None);
     };
+    // A JPEG is always its photo's key, so the folder isn't listed for one.
+    let alone = cerno_core::pair([path.clone()]);
+    if alone.first().is_some_and(|photo| photo.jpg().is_some()) {
+        return (folder, Some(path));
+    }
     let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
     let same_name = entries
         .map(|entry| entry.path())
@@ -6885,15 +6889,13 @@ mod tests {
             let before = storage.0.clone();
             app.save_last_folder(&mut storage);
             assert_eq!(storage.0, before);
-            // The same folder given by the user says why, and a photo opens its folder (D-176).
-            if last.is_file() {
-                continue;
-            }
-            let mut harness = started(&storage, &last_folder(true), Some(&last));
-            step_until(&mut harness, |h| {
-                h.query_by_label_contains("Can't open").is_some()
-            });
         }
+        // The same folder given by the user says why.
+        let gone = tmp.path().join("gone");
+        let mut harness = started(&saved(&gone, "10"), &last_folder(true), Some(&gone));
+        step_until(&mut harness, |h| {
+            h.query_by_label_contains("Can't open").is_some()
+        });
     }
 
     // macOS file systems refuse names that aren't UTF-8, so only Linux can make this folder.
