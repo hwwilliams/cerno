@@ -4445,6 +4445,39 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_apply_doesnt_apply_a_plan_that_was_read_again_before_its_let_go() {
+        let (tmp, mut harness) = plan_open_with_others();
+        let at = plan_and_apply(&harness).1.center();
+        let mouse = |harness: &mut Harness<'_, App>, pressed| {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        };
+        harness.hover_at(at);
+        harness.step();
+        mouse(&mut harness, true);
+        let a = tmp.path().join("a.jpg");
+        harness.state_mut().marks.forget([&a]);
+        harness.step();
+        assert!(!is_apply_on(&harness, "Apply 2 marks"));
+        let app = harness.state_mut();
+        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
+        let row = rows.iter().find(|row| row.key == a).unwrap();
+        app.marks.read_now(row);
+        // The button is on again, and the mouse is let go on it.
+        mouse(&mut harness, false);
+        assert!(is_apply_on(&harness, "Apply 2 marks"));
+        assert!(!harness.state().apply.is_running());
+        // A click of its own applies the plan.
+        click_with(&mut harness, at, egui::PointerButton::Primary);
+        assert!(harness.state().apply.is_running());
+    }
+
+    #[test]
     fn a_click_outside_closes_the_plan_while_a_mark_is_read_again() {
         for left_out in [false, true] {
             let (tmp, mut harness) = plan_open_with_others();
