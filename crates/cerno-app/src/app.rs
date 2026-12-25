@@ -2871,6 +2871,8 @@ impl Drop for App {
     fn drop(&mut self) {
         // A later start then waits for this Cerno to end, rather than hand it a folder no window opens.
         self.requests.close();
+        // The pictures and thumbnails being made are waited for below.
+        cerno_core::svg::stop_helpers();
         // First, since what's dropped before the dialog waits for its own threads, and photos would go
         // on being moved meanwhile.
         self.apply.stop();
