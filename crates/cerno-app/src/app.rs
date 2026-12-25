@@ -21,6 +21,7 @@ use crate::clear_dialog::ClearDialog;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::details::Details;
+use crate::dialog;
 use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
@@ -1316,7 +1317,9 @@ impl App {
             ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
             let show = &mut self.reveal_folder;
             let (selected, export) = (self.selected.as_deref(), &self.export_folder.1);
-            folder_row(ui, tree, true, (selected, export), show, &mut picked);
+            dialog::follow_focus(ui, |ui| {
+                folder_row(ui, tree, true, (selected, export), show, &mut picked);
+            });
         });
         self.tree_at = shown.state.clamped_offset().y;
         self.tree_room = shown.content_size.y - shown.inner_rect.height();
@@ -5379,7 +5382,7 @@ mod tests {
         // It adds the fields for a size of the user's own.
         harness.get_by_label_contains("Custom: ").click();
         harness.run();
-        crate::dialog::tab_shows_each_control(&mut harness, 15);
+        dialog::tab_shows_each_control(&mut harness, 15);
     }
 
     #[test]
@@ -5397,7 +5400,7 @@ mod tests {
         read_marks(&mut app);
         let mut harness = plan_open(app, "Apply 30 marks");
         // Each photo, and the checkbox over each of the three folders.
-        crate::dialog::tab_shows_each_control(&mut harness, 33);
+        dialog::tab_shows_each_control(&mut harness, 33);
     }
 
     /// The window with the Clear marks dialog open, once it says `text`.
@@ -6910,6 +6913,17 @@ mod tests {
             let expected = if is_at_end { app.tree_room } else { 0.0 };
             assert_eq!(app.tree_at, expected, "{left_at}");
         }
+    }
+
+    #[test]
+    fn tab_shows_each_folder_it_moves_to_in_the_tree() {
+        let (folder, row) = &long_folders()[0];
+        let mut harness = empty_window([900.0, 700.0]);
+        open_in(&mut harness, folder.path(), row);
+        settle(harness.state_mut());
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        dialog::tab_shows_each_control(&mut harness, 60);
     }
 
     #[test]
