@@ -17,7 +17,7 @@ use crate::dialog;
 use crate::list::Row;
 use crate::look;
 use crate::marks::{Marks, base};
-use crate::plan::{Action, Group, Included, Plan, Source};
+use crate::plan::{Action, Group, Included, Plan, Planned, Source};
 use crate::run::{Outcome, Places, Run, count};
 use crate::thumbs::{Thumb, Thumbs};
 
@@ -30,6 +30,9 @@ const THUMB_MARGIN: f32 = 4.0;
 
 /// How long the dashes around a photo that's left out are, and the gaps between them.
 const DASH: f32 = 5.0;
+
+/// How wide the spinner is on a photo whose mark is being read again.
+const SPINNER: f32 = 24.0;
 
 /// The dialog, open or closed.
 #[derive(Default)]
@@ -401,7 +404,10 @@ impl Open {
             true => count(all, "photo"),
             false => format!("{photos} of {}", count(all, "photo")),
         };
-        let counts = format!("{photos}, {}", count(files, "file"));
+        let counts = match group.is_reading() {
+            true => "reading…".to_owned(),
+            false => format!("{photos}, {}", count(files, "file")),
+        };
         let (cap, what, folder) = match &group.action {
             Action::Trash => (Some("X".to_owned()), "Move to the trash".to_owned(), None),
             Action::Move { folder, target } => match target {
@@ -483,6 +489,10 @@ impl Open {
             let at = space.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
             let rect = egui::Rect::from_min_size(at, cell);
             let has = self.live.plan.has(photo);
+            let name = match photo.mark {
+                Some(_) => photo.row.name.clone(),
+                None => format!("{}, reading its mark", photo.row.name),
+            };
             let response = ui.interact(
                 rect,
                 ui.scope_id().with(&photo.row.key),
@@ -490,7 +500,7 @@ impl Open {
             );
             response.widget_info(|| {
                 let role = egui::Role::CheckBox;
-                egui::WidgetInfo::selected(role, ui.is_enabled(), has, &photo.row.name)
+                egui::WidgetInfo::selected(role, ui.is_enabled(), has, &name)
             });
             if response.gained_focus() {
                 response.scroll_to_me(None);
@@ -499,11 +509,11 @@ impl Open {
                 toggles.push(Toggle::Photo(photo.row.key.clone()));
             }
             if ui.is_rect_visible(rect) {
-                thumbnail(ui, &response, thumbs.get(&photo.row.key), has);
+                thumbnail(ui, &response, thumbs.get(&photo.row.key), photo, has);
                 wanted.push(&photo.row);
             }
             let does = if has { "leave it out" } else { "include it" };
-            response.on_hover_text(format!("{}: click to {does}", photo.row.name));
+            response.on_hover_text(format!("{name}: click to {does}"));
         }
     }
 
@@ -537,7 +547,12 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            let apply = ui.add_enabled(ready, look::finish_button(&text));
+            // With another id while it's off. A press from before a mark was read again would otherwise
+            // apply the plan made since, which nobody has seen.
+            let apply = ui.push_id(("apply", ready), |ui| {
+                ui.add_enabled(ready, look::finish_button(&text))
+            });
+            let apply = apply.inner;
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
@@ -567,21 +582,39 @@ impl Open {
 }
 
 /// Draws a photo in its cell. One that's left out is dimmed, with a dashed line around it, so it
-/// doesn't rely on its brightness alone.
-fn thumbnail(ui: &egui::Ui, response: &egui::Response, thumb: Thumb<'_>, has: bool) {
+/// doesn't rely on its brightness alone. One whose mark is being read again is dimmed a little, with a
+/// spinner over it.
+fn thumbnail(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    thumb: Thumb<'_>,
+    photo: &Planned,
+    has: bool,
+) {
+    let reading = photo.mark.is_none();
     let frame = response.rect.shrink(THUMB_MARGIN);
     let painter = ui.painter();
     painter.rect_filled(frame, 0.0, look::FILM);
     match thumb {
         Thumb::Ready(texture) => {
-            let tint = if has { 255 } else { 56 };
+            let tint = match (has, reading) {
+                (true, false) => 255,
+                (true, true) => 120,
+                (false, _) => 56,
+            };
             paint_fitted(ui, texture, frame, egui::Color32::from_gray(tint));
         }
         Thumb::Loading => {}
+        // The spinner goes in the same place.
+        Thumb::Failed if reading => {}
         Thumb::Failed => {
             let side = egui::Vec2::splat(frame.height() / 3.0);
             look::warning_sign(painter, egui::Rect::from_center_size(frame.center(), side));
         }
+    }
+    if reading {
+        let at = egui::Rect::from_center_size(frame.center(), egui::Vec2::splat(SPINNER));
+        egui::Spinner::new().paint_at(ui, at);
     }
     let around = frame.expand(THUMB_MARGIN / 2.0);
     if !has {

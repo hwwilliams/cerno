@@ -272,12 +272,17 @@ pub fn base(key: &Path) -> PathBuf {
     key.with_extension("")
 }
 
-/// Whether the row with this key has the photo with this `base`, without making a path. Undoing a
-/// clearing compares thousands of them.
-fn has_base(key: &Path, base: &Path) -> bool {
+/// The text of `base`, without making a path. For work on thousands of photos.
+pub fn base_text(key: &Path) -> &[u8] {
     let cut = key.extension().map_or(0, |extension| extension.len() + 1);
     let key = key.as_os_str().as_encoded_bytes();
-    key[..key.len() - cut] == *base.as_os_str().as_encoded_bytes()
+    &key[..key.len() - cut]
+}
+
+/// Whether the row with this key has the photo with this `base`. Undoing a clearing compares thousands
+/// of them.
+fn has_base(key: &Path, base: &Path) -> bool {
+    base_text(key) == base.as_os_str().as_encoded_bytes()
 }
 
 enum What {

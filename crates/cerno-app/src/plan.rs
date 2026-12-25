@@ -1,13 +1,14 @@
 //! What applying the marks will do, as the user sees it before anything changes (D-21, D-28). Kept
 //! apart from drawing and from the files, so it can be tested.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use cerno_core::{Mark, MoveTarget};
 
 use crate::list::{self, Row};
-use crate::marks::{Marks, base};
+use crate::marks::{Marks, base, base_text};
 
 /// The photos that applying the marks will move or trash, in groups.
 #[derive(Default)]
@@ -38,11 +39,13 @@ pub struct Group {
     pub photos: Vec<Planned>,
 }
 
-/// A photo in the plan, with the mark the plan was made from.
+/// A photo in the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub row: Row,
-    pub mark: Mark,
+    /// The mark the plan was made from. None while it's read again. The photo then keeps its place, so
+    /// the dialog stays as big as it is, but there's no mark to apply.
+    pub mark: Option<Mark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,13 +120,28 @@ impl Group {
     fn id(&self) -> (PathBuf, Place) {
         (self.folder.clone(), self.place.clone())
     }
+
+    /// Whether the mark of one of its photos is being read again.
+    pub fn is_reading(&self) -> bool {
+        self.photos.iter().any(|photo| photo.mark.is_none())
+    }
 }
 
 impl Plan {
-    /// Makes the groups again from the photos and marks as they are now. What was left out stays out.
+    /// Makes the groups again from the photos and marks as they are now. What was left out stays out. A
+    /// photo whose mark is being read again stays in its group until that's done.
     pub fn update(&mut self, source: &Source) {
         let in_view: HashSet<&Path> = (source.in_view.iter()).map(|row| &*row.key).collect();
         let others = (source.all.iter()).filter(|row| !in_view.contains(&*row.key));
+        let groups_before = std::mem::take(&mut self.groups);
+        // The group each photo was in, for those whose mark isn't known.
+        let before = LazyCell::new(|| {
+            let photos = groups_before.iter().flat_map(|group| {
+                let photos = group.photos.iter();
+                photos.map(move |photo| (base_text(&photo.row.key), group))
+            });
+            photos.collect::<HashMap<_, _>>()
+        });
         let mut groups = BTreeMap::new();
         // The filter holds a photo back until its mark is read, so those in view count too.
         let unread = |row: &&Row| source.marks.known(&row.key).is_none();
@@ -132,21 +150,31 @@ impl Plan {
         let rows = (source.shown.iter().map(|row| (row, false))).chain(others.map(|r| (r, true)));
         for (row, other) in rows {
             let mark = match source.marks.known(&row.key) {
-                None => {
-                    self.others_unread += usize::from(other);
-                    continue;
-                }
+                None => None,
                 // One whose sidecar can't be read has no mark to apply.
                 Some(Ok(None) | Err(_)) => continue,
-                Some(Ok(Some(mark))) => mark,
+                Some(Ok(Some(mark))) => Some(mark),
             };
-            self.others += usize::from(other);
-            if other && !source.with_others {
-                continue;
+            if other {
+                match mark {
+                    Some(_) => self.others += 1,
+                    None => self.others_unread += 1,
+                }
+                if !source.with_others {
+                    continue;
+                }
             }
+            let (place, action) = match mark {
+                Some(mark) => source.action(mark),
+                // It has the marked photo's name, but never a mark (D-86).
+                None if row.duplicate => continue,
+                None => match before.get(base_text(&row.key)) {
+                    Some(group) => (group.place.clone(), group.action.clone()),
+                    None => continue,
+                },
+            };
             self.has_others |= other;
             let folder = row.key.parent().unwrap_or(Path::new("")).to_path_buf();
-            let (place, action) = source.action(mark);
             let group = groups
                 .entry((folder.clone(), place.clone()))
                 .or_insert_with(|| Group {
@@ -157,7 +185,7 @@ impl Plan {
                 });
             group.photos.push(Planned {
                 row: row.clone(),
-                mark: mark.clone(),
+                mark: mark.cloned(),
             });
         }
         self.groups = groups.into_values().collect();
@@ -206,7 +234,7 @@ impl Plan {
         !self.left_out.contains(&base(&photo.row.key))
     }
 
-    /// The photos that the marks will be applied to.
+    /// The photos that weren't left out. One whose mark is being read again has none to apply yet.
     pub fn included(&self) -> impl Iterator<Item = &Planned> {
         let photos = self.groups.iter().flat_map(|group| &group.photos);
         photos.filter(|photo| self.has(photo))
@@ -354,6 +382,91 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_keeps_its_place_while_its_mark_is_read_again_and_then_goes_by_what_was_read() {
+        // Each one's sidecar changes, and then its mark is read again: what it holds now, and the plan.
+        let delete = Some(Mark::Delete);
+        for (now, after) in [
+            (
+                delete.clone(),
+                &["day1: trash: (a)c", "day2: ./picks: b"][..],
+            ),
+            (
+                move_to("./picks"),
+                &["day1: trash: c", "day1: ./picks: (a)", "day2: ./picks: b"],
+            ),
+            (None, &["day1: trash: c", "day2: ./picks: b"]),
+        ] {
+            let marks = [delete.clone(), move_to("./picks"), delete.clone()];
+            let mut shoot = shoot(&marks, &[]);
+            shoot.update("abc", "abc");
+            shoot.plan.toggle(&shoot.key("a"));
+            let before = shoot.groups();
+            let mark = |shoot: &Shoot| shoot.plan.groups()[0].photos[0].mark.clone();
+            assert_eq!(mark(&shoot), delete);
+            assert!(!shoot.plan.groups()[0].is_reading());
+
+            cerno_core::write_mark(&shoot.rows[0].photo, now.as_ref()).unwrap();
+            if now.is_none() {
+                assert!(!shoot.key("a").with_extension("xmp").exists());
+            }
+            shoot.marks.forget(&[shoot.key("a")]);
+            // The plan can be made again more than once until then.
+            for _ in 0..2 {
+                shoot.update("abc", "abc");
+                assert_eq!(shoot.groups(), before);
+                assert_eq!(mark(&shoot), None, "the old mark is no longer in the plan");
+                assert!(shoot.plan.is_reading() && shoot.plan.groups()[0].is_reading());
+                assert!(!shoot.plan.groups()[1].is_reading());
+                assert!(shoot.plan.is_changed());
+            }
+            shoot.marks.read_now(&shoot.rows[0]);
+            shoot.update("abc", "abc");
+            assert_eq!(shoot.groups(), after);
+            assert!(!shoot.plan.is_reading());
+            assert!(shoot.plan.included().all(|photo| photo.mark.is_some()));
+        }
+    }
+
+    #[test]
+    fn a_duplicate_takes_no_place_while_the_marks_are_read_again() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete, None], &[]);
+        // As a.JPG would be beside a.jpg. It has no sidecar, so it's never marked (D-86).
+        let duplicate = Row {
+            key: shoot.key("a").with_extension("JPG"),
+            duplicate: true,
+            ..shoot.rows[0].clone()
+        };
+        shoot.rows.push(duplicate);
+        shoot.update("ab", "ab");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        shoot.marks.forget(&[shoot.key("a")]);
+        shoot.update("ab", "ab");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        assert!(shoot.plan.is_reading());
+    }
+
+    #[test]
+    fn only_a_photo_that_was_in_the_plan_keeps_a_place_while_its_mark_is_read() {
+        let delete = Some(Mark::Delete);
+        let mut shoot = shoot(&[delete.clone(), delete.clone(), delete, None], &[]);
+        let all = [shoot.key("a"), shoot.key("b"), shoot.key("d")];
+        // c's mark is read for the first time.
+        shoot.marks.forget(&[shoot.key("c")]);
+        shoot.update("acd", "acd");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        // b is in another folder, which isn't in the plan, and d had no mark.
+        shoot.marks.forget(&all);
+        shoot.update("acd", "acd");
+        assert_eq!(shoot.groups(), ["day1: trash: a"]);
+        assert_eq!(shoot.plan.others(), 0);
+        assert!(shoot.plan.is_reading_others());
+        // The filter or the disk took it away meanwhile.
+        shoot.update("cd", "cd");
+        assert!(shoot.groups().is_empty());
+    }
+
+    #[test]
     fn photos_are_grouped_by_folder_and_then_by_what_happens() {
         let marks = [
             move_to("~/family"),
@@ -382,7 +495,7 @@ mod tests {
         let included: Vec<_> = (shoot.plan.included())
             .map(|photo| photo.mark.clone())
             .collect();
-        assert_eq!(included[1..3], [2, 0].map(|i| marks[i].clone().unwrap()));
+        assert_eq!(included[1..3], [2, 0].map(|i| marks[i].clone()));
     }
 
     #[test]

@@ -156,9 +156,13 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
             }),
         };
         for photo in group.photos.iter().filter(|photo| plan.has(photo)) {
+            // One that's being read again. Apply is off then, so this is only a second guard.
+            let Some(mark) = &photo.mark else {
+                continue;
+            };
             let from = photo.row.key.parent();
             // One that can't be worked out gets no file either.
-            let folder = match (&photo.mark, from) {
+            let folder = match (mark, from) {
                 (Mark::Move(to), Some(from)) => target_folder(to, from, home).ok(),
                 _ => None,
             };
@@ -166,7 +170,7 @@ fn jobs(plan: &Plan, home: Option<&Path>) -> Vec<Job> {
                 key: photo.row.key.clone(),
                 folders: from.map(PathBuf::from).into_iter().chain(folder).collect(),
                 photo: photo.row.photo.clone(),
-                mark: photo.mark.clone(),
+                mark: mark.clone(),
                 to: to.clone(),
             });
         }
@@ -310,6 +314,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
+    use crate::list::Row;
     use crate::marks::Marks;
     use crate::marks::tests::{move_to, rows};
     use crate::plan::Source;
@@ -325,15 +330,20 @@ mod tests {
             held.set(row, mark.clone());
         }
         let mut plan = Plan::default();
+        update(&mut plan, &rows, &held);
+        (tmp, held, plan)
+    }
+
+    /// Makes the plan again for these photos.
+    fn update(plan: &mut Plan, rows: &[Row], marks: &Marks) {
         plan.update(&Source {
-            shown: &rows,
-            in_view: &rows,
-            all: &rows,
-            marks: &held,
+            shown: rows,
+            in_view: rows,
+            all: rows,
+            marks,
             targets: &[],
             with_others: false,
         });
-        (tmp, held, plan)
     }
 
     fn places(tmp: &Path) -> Places {
@@ -391,6 +401,19 @@ mod tests {
         let done = "Done: 1 to the trash (1 file), 1 to ./picks. 1 still marked.";
         assert_eq!(outcome.done(1).as_deref(), Some(done));
         assert!(outcome.problems().is_empty());
+    }
+
+    #[test]
+    fn a_photo_whose_mark_is_being_read_again_isnt_applied() {
+        let delete = Some(Mark::Delete);
+        let (_tmp, mut marks, mut plan) = planned(&[delete.clone(), delete]);
+        let rows: Vec<_> = plan.included().map(|photo| photo.row.clone()).collect();
+        marks.forget([&rows[0].key]);
+        update(&mut plan, &rows, &marks);
+        assert_eq!(plan.included().count(), 2);
+        let jobs = jobs(&plan, None);
+        let keys: Vec<_> = jobs.iter().map(|job| &job.key).collect();
+        assert_eq!(keys, [&rows[1].key]);
     }
 
     #[test]

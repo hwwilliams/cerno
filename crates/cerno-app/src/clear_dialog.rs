@@ -56,10 +56,12 @@ impl ClearDialog {
         let modal = dialog::show(ctx, "clear marks", |ui| open.contents(ui, room, &window));
         match modal.inner {
             Some(Click::Clear) => {
-                let photos: Vec<_> = open.live.plan.included().collect();
-                let marks = photos.iter().map(|photo| (&photo.row, &photo.mark));
+                let photos = open.live.plan.included();
+                let marks: Vec<_> = photos
+                    .filter_map(|photo| Some((&photo.row, photo.mark.as_ref()?)))
+                    .collect();
+                let cleared = marks.len();
                 window.marks.clear_all(marks);
-                let cleared = photos.len();
                 self.open = None;
                 Some(cleared)
             }
