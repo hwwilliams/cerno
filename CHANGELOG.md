@@ -18,6 +18,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Show only the photos with one mark, or go straight to the next unmarked photo.
 - Photos taken in a burst or a bracket show as a group.
 - Turn a photo by 90°.
+- The top bar shows Cerno's logo, and the path of the open folder with your home folder as `~`. Point at the path to see all of it.
 - Buttons in the top bar for the strip, the grid, full view, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - Photos and marks that another app adds or changes show without opening the folder again.

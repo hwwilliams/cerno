@@ -147,6 +147,7 @@ fn main() -> eframe::Result {
                 trash: Some(Trash::system()),
                 home: list::home().map(Path::to_path_buf),
             });
+            let app = app.with_homes(Homes::of_user());
             let app = app.with_crashes(ending, marker).with_details(details);
             Ok(Box::new(app.with_log_folder(log_folder)))
         }),
