@@ -190,17 +190,6 @@ pub(crate) mod tests {
         pub stderr: String,
     }
 
-    /// Held while a child starts. A child holds a copy of each open file until it starts its
-    /// program, and with it the lock on a marker, so a test that checks for a lock holds this.
-    static SPAWN: Mutex<()> = Mutex::new(());
-
-    /// Keeps any child from starting until it's dropped.
-    pub(crate) fn no_spawns() -> std::sync::MutexGuard<'static, ()> {
-        SPAWN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// The command that runs the test `name` in `module` alone, in a child copy of this test binary,
     /// with `folder` as its temp folder. An ignored test runs too. The child starts in the root
     /// folder.
@@ -231,13 +220,11 @@ pub(crate) mod tests {
         meanwhile: impl FnOnce(&std::process::Child),
     ) -> Ended {
         let (out, err) = (folder.join(".stdout"), folder.join(".stderr"));
-        let spawning = no_spawns();
         let mut child = child_command(module, name, folder)
             .stdout(fs::File::create(&out).unwrap())
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
             .unwrap();
-        drop(spawning);
         meanwhile(&child);
         let until = Instant::now() + Duration::from_secs(60);
         let status = loop {

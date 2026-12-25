@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
-use crate::crash::{child_command, child_folder, no_spawns};
+use crate::crash::{child_command, child_folder};
 use crate::preview::tests::{camera_jpeg, solid_jpeg};
 use crate::scan_tree;
 
@@ -300,13 +300,11 @@ fn kill_after(
     delay: Option<Duration>,
 ) -> (bool, Duration) {
     let stderr = folder.join("stderr");
-    let spawning = no_spawns();
     let mut child = child_command(module, test, folder)
         .stdout(Stdio::piped())
         .stderr(fs::File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
-    drop(spawning);
     // A thread reads all the child prints, so the child never waits to print, and notes when each line
     // came.
     let out = BufReader::new(child.stdout.take().unwrap());
