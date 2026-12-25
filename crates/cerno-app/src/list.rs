@@ -1,5 +1,5 @@
 //! What the window shows for the selected folder, as plain text: the photo list's rows, the
-//! title bar and the status bar. Kept apart from egui so it can be tested.
+//! top bar and the status bar. Kept apart from egui so it can be tested.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -206,7 +206,7 @@ fn folder_texts(folder: &str) -> TagTexts<'_> {
     )
 }
 
-/// The title bar: the folder's path, the number of photos, and how many subfolders the view
+/// The top bar: the folder's path, the number of photos, and how many subfolders the view
 /// includes.
 pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
     let photos = self::photos(photos);

@@ -13,6 +13,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Show only the photos with one mark, or go straight to the next unmarked photo.
 - Photos taken in a burst or a bracket show as a group.
 - Turn a photo by 90°.
+- Buttons in the top bar for the strip, the grid, full view, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - Photos and marks that another app adds or changes show without opening the folder again.
 - Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new shows the changes once more.
