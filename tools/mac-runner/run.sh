@@ -321,6 +321,7 @@ run_one_job() {
     if ! registration=$(github POST "/repos/$1/actions/runners/generate-jitconfig" "$(jq -nc --arg name "$name" \
         --arg label "$label" '{name: $name, runner_group_id: 1, labels: ["self-hosted", "macOS", "ARM64", $label]}')"); then
         log "GitHub refused to register a runner in $1. Check that the token covers it."
+        cleanup
         return
     fi
     runner=/repos/$1/actions/runners/$(jq -r .runner.id <<<"$registration")
