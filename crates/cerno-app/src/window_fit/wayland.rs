@@ -58,13 +58,16 @@ fn ask() -> Result<Option<Vec2>, Box<dyn std::error::Error>> {
     while asking.answer.is_none() {
         queue.blocking_dispatch(&mut asking)?;
     }
-    drop(window);
-    queue.roundtrip(&mut asking)?;
     let suggested = asking
         .answer
         .take()
         .and_then(|answer| inside(answer.suggested_bounds, answer.decoration_mode));
-    Ok(suggested.or_else(|| asking.largest_screen().map(|size| size - vec2(0.0, BARS))))
+    if suggested.is_some() {
+        return Ok(suggested);
+    }
+    // What's known of the screens may come after the answer.
+    queue.roundtrip(&mut asking)?;
+    Ok(asking.largest_screen().map(|size| size - vec2(0.0, BARS)))
 }
 
 /// The room that the system suggests for what's inside the window. KWin has taken its title bar off

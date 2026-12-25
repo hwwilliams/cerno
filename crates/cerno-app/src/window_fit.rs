@@ -33,15 +33,17 @@ pub fn limit(builder: ViewportBuilder, room: Vec2) -> ViewportBuilder {
 /// bottom edge show. It's for X11 and the Mac, where the window hasn't shown yet at this point and
 /// eframe hears of the new size.
 pub fn fit_to_screen(cc: &eframe::CreationContext<'_>) {
-    let Some(window) = cc.winit_window() else {
+    let window = cc
+        .winit_window()
+        .filter(|window| !window.is_maximized() && window.fullscreen().is_none());
+    let Some(window) = window else {
         return;
     };
     let monitor = window
         .current_monitor()
         .or_else(|| window.primary_monitor())
         .or_else(|| window.available_monitors().next());
-    let Some(monitor) = monitor.filter(|_| !window.is_maximized() && window.fullscreen().is_none())
-    else {
+    let Some(monitor) = monitor else {
         return;
     };
     let (mut size, screen) = (window.inner_size(), monitor.size());
