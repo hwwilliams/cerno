@@ -15,7 +15,8 @@ jobs:
         run: |
           set +e
           ls=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-          cd "$(mktemp -d)" && here=$(pwd -P)
+          mkdir -p "$HOME/try" && cd "$HOME/try" && here=$(pwd -P)
+          echo 'int main(void) { return 0; }' >x.c && cc -o x x.c
           printf 'FUJIFILMCCD-RAW ' >a.RAF; printf 'II*\0' >b.CR2; printf '\xff\xd8\xff\xe0' >c.jpg
           cat >apps.js <<'END'
           ObjC.import('AppKit');
@@ -27,20 +28,18 @@ jobs:
           }
           END
           show() { for f in a.RAF b.CR2 c.jpg; do echo "  $f: $(osascript -l JavaScript apps.js "$here/$f")"; done; }
-          mdls -name kMDItemContentType -name kMDItemContentTypeTree a.RAF
-          "$ls" -dump Type | grep -A12 -i 'com.fuji.raw-image' | head -40
-          plutil -extract CFBundleDocumentTypes json -o - /System/Applications/Preview.app/Contents/Info.plist
           echo; echo "nothing"; show
           try() {
               app="$here/$1.app"; mkdir -p "$app/Contents/MacOS"
-              printf '#!/bin/sh\n' >"$app/Contents/MacOS/x"; chmod +x "$app/Contents/MacOS/x"
+              cp x "$app/Contents/MacOS/x"
               cat >"$app/Contents/Info.plist" <<END
           <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
           <key>CFBundleIdentifier</key><string>io.github.hwwilliams.try.$1</string><key>CFBundleName</key><string>$1</string>
+          <key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>1</string><key>LSMinimumSystemVersion</key><string>11.0</string>
           <key>CFBundleExecutable</key><string>x</string><key>CFBundlePackageType</key><string>APPL</string>
           <key>CFBundleDocumentTypes</key><array>$2</array></dict></plist>
           END
-              codesign --force --sign - "$app" 2>/dev/null
+              plutil -lint "$app/Contents/Info.plist"; codesign --force --sign - "$app"
               "$ls" -f "$app"; sleep 2; echo "$1"; show; "$ls" -u "$app"; sleep 1
           }
           dict() { echo "<dict><key>CFBundleTypeName</key><string>Photo</string><key>CFBundleTypeRole</key><string>$1</string><key>LSHandlerRank</key><string>$2</string>$3</dict>"; }
@@ -53,5 +52,7 @@ jobs:
           try CameraRaw "$(dict Viewer Alternate "$(uti public.camera-raw-image)")"
           try CameraRawAndExact "$(dict Viewer Alternate "$(uti public.camera-raw-image $raf)")"
           try Image "$(dict Viewer Alternate "$(uti public.image)")"
+          # Declares RAF beside what Preview does, and then as Cerno has it, in the reverse order.
+          try ExactAgain "$(dict Viewer Alternate "$(uti $raf)")"
           echo "after"; show
           exit 0
