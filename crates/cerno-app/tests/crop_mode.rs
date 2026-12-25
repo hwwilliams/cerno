@@ -577,10 +577,143 @@ fn opening_settings_keeps_a_darkness_between_two_steps_of_its_slider() {
     harness.run();
     press(&mut harness, Key::ArrowRight);
     assert!(shows(&harness, "Darkness outside the crop: 65%"));
+    // It stops at 100%, since Cerno can't read a file with more.
+    for _ in 0..10 {
+        press(&mut harness, Key::ArrowRight);
+    }
+    assert!(shows(&harness, "Darkness outside the crop: 100%"));
+    for _ in 0..7 {
+        press(&mut harness, Key::ArrowLeft);
+    }
     click(&mut harness, "Save");
     until(&mut harness, "the end of the save", |harness| {
         !shows(harness, "Darkness outside the crop")
     });
     let saved = fs::read_to_string(&file).unwrap();
     assert!(saved.contains("crop_darkness = 65"), "{saved}");
+}
+
+#[test]
+fn a_key_pressed_as_a_filter_hides_the_photo_leaves_the_next_photo_alone() {
+    let tmp = folder(&[("a.jpg", jpeg(600, 300)), ("b.jpg", jpeg(600, 300))]);
+    cerno_core::write_mark(&photo(tmp.path(), "b.jpg"), Some(&Mark::Delete)).unwrap();
+    let crop = Crop::new([0.0, 0.0, 0.5, 1.0]);
+    cerno_core::write_crop(&photo(tmp.path(), "b.jpg"), crop).unwrap();
+    let before = fs::read(tmp.path().join("b.xmp")).unwrap();
+    for key in [Key::Backspace, Key::Enter] {
+        let mut harness = open(tmp.path());
+        wait_for(&mut harness, "1 to delete");
+        press(&mut harness, Key::C);
+        press(&mut harness, Key::C);
+        let filter = harness.get_by_label("Show Delete, 1 photo").rect().center();
+        let primary = egui::PointerButton::Primary;
+        harness.event(egui::Event::PointerMoved(filter));
+        harness.event(button(filter, primary, true));
+        harness.run();
+        // Both in one frame.
+        let events = [
+            button(filter, primary, false),
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        harness.input_mut().events.extend(events);
+        harness.run();
+        wait_for(&mut harness, "Picture of b");
+        assert!(!is_cropping(&harness));
+        drop(harness);
+        assert_eq!(
+            fs::read(tmp.path().join("b.xmp")).unwrap(),
+            before,
+            "{key:?}"
+        );
+        assert!(!tmp.path().join("a.xmp").exists(), "{key:?}");
+    }
+}
+
+#[test]
+fn a_crop_that_another_app_tilts_meanwhile_ends_crop_mode() {
+    let tmp = wide();
+    save_crop_of_a(tmp.path(), [0.1, 0.1, 0.5, 0.5]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::C);
+    assert!(is_cropping(&harness));
+    let sidecar = tmp.path().join("a.xmp");
+    let text = fs::read_to_string(&sidecar).unwrap();
+    let text = text.replace(r#"crs:CropAngle="0""#, r#"crs:CropAngle="3""#);
+    fs::write(&sidecar, &text).unwrap();
+    wait_for(&mut harness, "Cerno leaves a tilted crop as it is");
+    assert!(!is_cropping(&harness));
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), text);
+}
+
+#[test]
+fn messages_show_over_the_crop_bar_and_the_crash_warning_waits() {
+    let tmp = folder(&[("a.jpg", jpeg(600, 900))]);
+    let ending = cerno_core::crash::Ending::NotClosed;
+    let mut harness = open_with(tmp.path(), move |app| app.with_crashes(Some(ending), None));
+    const WARNING: &str = "Cerno didn't close properly last time.";
+    assert!(shows(&harness, WARNING));
+    harness.set_size(MIN_SIZE.into());
+    for view in ["strip", "full view"] {
+        if view == "full view" {
+            press(&mut harness, Key::Enter);
+        }
+        press(&mut harness, Key::C);
+        press(&mut harness, Key::Enter);
+        press(&mut harness, Key::C);
+        let message = harness.get_by_label("No crop drawn.").rect();
+        assert!(is_cropping(&harness) && !shows(&harness, WARNING), "{view}");
+        let view_rect = harness.get_by_label("Picture of a").rect();
+        assert!(
+            message.top() > view_rect.bottom() - AROUND,
+            "{view}: {message:?}, {view_rect:?}"
+        );
+        press(&mut harness, Key::Escape);
+        assert!(shows(&harness, WARNING), "{view}");
+    }
+}
+
+#[test]
+fn the_key_list_opens_again_after_shift_was_let_go_first() {
+    let tmp = wide();
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::C);
+    let key = |key, pressed, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    for time in ["first", "second"] {
+        harness.event(key(Key::Questionmark, true, egui::Modifiers::SHIFT));
+        harness.run();
+        assert!(shows(&harness, "Moving around"), "the {time} time");
+        // Without Shift, the same key comes up as a /.
+        harness.event(key(Key::Slash, false, egui::Modifiers::NONE));
+        press(&mut harness, Key::Escape);
+        assert!(is_cropping(&harness) && !shows(&harness, "Moving around"));
+    }
+}
+
+#[test]
+fn clear_all_waits_until_crop_mode_ends() {
+    let tmp = wide();
+    cerno_core::write_mark(&photo(tmp.path(), "a.jpg"), Some(&Mark::Delete)).unwrap();
+    let mut harness = open(tmp.path());
+    wait_for(&mut harness, "1 to delete");
+    let is_off = |harness: &Harness<'_, App>| {
+        let clear = harness.get_by_label("Clear all");
+        clear.accesskit_node().is_disabled()
+    };
+    assert!(!is_off(&harness));
+    press(&mut harness, Key::C);
+    assert!(is_off(&harness));
+    press(&mut harness, Key::Escape);
+    assert!(!is_off(&harness));
 }

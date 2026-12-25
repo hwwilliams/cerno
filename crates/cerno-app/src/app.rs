@@ -1361,7 +1361,7 @@ impl App {
         let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
         let marked = marked.count();
         let on = marked > 0 || self.more_marked();
-        match filter_list::buttons(ui, marked, on) {
+        match filter_list::buttons(ui, marked, on, self.crop_mode.is_none()) {
             Some(Pressed::Apply) => self.apply.open(),
             Some(Pressed::Clear) => self.clear.open(),
             None => {}
@@ -1840,7 +1840,7 @@ impl App {
         match shown {
             Shown::Ready(texture) => {
                 let painter = ui.painter().with_clip_rect(view);
-                texture.paint(&painter, rect, self.show_clipped);
+                texture.paint(&painter, rect, false);
             }
             // A picture that failed ends crop mode in the next frame (`check_crop_mode`).
             Shown::Loading | Shown::Failed => {
@@ -1853,6 +1853,7 @@ impl App {
         let Some(mode) = &mut self.crop_mode else {
             return;
         };
+        mode.bar_at = Some(around_bar.y_range());
         if let Some(shape) = shape {
             mode.lay_out(shape, saved);
             mode.drag(ui, &response, rect);
@@ -1902,10 +1903,7 @@ impl App {
             return self.notice.warn(format!("Can't crop {name}: {error}"));
         }
         if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
-            let text = format!(
-                "Can't crop {name}: another app tilted its crop, and Cerno leaves a tilted crop as it is."
-            );
-            return self.notice.warn(text);
+            return self.notice.warn(tilted_crop(&row.photo));
         }
         self.crop_mode = Some(CropMode::new(&row.key));
         self.fit();
@@ -1920,7 +1918,8 @@ impl App {
         let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
             return;
         };
-        let Some(mode) = &mut self.crop_mode else {
+        // A filter picked in this frame can have changed the current photo already.
+        let Some(mode) = (self.crop_mode.as_mut()).filter(|mode| mode.is_on(&row.key)) else {
             return;
         };
         let saved = self.marks.applied_crop(&row.key);
@@ -1931,8 +1930,7 @@ impl App {
             }
             BarButton::Save => {
                 match mode.to_save(saved) {
-                    // Its picture is still loading.
-                    None => return,
+                    None => return self.notice.say("The picture is still loading."),
                     Some(ToSave::NoBox) => self.notice.say("No crop drawn."),
                     Some(ToSave::Same) => self.notice.say("The crop hasn't changed."),
                     Some(ToSave::Whole) if saved.is_some() => self.marks.set_crop(row, None),
@@ -1959,8 +1957,9 @@ impl App {
         self.moved_at = ctx.input(|i| i.time);
     }
 
-    /// Ends crop mode when its photo isn't the current one any more, or turns out to have no picture. The
-    /// changes made in it are dropped, as with Cancel.
+    /// Ends crop mode when its photo isn't the current one any more, turns out to have no picture, or gets a
+    /// tilted crop from another app. The changes made in it are dropped, as with Cancel. Otherwise the box
+    /// takes in the crop that's saved now.
     fn check_crop_mode(&mut self, ctx: &egui::Context) {
         let Some(mode) = &self.crop_mode else {
             return;
@@ -1973,7 +1972,16 @@ impl App {
             let name = row.photo.base().to_string_lossy();
             let text = format!("Can't crop {name}: its picture can't be shown.");
             self.notice.warn(text);
-            self.leave_crop_mode(ctx);
+            return self.leave_crop_mode(ctx);
+        }
+        if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
+            let text = tilted_crop(&row.photo);
+            self.notice.warn(text);
+            return self.leave_crop_mode(ctx);
+        }
+        let saved = self.marks.applied_crop(&row.key);
+        if let Some(mode) = &mut self.crop_mode {
+            mode.take_saved(saved);
         }
     }
 
@@ -2314,7 +2322,10 @@ impl App {
             // Held down, these act once, rather than back and forth, or past fit and out.
             let once = |act| (!*repeat).then_some(act);
             if self.crop_mode.is_some() {
-                if let Some(act) = self.crop_mode_key(*key, *modifiers).and_then(once) {
+                let act = self.crop_mode_key(*key, *modifiers);
+                // Not ?, for the same reason as below.
+                let is_list = *key == egui::Key::Questionmark;
+                if let Some(act) = act.filter(|_| is_list || !*repeat) {
                     self.act(act, ctx);
                     acted = true;
                 }
@@ -2791,6 +2802,11 @@ impl App {
                 Entry::OtherApp(action) => self.other_apps.start(ctx, action, file),
             }
         }
+        // These have buttons and stay until they're closed, so they wait until crop mode ends (D-113). A
+        // short message shows over the crop bar.
+        if let Some(mode) = &self.crop_mode {
+            return self.notice.show(ctx, 0.0, mode.bar_at);
+        }
         let (report, mut room) = self.crash_warning.show(ctx);
         if let Some(report) = report {
             self.other_apps.start(ctx, Action::ShowInFolder, report);
@@ -2799,7 +2815,7 @@ impl App {
         if room == 0.0 {
             room = self.updated.show_message(ctx);
         }
-        self.notice.show(ctx, room);
+        self.notice.show(ctx, room, None);
     }
 
     /// Draws the update dialog when it's open, and takes in an install that has ended.
@@ -3853,6 +3869,14 @@ fn folder_row(
             }
         }
     }
+}
+
+/// Why the photo can't be cropped, when its crop is tilted (O-20).
+fn tilted_crop(photo: &Photo) -> String {
+    let name = photo.base().to_string_lossy();
+    format!(
+        "Can't crop {name}: another app tilted its crop, and Cerno leaves a tilted crop as it is."
+    )
 }
 
 /// Takes the keyboard focus from the control that has it.

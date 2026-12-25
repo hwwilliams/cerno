@@ -50,7 +50,7 @@ impl Open {
         let slider = egui::Slider::new(&mut self.draft.crop_darkness, 0..=100)
             .step_by(5.0)
             // Otherwise a value from the file that's between two steps would change by itself.
-            .clamping(egui::SliderClamping::Never)
+            .clamping(egui::SliderClamping::Edits)
             .show_value(false);
         ui.add(slider).labelled_by(title.id);
         ui.weak("0% shows the whole photo. 100% shows only the crop.");
