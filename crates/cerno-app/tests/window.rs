@@ -259,14 +259,14 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
 }
 
 #[test]
-fn with_no_folder_only_export_is_off_in_the_top_bar() {
+fn with_no_folder_full_view_and_export_are_off_in_the_top_bar() {
     let mut harness = Harness::builder()
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
         .build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
     for (name, _) in TOOLS {
         let is_off = tool(&harness, name).accesskit_node().is_disabled();
-        assert_eq!(is_off, name == "Export", "{name}");
+        assert_eq!(is_off, ["Full view", "Export"].contains(&name), "{name}");
     }
     // It still shows its key.
     tool(&harness, "Export").hover();

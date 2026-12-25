@@ -85,6 +85,7 @@ mod tests {
         assert_eq!(mailbox.take(), None);
         mailbox.put(Request::Front);
         assert!(!mailbox.holds_folder());
+        assert_eq!(mailbox.take(), Some(Request::Front));
     }
 
     #[test]
