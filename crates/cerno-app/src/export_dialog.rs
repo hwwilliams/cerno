@@ -749,33 +749,31 @@ impl Open {
             .iter()
             .map(look::Warning::size)
             .chain(summary.iter().map(|s| s.size()));
-        let text: f32 = heights.map(|size| size.y + gap).sum();
+        let all_text: f32 = heights.map(|size| size.y + gap).sum();
         let used = ui.min_rect().height();
         let room = (room.y - used - FOOT).max(0.0);
         let middle = self.middle.map_or(room, |middle| middle.min(room));
-        let text = text.min((middle - LEAST_CHOICES).max(0.0));
+        let text = all_text.min((middle - LEAST_CHOICES).max(0.0));
         let before = self.picked.clone();
         self.field_now = false;
         let top = ui.cursor().top();
-        let choices = egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .max_height(middle - text)
             .show(ui, |ui| self.choices(ui, window, choices, &plan));
         if self.picked != before {
             ui.ctx().request_repaint();
         }
         let drawn = ui.cursor().top() - top - gap;
-        let middle = *self.middle.get_or_insert_with(|| {
+        let kept = *self.middle.get_or_insert_with(|| {
             let line = ui.text_style_height(&egui::TextStyle::Body);
             let least = TEXT_LINES * line + gap;
-            choices.content_size.y + choices.inner + text.max(least)
+            scrolled.content_size.y + scrolled.inner + text.max(least)
         });
         // Longer text takes the space left here first, and then the choices scroll.
-        let left = middle.min(room) - text - drawn;
+        let left = kept.min(room) - text - drawn;
         ui.add_space(8.0 + left.max(0.0));
-        egui::ScrollArea::vertical()
+        dialog::list_area((text - gap).max(0.0))
             .id_salt("export text")
-            .max_height((text - gap).max(0.0))
-            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 for warning in &warnings {
                     warning.show(ui);
