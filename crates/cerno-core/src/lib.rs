@@ -32,6 +32,7 @@ mod sharpen;
 pub mod sidecar;
 pub mod state;
 pub mod stream;
+pub mod svg;
 pub mod system_info;
 pub mod thumb;
 mod tiff_sizes;
