@@ -527,9 +527,9 @@ impl App {
         self
     }
 
-    /// Says that the window takes no drops, so nothing on screen offers it.
-    pub fn without_drops(mut self) -> App {
-        self.takes_drops = false;
+    /// Says whether the window takes drops. Where it doesn't, nothing on screen offers it.
+    pub fn with_drops(mut self, takes_drops: bool) -> App {
+        self.takes_drops = takes_drops;
         self
     }
 
@@ -1035,7 +1035,7 @@ impl App {
         };
         // Left out of a window too short for one filter.
         let most = above.height() * SHOW_SECTION_MAX;
-        let has_filters = self.selected.is_some() && most >= filter_list::LEAST_HEIGHT;
+        let has_filters = most >= filter_list::LEAST_HEIGHT;
         // The button gives way next. Its key still works.
         let has_button = most >= filter_list::LEAST_HEIGHT + filter_list::BUTTONS_HEIGHT;
         let buttons = if has_button {
@@ -1208,8 +1208,8 @@ impl App {
     /// window takes drops, a line under it that says so.
     fn start_page(&mut self, ui: &mut egui::Ui) {
         let space = ui.available_rect_before_wrap();
-        let text = look::bold_text(OPEN_FOLDER);
-        let width = look::text_width(ui, text, egui::TextStyle::Button) + 2.0 * START_PADDING;
+        ui.spacing_mut().button_padding.x = START_PADDING;
+        let width = look::button_width(ui, look::bold_text(OPEN_FOLDER));
         let button = egui::Rect::from_center_size(space.center(), egui::vec2(width, START_HEIGHT));
         let button = button.round_ui();
         let clicked = ui.put(button, look::finish_button(OPEN_FOLDER)).clicked();
@@ -1771,6 +1771,14 @@ impl App {
         !self.dialog_open() && !ctx.text_edit_focused()
     }
 
+    /// Whether Enter with `modifiers` is a key of the window, rather than a click on the control with
+    /// the focus. Alone, it switches full view, which has nothing to show with no folder open. With
+    /// Ctrl or Cmd, it opens Apply marks.
+    fn takes_enter(&self, modifiers: egui::Modifiers) -> bool {
+        modifiers.is_none() && self.scan.is_some()
+            || modifiers.matches_exact(egui::Modifiers::COMMAND)
+    }
+
     /// Acts on the keys pressed this frame, in the order they were pressed: the moves of the
     /// current photo (D-24), the marks (D-28), the turns (D-105), G, which switches the layout
     /// (D-13), and those that change how the picture shows. A move's key, held down, acts once for
@@ -1814,8 +1822,7 @@ impl App {
             if self.dialog_open() || !plain && !undo && !apply {
                 return true;
             }
-            // Full view has nothing to show, so Enter presses a button.
-            if *key == egui::Key::Enter && plain && self.scan.is_none() {
+            if *key == egui::Key::Enter && !self.takes_enter(*modifiers) {
                 return true;
             }
             if *key == egui::Key::U && !*repeat {
@@ -1900,6 +1907,8 @@ impl App {
             Act::Open(_) | Act::Clipped | Act::Details | Act::Deselect | Act::Unmarked { .. }
         );
         match act {
+            // With no folder there's nothing to show, apply or export.
+            Act::FullView | Act::Open(Dialog::Apply | Dialog::Export) if self.scan.is_none() => {}
             // The current photo stays current, and the new layout scrolls to it.
             Act::Layout => self.layout = self.layout.toggled(),
             Act::FullView => {
@@ -1941,10 +1950,7 @@ impl App {
             Act::Details => self.show_details = !self.show_details,
             Act::Open(Dialog::Settings) => self.settings.open(),
             Act::Open(Dialog::KeyList) => self.key_list.open(),
-            // With no folder there's nothing to apply, and nothing to draw the dialog from.
-            Act::Open(Dialog::Apply) if self.scan.is_none() => {}
             Act::Open(Dialog::Apply) => self.apply.open(),
-            Act::Open(Dialog::Export) if self.scan.is_none() => {}
             Act::Open(Dialog::Export) => self.export.open(),
             Act::Move(step) => {
                 let columns = if self.layout == Layout::Grid && !self.full_view {
@@ -2629,15 +2635,13 @@ impl eframe::App for App {
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
         self.update_window_title(&ui.ctx().clone());
-        // Enter switches full view, and with Ctrl or Cmd it opens Apply marks. egui also takes it as a
-        // click on the widget with keyboard focus, such as Open folder, so that widget gives up its
-        // focus first. With no folder open there's no full view, so there Enter is that click.
+        // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
+        // that widget gives up its focus first when the key is the window's.
         let ctx = ui.ctx().clone();
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
-                    if modifiers.is_none() && self.scan.is_some()
-                        || modifiers.matches_exact(egui::Modifiers::COMMAND))
+                    if self.takes_enter(*modifiers))
             })
         });
         if enter && self.has_keys(&ctx) {
@@ -5556,6 +5560,31 @@ mod tests {
         assert_eq!(pick(1000), after_ten);
     }
 
+    /// Two folders whose trees and photos are too long for the window, each with the name of the first
+    /// folder in it.
+    fn long_folders() -> [(tempfile::TempDir, String); 2] {
+        ["d", "e"].map(|name| {
+            let files: Vec<_> = (0..60)
+                .map(|i| format!("{name}{i:02}/{i:02}.jpg"))
+                .collect();
+            let files: Vec<_> = files.iter().map(String::as_str).collect();
+            (shoot(&files), format!("{name}00"))
+        })
+    }
+
+    /// Turns the mouse wheel down at `at`, and draws frames until the scroll has ended.
+    fn scroll_down(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+        harness.hover_at(at);
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(30);
+    }
+
     /// The button in the middle of a window with no folder, rather than the one in the top bar.
     fn middle_button<'a>(harness: &'a Harness<'_, App>) -> Option<egui_kittest::Node<'a>> {
         let mut buttons = harness.query_all_by_label(OPEN_FOLDER);
@@ -5608,12 +5637,7 @@ mod tests {
     #[test]
     fn a_window_with_no_folder_offers_a_drop_only_where_it_takes_one() {
         for takes_drops in [true, false] {
-            let app = App::new(&egui::Context::default(), None, None);
-            let app = if takes_drops {
-                app
-            } else {
-                app.without_drops()
-            };
+            let app = App::new(&egui::Context::default(), None, None).with_drops(takes_drops);
             let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
             harness.run();
             assert_eq!(harness.query_by_label(DROP_LINE).is_some(), takes_drops);
@@ -5662,13 +5686,7 @@ mod tests {
 
     #[test]
     fn after_a_restart_the_tree_the_strip_and_the_grid_start_at_the_top() {
-        let folders = ["d", "e"].map(|name| {
-            let files: Vec<_> = (0..60)
-                .map(|i| format!("{name}{i:02}/{i:02}.jpg"))
-                .collect();
-            let files: Vec<_> = files.iter().map(String::as_str).collect();
-            (shoot(&files), format!("{name}00"))
-        });
+        let folders = long_folders();
         // Where the tree's first row and the first photo are, when they show.
         let places = |harness: &Harness<'_, App>, row: &str| {
             let tree = harness.query_by_label(row);
@@ -5690,15 +5708,7 @@ mod tests {
             harness.state_mut().open(first.path().into());
             let top = settled(&mut harness, row);
             for at in top.map(Option::unwrap) {
-                harness.hover_at(at + egui::vec2(10.0, 10.0));
-                harness.event(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -300.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Unknown,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                harness.run_steps(30);
+                scroll_down(&mut harness, at + egui::vec2(10.0, 10.0));
             }
             let scrolled = places(&harness, row);
             assert!(scrolled[0] != top[0] && scrolled[1] != top[1]);
@@ -5712,12 +5722,7 @@ mod tests {
 
     #[test]
     fn each_folder_opened_starts_at_the_top_of_its_tree() {
-        // Each is too long for the panel, so a scroll left as it was would show.
-        let folders = ["d", "e"].map(|name| {
-            let files: Vec<_> = (0..60).map(|i| format!("{name}{i:02}/a.jpg")).collect();
-            let files: Vec<_> = files.iter().map(String::as_str).collect();
-            (shoot(&files), format!("{name}00"))
-        });
+        let folders = long_folders();
         let mut harness = empty_window([900.0, 700.0]);
         let mut top = None;
         for (folder, row) in folders.iter().cycle().take(4) {
@@ -5726,15 +5731,7 @@ mod tests {
             assert_eq!(*top.get_or_insert(at.top()), at.top(), "{row}");
             // All of the tree is there to scroll.
             settle(harness.state_mut());
-            harness.hover_at(at.center());
-            harness.event(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -300.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Unknown,
-                modifiers: egui::Modifiers::NONE,
-            });
-            harness.run_steps(30);
+            scroll_down(&mut harness, at.center());
             let scrolled = harness.query_by_label(row);
             assert!(scrolled.is_none_or(|row| row.rect().top() < at.top()));
         }

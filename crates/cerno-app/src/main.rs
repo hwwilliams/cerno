@@ -127,12 +127,10 @@ fn main() -> eframe::Result {
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
-            let mut app = app.with_requests(requests);
-            if let Ok(display) = cc.display_handle()
-                && !takes_drops(&display.as_raw())
-            {
-                app = app.without_drops();
-            }
+            let display = cc.display_handle();
+            let app = app
+                .with_requests(requests)
+                .with_drops(display.map_or(true, |display| takes_drops(&display.as_raw())));
             let mut app = app
                 .with_checker(update::github())
                 .with_install(offer, asked);
