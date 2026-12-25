@@ -1576,7 +1576,7 @@ impl App {
                         ink: look::ON_DELETE,
                     },
                 });
-        let place = (self.place().filter(|_| self.full_view)).map(|text| overlay::Place {
+        let place = (self.full_view.then(|| self.place()).flatten()).map(|text| overlay::Place {
             text,
             longest: self.longest_place(),
         });
