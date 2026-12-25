@@ -737,7 +737,7 @@ impl Marks {
 
     /// The crop that `crop` gives, when it's one that Cerno applies.
     pub fn applied_crop(&self, key: &Path) -> Option<Crop> {
-        self.crop(key).and_then(SavedCrop::straight)
+        self.crop(key).and_then(SavedCrop::applied)
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.

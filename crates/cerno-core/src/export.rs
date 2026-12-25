@@ -82,7 +82,7 @@ pub fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, 
     let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
     let orientation = turned.or(header.orientation).unwrap_or(1);
     let stored = bigger.unwrap_or(size);
-    let kept = saved.and_then(SavedCrop::straight).map(|crop| {
+    let kept = saved.and_then(SavedCrop::applied).map(|crop| {
         let [_, _, width, height] = crop.pixels(stored);
         (width, height)
     });
@@ -197,7 +197,7 @@ struct Made {
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     refuse_view_only(photo)?;
     let (turned, saved) = saved_for(photo, export.crop)?;
-    let crop = saved.and_then(SavedCrop::straight);
+    let crop = saved.and_then(SavedCrop::applied);
     let cut_for = |stored| Cut::new(stored, crop, export.long.unwrap_or(u32::MAX));
     let raf = start_raf(photo, export.from_raf);
     let (rgb, source, jpeg, cropped) = match (raf, photo.jpg()) {

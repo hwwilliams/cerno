@@ -20,7 +20,7 @@ use crate::dialog;
 use crate::export_run::{ExportRun, IfExists, Job, Order, Outcome, Protected, folder_text};
 use crate::list::{self, Row};
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{Marks, Unreadable};
 use crate::run::count;
 use crate::selection::Selection;
 use crate::settings_dialog::export::{FOLDER, PATTERN, folder_advice, pattern_advice};
@@ -221,28 +221,30 @@ impl Picked {
     }
 }
 
-/// The crops of the photos to export, as far as their sidecars have been read.
+/// What the sidecars of the photos to export say of their crops.
 #[derive(Default)]
 struct Crops {
     /// How many photos have a crop that Cerno applies.
     applied: usize,
     /// How many have a tilted one, which it doesn't (O-20).
     tilted: usize,
-    /// Whether there are sidecars still to be read.
+    /// How many have a sidecar that can't be read, which keeps them from being exported.
+    unreadable: usize,
+    /// Whether some haven't been read yet, so the counts may still go up.
     reading: bool,
 }
 
 impl Crops {
-    fn of(photos: &[&Row], window: &Window) -> Crops {
-        let mut crops = Crops {
-            reading: window.show.is_reading(),
-            ..Crops::default()
-        };
-        for row in photos {
-            match window.marks.crop(&row.key) {
-                Some(SavedCrop::Straight(_)) => crops.applied += 1,
-                Some(SavedCrop::Tilted) => crops.tilted += 1,
-                None => {}
+    fn of(photos: &[&Row], marks: &Marks) -> Crops {
+        let mut crops = Crops::default();
+        for Row { key, .. } in photos {
+            match marks.known(key) {
+                None => crops.reading = true,
+                Some(Err(Unreadable)) => crops.unreadable += 1,
+                Some(Ok(_)) if marks.applied_crop(key).is_some() => crops.applied += 1,
+                Some(Ok(_)) => {
+                    crops.tilted += usize::from(marks.crop(key) == Some(SavedCrop::Tilted));
+                }
             }
         }
         crops
@@ -250,16 +252,25 @@ impl Crops {
 
     /// What the summary says of them, each part after a space.
     fn text(&self) -> String {
-        let mut text = String::new();
         if self.reading {
-            text += " Still counting the crops.";
-        } else if self.applied > 0 {
+            return " Still counting the crops.".to_owned();
+        }
+        let mut text = String::new();
+        if self.applied > 0 {
             text += &format!(" {} cropped.", self.applied);
         }
         match self.tilted {
             0 => {}
             1 => text += " 1 has a tilted crop, so it's exported whole.",
             n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
+        }
+        match self.unreadable {
+            0 => {}
+            1 => text += " 1 has a sidecar that can't be read, so it isn't exported.",
+            n => {
+                text +=
+                    &format!(" {n} have a sidecar that can't be read, so they aren't exported.");
+            }
         }
         text
     }
@@ -364,7 +375,7 @@ impl<'a> Plan<'a> {
             }
         }
         Plan {
-            crops: Crops::of(&photos, window),
+            crops: Crops::of(&photos, window.marks),
             photos,
             preset,
             output: output.ok(),
@@ -663,8 +674,10 @@ struct FullSize {
     key: PathBuf,
     /// Whether the export starts from its RAF.
     from_raf: bool,
-    /// Whether the crop is applied, and the crop then known, which may change while the dialog is open.
-    crop: (bool, Option<SavedCrop>),
+    /// Whether the crop is applied.
+    crop: bool,
+    /// Whether the sidecar could be read then, and its crop, which may change while the dialog is open.
+    sidecar: (Option<bool>, Option<SavedCrop>),
     /// None when it can't be read.
     size: Option<(u32, u32)>,
 }
@@ -906,9 +919,14 @@ impl Open {
         let first = plan.photos.first();
         let from_raf = picked.from_raf;
         let full = first.and_then(|row| {
-            let crop = (picked.crop, window.marks.crop(&row.key));
+            let crop = picked.crop;
+            let read = window.marks.known(&row.key).map(|known| known.is_ok());
+            let sidecar = (read, window.marks.crop(&row.key));
             let known = (self.full.as_ref()).filter(|full| {
-                full.key == row.key && full.from_raf == from_raf && full.crop == crop
+                full.key == row.key
+                    && full.from_raf == from_raf
+                    && full.crop == crop
+                    && full.sidecar == sidecar
             });
             if known.is_none() {
                 // Only the file's headers and the sidecar are read, once for each photo.
@@ -916,7 +934,8 @@ impl Open {
                     key: row.key.clone(),
                     from_raf,
                     crop,
-                    size: full_size(&row.photo, from_raf, picked.crop).ok(),
+                    sidecar,
+                    size: full_size(&row.photo, from_raf, crop).ok(),
                 });
             }
             self.full.as_ref()?.size
@@ -1349,9 +1368,16 @@ mod tests {
         read(&mut shoot);
         let both = " 2 have a tilted crop, so they're exported whole.";
         assert_eq!(summary(&shoot, true), both);
-        // The sidecars of the photos are still to be read.
+        fs::write(shoot.root.join("a.xmp"), "<not a sidecar").unwrap();
+        read(&mut shoot);
+        let unreadable = " 1 has a tilted crop, so it's exported whole. 1 has a sidecar that can't be \
+                          read, so it isn't exported.";
+        assert_eq!(summary(&shoot, true), unreadable);
+        // Only the last photo's sidecar is still to be read.
         shoot.marks.clear();
-        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        for row in &shoot.rows[..2] {
+            shoot.marks.read_now(row);
+        }
         assert_eq!(summary(&shoot, true), " Still counting the crops.");
     }
 
