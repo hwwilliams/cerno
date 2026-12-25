@@ -263,48 +263,34 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
 #[test]
 fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mouse() {
     let tmp = shoot(&[("anna/Pictures/Iceland/a.jpg", 1), ("annabel/a.jpg", 1)]);
-    let title = |path: &str| format!("{path} · 1 photo");
-    let whole = |folder: &str| title(&tmp.path().join(folder).display().to_string());
-    // Whether each label is under the mouse, away from the bar's own.
-    let shown = |harness: &Harness<'_, App>, text: &str| {
+    // How many tooltips say `text`: the labels under the top bar.
+    let tips = |harness: &Harness<'_, App>, text: &str| {
         let nodes = harness.query_all_by_label(text);
-        nodes
-            .map(|node| node.rect().top() > 30.0)
-            .collect::<Vec<_>>()
+        nodes.filter(|node| node.rect().top() > 30.0).count()
     };
-    for (folder, short) in [
-        ("anna/Pictures/Iceland", Some("~/Pictures/Iceland")),
-        ("anna", Some("~")),
-        ("annabel", None),
+    let iceland = "anna/Pictures/Iceland";
+    for (folder, short, counts) in [
+        (iceland, Some("~/Pictures/Iceland"), "1 photo"),
+        ("anna", Some("~"), "1 photo, including 2 subfolders"),
+        ("annabel", None, "1 photo"),
     ] {
+        let path = tmp.path().join(folder);
+        let whole = format!("{} · {counts}", path.display());
+        let in_bar = short.map_or(whole.clone(), |short| format!("{short} · {counts}"));
         let homes = Homes::new(&[tmp.path().join("anna")]);
-        let mut harness = open_with(&tmp.path().join(folder), |app| app.with_homes(homes));
+        let mut harness = open_with(&path, |app| app.with_homes(homes));
         // The path has room in the first window, and is cut short in the second.
         for width in [1600.0, 720.0] {
             harness.set_size(egui::vec2(width, 480.0));
             harness.run();
-            let whole = match folder {
-                // It has two subfolders.
-                "anna" => format!("{}, including 2 subfolders", whole(folder)),
-                _ => whole(folder),
-            };
-            let in_bar = match (short, folder) {
-                (Some(short), "anna") => format!("{}, including 2 subfolders", title(short)),
-                (Some(short), _) => title(short),
-                (None, _) => whole.clone(),
-            };
-            assert_eq!(shown(&harness, &in_bar), [false], "{folder} at {width}");
-            let is_cut = short.is_none() && width < 1000.0;
+            assert_eq!(tips(&harness, &whole), 0, "{folder} at {width}");
             harness.get_by_label(&in_bar).hover();
             let_pass(&mut harness, 1.0);
-            let expected: &[bool] = match (short, is_cut) {
-                (Some(_), _) => &[true],
-                (None, true) => &[false, true],
-                (None, false) => &[false],
-            };
-            assert_eq!(shown(&harness, &whole), expected, "{folder} at {width}");
+            let has_tip = short.is_some() || width == 720.0;
+            let at = format!("{folder} at {width}");
+            assert_eq!(tips(&harness, &whole), usize::from(has_tip), "{at}");
             if short.is_some() {
-                assert_eq!(shown(&harness, &in_bar), [false], "{folder} at {width}");
+                assert_eq!(tips(&harness, &in_bar), 0, "{at}");
             }
             harness.hover_at(egui::pos2(width / 2.0, 300.0));
             let_pass(&mut harness, 1.0);
