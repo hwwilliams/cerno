@@ -15,6 +15,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
+use shade::shade;
+
+mod shade;
 
 /// How far a frame moves the window's clock, in seconds. With egui_kittest's own quarter of a second,
 /// a few frames more change what the window does: a mouse button held down for four is no click any
@@ -4634,6 +4637,68 @@ fn a_key_pressed_right_after_one_that_opens_a_dialog_leaves_the_photo_alone() {
         harness.run();
         harness.get_by_label(label);
         assert_eq!(pictured(&harness), "p0000");
+    }
+}
+
+/// The window on three photos with the fades that Cerno has. egui_kittest turns them off.
+fn open_with_fades(folder: &Path) -> Harness<'static, App> {
+    let harness = open(folder);
+    look::apply(&harness.ctx);
+    harness
+}
+
+/// Presses and releases a key in one frame, since `Harness::key_press` takes a few.
+fn tap(harness: &mut Harness<'_, App>, k: egui::Key, modifiers: egui::Modifiers) {
+    let events = [true, false].map(|pressed| key(k, pressed, modifiers));
+    harness.input_mut().events.extend(events);
+    harness.step();
+}
+
+fn clock(harness: &Harness<'_, App>) -> f64 {
+    harness.ctx.input(|input| input.time)
+}
+
+#[test]
+fn a_dialog_fades_in_within_a_tenth_of_a_second() {
+    let tmp = numbered(3);
+    let mut harness = open_with_fades(tmp.path());
+    for (modifiers, opens) in [
+        (egui::Modifiers::NONE, egui::Key::Comma),
+        (egui::Modifiers::NONE, egui::Key::Questionmark),
+        (egui::Modifiers::NONE, egui::Key::E),
+        (egui::Modifiers::COMMAND, egui::Key::Enter),
+    ] {
+        assert_eq!(shade(&harness), 0.0);
+        tap(&mut harness, opens, modifiers);
+        let opened = clock(&harness);
+        let mut before = 0.0;
+        while shade(&harness) < 1.0 {
+            assert!(shade(&harness) > before, "{opens:?} doesn't fade in");
+            before = shade(&harness);
+            harness.step();
+        }
+        let took = clock(&harness) - opened;
+        // The fade is full within half a frame of its end.
+        assert!((0.08..=0.101).contains(&took), "{opens:?} took {took} s");
+        press(&mut harness, egui::Key::Escape);
+    }
+}
+
+#[test]
+fn a_dialog_takes_a_key_or_a_click_before_it_has_faded_in() {
+    let tmp = numbered(3);
+    let by_key = |harness: &mut Harness<'_, App>| harness.key_press(egui::Key::Escape);
+    let by_click = |harness: &mut Harness<'_, App>| harness.get_by_label("Cancel").click();
+    for close in [by_key, by_click] {
+        let mut harness = open_with_fades(tmp.path());
+        tap(&mut harness, egui::Key::Comma, egui::Modifiers::NONE);
+        let opened = clock(&harness);
+        assert!((0.01..0.9).contains(&shade(&harness)));
+        close(&mut harness);
+        harness.step();
+        assert!(clock(&harness) - opened < 0.1, "the fade was over");
+        harness.step();
+        assert!(harness.query_by_label("Cancel").is_none());
     }
 }
 
