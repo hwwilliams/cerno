@@ -206,15 +206,14 @@ fn folder_texts(folder: &str) -> TagTexts<'_> {
     )
 }
 
-/// The top bar: the folder's path, the number of photos, and how many subfolders the view
+/// The top bar: the folder's `path`, the number of photos, and how many subfolders the view
 /// includes.
-pub fn title(folder: &Path, photos: usize, subfolders: usize) -> String {
+pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     let photos = self::photos(photos);
     match subfolders {
-        0 => format!("{} · {photos}", folder.display()),
+        0 => format!("{path} · {photos}"),
         n => format!(
-            "{} · {photos}, including {}",
-            folder.display(),
+            "{path} · {photos}, including {}",
             count(n, "subfolder", "subfolders")
         ),
     }
@@ -432,7 +431,7 @@ mod tests {
 
     #[test]
     fn the_title_counts_photos_and_subfolders() {
-        let p = Path::new("/shoots/2026-12-20");
+        let p = "/shoots/2026-12-20";
         assert_eq!(title(p, 1, 0), "/shoots/2026-12-20 · 1 photo");
         assert_eq!(
             title(p, 120, 3),
