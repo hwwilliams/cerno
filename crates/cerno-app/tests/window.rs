@@ -4756,9 +4756,9 @@ fn f_and_i_each_hide_only_their_own_part_in_every_view() {
 #[test]
 fn i_and_f_held_down_act_once_and_not_at_all_while_a_dialog_is_open() {
     let (_tmp, mut harness) = open_two_focused(|app| app);
-    let shows: [(_, fn(&Harness<'_, App>) -> bool); 2] =
-        [(egui::Key::I, overlay_shows), (egui::Key::F, square_shows)];
-    for (pressed, shows) in shows {
+    type Shows = fn(&Harness<'_, App>) -> bool;
+    let parts: [(_, Shows); 2] = [(egui::Key::I, overlay_shows), (egui::Key::F, square_shows)];
+    for (pressed, shows) in parts {
         for repeat in [false, true, true] {
             harness.event(key_down(pressed, repeat));
             harness.run();
