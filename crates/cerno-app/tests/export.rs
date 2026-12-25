@@ -102,6 +102,66 @@ fn e_opens_the_dialog_and_export_saves_this_photo_in_the_export_folder() {
 }
 
 #[test]
+fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
+    let tmp = shoot(&[("a", None), ("b", None)]);
+    let file = |name: &str| tmp.path().join("shoot").join(name);
+    for name in ["a.jpg", "b.jpg"] {
+        let crop = cerno_core::Crop::new([0.0, 0.0, 0.5, 1.0]);
+        cerno_core::write_crop(&pair([file(name)]).remove(0), crop).unwrap();
+    }
+    // Another app tilted the second one.
+    let text = fs::read_to_string(file("b.xmp")).unwrap();
+    let tilted = text.replace(r#"crs:CropAngle="0""#, r#"crs:CropAngle="2""#);
+    assert_ne!(tilted, text);
+    fs::write(file("b.xmp"), tilted).unwrap();
+    let mut harness = open(tmp.path(), Settings::default());
+    let badge = "a  ·  JPG only  ·  Cropped";
+    wait(&mut harness, badge, |h| h.query_by_label(badge).is_some());
+    let size = |name: &str| {
+        let jpeg = fs::read(file("export").join(name)).unwrap();
+        let header = turbojpeg::read_header(&jpeg).unwrap();
+        (header.width, header.height)
+    };
+
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    harness.get_by_label("24 MP: 24 × 32 px (0.0 MP), quality 90");
+    harness.get_by_label_contains(" 1 cropped.");
+    harness.get_by_label("Export 1 photo").click();
+    let done = "Exported 1 photo to ./export.";
+    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    assert_eq!(size("a_24-mp.jpg"), (24, 32));
+
+    // Turned off from the keyboard. The first message goes first, so the next one is told from it.
+    wait(&mut harness, "the message's end", |h| {
+        h.query_by_label(done).is_none()
+    });
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    harness.get_by_label("Apply crops").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    harness.get_by_label("24 MP: 48 × 32 px (0.0 MP), quality 90");
+    assert!(harness.query_by_label_contains(" 1 cropped.").is_none());
+    harness.get_by_label("Export 1 photo").click();
+    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
+    assert_eq!(size("a_24-mp_2.jpg"), (48, 32));
+
+    // The tilted one is saved whole, and the message says so.
+    harness.key_press(egui::Key::D);
+    harness.run();
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    harness.get_by_label_contains(" 1 has a tilted crop, so it's exported whole.");
+    harness.get_by_label("Export 1 photo").click();
+    let whole = "Exported 1 photo to ./export. 1 was saved whole, since Cerno can't apply its \
+                 tilted crop.";
+    wait(&mut harness, whole, |h| h.query_by_label(whole).is_some());
+    assert_eq!(size("b_24-mp.jpg"), (48, 32));
+}
+
+#[test]
 fn the_group_the_filter_shows_is_chosen_and_only_its_photos_export() {
     let delete = Some(Mark::Delete);
     let tmp = shoot(&[("a", None), ("b", delete.clone()), ("c", delete)]);

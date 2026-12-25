@@ -5438,6 +5438,78 @@ fn a_square_marks_the_focus_point_in_every_view() {
     }
 }
 
+/// Saves the crop `edges` of the stored photo in the sidecar of the JPEG `name` in `folder`.
+fn save_crop(folder: &Path, name: &str, edges: [f64; 4]) {
+    let photo = cerno_core::pair([folder.join(name)]).remove(0);
+    cerno_core::write_crop(&photo, cerno_core::Crop::new(edges)).unwrap();
+}
+
+#[test]
+fn a_saved_crop_has_an_outline_with_the_shot_details_and_a_badge() {
+    const CROP: &str = "Saved crop";
+    let turned = |orientation| {
+        let orientation = (Tag::Orientation, Value::Short(vec![orientation]));
+        with_exif(&jpeg(600, 400, WHITE), vec![orientation])
+    };
+    let tmp = in_order(&[
+        ("a.jpg", turned(1)),
+        // Stored lying on its side, and turned 90° to the left to stand upright.
+        ("b.jpg", turned(8)),
+        ("c.jpg", turned(1)),
+        ("d.jpg", turned(1)),
+    ]);
+    for name in ["a.jpg", "b.jpg", "d.jpg"] {
+        save_crop(tmp.path(), name, [0.0, 0.25, 0.5, 1.0]);
+    }
+    let tilted = tmp.path().join("d.xmp");
+    let text = fs::read_to_string(&tilted).unwrap();
+    let text = text.replace(r#"crs:CropAngle="0""#, r#"crs:CropAngle="3""#);
+    fs::write(&tilted, text).unwrap();
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "a  ·  JPG only  ·  Cropped");
+    wait_for_label(&mut harness, "b  ·  JPG only  ·  Cropped");
+    wait_for_label(&mut harness, "c  ·  JPG only");
+    // Cerno doesn't apply a tilted crop.
+    wait_for_label(&mut harness, "d  ·  JPG only");
+    let outline = |harness: &Harness<'_, App>| {
+        let node = harness.query_by_label(CROP)?;
+        Some(node.rect())
+    };
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        for (name, (width, height), [left, top, right, bottom]) in [
+            ("a", (600.0, 400.0), [0.0, 0.25, 0.5, 1.0]),
+            ("b", (400.0, 600.0), [0.25, 0.5, 1.0, 1.0]),
+        ] {
+            wait_for_label(&mut harness, &format!("Picture of {name}"));
+            let picture = fitted(&harness, name, width, height);
+            let kept = egui::Rect::from_min_max(
+                picture.lerp_inside(egui::vec2(left, top)),
+                picture.lerp_inside(egui::vec2(right, bottom)),
+            );
+            let shown = outline(&harness).expect("the crop's outline");
+            let off = (shown.min - kept.min).length() + (shown.max - kept.max).length();
+            assert!(off < 4.0, "{view}, {name}: {shown:?} for {kept:?}");
+            // I hides it with the shot details.
+            press(&mut harness, egui::Key::I);
+            assert_eq!(outline(&harness), None, "{view}");
+            press(&mut harness, egui::Key::I);
+            assert!(outline(&harness).is_some(), "{view}");
+            press(&mut harness, egui::Key::D);
+        }
+        for name in ["c", "d"] {
+            wait_for_label(&mut harness, &format!("Picture of {name}"));
+            assert_eq!(outline(&harness), None, "{view}, {name}");
+            press(&mut harness, egui::Key::D);
+        }
+        press(&mut harness, egui::Key::Home);
+    }
+}
+
 /// Two photos with a focus point, with the details of both loaded and the picture of the first.
 fn open_two_focused(
     set_up: impl FnOnce(App) -> App + 'static,

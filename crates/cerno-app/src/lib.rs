@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod clipped;
 pub mod copy_image;
 pub mod crash_warning;
+pub mod crop;
 pub mod details;
 mod dialog;
 pub mod export_dialog;

@@ -138,10 +138,12 @@ pub enum SavedCrop {
 }
 
 impl SavedCrop {
-    /// The crop, when it's one that Cerno applies.
-    pub fn straight(self) -> Option<Crop> {
+    /// The crop, when it's one that Cerno applies. One that keeps the whole photo is none.
+    pub fn applied(self) -> Option<Crop> {
         match self {
-            SavedCrop::Straight(crop) => Some(crop),
+            SavedCrop::Straight(crop) => {
+                Some(crop).filter(|crop| crop.edges() != [0.0, 0.0, 1.0, 1.0])
+            }
             SavedCrop::Tilted => None,
         }
     }
@@ -190,6 +192,15 @@ mod tests {
             assert_eq!(turned.edges(), upright, "{orientation}");
             assert_eq!(turned.stored(orientation), crop, "{orientation}");
         }
+    }
+
+    #[test]
+    fn a_tilted_crop_and_one_of_the_whole_photo_arent_applied() {
+        let crop = |edges| SavedCrop::Straight(Crop::new(edges).unwrap()).applied();
+        assert_eq!(crop([0.0, 0.0, 1.0, 1.0]), None);
+        let most = [0.0, 0.0, 1.0, 0.999];
+        assert_eq!(crop(most), Crop::new(most));
+        assert_eq!(SavedCrop::Tilted.applied(), None);
     }
 
     #[test]
