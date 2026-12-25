@@ -25,9 +25,6 @@ name=Cerno-$version-x86_64
 # Each version has its own, so two can be built at once.
 work=$PWD/target/packages/$version
 files=$work/files
-# The time of the commit, so two builds of it have the same times.
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-export SOURCE_DATE_EPOCH
 
 # A test build such as 0.2.0-rc.1 sorts before 0.2.0. The .deb and the .rpm mark that with a `~`,
 # and Arch with a letter right after the number. A second `-` would start the package's own number.

@@ -22,6 +22,11 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
     exit 1
 fi
 
+# The time of the commit, so two builds of it have the same times. libjpeg-turbo also puts this date
+# in the program. Both scripts need the same time, because Cargo compiles Cerno again when it changes.
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+export SOURCE_DATE_EPOCH
+
 # Builds Cerno, and puts its files in the folder $1 as they go on a system. The AppImage and the
 # packages hold the same files. CERNO_NOTICES, when set, names licence notices that are made already.
 stage() {
