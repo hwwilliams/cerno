@@ -261,8 +261,9 @@ pub(crate) fn refuse_unmarkable(photo: &Photo) -> io::Result<()> {
         return Ok(());
     }
     let why = match photo.view_only() {
-        Some((format, _)) => format!("{} files can't be marked or turned", format.name()),
-        None => "a duplicate has no sidecar of its own, so it can't be marked or turned".to_owned(),
+        Some((format, _)) => format!("{} files can't be marked, turned or cropped", format.name()),
+        None => "a duplicate has no sidecar of its own, so it can't be marked, turned or cropped"
+            .to_owned(),
     };
     Err(io::Error::new(io::ErrorKind::InvalidInput, why))
 }

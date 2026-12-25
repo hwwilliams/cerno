@@ -147,8 +147,19 @@ struct Found {
     /// The bytes that hold the value, still escaped. An empty element has none.
     value_at: Option<Range<usize>>,
     in_attribute: bool,
+    /// Whether it's in the first description, where the namespaces Cerno declares reach.
+    in_first: bool,
     /// The bytes to cut to remove the field, with the white space before it.
     whole: Range<usize>,
+}
+
+/// How many names use the namespace `ns`.
+#[derive(Debug)]
+struct Uses {
+    ns: String,
+    all: usize,
+    /// Those in the first description and the elements inside it.
+    in_first: usize,
 }
 
 /// What a sidecar holds, as far as Cerno cares. Offsets count from after any byte order mark.
@@ -163,7 +174,7 @@ struct Doc {
     /// them: those on the first top-level description, and any other of its own namespace.
     declared: Vec<(String, Range<usize>)>,
     /// How many element and attribute names use each namespace, Cerno's fields included.
-    uses: Vec<(String, usize)>,
+    uses: Vec<Uses>,
     /// The line end new lines take: the file's own.
     newline: &'static str,
 }
@@ -197,13 +208,17 @@ impl Doc {
         if !self.flag(Field::HasCrop) {
             return None;
         }
-        let number = |field| self.get(field)?.trim().parse::<f64>().ok();
+        let number = |field| {
+            let number = self.get(field)?.trim().parse::<f64>().ok();
+            number.filter(|number| number.is_finite())
+        };
+        let [left, top, right, bottom] = Field::EDGES.map(number);
+        let edges = [left?, top?, right?, bottom?];
         // An app that doesn't tilt crops may leave the angle out.
         if self.get(Field::CropAngle).is_some() && number(Field::CropAngle)? != 0.0 {
             return Some(SavedCrop::Tilted);
         }
-        let [left, top, right, bottom] = Field::EDGES.map(number);
-        Crop::new([left?, top?, right?, bottom?]).map(SavedCrop::Straight)
+        Crop::new(edges).map(SavedCrop::Straight)
     }
 
     fn fields(&self) -> Fields {
@@ -225,21 +240,28 @@ impl Doc {
             && bound_prefix(field.ns(), &self.bindings).is_none()
     }
 
-    fn count_use(&mut self, ns: &str) {
-        match self.uses.iter_mut().find(|(u, _)| u == ns) {
-            Some((_, n)) => *n += 1,
-            None => self.uses.push((ns.to_owned(), 1)),
-        }
+    fn count_use(&mut self, ns: &str, in_first: bool) {
+        let at = self.uses.iter().position(|uses| uses.ns == ns);
+        let at = at.unwrap_or_else(|| {
+            self.uses.push(Uses {
+                ns: ns.to_owned(),
+                all: 0,
+                in_first: 0,
+            });
+            self.uses.len() - 1
+        });
+        self.uses[at].all += 1;
+        self.uses[at].in_first += usize::from(in_first);
     }
 
-    /// Names in `ns` other than the fields Cerno writes.
+    /// Names in `ns` other than the fields Cerno writes, where a declaration of Cerno's reaches. That's
+    /// the first description, or any for its own namespace.
     fn other_uses(&self, ns: &str) -> usize {
-        let all = self
-            .uses
-            .iter()
-            .find(|(u, _)| u == ns)
-            .map_or(0, |(_, n)| *n);
-        all.saturating_sub(self.found.iter().filter(|f| f.field.ns() == ns).count())
+        let anywhere = ns == CERNO_NS;
+        let uses = self.uses.iter().find(|uses| uses.ns == ns);
+        let uses = uses.map_or(0, |uses| if anywhere { uses.all } else { uses.in_first });
+        let ours = self.found.iter().filter(|f| f.field.ns() == ns);
+        uses.saturating_sub(ours.filter(|f| anywhere || f.in_first).count())
     }
 }
 
@@ -301,6 +323,8 @@ fn parse(xml: &str) -> io::Result<Doc> {
     // How deep the open elements are, and the depth of the `rdf:Description` being read.
     let mut depth = 0;
     let mut description: Option<usize> = None;
+    // Whether that's the first one.
+    let mut in_first = false;
     let mut doc = Doc {
         found: Vec::new(),
         insert_at: 0,
@@ -320,8 +344,11 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 scopes.push(declarations(tag)?);
                 let name = tag.name();
                 let (ns, local) = resolve(&scopes, name.as_ref(), true)?;
-                doc.count_use(&ns);
-                count_attribute_uses(&scopes, tag, &mut doc)?;
+                let is_description =
+                    description.is_none() && ns == RDF_NS && local == "Description";
+                in_first |= is_description && !seen_description;
+                doc.count_use(&ns, in_first);
+                count_attribute_uses(&scopes, tag, in_first, &mut doc)?;
                 depth += 1;
                 if description.is_some_and(|d| depth == d + 1) {
                     // A property written as a child element.
@@ -337,13 +364,14 @@ fn parse(xml: &str) -> io::Result<Doc> {
                             value,
                             value_at,
                             in_attribute: false,
+                            in_first,
                             whole: space_before(xml, before)..end,
                         });
                         scopes.pop();
                         depth -= 1;
                         continue;
                     }
-                } else if description.is_none() && ns == RDF_NS && local == "Description" {
+                } else if is_description {
                     // A top-level description. One inside another app's property is part of
                     // that property's value, and its parent counts it already.
                     let first = !seen_description;
@@ -356,6 +384,8 @@ fn parse(xml: &str) -> io::Result<Doc> {
                     read_attributes(xml, &scopes, tag, first, &mut doc)?;
                     if !empty {
                         description = Some(depth);
+                    } else {
+                        in_first = false;
                     }
                 }
                 if empty {
@@ -366,6 +396,7 @@ fn parse(xml: &str) -> io::Result<Doc> {
             Event::End(_) => {
                 if description == Some(depth) {
                     description = None;
+                    in_first = false;
                 }
                 scopes.pop();
                 depth -= 1;
@@ -438,12 +469,13 @@ fn is_declaration(key: &str) -> bool {
 fn count_attribute_uses(
     scopes: &[Vec<(String, String)>],
     tag: &BytesStart,
+    in_first: bool,
     doc: &mut Doc,
 ) -> io::Result<()> {
     for attr in tag.attributes() {
         let attr = attr.map_err(invalid)?;
         if !is_declaration(attr.key.as_ref()) {
-            doc.count_use(&resolve(scopes, attr.key.as_ref(), false)?.0);
+            doc.count_use(&resolve(scopes, attr.key.as_ref(), false)?.0, in_first);
         }
     }
     Ok(())
@@ -521,6 +553,7 @@ fn read_attributes(
             value: value(&attr)?,
             value_at: Some(value_at),
             in_attribute: true,
+            in_first: first,
             whole,
         });
     }
@@ -735,6 +768,10 @@ fn orientation_values(doc: &Doc, orientation: Option<u16>) -> Vec<(Field, Option
 
 /// The fields a crop changes, and what each holds after. None takes the field out.
 fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
+    // Another app may have switched its crop off, and there's nothing to clear then.
+    if crop.is_none() && doc.crop().is_none() && !doc.flag(Field::AddedCrs) {
+        return Vec::new();
+    }
     let edges = crop.map(|crop| crop.edges().map(|edge| edge.to_string()));
     let mut values = vec![
         (Field::HasCrop, flag(crop.is_some())),
@@ -1587,6 +1624,15 @@ mod tests {
         Crop::new(edges).unwrap()
     }
 
+    /// The change that takes away what `change` gave.
+    fn clear(change: Change) -> Change<'static> {
+        match change {
+            Change::Mark(_) => Change::Mark(None),
+            Change::Orientation(_) => Change::Orientation(None),
+            Change::Crop(_) => Change::Crop(None),
+        }
+    }
+
     /// Shaped like a sidecar from Lightroom, with its crop tilted by `angle`. The settings around the
     /// crop's fields aren't Cerno's, and neither are those of the look inside.
     fn lightroom(angle: &str) -> String {
@@ -1670,10 +1716,17 @@ mod tests {
             (r#"crs:CropLeft="0.125""#, r#"crs:CropLeft="0.75""#),
             (r#"crs:CropBottom="0.935714""#, r#"crs:CropBottom="low""#),
             (r#"crs:CropAngle="0""#, r#"crs:CropAngle="level""#),
+            (r#"crs:CropAngle="0""#, r#"crs:CropAngle="NaN""#),
+            (r#"crs:CropAngle="0""#, r#"crs:CropAngle="inf""#),
         ] {
             let off = theirs.replacen(from, to, 1);
             assert_ne!(off, theirs);
             assert_eq!(crop_of(&off), None, "{to}");
+            // There is nothing to clear, and a new crop can take its place.
+            assert_eq!(cropped(&off, None).as_ref(), Some(&off));
+            let new = crop([0.2, 0.3, 0.4, 0.5]);
+            let again = cropped(&off, Some(new)).unwrap();
+            assert_eq!(crop_of(&again), Some(SavedCrop::Straight(new)), "{to}");
         }
     }
 
@@ -1692,6 +1745,25 @@ mod tests {
             assert!(!once.contains("cerno:Created"), "{once}");
             let again = cropped(&once, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
             assert_eq!(cropped(&again, None).as_deref(), Some(original));
+        }
+    }
+
+    /// Some apps write a description for each namespace, as exiftool does.
+    #[test]
+    fn a_namespace_another_description_uses_too_still_gives_back_its_bytes() {
+        let used = [TIFF_NS, CRS_NS, XMP_NS].map(|ns| {
+            format!("  <rdf:Description rdf:about=\"\" xmlns:n=\"{ns}\" n:Theirs=\"1\"/>\n")
+        });
+        let theirs = NO_XMP.replace(" </rdf:RDF>", &format!("{} </rdf:RDF>", used.concat()));
+        for change in [
+            Change::Mark(Some(&Mark::Delete)),
+            Change::Orientation(Some(6)),
+            Change::Crop(Some(crop([0.1, 0.1, 0.9, 0.9]))),
+        ] {
+            let new = with_change(Some(&theirs), change).unwrap().unwrap();
+            assert_ne!(new, theirs);
+            let back = with_change(Some(&new), clear(change)).unwrap();
+            assert_eq!(back.as_ref(), Some(&theirs), "{new}");
         }
     }
 
@@ -1743,11 +1815,6 @@ mod tests {
             Change::Orientation(Some(6)),
             Change::Crop(Some(crop([0.1, 0.05, 0.8, 0.95]))),
         ];
-        let clear = |change| match change {
-            Change::Mark(_) => Change::Mark(None),
-            Change::Orientation(_) => Change::Orientation(None),
-            Change::Crop(_) => Change::Crop(None),
-        };
         let make = |original: Option<&str>, changes: &[Change]| {
             changes
                 .iter()
