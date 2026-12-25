@@ -3,7 +3,7 @@
 //! start finds the lock taken, so it sends its request to the socket and quits.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{Mailbox, Request};
+use crate::lock::Locked;
 
 /// The lock file, which the Cerno that listens holds while it runs.
 const LOCK: &str = "lock";
@@ -54,7 +55,7 @@ pub enum Start {
 #[derive(Debug)]
 pub struct Claimed {
     /// Holds the lock until it's dropped. The system drops it when the process ends, even after a crash.
-    lock: File,
+    lock: Locked,
     listener: UnixListener,
     socket: Socket,
 }
@@ -116,18 +117,18 @@ fn is_between_cernos(e: &io::Error) -> bool {
 /// and this one takes its place.
 fn claim(folder: &Path) -> io::Result<Option<Claimed>> {
     make_private(folder)?;
-    let lock = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .open(folder.join(LOCK))?;
-    match lock.try_lock() {
-        Ok(()) => {}
+    let lock = match Locked::new(file) {
+        Ok(lock) => lock,
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
-    }
+    };
     let path = folder.join(SOCKET);
     if let Err(e) = fs::remove_file(&path)
         && e.kind() != io::ErrorKind::NotFound
@@ -209,7 +210,7 @@ pub struct Server {
     /// The socket that the thread listens on, to wake it when it's to stop.
     listener: UnixListener,
     socket: Socket,
-    lock: Option<File>,
+    lock: Option<Locked>,
 }
 
 impl Claimed {
@@ -431,7 +432,12 @@ mod tests {
     fn a_socket_left_without_its_lock_is_replaced() {
         let (_tmp, folder) = runtime();
         make_private(&folder).unwrap();
-        drop(UnixListener::bind(folder.join(SOCKET)).unwrap());
+        let left = UnixListener::bind(folder.join(SOCKET)).unwrap();
+        // As a program that another test is starting holds until it runs. It would still take the
+        // connection if the socket were only closed (#330).
+        let _copy = left.try_clone().unwrap();
+        rustix::net::shutdown(&left, rustix::net::Shutdown::Read).unwrap();
+        drop(left);
         assert!(UnixStream::connect(folder.join(SOCKET)).is_err());
         let claimed = take_lock(&folder);
         UnixStream::connect(&claimed.socket.path).unwrap();
@@ -684,12 +690,13 @@ mod tests {
         let (server, _) = serve(&folder);
         let mut late = UnixStream::connect(folder.join(SOCKET)).unwrap();
         server.stop.store(true, Ordering::SeqCst);
-        late.write_all(FRONT).unwrap();
-        late.shutdown(Shutdown::Write).unwrap();
-        // Read or not, the request gets no reply, which a later start takes as a Cerno between two.
         late.set_read_timeout(Some(WAIT)).unwrap();
+        // Read or not, the request gets no reply, which a later start takes as a Cerno between two. The
+        // server may even close the connection before the request is written.
         let mut reply = String::new();
-        match late.read_to_string(&mut reply) {
+        let written = late.write_all(FRONT);
+        let ended = written.and_then(|()| late.shutdown(Shutdown::Write));
+        match ended.and_then(|()| late.read_to_string(&mut reply)) {
             Ok(_) => assert_eq!(reply, ""),
             Err(e) => assert!(is_between_cernos(&e), "{e}"),
         }

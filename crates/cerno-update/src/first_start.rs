@@ -15,21 +15,36 @@ const NEWEST_RUN: &str = "newest-version";
 /// written, so nothing tells whether this is the one.
 pub fn first_start_after_update(folder: &Path, current: Version) -> io::Result<bool> {
     fs::create_dir_all(folder)?;
-    let mut file = File::options()
+    let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(folder.join(NEWEST_RUN))?;
+    first_start_in(&file, current)
+}
+
+/// Whether this is the first start of `current` after an older version ran, as `file` tells.
+fn first_start_in(file: &File, current: Version) -> io::Result<bool> {
     // Of two windows that start together, the one with the lock shows the message.
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(false),
         Err(TryLockError::Error(e)) => return Err(e),
     }
+    let first = replace_older(file, current);
+    // Closing the file alone doesn't always let go of the lock. A program that another thread is
+    // starting holds a copy of the file until it runs, and the lock lasts as long as the copy (#330).
+    let _ = file.unlock();
+    first
+}
+
+/// Writes `current` to `file` when that holds an older version or none. Gives whether it held an
+/// older one.
+fn replace_older(mut file: &File, current: Version) -> io::Result<bool> {
     // Longer than any version, so a file that holds something else isn't read whole.
     let mut held = Vec::new();
-    (&file).take(100).read_to_end(&mut held)?;
+    file.take(100).read_to_end(&mut held)?;
     let last = std::str::from_utf8(&held)
         .ok()
         .and_then(|text| Version::parse(text.trim_end()));
@@ -116,7 +131,20 @@ mod tests {
         let other = File::open(tmp.path().join(NEWEST_RUN)).unwrap();
         other.try_lock().unwrap();
         assert!(!first_start_after_update(tmp.path(), v("0.2.0")).unwrap());
-        drop(other);
+        other.unlock().unwrap();
         assert!(first_start_after_update(tmp.path(), v("0.2.0")).unwrap());
+    }
+
+    #[test]
+    fn a_copy_of_the_file_in_a_starting_program_doesnt_keep_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!after(tmp.path(), "0.1.0").0);
+        let path = tmp.path().join(NEWEST_RUN);
+        let file = File::options().read(true).write(true).open(path).unwrap();
+        // Shares the file's lock, as the copy in a program that's starting does.
+        let _copy = file.try_clone().unwrap();
+        assert!(first_start_in(&file, v("0.2.0")).unwrap());
+        drop(file);
+        assert_eq!(after(tmp.path(), "0.3.0"), (true, "0.3.0".to_owned()));
     }
 }
