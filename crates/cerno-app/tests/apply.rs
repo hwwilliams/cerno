@@ -174,9 +174,7 @@ fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
 }
 
 /// Clicks what has this label in the plan until `done`. News of a file from the system can come at any
-/// time, and late on a Mac. Its mark is then read again, so for a moment Apply is off and the dialog is
-/// smaller. A click at a place on the screen could land outside the dialog then, which closes it, so
-/// this one goes straight to the control.
+/// time, and late on a Mac. Its mark is then read again, so for a moment Apply is off and takes no click.
 fn click_until(
     harness: &mut Harness<'_, App>,
     label: &str,
@@ -186,7 +184,7 @@ fn click_until(
     while !done(harness) {
         assert!(Instant::now() < deadline, "{label} never took a click");
         wait_for(harness, label);
-        harness.get_by_label(label).click_accesskit();
+        harness.get_by_label(label).click();
         harness.step();
         // The frame that takes the click still draws the dialog as it was.
         harness.step();
