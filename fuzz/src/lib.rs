@@ -6,7 +6,7 @@ use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use cerno_test_files::{
-    camera_jpeg, camera_raf, developable_raf, gif, private_jpeg, private_raf, raf, solid_jpeg,
+    camera_jpeg, camera_raf, developable_raf, gif, png, private_jpeg, private_raf, raf, solid_jpeg,
 };
 
 pub mod export;
@@ -78,6 +78,7 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("raf", "claims-a-raw.raf", camera_raf()),
         ("gif", "still.gif", gif(24, 16, &[[180, 90, 40]])),
         ("gif", "animated.gif", gif(9, 7, &[[180, 90, 40], [0; 3]])),
+        ("png", "plain.png", png(24, 16, [180, 90, 40])),
         ("develop", "x-t5.raf", developable_raf()),
     ];
     for (name, choices, file) in export::seeds() {
@@ -129,6 +130,15 @@ mod tests {
     fn the_gif_gives_a_thumbnail_and_a_picture() {
         let gif = gif(24, 16, &[[180, 90, 40]]);
         let photo = photo("seed-gif", &[("x.gif", &gif)]);
+        make_thumbnail(&photo).unwrap();
+        let picture = load_picture(&photo, Size::long_side(1000)).unwrap();
+        assert_eq!(picture.full, (24, 16));
+    }
+
+    #[test]
+    fn the_png_gives_a_thumbnail_and_a_picture() {
+        let png = png(24, 16, [180, 90, 40]);
+        let photo = photo("seed-png", &[("x.png", &png)]);
         make_thumbnail(&photo).unwrap();
         let picture = load_picture(&photo, Size::long_side(1000)).unwrap();
         assert_eq!(picture.full, (24, 16));
