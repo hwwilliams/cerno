@@ -46,6 +46,19 @@ impl Crop {
             .expect("a crop turned by 90° is as big as before")
     }
 
+    /// The part of a `width` × `height` picture that this crop keeps, in whole pixels: its left and top,
+    /// then its width and height, which are at least 1.
+    pub(crate) fn pixels(&self, (width, height): (u32, u32)) -> [u32; 4] {
+        let side = |start: f64, end: f64, long: u32| {
+            let at = |edge: f64| (edge * f64::from(long)).round() as u32;
+            let first = at(start).min(long.saturating_sub(1));
+            (first, at(end).max(first + 1) - first)
+        };
+        let (left, wide) = side(self.left, self.right, width);
+        let (top, high) = side(self.top, self.bottom, height);
+        [left, top, wide, high]
+    }
+
     /// This crop of the photo turned by the EXIF `orientation`, as a crop of the stored photo.
     pub fn stored(self, orientation: u16) -> Crop {
         // A quarter turn is taken back by the other one. Every other orientation takes itself back.
@@ -119,6 +132,19 @@ mod tests {
             assert_eq!(turned.edges(), upright, "{orientation}");
             assert_eq!(turned.stored(orientation), crop, "{orientation}");
         }
+    }
+
+    #[test]
+    fn a_crop_keeps_whole_pixels_and_at_least_one() {
+        let pixels = |edges, size| Crop::new(edges).unwrap().pixels(size);
+        assert_eq!(
+            pixels([0.25, 0.5, 0.75, 1.0], (600, 400)),
+            [150, 200, 300, 200]
+        );
+        assert_eq!(pixels([0.0, 0.0, 1.0, 1.0], (7, 5)), [0, 0, 7, 5]);
+        // Less than a pixel wide, in the middle and at the far edge.
+        assert_eq!(pixels([0.5, 0.0, 0.501, 1.0], (10, 10)), [5, 0, 1, 10]);
+        assert_eq!(pixels([0.999, 0.0, 1.0, 1.0], (10, 10)), [9, 0, 1, 10]);
     }
 
     #[test]

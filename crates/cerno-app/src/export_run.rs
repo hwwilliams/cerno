@@ -506,6 +506,7 @@ mod tests {
                 most_bytes: None,
                 from_raf: false,
                 sharpen: false,
+                crop: false,
             },
             metadata: MetadataChoices::default(),
             output,
@@ -649,6 +650,7 @@ mod tests {
                 true => vec![cerno_core::LeftOut::Exif],
                 false => Vec::new(),
             },
+            tilted: false,
         }
     }
 

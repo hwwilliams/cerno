@@ -23,6 +23,7 @@ const EXPORT: Export = Export {
     most_bytes: None,
     from_raf: true,
     sharpen: false,
+    crop: false,
 };
 
 impl Write for Exports {
