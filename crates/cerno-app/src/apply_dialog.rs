@@ -547,7 +547,12 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            let apply = ui.add_enabled(ready, look::finish_button(&text));
+            // With another id while it's off. A press from before a mark was read again would otherwise
+            // apply the plan made since, which nobody has seen.
+            let apply = ui.push_id(("apply", ready), |ui| {
+                ui.add_enabled(ready, look::finish_button(&text))
+            });
+            let apply = apply.inner;
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
@@ -600,6 +605,8 @@ fn thumbnail(
             paint_fitted(ui, texture, frame, egui::Color32::from_gray(tint));
         }
         Thumb::Loading => {}
+        // The spinner goes in the same place.
+        Thumb::Failed if reading => {}
         Thumb::Failed => {
             let side = egui::Vec2::splat(frame.height() / 3.0);
             look::warning_sign(painter, egui::Rect::from_center_size(frame.center(), side));
