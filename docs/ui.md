@@ -25,16 +25,24 @@ The top bar has the Open folder button at its left end. The path of the open fol
 | Keys | Opens the key list | ? |
 
 - Each button does what its key does. Pointing at the button shows the key.
-- Export is off while no folder is open, because its key does nothing then.
+- Full view and Export are off while no folder is open, because their keys do nothing then.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
 - The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
+
+### No folder open
+
+Cerno starts with no folder open, unless it's given one (D-77). An Open folder button then shows in the middle of the window too, and it does what the one in the top bar does. Where the window takes drops, a line under the button says that a folder can also be dropped on it (D-161).
+
+- The folder tree and the filter show once a folder opens.
+- Tab reaches each button, and Enter or Space presses it.
+- The keys that act on photos do nothing.
 
 ### Folder tree
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno starts with no folder open, and an Open folder button then shows in the middle of the window too. The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).

@@ -111,11 +111,25 @@ const TOP_BAR_MARGIN: i8 = 7;
 /// The status bar's update button, once the newer version is in place.
 pub const RESTART: &str = "Restart to update";
 
+/// What the buttons that open a folder say.
+const OPEN_FOLDER: &str = "Open folder";
+
 /// The widest that the current filter's name shows in the top bar and the status bar.
 const FILTER_MAX: f32 = 200.0;
 
 /// The least width of a text that gives way to others in a bar, which shows that it's cut short.
 const CUT_MIN: f32 = 16.0;
+
+/// How high the button in the middle of a window with no folder is, and the space at each end of its
+/// name.
+const START_HEIGHT: f32 = 40.0;
+const START_PADDING: f32 = 22.0;
+
+/// The space between that button and the line under it.
+const START_GAP: f32 = 12.0;
+
+/// The line under that button, where the window takes drops.
+const DROP_LINE: &str = "You can also drop a folder on this window.";
 
 /// The most of the space over the preview that the Show section takes. The tree gets the rest.
 const SHOW_SECTION_MAX: f32 = 0.6;
@@ -319,6 +333,8 @@ pub struct App {
     /// A folder from a later start or dropped on the window, which opens once nothing keeps it
     /// waiting (D-142, D-161).
     waiting: Option<Waiting>,
+    /// The window takes drops, which winit doesn't give on Wayland (D-161).
+    takes_drops: bool,
     /// The path dragged over the window and the hint for it, so the hint looks at the disk once a
     /// drag (D-161).
     hint: Option<(PathBuf, String)>,
@@ -432,6 +448,7 @@ impl App {
             restart: Restart::default(),
             requests: Mailbox::default(),
             waiting: None,
+            takes_drops: true,
             hint: None,
             asked_front: None,
             page_logged: RefCell::default(),
@@ -507,6 +524,12 @@ impl App {
     /// Takes what later starts ask from `requests` (D-140).
     pub fn with_requests(mut self, requests: Mailbox) -> App {
         self.requests = requests;
+        self
+    }
+
+    /// Says that the window takes no drops, so nothing on screen offers it.
+    pub fn without_drops(mut self) -> App {
+        self.takes_drops = false;
         self
     }
 
@@ -818,10 +841,8 @@ impl App {
         let mut clicked = None;
         ui.spacing_mut().interact_size.y = tools::HEIGHT;
         ui.horizontal(|ui| {
-            if ui.button("Open folder").clicked()
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
-            {
-                self.open_picked(folder);
+            if ui.button(OPEN_FOLDER).clicked() {
+                self.pick_folder();
             }
             // The buttons keep their width and their place, and the path gets the rest.
             let gap = ui.spacing().item_spacing.x;
@@ -1137,7 +1158,7 @@ impl App {
             return;
         }
         let Some(scan) = &self.scan else {
-            ui.centered_and_justified(|ui| ui.weak("Open a folder to start."));
+            self.start_page(ui);
             return;
         };
         let scanned = scan.scanned();
@@ -1181,6 +1202,28 @@ impl App {
         let film = ui.clip_rect().with_min_y(picture.bottom());
         ui.painter().rect_filled(film, 0.0, look::FILM);
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.strip(ui));
+    }
+
+    /// What a window with no folder shows: a button in its middle that opens one (D-77), and where the
+    /// window takes drops, a line under it that says so.
+    fn start_page(&mut self, ui: &mut egui::Ui) {
+        let space = ui.available_rect_before_wrap();
+        let text = look::bold_text(OPEN_FOLDER);
+        let width = look::text_width(ui, text, egui::TextStyle::Button) + 2.0 * START_PADDING;
+        let button = egui::Rect::from_center_size(space.center(), egui::vec2(width, START_HEIGHT));
+        let button = button.round_ui();
+        let clicked = ui.put(button, look::finish_button(OPEN_FOLDER)).clicked();
+        if self.takes_drops {
+            let line = space.with_min_y(button.bottom() + START_GAP);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| {
+                ui.vertical_centered(|ui| ui.weak(DROP_LINE));
+            });
+        }
+        if clicked {
+            self.pick_folder();
+            // Draw this frame again, so the button doesn't show for a frame once a folder is open.
+            ui.ctx().request_discard("a folder may be open now");
+        }
     }
 
     /// The current photo's picture, fit to `rect`. The thumbnail stands in while it loads. It never
@@ -1736,7 +1779,7 @@ impl App {
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
     /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
     /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
-    /// open. Gives whether any key acted.
+    /// open. With no folder open, Enter is for the control with the focus. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or one let go of then would stay down.
         ctx.input_mut(|input| self.held_keys.update(input));
@@ -1769,6 +1812,10 @@ impl App {
             let apply = *key == egui::Key::Enter && command;
             // A key pressed after the one that opens a dialog is for the dialog.
             if self.dialog_open() || !plain && !undo && !apply {
+                return true;
+            }
+            // Full view has nothing to show, so Enter presses a button.
+            if *key == egui::Key::Enter && plain && self.scan.is_none() {
                 return true;
             }
             if *key == egui::Key::U && !*repeat {
@@ -2354,6 +2401,13 @@ impl App {
 }
 
 impl App {
+    /// Asks for a folder with the system's picker, and opens the one picked.
+    fn pick_folder(&mut self) {
+        if let Some(folder) = (self.settings.pick_folder)(None) {
+            self.open_picked(folder);
+        }
+    }
+
     /// Opens a folder picked with Open folder. It takes the place of one waiting to open (D-142).
     fn open_picked(&mut self, folder: PathBuf) {
         self.requests.take();
@@ -2577,12 +2631,13 @@ impl eframe::App for App {
         self.update_window_title(&ui.ctx().clone());
         // Enter switches full view, and with Ctrl or Cmd it opens Apply marks. egui also takes it as a
         // click on the widget with keyboard focus, such as Open folder, so that widget gives up its
-        // focus first.
+        // focus first. With no folder open there's no full view, so there Enter is that click.
         let ctx = ui.ctx().clone();
         let enter = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
-                    if modifiers.is_none() || modifiers.matches_exact(egui::Modifiers::COMMAND))
+                    if modifiers.is_none() && self.scan.is_some()
+                        || modifiers.matches_exact(egui::Modifiers::COMMAND))
             })
         });
         if enter && self.has_keys(&ctx) {
@@ -2607,12 +2662,15 @@ impl eframe::App for App {
             .frame(bar)
             .show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("tree")
-            .resizable(true)
-            .default_size(250.0)
-            .min_size(200.0)
-            .max_size(500.0)
-            .show(ui, |ui| self.side(ui));
+        // With no folder there's nothing to show in it, and the button is then in the window's middle.
+        if self.scan.is_some() {
+            egui::Panel::left("tree")
+                .resizable(true)
+                .default_size(250.0)
+                .min_size(200.0)
+                .max_size(500.0)
+                .show(ui, |ui| self.side(ui));
+        }
         let around = egui::Frame::central_panel(ui.style()).fill(look::VIEW);
         egui::CentralPanel::default()
             .frame(around)
@@ -5498,6 +5556,95 @@ mod tests {
         assert_eq!(pick(1000), after_ten);
     }
 
+    /// The button in the middle of a window with no folder, rather than the one in the top bar.
+    fn middle_button<'a>(harness: &'a Harness<'_, App>) -> Option<egui_kittest::Node<'a>> {
+        let mut buttons = harness.query_all_by_label(OPEN_FOLDER);
+        buttons.find(|button| button.rect().top() > 100.0)
+    }
+
+    #[test]
+    fn the_button_in_the_middle_opens_a_folder_with_the_mouse_and_the_keyboard() {
+        let tmp = shoot(&["a.jpg"]);
+        for key in [None, Some(egui::Key::Enter), Some(egui::Key::Space)] {
+            let mut harness = empty_window([900.0, 700.0]);
+            harness.run();
+            assert!(
+                harness
+                    .query_by_label("No photos in this folder.")
+                    .is_none()
+            );
+            let at = middle_button(&harness).unwrap().rect().center();
+            assert!((at.x - 450.0).abs() < 1.0, "{at}");
+            // The picker is closed without a folder first.
+            for picked in [None, Some(tmp.path().to_path_buf())] {
+                let folder = picked.clone();
+                harness.state_mut().settings.pick_folder = Box::new(move |_| folder.clone());
+                match key {
+                    None => middle_button(&harness).unwrap().click(),
+                    Some(key) => {
+                        // Tab reaches it last.
+                        for _ in 0..20 {
+                            if middle_button(&harness).unwrap().is_focused() {
+                                break;
+                            }
+                            harness.key_press(egui::Key::Tab);
+                            harness.run();
+                        }
+                        assert!(middle_button(&harness).unwrap().is_focused());
+                        harness.key_press(key);
+                    }
+                }
+                harness.step();
+                assert!(!harness.state().full_view);
+                assert_eq!(harness.state().root, picked);
+                assert_eq!(middle_button(&harness).is_some(), picked.is_none());
+            }
+            step_until(&mut harness, |h| {
+                h.query_by_label_contains("a  ·").is_some()
+            });
+        }
+    }
+
+    #[test]
+    fn a_window_with_no_folder_offers_a_drop_only_where_it_takes_one() {
+        for takes_drops in [true, false] {
+            let app = App::new(&egui::Context::default(), None, None);
+            let app = if takes_drops {
+                app
+            } else {
+                app.without_drops()
+            };
+            let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+            harness.run();
+            assert_eq!(harness.query_by_label(DROP_LINE).is_some(), takes_drops);
+        }
+    }
+
+    #[test]
+    fn with_no_folder_the_keys_for_photos_do_nothing() {
+        let mut harness = empty_window([900.0, 700.0]);
+        harness.run();
+        for key in [
+            egui::Key::Enter,
+            egui::Key::E,
+            egui::Key::X,
+            egui::Key::Num1,
+            egui::Key::U,
+            egui::Key::Z,
+            egui::Key::OpenBracket,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowDown,
+            egui::Key::End,
+            egui::Key::Escape,
+        ] {
+            harness.key_press(key);
+            harness.run();
+            let app = harness.state();
+            assert!(!app.full_view && !app.dialog_open(), "{key:?}");
+            assert!(middle_button(&harness).is_some(), "{key:?}");
+        }
+    }
+
     /// A window that starts on `folder` with what egui kept in `last`, saved and read again as eframe
     /// does when Cerno closes and starts.
     fn restarted(last: &Harness<'_, App>, folder: &Path) -> Harness<'static, App> {
@@ -5621,7 +5768,6 @@ mod tests {
             let app = harness.state_mut();
             app.current.pick(&app.rows, 199);
             app.reveal = true;
-
             assert!(on_screen(&mut harness));
             switch(&mut harness);
             harness.state_mut().pick_filter(Filter::Unmarked);
@@ -6458,6 +6604,7 @@ mod tests {
         harness.run_ok();
         assert_eq!(restart.take(), Some(None));
     }
+
     #[test]
     fn stop_and_closing_the_window_both_stop_a_download() {
         use crate::installing::{Installer, Step};
@@ -6571,7 +6718,6 @@ mod tests {
     #[test]
     fn a_folder_with_no_name_shows_its_path() {
         assert_eq!(display_name(Path::new("/")), "/");
-
         assert_eq!(display_name(Path::new("/shoots/a")), "a");
     }
 
