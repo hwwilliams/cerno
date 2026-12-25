@@ -2,6 +2,7 @@
 //! No real window or display is needed.
 
 use std::fs::{self, File};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,16 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
+
+/// How far a frame moves the window's clock, in seconds. With egui_kittest's own quarter of a second,
+/// a few frames more change what the window does: a mouse button held down for four is no click any
+/// more, and full view's button hides after eight. How many `Harness::run` draws depends on how fast
+/// the photos load.
+const FRAME: f32 = 1.0 / 60.0;
+
+/// The most frames that `Harness::run` draws. That's enough for thumbnails coming in and a fade of 20
+/// frames, and takes less than the 0.8 seconds that a click may last.
+const MOST_FRAMES: u64 = 45;
 
 /// Empty photo files under a temp folder. Each sorts by its modified time, given in minutes.
 fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
@@ -48,11 +59,10 @@ fn start(
     set_up: impl FnOnce(App) -> App + 'static,
 ) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
-    // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
-    // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
-        .with_max_steps(30)
+        .with_max_steps(MOST_FRAMES)
+        .with_step_dt(FRAME)
         .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), cache)));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
@@ -62,6 +72,11 @@ fn start(
     }
     harness.run();
     harness
+}
+
+/// Draws frames until `seconds` have passed on the window's clock.
+fn let_pass(harness: &mut Harness<'_, App>, seconds: f32) {
+    harness.run_steps((seconds / FRAME).ceil() as usize);
 }
 
 #[test]
@@ -352,8 +367,8 @@ fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
         source: egui::MouseWheelSource::Unknown,
         modifiers: egui::Modifiers::NONE,
     });
-    // The scroll eases into place over a few frames.
-    harness.run_steps(30);
+    // The scroll eases into place.
+    let_pass(harness, 1.0);
 }
 
 /// A folder of `count` empty photos, p0000 and on, in that order.
@@ -485,12 +500,12 @@ fn a_key_scrolls_the_strip_to_the_current_photo() {
     let mut harness = open(tmp.path());
     assert!(harness.query_by_label_contains("p2999  ·").is_none());
     harness.key_press(egui::Key::End);
-    // The scroll eases into place over a few frames.
-    harness.run_steps(30);
+    // The scroll eases into place.
+    let_pass(&mut harness, 1.0);
     harness.get_by_label_contains("p2999  ·");
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
     harness.key_press(egui::Key::Home);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label_contains("p0000  ·");
 }
 
@@ -502,7 +517,7 @@ fn a_key_that_stays_put_scrolls_back_to_the_current_photo() {
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
     // p0000 is current already, so Home doesn't move it.
     harness.key_press(egui::Key::Home);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label_contains("p0000  ·");
 }
 
@@ -753,10 +768,10 @@ fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
     let tmp = numbered(40);
     let mut harness = open(tmp.path());
     harness.key_press(egui::Key::End);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     let strip_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
     harness.key_press(egui::Key::G);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     // The grid scrolled to the current photo, and its picture moved under the tree.
     harness.get_by_label("p0039 · JPG only");
     harness.get_by_label_contains("p0039  ·");
@@ -772,9 +787,9 @@ fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
     assert!(grid_picture.right() < strip_picture.left());
     // Back to the start in the grid, so the strip, still at the end, has to scroll to it.
     harness.key_press(egui::Key::Home);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.key_press(egui::Key::G);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label("p0000 · JPG only");
     harness.get_by_label_contains("p0000  ·");
     assert!(harness.query_by_label_contains("p0039  ·").is_none());
@@ -798,7 +813,7 @@ fn a_down_pressed_as_the_window_narrows_moves_by_the_new_row() {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }));
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     let top = harness.get_by_label_contains("p0000  ·").rect().top();
     let columns = (0..40)
         .filter(|i| {
@@ -856,7 +871,7 @@ fn g_held_down_switches_once_and_a_move_with_it_takes_a_whole_row() {
         key(egui::Key::G, false),
         key(egui::Key::ArrowDown, false),
     ]);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     let top = harness.get_by_label_contains("p0000  ·").rect().top();
     let columns = (0..40)
         .filter(|i| {
@@ -873,7 +888,7 @@ fn g_held_down_switches_once_and_a_move_with_it_takes_a_whole_row() {
         harness.run();
     }
     harness.key_press(egui::Key::ArrowDown);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label(&format!("p{columns:04} · JPG only"));
 }
 
@@ -1591,9 +1606,9 @@ fn u_with_no_unmarked_photo_left_leaves_a_scrolled_strip_where_it_is() {
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
     // One that goes to a photo brings it into view.
     press(&mut harness, egui::Key::End);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::U);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label_contains("p0000  ·");
 }
 
@@ -2037,9 +2052,7 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     harness
         .get_by_label(&format!("Show {name}, 1 photo"))
         .hover();
-    harness.run();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    harness.run();
+    let_pass(&mut harness, 1.0);
     harness.get_by_label(&settings.targets[0].name);
 }
 
@@ -2048,6 +2061,7 @@ type Pressed = (egui::Key, egui::Modifiers);
 const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
 const D: Pressed = (egui::Key::D, egui::Modifiers::NONE);
 const UNDO: Pressed = (egui::Key::Z, egui::Modifiers::COMMAND);
+const SHIFT_Z: Pressed = (egui::Key::Z, egui::Modifiers::SHIFT);
 
 /// Presses the keys and lets them go, all in the next frame. The harness gives each event sent the
 /// other way a frame of its own.
@@ -3444,7 +3458,7 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
         wait_for_split_photo_at_4_times_fit(&mut harness);
         harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
-        harness.run_steps(12);
+        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_fit(&mut harness);
     }
 }
@@ -3496,7 +3510,7 @@ fn a_two_finger_swipe_does_nothing_at_fit() {
         egui::MouseWheelSource::Momentum,
     ] {
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
-        harness.run_steps(12);
+        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_fit(&mut harness);
     }
 }
@@ -3577,7 +3591,7 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
     harness.get_by_label("Exit full view");
-    harness.run_steps(12);
+    let_pass(&mut harness, 3.0);
     assert!(harness.query_by_label("Exit full view").is_none());
     assert_eq!(
         harness.output().platform_output.cursor_icon,
@@ -3588,7 +3602,7 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
     harness.event(egui::Event::Zoom(1.2));
     harness.run_steps(2);
     harness.get_by_label("Exit full view");
-    harness.run_steps(12);
+    let_pass(&mut harness, 3.0);
     assert!(harness.query_by_label("Exit full view").is_none());
 
     harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
@@ -3631,7 +3645,7 @@ fn full_view_keys_step_and_ignore_g_and_up_down() {
     }
 
     harness.key_press(egui::Key::Enter);
-    harness.run_steps(30);
+    let_pass(&mut harness, 1.0);
     harness.get_by_label("p0039 · JPG only");
     harness.get_by_label_contains("p0039  ·");
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
@@ -3902,10 +3916,10 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
     let cursor = |harness: &Harness<'_, App>| harness.output().platform_output.cursor_icon;
     for (opens, _) in DIALOGS {
         // Long enough for full view to hide the pointer.
-        harness.run_steps(200);
+        let_pass(&mut harness, 3.0);
         assert_eq!(cursor(&harness), egui::CursorIcon::None);
         press(&mut harness, opens);
-        harness.run_steps(200);
+        let_pass(&mut harness, 3.0);
         assert_ne!(cursor(&harness), egui::CursorIcon::None);
         press(&mut harness, egui::Key::Escape);
     }
@@ -4516,8 +4530,9 @@ fn a_square_marks_the_focus_point_in_every_view_while_the_details_show() {
     }
 }
 
-/// Waits until macOS has told of the photos written a moment before the folder opened. They load again
-/// then, and Shift+Z does nothing until they have.
+/// Waits until macOS has told of the photos written a moment before the folder opened, which then load
+/// again. It's for the tests that press Shift+Z in one frame with other keys, which `press_shift_z`
+/// can't do.
 fn let_late_news_pass(harness: &mut Harness<'_, App>) {
     let opened = Instant::now();
     while cfg!(target_os = "macos") && opened.elapsed() < Duration::from_secs(3) {
@@ -4526,11 +4541,34 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
     }
 }
 
-/// Shift+Z, pressed with the mouse at `mouse`.
+/// Draws frames until the photo has loaded since it last turned or changed. Shift+Z does nothing
+/// before that.
+fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
+    // Takes in the news since the last frame, which can be a while ago.
+    harness.step();
+    until(harness, "the photo as it is now", |harness| {
+        !harness.state().is_outdated()
+    });
+}
+
+/// Shift+Z, pressed with the mouse at `mouse`, once the photo is up to date. News of its file can come
+/// at any time, so the key is pressed again when that came in the key's own frame.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
-    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Z);
-    harness.run();
+    for _ in 0..10 {
+        wait_until_up_to_date(harness);
+        press_in_one_frame(harness, &[SHIFT_Z]);
+        // The frame gets one pass, since a second one could take in news after the key had worked.
+        let one = NonZeroUsize::MIN;
+        let passes = (harness.ctx).options_mut(|o| std::mem::replace(&mut o.max_passes, one));
+        harness.step();
+        (harness.ctx).options_mut(|o| o.max_passes = passes);
+        if !harness.state().is_outdated() {
+            harness.run();
+            return;
+        }
+    }
+    panic!("news of the photo kept coming");
 }
 
 #[test]
@@ -4547,7 +4585,6 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     ]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    let_late_news_pass(&mut harness);
     // b first, at fit, so its details are there when it's stepped to while zoomed.
     for (key, picture) in [
         (egui::Key::D, "Picture of b"),
@@ -4590,7 +4627,6 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
 #[test]
 fn shift_z_with_no_focus_point_zooms_like_z() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
-    let_late_news_pass(&mut harness);
     wait_for_split_photo_at_fit(&mut harness);
     // At 100%, the seam 100 points from the pointer at fit is 400 points away.
     press_shift_z(&mut harness, egui::pos2(400.0, 350.0));
@@ -4610,26 +4646,25 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     let_late_news_pass(&mut harness);
     press(&mut harness, egui::Key::I);
     wait_for_label(&mut harness, FOCUS);
-    let shift = egui::Modifiers::SHIFT;
     let press_all = |harness: &mut Harness<'_, App>, keys: &[Pressed]| {
+        wait_until_up_to_date(harness);
         press_in_one_frame(harness, keys);
         harness.run();
     };
-    let (z, esc) = (egui::Key::Z, egui::Key::Escape);
-    let none = egui::Modifiers::NONE;
+    let [z, esc] = [egui::Key::Z, egui::Key::Escape].map(|key| (key, egui::Modifiers::NONE));
     // Zoomed already, Shift+Z stays zoomed, so Esc goes back to fit rather than leave full view.
-    press_all(&mut harness, &[(z, none), (z, shift), (esc, none)]);
+    press_all(&mut harness, &[z, SHIFT_Z, esc]);
     wait_for_split_photo_at_fit(&mut harness);
     assert!(harness.query_by_label("Open folder").is_none());
     // Shift+Z then Z is back at fit, and another Z goes to the mouse.
-    press_all(&mut harness, &[(z, shift), (z, none)]);
+    press_all(&mut harness, &[SHIFT_Z, z]);
     wait_for_split_photo_at_fit(&mut harness);
     harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
-    press_all(&mut harness, &[(z, shift), (z, none), (z, none)]);
+    press_all(&mut harness, &[SHIFT_Z, z, z]);
     let seam = [((794.0, 350.0), RED), ((806.0, 350.0), BLUE)];
     wait_for_pixels(&mut harness, &seam, |_| true);
     press(&mut harness, egui::Key::Escape);
-    press_all(&mut harness, &[(z, none), (z, shift)]);
+    press_all(&mut harness, &[z, SHIFT_Z]);
     assert!(focus_at(&harness, egui::pos2(500.0, 350.0)));
 }
 
@@ -4640,10 +4675,9 @@ fn a_photo_that_wont_load_doesnt_zoom_so_esc_leaves_full_view() {
     let mut harness = open(tmp.path());
     let plain = |key| (key, egui::Modifiers::NONE);
     let (z, esc) = (plain(egui::Key::Z), plain(egui::Key::Escape));
-    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
     for keys in [
         &[z, esc][..],
-        &[shift_z, esc],
+        &[SHIFT_Z, esc],
         &[plain(egui::Key::A), z, D, esc],
     ] {
         press(&mut harness, egui::Key::Home);
@@ -4696,10 +4730,12 @@ fn g_after_shift_z_and_esc_in_one_frame_switches_the_layout_when_they_left_full_
     wait_for_label(&mut harness, "Picture of a");
     let strip = harness.get_by_label("Picture of a").rect();
     enter_full_view(&mut harness);
+    let_late_news_pass(&mut harness);
     wait_for_label(&mut harness, "Picture of a");
     // Its details have loaded, and they have no focus point.
     wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
     press(&mut harness, egui::Key::Z);
+    wait_until_up_to_date(&mut harness);
     let none = egui::Modifiers::NONE;
     harness.input_mut().events.extend([
         // Out to fit, as Z does, then out of full view, then to the grid.
@@ -4844,7 +4880,6 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
     // Focused a quarter of the way in from the left.
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
     let (_tmp, mut harness) = open_full_photo(photo);
-    let_late_news_pass(&mut harness);
     let turns: [(&[Pressed], _, _, _); 2] = [
         (&[RIGHT], RED, BLUE, 0.25),
         (&[LEFT, LEFT], BLUE, RED, 0.75),
@@ -4868,7 +4903,6 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
 #[test]
 fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_point() {
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
-    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
     let esc = (egui::Key::Escape, egui::Modifiers::NONE);
     let plain = exposed_jpeg((1, 250), 28, 400);
     for (photo, loaded, zooms) in [
@@ -4879,8 +4913,9 @@ fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_poin
         let_late_news_pass(&mut harness);
         press(&mut harness, egui::Key::I);
         wait_for_label(&mut harness, loaded);
+        wait_until_up_to_date(&mut harness);
         // Esc leaves full view when Shift+Z did nothing, and goes back to fit when it zoomed.
-        press_in_one_frame(&mut harness, &[RIGHT, shift_z, esc]);
+        press_in_one_frame(&mut harness, &[RIGHT, SHIFT_Z, esc]);
         harness.run();
         let left = harness.query_by_label("Open folder").is_some();
         assert_eq!(left, !zooms);

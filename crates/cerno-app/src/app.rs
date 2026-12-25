@@ -1202,7 +1202,7 @@ impl App {
 
     /// Whether the current photo turned or changed, and its picture or details are still the ones from
     /// before.
-    fn is_outdated(&self) -> bool {
+    pub fn is_outdated(&self) -> bool {
         self.current.key().is_some_and(|key| {
             self.changed.contains(key)
                 || self.marks.is_turning(key)
