@@ -1,7 +1,7 @@
 //! Cerno, a fast photo culling app. `cerno [folder or photo]` opens the folder, or the photo's folder at
 //! that photo (D-176). With neither, it opens the last folder when Settings says so, or else a window
 //! with none (D-77). On Linux, a Cerno that's already open opens it instead, and `--new-window` starts a
-//! window of its own (D-140).
+//! window of its own (D-140). Cerno also starts itself as a helper to draw an SVG (D-182).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use cerno_app::{update, window_fit};
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
-use cerno_core::{Cache, Settings, Trash, settings, state};
+use cerno_core::{Cache, Settings, Trash, settings, state, svg};
 use cerno_update::{Place, Version, first_start_after_update};
 use log::LevelFilter;
 
@@ -59,6 +59,11 @@ fn full_path(given: PathBuf) -> PathBuf {
 }
 
 fn main() -> eframe::Result {
+    // Before anything else, since a helper is no Cerno of its own: it has no window, log or marker.
+    if let Some(code) = svg::run_helper(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
+    svg::use_helper(this_program());
     let args = Args::parse(std::env::args_os().skip(1));
     #[cfg(target_os = "linux")]
     let one_window = {
@@ -193,6 +198,14 @@ fn main() -> eframe::Result {
     // The window logs "Closed" as it goes, so this is for a window that never opened.
     log::logger().flush();
     ended
+}
+
+/// What starts this same Cerno again. On Linux, it still does after an update has replaced the file.
+fn this_program() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        return "/proc/self/exe".into();
+    }
+    std::env::current_exe().unwrap_or_else(|_| "cerno".into())
 }
 
 /// Hands the window what the Mac asks Cerno to open, as a later start does on Linux (D-160). Gives

@@ -50,6 +50,13 @@ pub fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     file
 }
 
+/// An SVG of `width` × `height`, with `parts` in it.
+pub fn svg(width: u32, height: u32, parts: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{parts}</svg>"#
+    )
+}
+
 /// A WebP of `width` × `height` pixels, all one colour.
 pub fn webp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut file = Vec::new();
