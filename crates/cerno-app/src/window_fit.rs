@@ -16,8 +16,8 @@ const BARS: f32 = 120.0;
 /// The part of [`BARS`] that the title bar takes.
 const TITLE_BAR: f32 = 28.0;
 
-/// The largest size for the inside of the window on a Wayland system, in egui's points. None on X11 and
-/// on a Mac, which need the window first.
+/// The largest size for the inside of the window on a Wayland system, in egui's points. None on X11,
+/// where [`fit_to_screen`] needs the window first, and on a Mac.
 pub fn room() -> Option<Vec2> {
     #[cfg(target_os = "linux")]
     return wayland::room().map(|room| room / saved_zoom());
@@ -53,8 +53,8 @@ pub fn limit(builder: ViewportBuilder, room: Vec2) -> ViewportBuilder {
 }
 
 /// Shrinks a window that's larger than its screen, and moves it so that both its title bar and its
-/// bottom edge show. It's for X11 and the Mac, where the window hasn't shown yet at this point and
-/// eframe hears of the new size.
+/// bottom edge show. It's for X11, where the window hasn't shown yet at this point and eframe hears of
+/// the new size. macOS fits a window beside the Dock and the menu bar by itself.
 pub fn fit_to_screen(cc: &eframe::CreationContext<'_>) {
     let window = cc
         .winit_window()

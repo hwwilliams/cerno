@@ -124,7 +124,7 @@ fn main() -> eframe::Result {
             add_window(&details, cc);
             let display = cc.display_handle();
             let wayland = display.is_ok_and(|display| on_wayland(&display.as_raw()));
-            if !wayland {
+            if cfg!(target_os = "linux") && !wayland {
                 window_fit::fit_to_screen(cc);
             }
             #[cfg(target_os = "macos")]
