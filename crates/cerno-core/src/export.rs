@@ -53,12 +53,12 @@ pub enum Source {
 }
 
 /// The upright sRGB picture to save for `photo`, and where it came from. A pair starts from its camera
-/// JPEG, or from its RAF when `export.from_raf` says so (D-23). A RAF gives its preview when that
-/// is big enough for the size asked for, and its developed raw when it isn't (D-67). The picture is
-/// turned by the orientation in the sidecar, or else by the camera's (D-105). With `export.crop`, it's
-/// then cut to the sidecar's crop (D-04), and a sidecar that can't be read is an error. It's cut out
-/// before the picture is shrunk, so nothing outside the crop shows at its edges, and the size asked for is that of the cropped picture. So a
-/// crop of a RAF can need the raw where the whole photo wouldn't.
+/// JPEG, or from its RAF when `export.from_raf` says so (D-23). A RAF gives its preview when that is
+/// big enough for the size asked for, and its developed raw when it isn't (D-67). The picture is turned
+/// by the orientation in the sidecar, or else by the camera's (D-105). With `export.crop`, it's then
+/// cut to the sidecar's crop (D-04), and a sidecar that can't be read is an error. It's cut out before
+/// the picture is shrunk, so nothing outside the crop shows at its edges, and the size asked for is
+/// that of the cropped picture. So a crop of a RAF can need the raw where the whole photo wouldn't.
 pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source)> {
     made_picture(photo, export).map(|made| (made.rgb, made.source))
 }
