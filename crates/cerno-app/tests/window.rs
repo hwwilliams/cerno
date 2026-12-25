@@ -4687,10 +4687,10 @@ fn a_dialog_fades_in_within_a_tenth_of_a_second() {
 #[test]
 fn a_dialog_takes_a_key_or_a_click_before_it_has_faded_in() {
     let tmp = numbered(3);
-    let mut harness = open_with_fades(tmp.path());
     let by_key = |harness: &mut Harness<'_, App>| harness.key_press(egui::Key::Escape);
     let by_click = |harness: &mut Harness<'_, App>| harness.get_by_label("Cancel").click();
     for close in [by_key, by_click] {
+        let mut harness = open_with_fades(tmp.path());
         tap(&mut harness, egui::Key::Comma, egui::Modifiers::NONE);
         let opened = clock(&harness);
         assert!((0.01..0.9).contains(&shade(&harness)));
