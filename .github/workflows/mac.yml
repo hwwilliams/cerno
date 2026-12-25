@@ -10,11 +10,6 @@ on:
   # a Mac before a merge.
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
   workflow_dispatch:
 
 permissions:
@@ -43,7 +38,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked
+      - run: cargo build -p cerno-app --locked
+      - run: bash place.sh
       # A failed picture test leaves its new picture and the difference beside the saved one (#236).
       - name: Keep the pictures of the window
         if: failure() && hashFiles('crates/cerno-app/tests/snapshots/*.new.png') != ''

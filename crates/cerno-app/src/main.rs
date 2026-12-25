@@ -15,7 +15,7 @@ use cerno_app::app::App;
 use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
-use cerno_app::update;
+use cerno_app::{update, window_fit};
 use cerno_core::crash::{self, Ending, Marker, Reports};
 use cerno_core::log_file::{self, Homes, LogFile};
 use cerno_core::system_info::{Details, Latest};
@@ -96,6 +96,8 @@ fn main() -> eframe::Result {
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
     let given = args.path;
+    // Asked before the window is made, because eframe only knows how large the whole screen is (#349).
+    let room = window_fit::room();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
@@ -103,7 +105,11 @@ fn main() -> eframe::Result {
             // The window's icon, where the system takes it from the window (D-96).
             .with_icon(window_icon())
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size(cerno_app::app::MIN_SIZE),
+            .with_min_inner_size(cerno_app::app::MIN_SIZE)
+            .with_clamp_size_to_monitor_size(room.is_none()),
+        window_builder: room.map(|room| -> eframe::WindowBuilderHook {
+            Box::new(move |builder| window_fit::limit(builder, room))
+        }),
         ..Default::default()
     };
     let place = Place::of_this_copy();
@@ -116,6 +122,11 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             opens.store(true, Ordering::Relaxed);
             add_window(&details, cc);
+            let display = cc.display_handle();
+            let wayland = display.is_ok_and(|display| on_wayland(&display.as_raw()));
+            if !wayland && std::env::var_os("CERNO_NOFIT").is_none() {
+                window_fit::fit_to_screen(cc);
+            }
             #[cfg(target_os = "macos")]
             cerno_app::menu::show();
             let cache = open_cache(&settings).map(Arc::new);
@@ -129,11 +140,10 @@ fn main() -> eframe::Result {
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
-            let display = cc.display_handle();
             let app = app
                 .with_requests(requests)
                 .with_last_folder(cc.storage)
-                .with_drops(display.map_or(true, |display| takes_drops(&display.as_raw())));
+                .with_drops(!wayland);
             let mut app = app
                 .with_checker(update::github())
                 .with_install(offer, asked);
@@ -396,9 +406,10 @@ fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
     log::info!("{}\n{}", now.graphics_line(), now.screens_line());
 }
 
-/// Whether a window on `display` takes what's dropped on it. winit gives it no drops on Wayland (D-161).
-fn takes_drops(display: &RawDisplayHandle) -> bool {
-    !matches!(display, RawDisplayHandle::Wayland(_))
+/// Whether `display` is Wayland's. There winit gives the window no drops (D-161), and the window can't
+/// choose its place.
+fn on_wayland(display: &RawDisplayHandle) -> bool {
+    matches!(display, RawDisplayHandle::Wayland(_))
 }
 
 /// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
@@ -559,12 +570,12 @@ mod tests {
     }
 
     #[test]
-    fn a_window_takes_drops_except_on_wayland() {
+    fn only_wayland_counts_as_wayland() {
         use eframe::wgpu::rwh::{AppKitDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
         let wayland = WaylandDisplayHandle::new(std::ptr::NonNull::dangling());
-        assert!(!takes_drops(&wayland.into()));
-        assert!(takes_drops(&XlibDisplayHandle::new(None, 0).into()));
-        assert!(takes_drops(&AppKitDisplayHandle::new().into()));
+        assert!(on_wayland(&wayland.into()));
+        assert!(!on_wayland(&XlibDisplayHandle::new(None, 0).into()));
+        assert!(!on_wayland(&AppKitDisplayHandle::new().into()));
     }
 
     #[test]
