@@ -1591,7 +1591,7 @@ impl App {
     }
 
     /// The outline of the current photo's saved crop, while the shot details show. The picture is drawn in
-    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (O-20).
+    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (D-184).
     fn crop_outline(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
@@ -1876,7 +1876,7 @@ impl App {
 
     /// Starts crop mode on the current photo, or in it, goes on to the next kind of crop. A photo that
     /// can't be cropped gets a message that says why. So does one with a tilted crop, which Cerno leaves
-    /// as it is (O-20).
+    /// as it is (D-184).
     fn crop_key(&mut self, ctx: &egui::Context) {
         if let Some(mode) = &mut self.crop_mode {
             mode.step();
@@ -3871,7 +3871,7 @@ fn folder_row(
     }
 }
 
-/// Why the photo can't be cropped, when its crop is tilted (O-20).
+/// Why the photo can't be cropped, when its crop is tilted (D-184).
 fn tilted_crop(photo: &Photo) -> String {
     let name = photo.base().to_string_lossy();
     format!(

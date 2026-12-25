@@ -334,7 +334,7 @@ pub struct Exported {
     /// The blocks of the photo's metadata the file doesn't have, since Cerno couldn't read them
     /// well enough to remove what was chosen.
     pub left_out: Vec<LeftOut>,
-    /// Whether the photo was exported whole, since its crop is tilted (O-20).
+    /// Whether the photo was exported whole, since its crop is tilted (D-184).
     pub tilted: bool,
 }
 
