@@ -151,12 +151,7 @@ impl Open {
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            // With another id while it's off. A press from before a mark was read again would otherwise
-            // clear the marks read since, which nobody has seen.
-            let clear = ui.push_id(("clear", ready), |ui| {
-                ui.add_enabled(ready, look::finish_button("Clear marks"))
-            });
-            let clear = clear.inner;
+            let clear = dialog::finish_button(ui, ready, "Clear marks");
             if clear.clicked() {
                 clicked = Some(Click::Clear);
             }

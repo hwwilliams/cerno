@@ -5144,6 +5144,12 @@ mod tests {
         assert_eq!(app.marks.get(&day1.join("c.jpg")), Some(&Mark::Delete));
     }
 
+    /// Waits until the marks set or cleared so far are in their sidecars.
+    fn wait_until_written(harness: &Harness<'_, App>) {
+        let written = harness.state().marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
     /// The window with the Clear marks dialog open on `a.jpg` and `b.jpg`, both marked for delete. With
     /// `filter`, the dialog names it, which takes a second line.
     fn clear_open_on_two(filter: bool) -> (tempfile::TempDir, Harness<'static, App>) {
@@ -5196,8 +5202,7 @@ mod tests {
             assert_eq!(clear_and_buttons(&harness), before);
             click_with(&mut harness, at, egui::PointerButton::Primary);
             step_until(&mut harness, |harness| !harness.state().clear.is_open());
-            let written = harness.state().marks.when_written();
-            written.recv_timeout(Duration::from_secs(10)).unwrap();
+            wait_until_written(&harness);
             assert!(!sidecars.iter().any(|sidecar| sidecar.exists()));
         }
     }
@@ -5219,8 +5224,7 @@ mod tests {
             assert_eq!(clear_and_buttons(&harness), before);
             harness.key_press(egui::Key::Enter);
             step_until(&mut harness, |harness| !harness.state().clear.is_open());
-            let written = harness.state().marks.when_written();
-            written.recv_timeout(Duration::from_secs(10)).unwrap();
+            wait_until_written(&harness);
             assert_eq!(cerno_core::read_mark(&a).unwrap(), None);
             assert!(!tmp.path().join("b.xmp").exists());
             // Undo brings back the mark that was read last, and never the one before it.
@@ -5228,8 +5232,7 @@ mod tests {
             step_until(&mut harness, |harness| {
                 harness.query_by_label("Cleared marks restored.").is_some()
             });
-            let written = harness.state().marks.when_written();
-            written.recv_timeout(Duration::from_secs(10)).unwrap();
+            wait_until_written(&harness);
             assert_eq!(cerno_core::read_mark(&a).unwrap(), now);
         }
     }

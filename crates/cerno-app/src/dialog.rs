@@ -37,6 +37,16 @@ pub fn show<T>(
     modal
 }
 
+/// The button that finishes a dialog about marks, on when `ready`. It has another id while it's off. A
+/// press from before a mark was read again would otherwise act on the marks read since, which nobody has
+/// seen.
+pub fn finish_button(ui: &mut egui::Ui, ready: bool, text: &str) -> egui::Response {
+    ui.push_id(("finish", ready), |ui| {
+        ui.add_enabled(ready, look::finish_button(text))
+    })
+    .inner
+}
+
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
 /// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
 /// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. `on_back`

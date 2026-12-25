@@ -553,12 +553,7 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            // With another id while it's off. A press from before a mark was read again would otherwise
-            // apply the plan made since, which nobody has seen.
-            let apply = ui.push_id(("apply", ready), |ui| {
-                ui.add_enabled(ready, look::finish_button(&text))
-            });
-            let apply = apply.inner;
+            let apply = dialog::finish_button(ui, ready, &text);
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
