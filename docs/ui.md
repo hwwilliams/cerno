@@ -7,7 +7,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
-- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind, each shot detail and the photo's place in the status bar have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind, each shot detail and the photo's place in the view have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -212,7 +212,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 │                                                  100% │ ← only while zoomed
 │              picture fills the window                 │
 │                                                       │
-│ DSCF1234  1/250  f/2.8  ISO 400              Delete   │ ← overlay, can be hidden
+│ DSCF1234  1/250  f/2.8  ISO 400     Delete   31 of 48 │ ← overlay, can be hidden
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -229,7 +229,9 @@ The status bar shows the current photo's file name, file kind, shutter, aperture
 The overlay is light text along the bottom of the picture, on a dark shade that fades out above it. It shows in the browser view and in full view.
 - It is on when Cerno starts, and I turns it off and on.
 - Settings picks its details (D-117). A detail the photo doesn't have is left out.
-- The photo's mark sits at the right end.
+- The photo's mark sits at the right end of the last line.
+- In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.
+- The mark and the place show even when Settings has no detail picked.
 - The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
 - Clicks and drags go through it to the picture.
 

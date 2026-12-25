@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cerno_core::Detail;
 use eframe::egui::{self, Color32, FontId};
 
-use crate::list::TagTexts;
+use crate::list::{self, TagTexts};
 use crate::{look, slots};
 
 /// A picture narrower than this, such as the preview under the folder tree, gets the small sizes, so
@@ -53,12 +53,21 @@ impl Sizes {
 const TAG_PADDING: egui::Vec2 = egui::vec2(6.0, 1.0);
 
 /// The photo's mark, on a tag of colour `fill` with its text in `ink`. The text is the first of
-/// `texts` that fits a line. The tag sits at the right end of its line, so it stays put while
-/// stepping.
+/// `texts` that fits a line. The tag sits at the right end of its line, or before the photo's place,
+/// so it stays put while stepping.
 pub struct Tag<'a> {
     pub texts: TagTexts<'a>,
     pub fill: Color32,
     pub ink: Color32,
+}
+
+/// The photo's place in the view, at the right end of the last line. The block's last line is always
+/// at the bottom of the picture, so the place stays put while stepping, with a tag or without.
+pub struct Place {
+    pub text: String,
+    /// The longest text of any photo in the folder. The place takes the room for it, so the tag stays
+    /// put too.
+    pub longest: String,
 }
 
 /// A text laid out, and where its left top goes in the block of text.
@@ -66,22 +75,35 @@ struct Placed {
     galley: Arc<egui::Galley>,
     at: egui::Pos2,
     colour: Color32,
-    /// The colour of the tag it's on.
-    fill: Option<Color32>,
+    part: Part,
 }
 
-/// Draws the `details` and the `tag` over the bottom of the picture in `space`, on as many lines as
-/// they need. A detail too wide for a line is cut short, and lines the picture has no height for are
-/// left out.
-pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], tag: Option<Tag>) {
+/// What a text is.
+enum Part {
+    Detail,
+    /// The mark, on a tag of this colour.
+    Tag(Color32),
+    Place,
+}
+
+/// Draws the `details`, the `tag` and the `place` over the bottom of the picture in `space`, on as many
+/// lines as they need. A detail too wide for a line is cut short, and lines the picture has no height
+/// for are left out.
+pub fn show(
+    ui: &mut egui::Ui,
+    space: egui::Rect,
+    details: &[(Detail, String)],
+    tag: Option<Tag>,
+    place: Option<Place>,
+) {
     let sizes = Sizes::for_space(space);
     let room = space.size() - 2.0 * sizes.margin;
     if room.x <= 0.0 {
         return;
     }
-    let mut placed = place(ui, details, tag, room.x, &sizes);
+    let mut placed = lay_out(ui, details, tag, place, room.x, &sizes);
     let line = ui.text_style_height(&sizes.style);
-    placed.retain(|part| part.at.y + line <= room.y);
+    placed.retain(|text| text.at.y + line <= room.y);
     let Some(last) = placed.last() else {
         return;
     };
@@ -96,33 +118,46 @@ pub fn show(ui: &mut egui::Ui, space: egui::Rect, details: &[(Detail, String)], 
     let painter = ui.painter_at(clip.with_min_y(space.top()));
     painter.add(shade(shaded, sizes.fade));
     let origin = block.min.to_vec2() + sizes.margin;
-    let texts = placed.iter().map(|part| part.galley.text());
+    let texts = (placed.iter())
+        .filter(|text| !matches!(text.part, Part::Place))
+        .map(|text| text.galley.text());
     let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
-    let label = format!("Shot details: {}", texts.join(", "));
-    for part in placed {
-        let at = part.at + origin;
-        if let Some(fill) = part.fill {
-            let tag = egui::Rect::from_min_size(at, part.galley.size()).expand2(TAG_PADDING);
-            painter.rect_filled(tag, 2.0, fill);
-        }
-        painter.galley(at, part.galley, part.colour);
+    let read_out = |id: &str, rect: egui::Rect, label: &str| {
+        let id = ui.make_persistent_id(id);
+        let response = ui.interact(rect, id, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+    };
+    if !texts.is_empty() {
+        let label = format!("Shot details: {}", texts.join(", "));
+        read_out("shot details", block.intersect(space), &label);
     }
-    let id = ui.make_persistent_id("shot details");
-    let response = ui.interact(block.intersect(space), id, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    for text in placed {
+        let rect = egui::Rect::from_min_size(text.at + origin, text.galley.size());
+        match text.part {
+            Part::Detail => {}
+            Part::Tag(fill) => {
+                painter.rect_filled(rect.expand2(TAG_PADDING), 2.0, fill);
+            }
+            Part::Place => read_out("place", rect, &list::place_label(text.galley.text())),
+        }
+        painter.galley(rect.min, text.galley, text.colour);
+    }
 }
 
-/// Lays the details and the tag out in lines `width` wide.
-fn place(
+/// Lays the details, the tag and the place out in lines `width` wide.
+fn lay_out(
     ui: &egui::Ui,
     details: &[(Detail, String)],
     tag: Option<Tag>,
+    place: Option<Place>,
     width: f32,
     sizes: &Sizes,
 ) -> Vec<Placed> {
     let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
     let regular = sizes.style.resolve(ui.style());
     let bold = FontId::new(regular.size, look::bold());
+    // The place is dimmer, as in the status bar.
+    let (grey, dim) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
     let mut at = egui::Pos2::ZERO;
     // Gives a part `wide` its place: after the one before it, or on a new line when it doesn't fit.
     let mut next = |wide: f32| {
@@ -137,7 +172,7 @@ fn place(
     for (detail, text) in details {
         let (font, colour) = match detail {
             Detail::FileName => (&bold, Color32::WHITE),
-            _ => (&regular, ui.visuals().text_color()),
+            _ => (&regular, grey),
         };
         let truncate = Some(egui::TextWrapMode::Truncate);
         let galley = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()))
@@ -147,23 +182,42 @@ fn place(
             // Its digits can change without moving what's after it (D-110).
             at: next(slots::fit(ui, text, font)),
             colour,
-            fill: None,
+            part: Part::Detail,
         });
     }
-    if let Some(Tag { texts, fill, ink }) = tag {
-        let room = width - 2.0 * TAG_PADDING.x;
+    // The tag and the place go on one line, at its right end.
+    let place = place.map(|Place { text, longest }| {
+        let galley = ui.painter().layout_no_wrap(text, regular.clone(), dim);
+        (galley, slots::fit(ui, &longest, &regular))
+    });
+    let right = (place.as_ref()).map_or(width, |(_, slot)| width - slot - gap.x);
+    let tag = tag.and_then(|Tag { texts, fill, ink }| {
         // With no room for any of them, the tag has no text. Its colour still shows the mark.
         let texts = texts.chain(std::iter::once(String::new()));
-        if let Some(galley) = look::first_that_fits(ui, texts, room, &sizes.style) {
-            let wide = galley.size().x + 2.0 * TAG_PADDING.x;
-            let left = width - TAG_PADDING.x - galley.size().x;
-            placed.push(Placed {
-                galley,
-                at: egui::pos2(left, next(wide).y),
-                colour: ink,
-                fill: Some(fill),
-            });
-        }
+        let room = right - 2.0 * TAG_PADDING.x;
+        look::first_that_fits(ui, texts, room, &sizes.style).map(|galley| (galley, fill, ink))
+    });
+    let room = match (&tag, &place) {
+        (Some((tag, ..)), _) => tag.size().x + 2.0 * TAG_PADDING.x + width - right,
+        (None, Some((_, slot))) => *slot,
+        (None, None) => return placed,
+    };
+    let top = next(room).y;
+    if let Some((galley, fill, ink)) = tag {
+        placed.push(Placed {
+            at: egui::pos2(right - TAG_PADDING.x - galley.size().x, top),
+            galley,
+            colour: ink,
+            part: Part::Tag(fill),
+        });
+    }
+    if let Some((galley, _)) = place {
+        placed.push(Placed {
+            at: egui::pos2(width - galley.size().x, top),
+            galley,
+            colour: dim,
+            part: Part::Place,
+        });
     }
     placed
 }
@@ -183,4 +237,97 @@ fn shade(block: egui::Rect, fade: f32) -> egui::Mesh {
     mesh.add_triangle(start, start + 1, start + 2);
     mesh.add_triangle(start + 1, start + 2, start + 3);
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slots::tests::in_a_window;
+
+    /// Where the texts go in lines `width` wide, for a photo at `place` in a folder of 3,000, with a
+    /// mark that shows as `tag` when it has one. The place is the last.
+    fn laid_out(ui: &egui::Ui, width: f32, tag: Option<&str>, place: &str) -> Vec<egui::Rect> {
+        let details = [
+            (Detail::FileName, "DSCF0001-a-name-given-by-another-app"),
+            (Detail::FileKind, "RAF+JPG"),
+            (Detail::Exposure, "1/250"),
+            (Detail::Lens, "XF16-55mmF2.8 R LM WR II"),
+            (Detail::CaptureTime, "2026-12-20 14:03:27"),
+        ]
+        .map(|(detail, text)| (detail, text.to_owned()));
+        let tag = tag.map(|text| Tag {
+            texts: Box::new([text, "2"].map(str::to_owned).into_iter()),
+            fill: look::MOVE,
+            ink: look::ON_MOVE,
+        });
+        let place = Place {
+            text: place.into(),
+            longest: "3000 of 3000".into(),
+        };
+        let space = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
+        let sizes = Sizes::for_space(space);
+        let placed = lay_out(ui, &details, tag, Some(place), width, &sizes);
+        assert!(matches!(placed.last().unwrap().part, Part::Place));
+        let rect = |text: Placed| {
+            let rect = egui::Rect::from_min_size(text.at, text.galley.size());
+            match text.part {
+                Part::Tag(_) => rect.expand2(egui::vec2(TAG_PADDING.x, 0.0)),
+                _ => rect,
+            }
+        };
+        placed.into_iter().map(rect).collect()
+    }
+
+    #[test]
+    fn no_text_covers_another_and_the_place_ends_the_last_line() {
+        in_a_window(|ui| {
+            for width in (150..1200).step_by(5).map(|width| width as f32) {
+                for tag in [None, Some("2 A target with a long name")] {
+                    let at = format!("{tag:?} at {width}");
+                    let rects = laid_out(ui, width, tag, "3000 of 3000");
+                    let place = rects.last().unwrap();
+                    assert!((place.right() - width).abs() < 0.1, "{at}: {place}");
+                    for (i, text) in rects.iter().enumerate() {
+                        for next in &rects[i + 1..] {
+                            let above = text.bottom() <= next.top();
+                            let before = text.top() == next.top() && text.right() < next.left();
+                            assert!(above || before, "{at}: {text} {next}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_place_gets_a_line_of_its_own_only_when_it_has_no_room_beside_the_details() {
+        in_a_window(|ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let slots = ["2026-12-20 14:03:27", "3000 of 3000"];
+            let [last_slot, place_slot] = slots.map(|text| slots::fit(ui, text, &font));
+            let mut seen = Vec::new();
+            for width in (SMALL_BELOW as u16..1200).map(f32::from) {
+                let sizes = Sizes::for_space(egui::Rect::EVERYTHING);
+                let rects = laid_out(ui, width, None, "3000 of 3000");
+                let (last, place) = (rects[rects.len() - 2], rects[rects.len() - 1]);
+                let has_room = last.left() + last_slot + sizes.gap.x + place_slot <= width;
+                assert_eq!(last.top() == place.top(), has_room, "at {width}");
+                seen.push(has_room);
+            }
+            assert!(seen.contains(&true) && seen.contains(&false));
+        });
+    }
+
+    #[test]
+    fn the_tag_stays_put_whatever_the_place() {
+        in_a_window(|ui| {
+            let tag = |place| {
+                let rects = laid_out(ui, 700.0, Some("2 Family"), place);
+                rects[rects.len() - 2]
+            };
+            for place in ["7 of 9", "999 of 3000", "1111 of 3000"] {
+                assert_eq!(tag(place), tag("3000 of 3000"), "{place}");
+            }
+        });
+    }
 }
