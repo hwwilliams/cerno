@@ -159,7 +159,7 @@ The window tests check labels, so a panel that moves or a color that changes sti
 
 - the window with no folder open;
 - the strip and the grid;
-- full view with clipped highlights on;
+- full view with clipped highlights on, and full view zoomed in;
 - the Apply marks dialog, the export dialog and Settings;
 - the crash warning.
 
