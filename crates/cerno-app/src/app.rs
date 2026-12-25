@@ -4317,8 +4317,7 @@ mod tests {
 
     /// Where the Apply marks dialog and its Apply button are.
     fn plan_and_apply(harness: &Harness<'_, App>) -> (egui::Rect, egui::Rect) {
-        let id = egui::Id::unique("apply marks");
-        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
         (dialog, harness.get_by_label("Apply 2 marks").rect())
     }
 
@@ -4433,8 +4432,10 @@ mod tests {
 
     #[test]
     fn enter_leaves_the_plan_open_while_a_mark_is_read_again() {
-        // `a` is left out, or both are. Apply is off then, so Back has the keyboard from before.
-        for (left_out, apply) in [(&["a"][..], "Apply 1 mark"), (&["a", "b"], "Apply")] {
+        // `a` is left out, or both are. Apply is off then, so Back has the keyboard from before. `b` is
+        // further down than the list shows, so its group is unticked.
+        let group = "Move to the trash, x, 1 photo, 1 file";
+        for (left_out, apply) in [(&["a"][..], "Apply 1 mark"), (&["a", group], "Apply")] {
             let (tmp, mut harness) = plan_open_with_others();
             for name in left_out {
                 harness.get_by_label(name).click();
@@ -4525,6 +4526,254 @@ mod tests {
             assert!(!harness.state().apply.is_open());
             assert!(tmp.path().join("a.jpg").exists() && tmp.path().join("x/b.jpg").exists());
         }
+    }
+
+    #[test]
+    fn ticking_the_marks_in_other_folders_moves_neither_the_plan_nor_its_buttons() {
+        let others: Vec<String> = (0..24).map(|i| format!("y{}/{i:02}", i % 3)).collect();
+        let names = others.iter().map(|name| format!("{name}.jpg"));
+        let names: Vec<String> = names
+            .chain(["x/b.jpg", "z/c.jpg"].map(str::to_owned))
+            .collect();
+        let tmp = shoot(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        mark_deletes(
+            tmp.path(),
+            &others.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let b = cerno_core::pair([tmp.path().join("x/b.jpg")]).remove(0);
+        cerno_core::write_mark(&b, Some(&Mark::Move("./picks".into()))).unwrap();
+        // The longest name of a filter that fits in one line only while the box isn't ticked.
+        let name = "Photos to print for the family album";
+        for (size, filter, here) in [
+            ([1000.0, 800.0], false, true),
+            ([1000.0, 800.0], true, true),
+            ([1000.0, 800.0], false, false),
+            (MIN_SIZE, true, true),
+        ] {
+            let mut app = with_picks(tmp.path());
+            app.settings.in_use.targets[0].name = name.into();
+            app.select_folder(tmp.path().join(if here { "x" } else { "z" }));
+            if filter {
+                app.pick_filter(Filter::Target(list::full("./picks").into_owned()));
+            }
+            read_marks(&mut app);
+            let (tick, before) = match here {
+                true => ("Include marks in other folders (24)", "Apply 1 mark"),
+                false => ("Include marks in other folders (25)", "Apply"),
+            };
+            let mut harness = plan_open(app, tick);
+            harness.set_size(size.into());
+            harness.run();
+            let places = |harness: &Harness<'_, App>, apply: &str| {
+                let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
+                let buttons = ["Back", apply].map(|label| harness.get_by_label(label).rect());
+                let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+                assert!(window.contains_rect(dialog), "{dialog:?}");
+                assert!(buttons.iter().all(|button| dialog.contains_rect(*button)));
+                (dialog, buttons)
+            };
+            let start = places(&harness, before);
+            for apply in ["Apply 25 marks", before] {
+                harness.get_by_label(tick).click();
+                harness.run();
+                assert_eq!(places(&harness, apply), start, "{size:?} {filter} {here}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_plan_gets_as_high_as_its_photos_need_when_the_box_was_ticked_before_they_were_read() {
+        let names: Vec<String> = (0..14).map(|i| format!("x/{i:02}")).collect();
+        let others: Vec<String> = (0..14).map(|i| format!("w/{i:02}")).collect();
+        let all: Vec<&str> = names.iter().chain(&others).map(String::as_str).collect();
+        let tmp = shoot(
+            &all.iter()
+                .map(|n| format!("{n}.jpg"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        mark_deletes(tmp.path(), &all);
+        let tick = "Include marks in other folders (14)";
+        let heights = [false, true].map(|early| {
+            let mut app = with_picks(tmp.path());
+            app.select_folder(tmp.path().join("x"));
+            read_marks(&mut app);
+            let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+            harness.set_size(egui::vec2(1000.0, 800.0));
+            harness.run();
+            let keys: Vec<_> = names
+                .iter()
+                .map(|n| tmp.path().join(format!("{n}.jpg")))
+                .collect();
+            harness.state_mut().marks.forget(&keys);
+            harness.state_mut().apply.open();
+            harness.step();
+            harness.state_mut().marks.forget(&keys);
+            harness.run_steps(4);
+            if early {
+                harness.get_by_label(tick).click();
+                harness.run_steps(4);
+            }
+            read_afresh(&mut harness);
+            let before = crate::dialog::rect(&harness.ctx, "apply marks");
+            harness.get_by_label(tick).click();
+            harness.run();
+            assert_eq!(crate::dialog::rect(&harness.ctx, "apply marks"), before);
+            // Three rows of photos.
+            assert!(before.height() > 3.0 * 88.0, "{early}: {before:?}");
+            before
+        });
+        assert_eq!(heights[0], heights[1]);
+    }
+
+    #[test]
+    fn the_plan_leaves_no_room_for_other_folders_that_turn_out_to_have_no_marks() {
+        let tmp = shoot(&["w/a.jpg", "x/b.jpg"]);
+        let mut app = with_picks(tmp.path());
+        app.select_folder(tmp.path().join("x"));
+        read_marks(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let height = |harness: &mut Harness<'_, App>| {
+            harness.run_steps(4);
+            crate::dialog::rect(&harness.ctx, "apply marks").height()
+        };
+        harness.state_mut().apply.open();
+        let before = height(&mut harness);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        let a = tmp.path().join("w/a.jpg");
+        harness.state_mut().marks.forget([&a]);
+        harness.state_mut().apply.open();
+        harness.step();
+        harness.state_mut().marks.forget([&a]);
+        assert!(height(&mut harness) > before);
+        rebuild_next(&mut harness);
+        step_until(&mut harness, |harness| {
+            let none = harness.query_by_label("Include marks in other folders (0)");
+            none.is_some()
+        });
+        assert_eq!(height(&mut harness), before);
+    }
+
+    /// The window on `a.jpg` and `b.jpg`, both marked for delete, once `open` has opened a dialog. The
+    /// mark of `a.jpg` isn't read yet, and stays so until `read_afresh`.
+    fn opened_before_a_is_read(
+        open: impl Fn(&mut App),
+    ) -> (tempfile::TempDir, Harness<'static, App>) {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.run();
+        let a = tmp.path().join("a.jpg");
+        harness.state_mut().marks.forget([&a]);
+        open(harness.state_mut());
+        harness.step();
+        let_go_of_a(tmp.path(), &mut harness);
+        assert!(harness.query_by_label("Reading marks…").is_some());
+        (tmp, harness)
+    }
+
+    #[test]
+    fn enter_leaves_the_plan_open_until_the_marks_are_read() {
+        let (tmp, mut harness) = opened_before_a_is_read(|app| app.apply.open());
+        harness.get_by_label("b").click();
+        harness.run_steps(4);
+        for _ in 0..2 {
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(4);
+            assert!(harness.state().apply.is_open() && !harness.state().apply.is_running());
+            assert!(harness.state().apply.has_changes());
+        }
+        read_afresh(&mut harness);
+        assert!(harness.state().apply.has_changes());
+        assert!(has_keyboard(&harness, "Apply 1 mark"));
+        assert!(tmp.path().join("a.jpg").exists());
+    }
+
+    #[test]
+    fn enter_leaves_clear_marks_open_until_the_marks_are_read() {
+        let (tmp, mut harness) = opened_before_a_is_read(|app| app.clear.open());
+        for again in [false, true] {
+            if again {
+                let_go_of_a(tmp.path(), &mut harness);
+            }
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(4);
+            assert!(harness.state().clear.is_open(), "{again}");
+            read_afresh(&mut harness);
+            assert!(is_clear_on(&harness) && clear_button(&harness).accesskit_node().is_focused());
+        }
+        assert!(tmp.path().join("a.xmp").exists() && tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
+    fn enter_presses_the_button_that_leaves_once_the_user_moved_the_keyboard_there() {
+        let (_tmp, mut plan) = opened_before_a_is_read(|app| app.apply.open());
+        let (_other, mut clear) = opened_before_a_is_read(|app| app.clear.open());
+        for (harness, label) in [(&mut plan, "Back"), (&mut clear, "Cancel")] {
+            harness.get_by_label(label).focus();
+            harness.run_steps(4);
+            assert!(has_keyboard(harness, label));
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(4);
+            assert!(!harness.state().apply.is_open() && !harness.state().clear.is_open());
+        }
+    }
+
+    #[test]
+    fn enter_goes_neither_to_cancel_nor_to_the_button_that_opened_clear_marks() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.run();
+        harness.get_by_label("Clear all").focus();
+        harness.run();
+        let a = tmp.path().join("a.jpg");
+        harness.state_mut().marks.forget([&a]);
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        let_go_of_a(tmp.path(), &mut harness);
+        assert!(harness.state().clear.is_open());
+        // The button behind the dialog doesn't have the keyboard any more.
+        assert_eq!(harness.ctx.memory(egui::Memory::focused), None);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert!(harness.state().clear.is_open());
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_on_apply_doesnt_stop_it() {
+        let (tmp, mut harness) = plan_open_with_others();
+        // Two frames of a test are half a second apart.
+        (harness.ctx).options_mut(|options| options.input_options.max_double_click_delay = 2.0);
+        // Stop comes in the same corner.
+        let at = plan_and_apply(&harness).1.right_center() - egui::vec2(8.0, 0.0);
+        // The first click comes while Apply is off, so that the test says when the marks are written.
+        harness
+            .state_mut()
+            .marks
+            .forget(&[tmp.path().join("a.jpg")]);
+        click_with(&mut harness, at, egui::PointerButton::Primary);
+        assert!(!harness.state().apply.is_running());
+        let ctx = harness.ctx.clone();
+        let (tell, written) = mpsc::channel();
+        let stopping = harness.state_mut().apply.start_once(&ctx, written);
+        harness.step();
+        assert!(harness.get_by_label("Stop").rect().contains(at));
+        click_with(&mut harness, at, egui::PointerButton::Primary);
+        assert!(!stopping());
+        // A click of its own stops it.
+        harness.run_steps(60);
+        click_with(&mut harness, at, egui::PointerButton::Primary);
+        assert!(stopping());
+        drop(tell);
     }
 
     /// Whether the window sent `command` in its last frame.
@@ -5180,8 +5429,7 @@ mod tests {
 
     /// Where the Clear marks dialog and its two buttons are.
     fn clear_and_buttons(harness: &Harness<'_, App>) -> [egui::Rect; 3] {
-        let id = egui::Id::unique("clear marks");
-        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let dialog = crate::dialog::rect(&harness.ctx, "clear marks");
         let cancel = harness.get_by_label("Cancel").rect();
         [dialog, clear_button(harness).rect(), cancel]
     }
