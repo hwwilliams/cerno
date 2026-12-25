@@ -103,7 +103,7 @@ pub fn show(
     }
     let mut placed = lay_out(ui, details, tag, place, room.x, &sizes);
     let line = ui.text_style_height(&sizes.style);
-    placed.retain(|part| part.at.y + line <= room.y);
+    placed.retain(|text| text.at.y + line <= room.y);
     let Some(last) = placed.last() else {
         return;
     };
@@ -122,13 +122,13 @@ pub fn show(
         .filter(|text| !matches!(text.part, Part::Place))
         .map(|text| text.galley.text());
     let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
-    let label = format!("Shot details: {}", texts.join(", "));
     let read_out = |id: &str, rect: egui::Rect, label: &str| {
         let id = ui.make_persistent_id(id);
         let response = ui.interact(rect, id, egui::Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
     };
     if !texts.is_empty() {
+        let label = format!("Shot details: {}", texts.join(", "));
         read_out("shot details", block.intersect(space), &label);
     }
     for text in placed {
@@ -156,6 +156,7 @@ fn lay_out(
     let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
     let regular = sizes.style.resolve(ui.style());
     let bold = FontId::new(regular.size, look::bold());
+    let grey = ui.visuals().text_color();
     let mut at = egui::Pos2::ZERO;
     // Gives a part `wide` its place: after the one before it, or on a new line when it doesn't fit.
     let mut next = |wide: f32| {
@@ -170,7 +171,7 @@ fn lay_out(
     for (detail, text) in details {
         let (font, colour) = match detail {
             Detail::FileName => (&bold, Color32::WHITE),
-            _ => (&regular, ui.visuals().text_color()),
+            _ => (&regular, grey),
         };
         let truncate = Some(egui::TextWrapMode::Truncate);
         let galley = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()))
@@ -185,36 +186,35 @@ fn lay_out(
     }
     // The tag and the place go on one line, at its right end.
     let place = place.map(|Place { text, longest }| {
-        let colour = ui.visuals().text_color();
-        let galley = ui.painter().layout_no_wrap(text, regular.clone(), colour);
-        (galley, slots::fit(ui, &longest, &regular), colour)
+        let galley = ui.painter().layout_no_wrap(text, regular.clone(), grey);
+        (galley, slots::fit(ui, &longest, &regular))
     });
-    let place_room = place.as_ref().map_or(0.0, |(_, slot, _)| slot + gap.x);
-    let mut line_top = None;
-    if let Some(Tag { texts, fill, ink }) = tag {
-        let right = width - place_room;
-        let room = right - 2.0 * TAG_PADDING.x;
+    let place_room = place.as_ref().map_or(0.0, |(_, slot)| slot + gap.x);
+    let right = width - place_room;
+    let tag = tag.and_then(|Tag { texts, fill, ink }| {
         // With no room for any of them, the tag has no text. Its colour still shows the mark.
         let texts = texts.chain(std::iter::once(String::new()));
-        if let Some(galley) = look::first_that_fits(ui, texts, room, &sizes.style) {
-            let wide = galley.size().x + 2.0 * TAG_PADDING.x;
-            let left = right - TAG_PADDING.x - galley.size().x;
-            let top = next(wide + place_room).y;
-            line_top = Some(top);
-            placed.push(Placed {
-                galley,
-                at: egui::pos2(left, top),
-                colour: ink,
-                part: Part::Tag(fill),
-            });
-        }
+        let room = right - 2.0 * TAG_PADDING.x;
+        look::first_that_fits(ui, texts, room, &sizes.style).map(|galley| (galley, fill, ink))
+    });
+    if tag.is_none() && place.is_none() {
+        return placed;
     }
-    if let Some((galley, slot, colour)) = place {
-        let top = line_top.unwrap_or_else(|| next(slot).y);
+    let tag_room = (tag.as_ref()).map_or(0.0, |(tag, ..)| tag.size().x + 2.0 * TAG_PADDING.x);
+    let top = next(tag_room + place_room).y;
+    if let Some((galley, fill, ink)) = tag {
+        placed.push(Placed {
+            at: egui::pos2(right - TAG_PADDING.x - galley.size().x, top),
+            galley,
+            colour: ink,
+            part: Part::Tag(fill),
+        });
+    }
+    if let Some((galley, _)) = place {
         placed.push(Placed {
             at: egui::pos2(width - galley.size().x, top),
             galley,
-            colour,
+            colour: grey,
             part: Part::Place,
         });
     }

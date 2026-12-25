@@ -1650,15 +1650,14 @@ fn the_place_in_full_view_stays_put_from_a_marked_photo_to_one_without_a_mark() 
     for size in [[width, height], [1200.0, 800.0], [260.0, height]] {
         harness.set_size(size.into());
         press(&mut harness, egui::Key::Home);
-        let at = |harness: &Harness<'_, App>| {
-            let label = format!("Photo {}", place(harness).unwrap());
+        let at = |harness: &Harness<'_, App>, n: usize| {
+            let label = format!("Photo {n} of 4");
             harness.get_by_label(&label).rect().right_center()
         };
-        let first = at(&harness);
+        let first = at(&harness, 1);
         for n in 2..=4 {
             press(&mut harness, egui::Key::D);
-            assert_eq!(place(&harness), Some(format!("{n} of 4")));
-            let off = at(&harness).distance(first);
+            let off = at(&harness, n).distance(first);
             assert!(off < 0.1, "{n} of 4 at {size:?} is off by {off}");
         }
     }
