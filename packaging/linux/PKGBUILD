@@ -27,6 +27,7 @@ depends=(
 )
 optdepends=(
     'ca-certificates: look for a newer version'
+    'desktop-file-utils: list Cerno among the apps that open photos'
     'xdg-desktop-portal: choose a folder in a dialog'
     'xdg-utils: open a photo in another app'
 )
