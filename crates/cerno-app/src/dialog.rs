@@ -255,7 +255,7 @@ pub fn rect(ctx: &egui::Context, name: &str) -> egui::Rect {
     ctx.memory(|memory| memory.area_rect(id)).unwrap()
 }
 
-/// Makes the window as small as it gets (D-177), and presses Tab, and then Shift+Tab, until the focus is
+/// Makes the window as small as it gets (D-177), and presses Shift+Tab, and then Tab, until the focus is
 /// back where it started. Checks that all of each control on the way is in view, and that there are at
 /// least `least` of them.
 #[cfg(test)]
@@ -264,7 +264,8 @@ pub fn tab_shows_each_control<T>(harness: &mut egui_kittest::Harness<'_, T>, lea
     harness.run();
     let focused = |ctx: &egui::Context| ctx.memory(egui::Memory::focused).unwrap();
     let start = focused(&harness.ctx);
-    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+    // Shift+Tab goes first, while the end of what scrolls is still out of view.
+    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::NONE] {
         let mut moves = 0;
         loop {
             harness.key_press_modifiers(modifiers, egui::Key::Tab);
@@ -364,6 +365,11 @@ mod tests {
         for button in ["Done", "Top"] {
             assert_eq!(tab(&mut harness), (end, button.to_owned()));
         }
+
+        // A screen reader moves the focus with neither Tab nor a click.
+        harness.get_by_label("0").focus();
+        harness.run();
+        assert_eq!(state(&harness), (0.0, "0".to_owned()));
     }
 
     #[test]
