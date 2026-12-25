@@ -6789,29 +6789,32 @@ mod tests {
 
     #[test]
     fn a_folder_given_or_asked_for_comes_before_the_last_one() {
-        let (last, given) = (shoot(&["a.jpg"]), shoot(&["b.jpg"]));
-        let storage = saved(last.path(), "10");
-        let harness = started(&storage, &last_folder(true), Some(given.path()));
-        assert_eq!(harness.state().root.as_deref(), Some(given.path()));
+        let shoots = [shoot(&["a.jpg"]), shoot(&["b.jpg"])];
+        // One that's asked for opens by its real path, and on macOS the temp folder is behind a link.
+        let [last, given] = shoots
+            .each_ref()
+            .map(|tmp| tmp.path().canonicalize().unwrap());
+        let storage = saved(&last, "10");
+        let harness = started(&storage, &last_folder(true), Some(given.as_path()));
+        assert_eq!(harness.state().root.as_deref(), Some(given.as_path()));
 
         // The Mac sends one from the Dock before the window opens.
         for (request, expected) in [
-            (Request::Open(given.path().into()), given.path()),
+            (Request::Open(given.clone()), &given),
             // The tree of the last folder goes back to where it was, also when the Mac sends it.
-            (Request::Open(last.path().into()), last.path()),
-            (Request::Front, last.path()),
+            (Request::Open(last.clone()), &last),
+            (Request::Front, &last),
         ] {
             let requests = Mailbox::default();
             requests.put(request);
-            let app = App::new(&egui::Context::default(), None, None)
+            let mut app = App::new(&egui::Context::default(), None, None)
                 .with_settings(None, last_folder(true), Some(&storage))
                 .with_requests(requests)
                 .with_last_folder(Some(&storage));
             let is_opened = app.root.is_some();
-            let mut app = app;
             app.take_requests(&egui::Context::default());
-            assert_eq!(app.root.as_deref(), Some(expected));
-            assert_eq!(app.tree_left_at, (expected == last.path()).then_some(10.0));
+            assert_eq!(app.root.as_ref(), Some(expected));
+            assert_eq!(app.tree_left_at, (*expected == last).then_some(10.0));
             // Only one that nobody asked for may be left out when it can't be read.
             assert_eq!(app.opened_last, is_opened);
         }
