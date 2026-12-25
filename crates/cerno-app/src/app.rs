@@ -18,6 +18,7 @@ use crate::apply_dialog::{ApplyDialog, Window};
 use crate::browse::{self, Current, Layout, Move};
 use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
+use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::details::Details;
 use crate::export_dialog::{self, ExportDialog};
@@ -35,7 +36,7 @@ use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
 use crate::other_apps::{Action, OtherApps};
 use crate::overlay::{self, Tag};
-use crate::photo_menu::PhotoMenu;
+use crate::photo_menu::{Entry, PhotoMenu, Picked};
 use crate::photo_notes::{self, DOT, Widths as NoteWidths};
 use crate::picture::{self, Picture, Shown, Wanted};
 use crate::run::{self, Places};
@@ -337,6 +338,7 @@ pub struct App {
     /// Opens on a right-click on a photo (D-102).
     menu: PhotoMenu,
     other_apps: OtherApps,
+    copy_image: CopyImage,
     /// The export folder set in Settings, whose photos the folders above it leave out (D-31), and the
     /// folder as Settings wrote it then.
     export_folder: (String, ExportFolder),
@@ -468,6 +470,7 @@ impl App {
             held_u: HeldU::default(),
             menu: PhotoMenu::default(),
             other_apps: OtherApps::default(),
+            copy_image: CopyImage::default(),
             export_folder: (String::new(), ExportFolder::None),
             updates: Updates::default(),
             offer: Offer::ReleasePage,
@@ -2499,8 +2502,11 @@ impl App {
         self.updated.show_dialog(ctx);
         self.show_mark_dialogs(ctx);
         self.show_export(ctx);
-        if let Some((action, file)) = self.menu.show(ctx) {
-            self.other_apps.start(ctx, action, file);
+        if let Some(Picked { entry, file, photo }) = self.menu.show(ctx) {
+            match entry {
+                Entry::Copy => (self.copy_image).start(ctx, photo, file, &mut self.notice),
+                Entry::OtherApp(action) => self.other_apps.start(ctx, action, file),
+            }
         }
         let (report, mut room) = self.crash_warning.show(ctx);
         if let Some(report) = report {
@@ -2908,6 +2914,7 @@ impl eframe::App for App {
         self.thumbs.poll();
         self.poll_picture();
         self.copy_system_info(ui.ctx(), frame);
+        self.copy_image.poll(ui.ctx(), &mut self.notice);
         for failure in self.other_apps.poll() {
             self.notice.warn(failure);
         }
@@ -6730,6 +6737,41 @@ mod tests {
         assert!(asked.try_recv().is_err());
     }
 
+    /// Clicks an entry in the menu of the only photo in the strip.
+    fn pick_in_menu(harness: &mut Harness<'_, App>, entry: &str) {
+        harness.get_by_label_contains("a  ·  ").click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label(entry).click();
+        harness.step();
+    }
+
+    #[test]
+    fn copy_image_copies_the_file_it_stands_under() {
+        let (tmp, mut harness, _asked) = with_menu(&["a.jpg", "a.raf"], false);
+        fs::write(
+            tmp.path().join("a.jpg"),
+            cerno_test_files::solid_jpeg(48, 32, [200, 0, 0]),
+        )
+        .unwrap();
+        let (send, copied) = mpsc::channel();
+        harness.state_mut().copy_image = CopyImage::with_put(move |rgb| {
+            send.send((rgb.width, rgb.height)).unwrap();
+            Ok(())
+        });
+        pick_in_menu(&mut harness, "Copy image: a.jpg");
+        step_until(&mut harness, |h| {
+            h.query_by_label("Copied a.jpg.").is_some()
+        });
+        assert_eq!(copied.try_recv(), Ok((48, 32)));
+        // The RAF is empty, and its JPEG doesn't stand in for it.
+        pick_in_menu(&mut harness, "Copy image: a.raf");
+        step_until(&mut harness, |h| {
+            h.query_by_label_contains("Can't copy a.raf: ").is_some()
+        });
+        assert!(harness.query_by_label("Copying a.raf…").is_none());
+        assert!(copied.try_recv().is_err());
+    }
+
     /// With Cerno as the default app, the system sends back what the menu gave it (D-176).
     #[test]
     fn a_photo_that_comes_back_from_the_system_leaves_the_window_as_it_is() {
@@ -6882,7 +6924,11 @@ mod tests {
                 harness.get_by_label(label).click_secondary();
                 harness.run();
                 harness.get_by_label(file);
-                for entry in ["Open with the default app: ", "Show in folder: "] {
+                for entry in [
+                    "Copy image: ",
+                    "Open with the default app: ",
+                    "Show in folder: ",
+                ] {
                     let found = harness.get_all_by_label_contains(entry);
                     assert_eq!(found.count(), 1, "{file}, {layout:?}");
                 }
@@ -6938,9 +6984,9 @@ mod tests {
         // The arrow keys or Tab, and Enter, pick an entry. "Exit full view" is behind the menu.
         let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
         for (key, modifiers, presses, action) in [
-            (egui::Key::ArrowDown, none, 2, Action::ShowInFolder),
-            (egui::Key::Tab, none, 1, Action::Open),
-            (egui::Key::Tab, none, 3, Action::Open),
+            (egui::Key::ArrowDown, none, 3, Action::ShowInFolder),
+            (egui::Key::Tab, none, 2, Action::Open),
+            (egui::Key::Tab, none, 5, Action::Open),
             (egui::Key::Tab, shift, 1, Action::ShowInFolder),
         ] {
             harness.get_by_role(image).click_secondary();
@@ -7006,8 +7052,10 @@ mod tests {
         harness.run();
         harness.get_by_label("a  ·  JPG only").click_secondary();
         harness.run();
-        harness.key_press(egui::Key::ArrowDown);
-        harness.run();
+        for _ in 0..2 {
+            harness.key_press(egui::Key::ArrowDown);
+            harness.run();
+        }
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert_eq!(picked(&asked), (Action::Open, tmp.path().join("a.jpg")));

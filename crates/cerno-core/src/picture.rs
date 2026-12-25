@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
+use crate::colour::to_srgb;
 use crate::develop::{cut_to_shape, develop_raw};
+use crate::export::turn_of;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
@@ -228,6 +230,24 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     })
 }
 
+/// The picture to copy from `file`, which is one of the photo's (D-182): the whole of it, in sRGB and
+/// turned the way the photo shows. A RAF gives its preview, which keeps the film simulation.
+pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
+    if let Some((format, path)) = photo.view_only() {
+        let whole = Size::long_side(u32::MAX);
+        return view_only::picture(format, path, whole, For::Picture).map(|picture| picture.rgb);
+    }
+    let jpeg = if photo.raf() == Some(file) {
+        raf_preview(file)?
+    } else {
+        whole_jpeg(file)?
+    };
+    let jpeg = jpeg.turned_by(turn_of(photo));
+    let mut rgb = picture(&jpeg, u32::MAX).map_err(invalid)?;
+    to_srgb(&mut rgb, &jpeg.jpeg);
+    Ok(rgb)
+}
+
 /// The number of pixels in a `width` × `height` picture. An error when it has none, or more than
 /// `MOST_PIXELS`.
 pub(crate) fn pixel_count(width: usize, height: usize) -> Result<usize, Error> {
@@ -308,8 +328,12 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
+    use crate::colour::tests::{ADOBE, adobe_in_srgb, near};
+    use crate::preview::tests::{
+        camera_jpeg, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
+    };
     use crate::thumb::{Turn, orient};
+    use exif::{Tag, Value};
 
     fn px(long: u32) -> Size {
         Size::long_side(long)
@@ -341,6 +365,65 @@ mod tests {
         }
         assert_eq!(px(0).long((7728, 5152)), 1);
         assert_eq!(px(100).long((0, 0)), 1);
+    }
+
+    #[test]
+    fn a_copy_is_the_whole_picture_of_its_own_file_as_the_photo_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+        let turned = camera_jpeg(&solid_jpeg(600, 400, red), Some(6), None, 0);
+        let p = photo(
+            tmp.path(),
+            &[
+                ("a.raf", raf_claiming(&turned, 1200, 800)),
+                // With no orientation of its own, so it takes the RAF's.
+                ("a.jpg", solid_jpeg(1200, 800, blue)),
+            ],
+        );
+        let check = |raf, jpg| {
+            for (file, size, colour) in [(p.raf(), raf, red), (p.jpg(), jpg, blue)] {
+                let rgb = picture_to_copy(&p, file.unwrap()).unwrap();
+                assert_eq!((rgb.width, rgb.height), size);
+                assert!(near(rgb.pixels[..3].try_into().unwrap(), colour));
+            }
+        };
+        check((400, 600), (800, 1200));
+        crate::turn_photo(&p, Turn::Right).unwrap();
+        check((600, 400), (1200, 800));
+        // A file that can't be read isn't replaced by the other one.
+        std::fs::write(p.raf().unwrap(), "").unwrap();
+        assert!(picture_to_copy(&p, p.raf().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_copy_is_in_srgb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fields = [
+            (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
+            (
+                Tag::InteroperabilityIndex,
+                Value::Ascii(vec![b"R03".to_vec()]),
+            ),
+        ];
+        let adobe = jpeg_with(&solid_jpeg(60, 40, ADOBE), &fields);
+        let p = photo(
+            tmp.path(),
+            &[("a.raf", raf_with(&adobe)), ("a.jpg", adobe.clone())],
+        );
+        for file in p.images() {
+            let rgb = picture_to_copy(&p, file).unwrap();
+            assert!(near(rgb.pixels[..3].try_into().unwrap(), adobe_in_srgb()));
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_view_only_file_is_its_still_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gif = cerno_test_files::gif(6, 4, &[[200, 0, 0], [0, 0, 200]]);
+        let p = photo(tmp.path(), &[("a.gif", gif)]);
+        let rgb = picture_to_copy(&p, p.key().unwrap()).unwrap();
+        assert_eq!((rgb.width, rgb.height), (6, 4));
+        assert_eq!(rgb.pixels[..3], [200, 0, 0]);
     }
 
     #[test]

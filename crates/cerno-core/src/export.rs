@@ -100,9 +100,9 @@ fn start_raf(photo: &Photo, from_raf: bool) -> Option<&Path> {
     photo.raf().filter(|_| from_raf || photo.jpg().is_none())
 }
 
-/// The orientation an export turns the picture by: the one in the sidecar, or else the camera's
+/// The orientation an export or a copy turns the picture by: the one in the sidecar, or else the camera's
 /// (D-105). None leaves the picture's own.
-fn turn_of(photo: &Photo) -> Option<u16> {
+pub(crate) fn turn_of(photo: &Photo) -> Option<u16> {
     shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
