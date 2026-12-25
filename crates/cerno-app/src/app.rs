@@ -5387,8 +5387,8 @@ mod tests {
 
     #[test]
     fn tab_shows_each_checkbox_it_moves_to_in_the_plan() {
-        let names: Vec<String> = (0..30)
-            .map(|i| format!("day{}/{i:02}", i / 10 + 1))
+        let names: Vec<String> = (0..56)
+            .map(|i| format!("day{}/{i:02}", i / 28 + 1))
             .collect();
         let files: Vec<String> = names.iter().map(|name| format!("{name}.jpg")).collect();
         let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
@@ -5398,9 +5398,9 @@ mod tests {
         );
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let mut harness = plan_open(app, "Apply 30 marks");
-        // Each photo, and the checkbox over each of the three folders.
-        dialog::tab_shows_each_control(&mut harness, 33);
+        let mut harness = plan_open(app, "Apply 56 marks");
+        // Each photo, and the checkbox over each of the two folders.
+        dialog::tab_shows_each_control(&mut harness, 58);
     }
 
     /// The window with the Clear marks dialog open, once it says `text`.
