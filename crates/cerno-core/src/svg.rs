@@ -41,11 +41,11 @@ const MOST_SECONDS: u64 = 5;
 /// How long Cerno waits for the helper, which may have to wait for a core or a slow disk.
 const MOST_WAIT: Duration = Duration::from_secs(20);
 
-/// The most memory the helper may take, in bytes. Several thumbnails are made at the same time, so each
-/// gets less. macOS doesn't hold a program to such a limit.
+/// The most memory the helper may take, in bytes. Up to four pictures load at the same time, and each
+/// core makes a thumbnail, so those get less. macOS doesn't hold a program to such a limit.
 fn most_memory(whom: For) -> u64 {
     match whom {
-        For::Picture => 2 << 30,
+        For::Picture => 1 << 30,
         For::Thumbnail => 512 << 20,
     }
 }
@@ -113,8 +113,8 @@ fn limit(memory: u64) {
     let _ = setrlimit(Resource::Core, most(1));
 }
 
-/// The SVG at `path`, drawn at the `wanted` size on white. An SVG that takes too long or too much memory
-/// is an error.
+/// The SVG at `path`, drawn at the `wanted` size on white. One that takes too long or too much memory is
+/// an error.
 pub(crate) fn picture(path: &Path, wanted: Size, whom: For) -> io::Result<Drawn> {
     let file = File::open(path)?;
     if file.metadata()?.len() > MOST_BYTES {
@@ -129,7 +129,7 @@ pub(crate) fn picture(path: &Path, wanted: Size, whom: For) -> io::Result<Drawn>
 fn ask_helper(program: &OsStr, svg: File, wanted: Size, memory: u64) -> io::Result<Drawn> {
     let mut helper = Command::new(program)
         .arg(HELPER)
-        .arg(to_text(wanted))
+        .arg(size_to_text(wanted))
         .arg(memory.to_string())
         .stdin(svg)
         .stdout(Stdio::piped())
@@ -164,8 +164,9 @@ fn ask_helper(program: &OsStr, svg: File, wanted: Size, memory: u64) -> io::Resu
 
 /// Draws the SVG in this process, for as long as it takes.
 fn draw(svg: impl Read, wanted: Size) -> Result<Drawn, Error> {
-    let mut text = String::new();
-    svg.take(MOST_BYTES).read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    svg.take(MOST_BYTES).read_to_end(&mut bytes)?;
+    let text = to_text(bytes);
     // Looks for the fonts once there's text to draw.
     let fonts = FontdbResolver::new(fonts);
     let resolvers = Resolvers {
@@ -197,6 +198,22 @@ fn draw(svg: impl Read, wanted: Size) -> Result<Drawn, Error> {
         pixels,
     };
     Ok(Drawn { rgb, full })
+}
+
+/// The text in an SVG's `bytes`. Older programs also wrote Latin-1, and UTF-16, which starts with a
+/// mark.
+fn to_text(bytes: Vec<u8>) -> String {
+    let utf_16 = |from: fn([u8; 2]) -> u16| {
+        let (units, _) = bytes[2..].as_chunks();
+        String::from_utf16_lossy(&units.iter().map(|&unit| from(unit)).collect::<Vec<_>>())
+    };
+    match bytes[..] {
+        [0xFF, 0xFE, ..] => utf_16(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => utf_16(u16::from_be_bytes),
+        // Each byte of Latin-1 is the character with that number.
+        _ => String::from_utf8(bytes)
+            .unwrap_or_else(|e| e.as_bytes().iter().map(|&byte| char::from(byte)).collect()),
+    }
 }
 
 /// The computer's fonts. Text whose own font isn't here is drawn in one of the general families. Each
@@ -258,7 +275,7 @@ fn has(fonts: &Database, family: Family<'_>) -> bool {
 }
 
 /// The `wanted` size as an argument for the helper.
-fn to_text(wanted: Size) -> String {
+fn size_to_text(wanted: Size) -> String {
     let [width, height] = wanted.within;
     format!("{width},{height},{}", wanted.scale)
 }
@@ -385,6 +402,25 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_from_an_older_program_shows() {
+        let text = svg(
+            9,
+            9,
+            r#"<title>Été</title><path fill="red" d="M0 0H9V9H0Z"/>"#,
+        );
+        let units = |to: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            let marked = std::iter::once(0xFEFF).chain(text.encode_utf16());
+            marked.flat_map(to).collect()
+        };
+        let latin_1 = text.chars().map(|c| u8::try_from(c).unwrap()).collect();
+        for bytes in [latin_1, units(u16::to_le_bytes), units(u16::to_be_bytes)] {
+            assert_eq!(to_text(bytes.clone()), text);
+            let Drawn { rgb, .. } = draw(&bytes[..], Size::long_side(9)).unwrap();
+            assert_eq!(pixel(&rgb, 4, 4), RED);
+        }
+    }
+
+    #[test]
     fn a_damaged_svg_or_one_with_no_end_of_parts_is_an_error() {
         let size = Size::long_side(64);
         for text in [
@@ -436,7 +472,7 @@ mod tests {
             within: [u32::MAX, 7],
             scale: 0.3,
         };
-        assert_eq!(from_text(to_text(size).as_ref()), Some(size));
+        assert_eq!(from_text(size_to_text(size).as_ref()), Some(size));
         assert_eq!(from_text("5".as_ref()), None);
     }
 

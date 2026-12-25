@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::io;
-use std::time::{Duration, Instant};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Stdio};
 
 use cerno_core::{Photo, Picture, Size, load_picture, make_thumbnail, pair, svg};
 use tempfile::TempDir;
@@ -41,13 +42,26 @@ fn the_helper_says_what_is_wrong_with_a_damaged_svg() {
     assert!(e.contains("tag"), "{e}");
 }
 
+/// The signal that ends the helper when Cerno doesn't stop it, so when a limit of its own does.
+fn ended_by(parts: &str) -> Option<i32> {
+    let (tmp, _photo) = photo(parts);
+    Command::new(env!("CARGO_BIN_EXE_cerno"))
+        .args(["--draw-svg", "4096,4096,1", "1073741824"])
+        .stdin(fs::File::open(tmp.path().join("a.svg")).unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .signal()
+}
+
 #[test]
 fn an_svg_that_takes_too_long_is_stopped() {
-    let start = Instant::now();
-    let e = drawn(&cerno_test_files::slow_svg_parts(), 4096).unwrap_err();
-    assert_eq!(e.to_string(), STOPPED);
-    // The helper has 5 seconds of a core. Cerno itself gives up after 20, and this leaves it time.
-    assert!(start.elapsed() < Duration::from_secs(40));
+    let slow = cerno_test_files::slow_svg_parts();
+    assert_eq!(drawn(&slow, 4096).unwrap_err().to_string(), STOPPED);
+    let signal = ended_by(&slow);
+    // SIGKILL, or SIGXCPU, which is for a program at its time limit.
+    assert!(matches!(signal, Some(9 | 24)), "{signal:?}");
 }
 
 /// macOS doesn't hold a program to a memory limit.
@@ -57,6 +71,8 @@ fn an_svg_that_takes_too_much_memory_is_stopped() {
     // Each group is see-through, so it's drawn on a layer of its own. A layer takes 32 MB, and all of
     // them are held at the same time.
     let group = format!(r#"<g opacity=".99">{RED}"#).repeat(300);
-    let e = drawn(&(group + &"</g>".repeat(300)), 4096).unwrap_err();
-    assert_eq!(e.to_string(), STOPPED);
+    let parts = group + &"</g>".repeat(300);
+    assert_eq!(drawn(&parts, 4096).unwrap_err().to_string(), STOPPED);
+    // SIGABRT, since the helper aborts when it can't get more memory.
+    assert_eq!(ended_by(&parts), Some(6));
 }
