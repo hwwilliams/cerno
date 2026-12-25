@@ -285,10 +285,15 @@ fn nearest(before: &[Row], rows: &[Row], index: usize) -> Option<usize> {
     near.find_map(|row| files(row).find_map(|file| there.get(file).copied()))
 }
 
-/// The photo's RAF and JPEG, as far as it has them. The RAF comes first, since a photo that gets
-/// another JPEG is still the same one.
+/// The photo's RAF and JPEG, as far as it has them, or its GIF. The RAF comes first, since a photo that
+/// gets another JPEG is still the same one.
 fn files(row: &Row) -> impl Iterator<Item = &Path> {
-    [row.photo.raf(), row.photo.jpg()].into_iter().flatten()
+    row.photo.images()
+}
+
+/// Whether the photo has a RAF or a JPEG that could have lost the other one of its pair.
+fn is_single(row: &Row) -> bool {
+    !row.duplicate && matches!(row.kind, Kind::Raf | Kind::Jpg)
 }
 
 /// The row of the photo that was `was`. It goes by its files, since another photo can have its name.
@@ -303,13 +308,13 @@ fn with_file(rows: &[Row], path: &Path) -> Option<usize> {
 
 /// The row of the photo that `path` is a file of. A photo that lost that file since is found by its
 /// other one, a RAF for a JPEG or a JPEG for a RAF, with the same base name (D-01). A second file of
-/// the same kind is another photo (D-72).
+/// the same kind is another photo (D-72), and so is a GIF (D-180).
 pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
     let other = |row: &Row| {
-        !row.duplicate
-            && row.kind != Kind::RafJpg
+        is_single(row)
+            && kind != Kind::Gif
             && row.kind != kind
             && (row.key.parent(), row.key.file_stem()) == wanted
     };
@@ -329,8 +334,7 @@ impl<'a> FindAgain<'a> {
         let by_file = rows
             .iter()
             .flat_map(|row| files(row).map(move |file| (file, row)));
-        let single = |row: &&Row| !row.duplicate && row.kind != Kind::RafJpg;
-        let by_name = rows.iter().filter(single);
+        let by_name = rows.iter().filter(|row| is_single(row));
         FindAgain {
             by_file: by_file.collect(),
             by_name: by_name.map(|row| (name_of(&row.key), row)).collect(),
@@ -344,7 +348,7 @@ impl<'a> FindAgain<'a> {
         let by_name = || {
             let kind = cerno_core::pair([was.key.clone()]).first()?.kind();
             let row = self.by_name.get(&name_of(&was.key))?;
-            (row.kind != kind).then_some(*row)
+            (kind != Kind::Gif && row.kind != kind).then_some(*row)
         };
         by_file.or_else(by_name)
     }
@@ -386,6 +390,17 @@ mod tests {
             subfolder: None,
             duplicate: false,
             photo,
+        }
+    }
+
+    #[test]
+    fn a_gif_and_a_photo_with_its_name_dont_stand_in_for_each_other() {
+        let (gif, jpg) = (photo_row(&["/s/a.gif"]), photo_row(&["/s/a.jpg"]));
+        for (was, there) in [(&gif, &jpg), (&jpg, &gif)] {
+            let rows = [there.clone()];
+            assert_eq!(row_of(&rows, &was.key), None);
+            assert_eq!(FindAgain::new(&rows).row(was), None);
+            assert_eq!(row_of(&rows, &there.key), Some(0));
         }
     }
 

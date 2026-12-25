@@ -1,5 +1,6 @@
 //! Groups the files in a folder into photos. A RAF and a JPEG with the same base name are one photo
-//! (D-01), and the XMP sidecar with that base name belongs to it (D-16).
+//! (D-01), and the XMP sidecar with that base name belongs to it (D-16). A GIF is an item of its own
+//! (D-180).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -11,14 +12,17 @@ pub enum Kind {
     RafJpg,
     Raf,
     Jpg,
+    Gif,
 }
 
-/// One photo: a RAF, a JPEG or both, and its sidecar if there is one.
+/// One photo: a RAF, a JPEG or both, and its sidecar if there is one. Or a GIF on its own, which can
+/// only be looked at (D-180).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Photo {
     base: OsString,
     raf: Option<PathBuf>,
     jpg: Option<PathBuf>,
+    gif: Option<PathBuf>,
     sidecar: Option<PathBuf>,
     duplicate: bool,
 }
@@ -37,9 +41,14 @@ impl Photo {
         self.jpg.as_deref()
     }
 
-    /// The RAF, then the JPEG. `files` has the sidecar as well.
+    /// The GIF. A photo with one has no other file.
+    pub fn gif(&self) -> Option<&Path> {
+        self.gif.as_deref()
+    }
+
+    /// The RAF, then the JPEG. Or the GIF. `files` has the sidecar as well.
     pub fn images(&self) -> impl Iterator<Item = &Path> {
-        self.raf().into_iter().chain(self.jpg())
+        [self.raf(), self.jpg(), self.gif()].into_iter().flatten()
     }
 
     /// The sidecar, when one exists already.
@@ -47,21 +56,21 @@ impl Photo {
         self.sidecar.as_deref()
     }
 
-    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none.
+    /// The path that tells the photo from the others: its JPEG, or its RAF when it has none, or its GIF.
     pub fn key(&self) -> Option<&Path> {
-        self.jpg().or(self.raf())
+        self.jpg().or(self.raf()).or(self.gif())
     }
 
-    /// Every file the photo has: its JPEG, its RAF and its sidecar.
+    /// Every file the photo has: its JPEG, its RAF, its GIF and its sidecar.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        [self.jpg(), self.raf(), self.sidecar()]
+        [self.jpg(), self.raf(), self.gif(), self.sidecar()]
             .into_iter()
             .flatten()
     }
 
-    /// Whether `other` is this photo with the same RAF and JPEG. Their sidecars may differ.
+    /// Whether `other` is this photo with the same image files. Their sidecars may differ.
     pub(crate) fn has_same_files(&self, other: &Photo) -> bool {
-        (&self.raf, &self.jpg, self.duplicate) == (&other.raf, &other.jpg, other.duplicate)
+        self.images().eq(other.images()) && self.duplicate == other.duplicate
     }
 
     /// True for a file that shares its base name with another file of the same kind in its
@@ -71,12 +80,18 @@ impl Photo {
         self.duplicate
     }
 
+    /// Whether the photo can have a sidecar, for a mark or a turn. A duplicate can't (D-86), and a GIF
+    /// can't (D-180).
+    pub fn can_be_marked(&self) -> bool {
+        !self.duplicate && self.gif.is_none()
+    }
+
     pub fn kind(&self) -> Kind {
         match (&self.raf, &self.jpg) {
             (Some(_), Some(_)) => Kind::RafJpg,
             (Some(_), None) => Kind::Raf,
             (None, Some(_)) => Kind::Jpg,
-            (None, None) => unreachable!("a photo always has a RAF or a JPEG"),
+            (None, None) => Kind::Gif,
         }
     }
 }
@@ -85,6 +100,7 @@ impl Photo {
 pub(crate) enum FileType {
     Raf,
     Jpg,
+    Gif,
     Xmp,
 }
 
@@ -99,6 +115,7 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     match ext.as_str() {
         "raf" => Some(FileType::Raf),
         "jpg" | "jpeg" => Some(FileType::Jpg),
+        "gif" => Some(FileType::Gif),
         "xmp" => Some(FileType::Xmp),
         _ => None,
     }
@@ -108,12 +125,14 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
 struct Group {
     raf: Vec<PathBuf>,
     jpg: Vec<PathBuf>,
+    gif: Vec<PathBuf>,
     xmp: Vec<PathBuf>,
 }
 
 /// Groups files into photos. Files pair when they are in the same folder and their base names
-/// match exactly, letter case included (D-71). Other files, and sidecars with no photo, are
-/// left out. Photos come back sorted by folder, then base name.
+/// match exactly, letter case included (D-71). A GIF pairs with nothing, and comes after the photos
+/// that share its base name. Other files, and sidecars with no photo, are left out. Photos come back
+/// sorted by folder, then base name.
 ///
 /// Paths in one folder must name it the same way: `a.raf` and `./a.jpg` count as two folders.
 /// `scan_folder` always passes them that way.
@@ -135,6 +154,7 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
         match t {
             FileType::Raf => g.raf.push(path),
             FileType::Jpg => g.jpg.push(path),
+            FileType::Gif => g.gif.push(path),
             FileType::Xmp => g.xmp.push(path),
         }
     }
@@ -144,25 +164,34 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
         let mut raf = g.raf.into_iter();
         let mut jpg = g.jpg.into_iter();
         let (first_raf, first_jpg) = (raf.next(), jpg.next());
-        if first_raf.is_none() && first_jpg.is_none() {
-            continue;
+        if first_raf.is_some() || first_jpg.is_some() {
+            photos.push(Photo {
+                base: base.clone(),
+                raf: first_raf,
+                jpg: first_jpg,
+                gif: None,
+                sidecar: g.xmp.into_iter().next(),
+                duplicate: false,
+            });
         }
-        photos.push(Photo {
-            base: base.clone(),
-            raf: first_raf,
-            jpg: first_jpg,
-            sidecar: g.xmp.into_iter().next(),
-            duplicate: false,
-        });
         let extra = |raf: Option<PathBuf>, jpg: Option<PathBuf>| Photo {
             base: base.clone(),
             raf,
             jpg,
+            gif: None,
             sidecar: None,
             duplicate: true,
         };
         photos.extend(raf.map(|p| extra(Some(p), None)));
         photos.extend(jpg.map(|p| extra(None, Some(p))));
+        photos.extend(g.gif.into_iter().map(|gif| Photo {
+            base: base.clone(),
+            raf: None,
+            jpg: None,
+            gif: Some(gif),
+            sidecar: None,
+            duplicate: false,
+        }));
     }
     photos
 }
@@ -318,6 +347,31 @@ mod tests {
         );
         assert_eq!(photos[0].raf(), Some(Path::new("/shoot/x.RAF")));
         assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.JPG")));
+    }
+
+    #[test]
+    fn a_gif_is_an_item_of_its_own_with_no_sidecar() {
+        let photos = pair(paths(&[
+            "a.gif", "a.jpg", "a.GIF", "a.raf", "a.xmp", "b.gif", "b.xmp",
+        ]));
+        assert_eq!(
+            summary(&photos),
+            [
+                ("a".into(), Kind::RafJpg, false),
+                ("a".into(), Kind::Gif, false),
+                ("a".into(), Kind::Gif, false),
+                ("b".into(), Kind::Gif, false),
+            ]
+        );
+        let names = ["a.GIF", "a.gif", "b.gif"].map(|name| Path::new("/shoot").join(name));
+        for (photo, name) in photos[1..].iter().zip(&names) {
+            assert_eq!(photo.gif(), Some(&**name));
+            assert_eq!(photo.key(), Some(&**name));
+            assert!(photo.images().eq([name]) && photo.files().eq([name]));
+            assert!(!photo.can_be_marked());
+        }
+        assert!(photos[0].can_be_marked());
+        assert!(!photos[1].has_same_files(&photos[2]));
     }
 
     #[test]

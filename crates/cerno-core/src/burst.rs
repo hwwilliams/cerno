@@ -30,9 +30,9 @@ type Known = Option<Option<Frame>>;
 /// The next photo joins a burst when its number is higher than the one before, unless the camera's
 /// image count shows that it's from a later burst. So a burst with frames missing is still one, its
 /// first frame too. It carries on past an edited copy of a frame. A frame on its own isn't a burst,
-/// even with a copy. A duplicate (D-72) is passed over, since it repeats a number.
+/// even with a copy. A duplicate (D-72) is passed over, since it repeats a number, and so is a GIF (D-180).
 pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Known) -> Vec<Run<'a>> {
-    let members = members(photos.iter().filter(|photo| !photo.is_duplicate()), frame);
+    let members = members(photos.iter().filter(|photo| photo.can_be_marked()), frame);
     let runs =
         members.chunk_by(|(_, before), (next, frame)| next.is_copy || may_follow(*before, *frame));
     // A frame on its own can't be in a burst, whatever its number turns out to be.

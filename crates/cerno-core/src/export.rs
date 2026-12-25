@@ -69,6 +69,7 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
 /// That's its camera JPEG, or its RAF when `from_raf` says so or it has no JPEG. A RAF gives its raw's
 /// size, or its preview's when the header doesn't give the raw's. Only the files' headers are read.
 pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
+    refuse_gif(photo)?;
     let turned = turn_of(photo);
     let (header, raf) = match start_raf(photo, from_raf) {
         Some(raf) => (raf_preview_header(raf)?, Some(raf)),
@@ -82,6 +83,15 @@ pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
     let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
     let orientation = turned.or(header.orientation).unwrap_or(1);
     Ok(upright(bigger.unwrap_or(size), orientation))
+}
+
+/// An error for a GIF, which can only be looked at (D-180).
+fn refuse_gif(photo: &Photo) -> io::Result<()> {
+    if photo.gif().is_some() {
+        let why = "a GIF can't be exported";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    Ok(())
 }
 
 /// The RAF an export of `photo` starts from, when it starts from one: when `from_raf` says so, or when
@@ -175,6 +185,7 @@ struct Made {
 
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
+    refuse_gif(photo)?;
     let turned = turn_of(photo);
     let raf = start_raf(photo, export.from_raf);
     let (rgb, source, jpeg) = match (raf, photo.jpg()) {
@@ -435,6 +446,19 @@ mod tests {
             most_bytes: None,
             from_raf,
             sharpen: true,
+        }
+    }
+
+    #[test]
+    fn a_gif_cant_be_exported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gif = cerno_test_files::gif(6, 4, &[[0; 3]]);
+        let p = photo(tmp.path(), &[("a.gif", gif)]);
+        for from_raf in [false, true] {
+            let error = export_picture(&p, &sized(None, from_raf)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            let error = full_size(&p, from_raf).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
     }
 

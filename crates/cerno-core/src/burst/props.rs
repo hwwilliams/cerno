@@ -22,7 +22,7 @@ use crate::pairing::{Kind, pair};
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
-const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
+const IMAGES: [&str; 7] = ["raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF"];
 /// The spellings of a sidecar's extension.
 const SIDECARS: [&str; 2] = ["xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
@@ -140,12 +140,13 @@ impl Shoot {
 }
 
 /// A photo as the window tells it apart: its folder, base name, kind, whether it's a duplicate, and
-/// the file names of its RAF, its JPEG and its sidecar.
+/// the file names of its RAF, its JPEG, its GIF and its sidecar.
 type Seen = (
     PathBuf,
     String,
     Kind,
     bool,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -161,6 +162,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
                 photo.is_duplicate(),
                 photo.raf().map(file_name),
                 photo.jpg().map(file_name),
+                photo.gif().map(file_name),
                 photo.sidecar().map(file_name),
             )
         })
@@ -171,6 +173,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
 /// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg` is a JPEG. A RAF and a JPEG
 /// with one base name in one folder are one photo, with the sidecar of that name. Of two RAFs or two
 /// JPEGs, the first in byte order pairs. Each other one is a photo of its own, with no sidecar.
+/// So is each GIF, after the others (D-180).
 fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &(folder, base) in shoot.names.keys() {
@@ -193,16 +196,21 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
             (Some(_), Some(_)) => Kind::RafJpg,
             (Some(_), None) => Kind::Raf,
             (None, Some(_)) => Kind::Jpg,
-            // A sidecar with no photo is left out.
-            (None, None) => continue,
+            (None, None) => Kind::Gif,
         };
-        let photo = |kind, duplicate, raf, jpeg, sidecar| {
+        let photo = |kind, duplicate, raf, jpeg, gif, sidecar| {
             let (folder, base) = (folder.clone(), base.to_owned());
-            (folder, base, kind, duplicate, raf, jpeg, sidecar)
+            (folder, base, kind, duplicate, raf, jpeg, gif, sidecar)
         };
-        seen.push(photo(kind, false, raf, jpeg, of_kind(&["xmp"]).next()));
-        seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None)));
-        seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None)));
+        // A sidecar with no photo is left out.
+        if kind != Kind::Gif {
+            let sidecar = of_kind(&["xmp"]).next();
+            seen.push(photo(kind, false, raf, jpeg, None, sidecar));
+        }
+        seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None, None)));
+        seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None, None)));
+        let gifs = of_kind(&["gif"]);
+        seen.extend(gifs.map(|gif| photo(Kind::Gif, false, None, None, Some(gif), None)));
     }
     seen
 }

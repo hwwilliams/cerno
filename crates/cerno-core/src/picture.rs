@@ -5,17 +5,16 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use fast_image_resize::images::Image as Pixels;
-use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::develop::{cut_to_shape, develop_raw};
+use crate::gif::first_frame;
 use crate::pairing::Photo;
 use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::shown_orientation;
-use crate::thumb::{Rgb, decompressor, fit, orient, scale_for};
+use crate::thumb::{Rgb, decompressor, orient, scale_for};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
@@ -80,12 +79,15 @@ pub struct Picture {
 /// is asked for than the preview holds, as at 100%, and when the preview won't load. A photo with
 /// only a RAF shows no more than its preview here, since the raw is slow to develop (D-22). A JPEG
 /// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
-/// filter.
+/// filter. A GIF shows its first frame (D-180).
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     timed(photo, "load", || load(photo, wanted))
 }
 
 fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
+    if let Some(gif) = photo.gif() {
+        return still(gif, wanted);
+    }
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
         return whole(
@@ -226,6 +228,18 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     })
 }
 
+/// The first frame of the GIF.
+fn still(gif: &Path, wanted: Size) -> io::Result<Picture> {
+    let frame = first_frame(gif)?;
+    let full = (frame.width, frame.height);
+    Ok(Picture {
+        rgb: frame.shrunk(wanted.long(full)).map_err(invalid)?,
+        full,
+        preview: None,
+        orientation: 1,
+    })
+}
+
 /// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
 /// the RAF's header doesn't say.
 pub(crate) fn raw_size(raf: &Path, preview: (u32, u32)) -> Option<(u32, u32)> {
@@ -290,17 +304,14 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
             format: PixelFormat::RGB,
         },
     )?;
-    let (w, h) = (u32::try_from(header.width)?, u32::try_from(header.height)?);
-    let (out_w, out_h) = fit(w, h, long.max(1));
-    let pixels = if (out_w, out_h) == (w, h) {
-        pixels
-    } else {
-        let decoded = Pixels::from_vec_u8(w, h, pixels, PixelType::U8x3)?;
-        let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
-        Resizer::new().resize(&decoded, &mut small, None)?;
-        small.into_vec()
+    let decoded = Rgb {
+        width: u32::try_from(header.width)?,
+        height: u32::try_from(header.height)?,
+        pixels,
     };
-    let (width, height, pixels) = orient(out_w, out_h, pixels, preview.orientation);
+    let small = decoded.shrunk(long)?;
+    let (width, height, pixels) =
+        orient(small.width, small.height, small.pixels, preview.orientation);
     Ok(Rgb {
         width,
         height,
