@@ -14,7 +14,7 @@ use crate::task::Task;
 
 type Put = dyn Fn(Rgb) -> io::Result<()> + Send + Sync;
 
-/// Copies pictures in the background, one at a time. A big one takes seconds.
+/// Copies pictures in the background, one at a time. A 40 MP one takes about a second.
 pub struct CopyImage {
     put: Arc<Put>,
     /// The copy being made, and the name of its file.
