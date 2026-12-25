@@ -4373,6 +4373,92 @@ mod tests {
         assert_eq!(done, "Done: 1 to the trash (1 file).");
     }
 
+    /// The window with the plan open on `x/b.jpg` and, from another folder, `a.jpg`. Both go to the
+    /// trash.
+    fn plan_open_with_others() -> (tempfile::TempDir, Harness<'static, App>) {
+        let (tmp, mut harness) = plan_open_beside_a_mark();
+        harness.run();
+        (harness.get_by_label("Include marks in other folders (1)")).click();
+        step_until(&mut harness, |harness| {
+            is_apply_on(harness, "Apply 2 marks")
+        });
+        harness.run();
+        (tmp, harness)
+    }
+
+    fn is_apply_on(harness: &Harness<'_, App>, apply: &str) -> bool {
+        let button = harness.query_by_label(apply);
+        button.is_some_and(|button| !button.accesskit_node().is_disabled())
+    }
+
+    /// Where the Apply marks dialog and its Apply button are.
+    fn plan_and_apply(harness: &Harness<'_, App>) -> (egui::Rect, egui::Rect) {
+        let id = egui::Id::unique("apply marks");
+        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        (dialog, harness.get_by_label("Apply 2 marks").rect())
+    }
+
+    /// Lets go of the mark of `a.jpg`, as when the system says that something happened to the photo.
+    /// Until `read_afresh`, it isn't read.
+    fn let_go_of_a(tmp: &Path, harness: &mut Harness<'_, App>) {
+        harness.state_mut().marks.forget(&[tmp.join("a.jpg")]);
+        // A few more, since egui centres a dialog by its size in the frame before.
+        harness.run_steps(4);
+        assert!(!harness.state().marks.is_known(&tmp.join("a.jpg")));
+    }
+
+    /// Has the marks let go of read again.
+    fn read_afresh(harness: &mut Harness<'_, App>) {
+        harness.state_mut().stale = true;
+        step_until(harness, |harness| {
+            harness.query_by_label("Reading marks…").is_none()
+        });
+        harness.run();
+    }
+
+    fn click_at(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+        harness.hover_at(at);
+        harness.drag_at(at);
+        harness.drop_at(at);
+        harness.run_steps(4);
+    }
+
+    #[test]
+    fn apply_stays_in_its_place_while_a_mark_is_read_again() {
+        let (tmp, mut harness) = plan_open_with_others();
+        let before = plan_and_apply(&harness);
+        let_go_of_a(tmp.path(), &mut harness);
+        // A click where Apply was does nothing.
+        click_at(&mut harness, before.1.center());
+        assert!(harness.state().apply.is_open());
+        assert!(!harness.state().apply.is_running());
+        assert!(!is_apply_on(&harness, "Apply 2 marks"));
+        assert_eq!(plan_and_apply(&harness), before);
+        assert!(tmp.path().join("a.jpg").exists() && tmp.path().join("x/b.jpg").exists());
+
+        read_afresh(&mut harness);
+        assert_eq!(plan_and_apply(&harness), before);
+        click_at(&mut harness, before.1.center());
+        step_until(&mut harness, |harness| {
+            let done = harness.query_by_label("Done: 2 to the trash (2 files).");
+            done.is_some()
+        });
+    }
+
+    #[test]
+    fn a_click_outside_closes_the_plan_while_a_mark_is_read_again() {
+        for left_out in [false, true] {
+            let (tmp, mut harness) = plan_open_with_others();
+            if left_out {
+                harness.get_by_label("a").click();
+                harness.run();
+            }
+            let_go_of_a(tmp.path(), &mut harness);
+            click_at(&mut harness, egui::pos2(5.0, 300.0));
+            assert_eq!(harness.state().apply.is_open(), left_out);
+        }
+    }
+
     /// Whether the window sent `command` in its last frame.
     fn sent(harness: &Harness<'_, App>, command: &egui::ViewportCommand) -> bool {
         let viewports = harness.output().viewport_output.values();
