@@ -4485,25 +4485,6 @@ fn i_hides_and_shows_the_shot_details_in_every_view() {
 }
 
 #[test]
-fn i_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
-    let tmp = exposed_then_plain();
-    let mut harness = open(tmp.path());
-    for repeat in [false, true, true] {
-        harness.event(key_down(egui::Key::I, repeat));
-        harness.run();
-        assert!(!overlay_shows(&harness));
-    }
-    harness.event(key(egui::Key::I, false, egui::Modifiers::NONE));
-    press(&mut harness, egui::Key::I);
-    for (opens, _) in DIALOGS {
-        press(&mut harness, opens);
-        press(&mut harness, egui::Key::I);
-        press(&mut harness, egui::Key::Escape);
-        assert!(overlay_shows(&harness));
-    }
-}
-
-#[test]
 fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
     let tmp = exposed_then_plain();
     let file = tmp.path().join("settings.toml");
@@ -4728,7 +4709,7 @@ fn a_square_marks_the_focus_point_in_every_view() {
     }
 }
 
-/// Two photos with a focus point. The first has its details and picture loaded.
+/// Two photos with a focus point, with the details of both loaded and the picture of the first.
 fn open_two_focused(
     set_up: impl FnOnce(App) -> App + 'static,
 ) -> (tempfile::TempDir, Harness<'static, App>) {
@@ -4736,8 +4717,6 @@ fn open_two_focused(
     let tmp = in_order(&[("a.jpg", photo.clone()), ("b.jpg", photo)]);
     let mut harness = open_with(tmp.path(), set_up);
     wait_for_label(&mut harness, "Picture of a");
-    wait_for_overlay(&mut harness, "a");
-    // Its details come in one go, so the square shows by now when it's on.
     until(&mut harness, "the shot details", |harness| {
         harness.state().has_all_details()
     });
@@ -4775,20 +4754,24 @@ fn f_and_i_each_hide_only_their_own_part_in_every_view() {
 }
 
 #[test]
-fn f_held_down_acts_once_and_not_at_all_while_a_dialog_is_open() {
+fn i_and_f_held_down_act_once_and_not_at_all_while_a_dialog_is_open() {
     let (_tmp, mut harness) = open_two_focused(|app| app);
-    for repeat in [false, true, true] {
-        harness.event(key_down(egui::Key::F, repeat));
-        harness.run();
-        assert!(!square_shows(&harness));
-    }
-    harness.event(key(egui::Key::F, false, egui::Modifiers::NONE));
-    press(&mut harness, egui::Key::F);
-    for (opens, _) in DIALOGS {
-        press(&mut harness, opens);
-        press(&mut harness, egui::Key::F);
-        press(&mut harness, egui::Key::Escape);
-        assert!(square_shows(&harness));
+    let shows: [(_, fn(&Harness<'_, App>) -> bool); 2] =
+        [(egui::Key::I, overlay_shows), (egui::Key::F, square_shows)];
+    for (pressed, shows) in shows {
+        for repeat in [false, true, true] {
+            harness.event(key_down(pressed, repeat));
+            harness.run();
+            assert!(!shows(&harness), "{pressed:?}");
+        }
+        harness.event(key(pressed, false, egui::Modifiers::NONE));
+        press(&mut harness, pressed);
+        for (opens, _) in DIALOGS {
+            press(&mut harness, opens);
+            press(&mut harness, pressed);
+            press(&mut harness, egui::Key::Escape);
+            assert!(shows(&harness), "{pressed:?}");
+        }
     }
 }
 
@@ -4911,7 +4894,7 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     // With the square hidden, which stays hidden.
     press(&mut harness, egui::Key::F);
     press_shift_z(&mut harness, egui::pos2(100.0, 350.0));
-    assert!(harness.query_by_label(FOCUS).is_none());
+    assert!(!square_shows(&harness));
     press(&mut harness, egui::Key::F);
     assert!(focus_at(&harness, middle));
     // Esc goes back to fit, then to the browser view.

@@ -2351,11 +2351,12 @@ impl App {
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         self.settings.update_line = self.updates.line().cloned();
-        let focus_at_start = self.settings.in_use.show_focus_point;
+        let focus_before = self.settings.in_use.show_focus_point;
         let emptied = self.settings.show(ctx);
         // Only a save that changes the switch does, so any other leaves what F did (D-98).
-        if self.settings.in_use.show_focus_point != focus_at_start {
-            self.show_focus = !focus_at_start;
+        let focus_now = self.settings.in_use.show_focus_point;
+        if focus_now != focus_before {
+            self.show_focus = focus_now;
         }
         // Later crash reports and log files have the cache's new limit, and its size once emptied.
         let saved = std::mem::take(&mut self.settings.saved);
