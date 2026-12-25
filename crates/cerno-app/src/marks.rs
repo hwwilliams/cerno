@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Fields, Mark, Photo, Turn, put_back, read_sidecar, turn_photo, write_mark_keeping,
+    Before, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
+    write_mark_keeping,
 };
 use eframe::egui;
 
@@ -174,6 +175,8 @@ struct Held {
     writing: Option<u64>,
     /// The orientation in its sidecar, if there is one.
     orientation: Option<u16>,
+    /// The crop in its sidecar, if there is one.
+    crop: Option<SavedCrop>,
     /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
@@ -186,6 +189,7 @@ impl Held {
             mark: Ok(None),
             writing: None,
             orientation: None,
+            crop: None,
             written: None,
         }
     }
@@ -497,6 +501,7 @@ impl Marks {
             held.mark = read.mark;
             self.version += 1;
         }
+        held.crop = read.crop;
         if std::mem::replace(&mut held.orientation, read.orientation) != read.orientation {
             self.turned.push(key);
         }
@@ -722,6 +727,12 @@ impl Marks {
         self.marks
             .get(key.as_os_str())
             .is_some_and(|held| held.mark.is_ok())
+    }
+
+    /// The crop in the photo's sidecar, by its row's key. None when it has none, when it hasn't been read
+    /// yet, and when it can't be.
+    pub fn crop(&self, key: &Path) -> Option<SavedCrop> {
+        self.marks.get(key.as_os_str())?.crop
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
@@ -987,11 +998,14 @@ impl Writer {
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
 fn read(photo: &Photo) -> Held {
     let read = try_read(photo);
-    let orientation = read.as_ref().ok().and_then(|fields| fields.orientation);
+    let fields = read.as_ref().ok();
+    let orientation = fields.and_then(|fields| fields.orientation);
+    let crop = fields.and_then(|fields| fields.crop);
     Held {
         mark: read.map(|fields| fields.mark).map_err(|_| Unreadable),
         writing: None,
         orientation,
+        crop,
         written: match photo.sidecar() {
             Some(path) => {
                 let written = cerno_core::touched(path);
@@ -1052,6 +1066,7 @@ pub(crate) mod tests {
             mark: Ok(mark),
             writing: None,
             orientation: None,
+            crop: None,
             written: None,
         }
     }
