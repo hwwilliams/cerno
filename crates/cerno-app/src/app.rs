@@ -1095,9 +1095,7 @@ impl App {
         // Of the hidden photos too, so the notes stay put while a filter's photos come in.
         let widths =
             (self.note_widths).get_or_insert_with(|| NoteWidths::new(ui, self.show.photos()));
-        let burst = self.bursts.longest_label();
-        let mut notes = *widths;
-        notes.burst = burst.map_or(0.0, |label| slots::fit(ui, &label, &font));
+        let notes = widths.with_bursts(ui, &self.bursts);
         let progress = self.scan.as_ref().and_then(|s| {
             let scanned = s.scanned();
             list::progress(scanned.is_listed(), scanned.is_done())
@@ -1114,13 +1112,17 @@ impl App {
         let dot = slots::fit(ui, DOT, &font);
         let part = |text: f32| text + dot + 2.0 * ui.spacing().item_spacing.x;
         // At its widest, so selecting another photo doesn't change the keys.
-        let selected_room = (!self.selection.is_empty())
-            .then(|| part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)]))));
-        let filter_room = (self.filter_name(ui, FILTER_MAX)).map(|name| part(name.size().x));
+        let selected_room = if self.selection.is_empty() {
+            0.0
+        } else {
+            part(job_width(ui, count_status(ui, &[(photos, SELECTED_WORD)])))
+        };
+        let filter_room =
+            (self.filter_name(ui, FILTER_MAX)).map_or(0.0, |name| part(name.size().x));
         let exporting = self.export.progress();
         // At its widest for the export's count, so the keys don't change as it goes on.
         let export_room = exporting.map_or(0.0, |(_, total, _)| export_width(ui, total));
-        let parts = selected_room.unwrap_or(0.0) + export_room;
+        let parts = selected_room + export_room;
         // As wide for every photo, and with a filter on. So the keys stay put.
         let place_slot = (photos > 0).then(|| slots::fit(ui, &self.longest_place(), &font));
         let place = self.place();
@@ -1135,11 +1137,16 @@ impl App {
                 update_clicked = button.inner.clicked();
             }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
-            let room = room_for_keys(ui, photos, parts, filter_room.unwrap_or(0.0), notes);
+            let room = room_beside_counts(ui, photos, parts);
             let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
             let place_room = place_slot.map_or(0.0, |slot| slot + gap);
-            let keys = MarkKeys::new(ui, targets, &room, place_room);
-            if let Some(slot) = place_slot.filter(|_| keys.has_place) {
+            // The place comes before the keys' names and before the keys that aren't lit. The filter's
+            // name gives way to the place, and to the narrowest of the keys (D-179).
+            let unnamed = room - filter_room - place_room;
+            let named = unnamed - notes.room();
+            let keys = MarkKeys::new(ui, targets, &mark_keys::Room { named, unnamed });
+            let has_place = keys.width + place_room <= room;
+            if let Some(slot) = place_slot.filter(|_| has_place) {
                 show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);
             }
@@ -3021,25 +3028,13 @@ fn export_width(ui: &egui::Ui, total: usize) -> f32 {
     look::button_width(ui, STOPPING) + export_bar_width(ui, total) + gaps
 }
 
-/// The room the status bar has for the mark keys and the photo's place. It's what the mark counts leave
-/// at their widest for this many `photos`, less the room that the other `parts` shown and the name of
-/// the `filter` take. So the keys stay as they are while stepping and marking.
-fn room_for_keys(
-    ui: &egui::Ui,
-    photos: usize,
-    parts: f32,
-    filter: f32,
-    notes: NoteWidths,
-) -> mark_keys::Room {
+/// The room the status bar has for the mark keys, the photo's place and the filter's name. It's what the
+/// mark counts leave at their widest for this many `photos`, less the room that the other `parts` shown
+/// take. So the keys stay as they are while stepping and marking.
+fn room_beside_counts(ui: &egui::Ui, photos: usize, parts: f32) -> f32 {
     let counts = job_width(ui, count_status(ui, &list::counts(photos, photos)));
     let gaps = 2.0 * ui.spacing().item_spacing.x + AROUND_KEYS;
-    let without_filter = ui.available_width() - counts - parts - gaps;
-    let room = without_filter - filter;
-    mark_keys::Room {
-        named: room - notes.room(),
-        unnamed: room,
-        without_filter,
-    }
+    ui.available_width() - counts - parts - gaps
 }
 
 /// How wide `job` is, laid out on one line.

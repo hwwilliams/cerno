@@ -1770,6 +1770,33 @@ fn in_the_smallest_window_the_place_shows_with_nine_move_targets() {
 }
 
 #[test]
+fn the_filters_name_gives_way_to_the_place_in_the_smallest_window() {
+    let tmp = numbered(3000);
+    let picked = cerno_core::Mark::Move("./a".into());
+    mark(&tmp.path().join("p0000.jpg"), picked);
+    let mut settings = with_targets(&["./a"]);
+    settings.targets[0].name = "The best ones of the whole trip".into();
+    let mut harness = open_to_mark(tmp.path(), settings);
+    let [width, height] = cerno_app::app::MIN_SIZE;
+    harness.set_size(egui::vec2(width, height));
+    harness.run();
+    pick_filter(
+        &mut harness,
+        "Show 1 The best ones of the whole trip, 1 photo",
+    );
+    harness
+        .get_by_label_contains("p0000  ·")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    harness.run();
+    harness.get_by_label("1 selected");
+    assert_eq!(place(&harness).as_deref(), Some("1 of 1"));
+    let name = status_texts(&harness)
+        .into_iter()
+        .find(|(text, _)| text.starts_with("Show: "));
+    assert!(name.unwrap().1 >= 0.0);
+}
+
+#[test]
 fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
     let tmp = four_with_marks();
     let mut settings = with_targets(&["./picks", "./family", "./prints"]);
@@ -2686,9 +2713,7 @@ fn opening_another_folder_leaves_nothing_to_undo() {
     let mut harness = open(first.path());
     press(&mut harness, egui::Key::X);
     harness.state_mut().open(second.path().to_path_buf());
-    until(&mut harness, "p0000", |h| {
-        query_picture(h).is_some() && pictured(h) == "p0000"
-    });
+    wait_for_label(&mut harness, "Can't show p0000");
     press_undo(&mut harness);
     harness.get_by_label("Nothing to undo.");
     wait_for_mark(
@@ -2839,10 +2864,6 @@ fn the_mark_keys_do_nothing_while_a_photos_menu_is_open() {
 /// Photos in two subfolders and in the folder itself. Some are in bursts, one is a duplicate, and two
 /// have a mark that no target is set for.
 fn mixed_notes() -> tempfile::TempDir {
-    let frame = |number: u16| {
-        let fields = vec![maker_notes(0x1101, 1, [number, 0])];
-        with_exif(&jpeg(60, 40, [90; 3]), fields)
-    };
     let tmp = in_order(&[
         ("day1/a.jpg", frame(1)),
         ("day1/b.jpg", frame(2)),
@@ -2868,15 +2889,11 @@ fn mixed_notes() -> tempfile::TempDir {
 /// are above it.
 fn status_texts(harness: &Harness<'_, App>) -> Vec<(String, f32)> {
     let bar = mark_keys(harness)[0].rect.y_range();
-    let in_bar = harness.query_all_by(|node| {
-        let is_text = node.role() == egui::accesskit::Role::Label;
-        is_text && node.value().is_some_and(|text| !text.is_empty())
-    });
-    let mut texts: Vec<_> = in_bar
+    let mut texts: Vec<_> = (harness.query_all_by_role(egui::accesskit::Role::Label))
         .filter(|node| bar.contains(node.rect().center().y))
-        .map(|node| {
-            let text = node.accesskit_node().value().unwrap_or_default();
-            (text, node.rect().left())
+        .filter_map(|node| {
+            let text = node.accesskit_node().value()?;
+            (!text.is_empty()).then(|| (text, node.rect().left()))
         })
         .collect();
     texts.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -5758,15 +5775,18 @@ fn a_duplicate_says_why_it_cant_be_turned() {
     assert!(sidecars(tmp.path()).is_empty());
 }
 
-/// A folder of photos p0 and on with these numbers in a burst, as a Fujifilm camera would write them. A
-/// single shot has a 0.
+/// A small JPEG with this number in a burst, as a Fujifilm camera would write it. A single shot has a 0.
+fn frame(number: u16) -> Vec<u8> {
+    // `SequenceNumber`.
+    let fields = vec![maker_notes(0x1101, 1, [number, 0])];
+    with_exif(&jpeg(60, 40, [90; 3]), fields)
+}
+
+/// A folder of photos p0 and on with these numbers in a burst.
 fn numbered_frames(numbers: &[u16]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     for (i, number) in numbers.iter().enumerate() {
-        // `SequenceNumber`.
-        let fields = vec![maker_notes(0x1101, 1, [*number, 0])];
-        let jpeg = with_exif(&jpeg(60, 40, [90; 3]), fields);
-        fs::write(tmp.path().join(format!("p{i}.jpg")), jpeg).unwrap();
+        fs::write(tmp.path().join(format!("p{i}.jpg")), frame(*number)).unwrap();
     }
     tmp
 }
