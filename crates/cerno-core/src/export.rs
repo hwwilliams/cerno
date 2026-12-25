@@ -227,12 +227,18 @@ impl Cut {
         let [left, top, ..] = crop.pixels((whole.width, whole.height));
         let left = left.min(whole.width - width) as usize * 3;
         let top = top.min(whole.height - height) as usize;
-        let pixels = (whole.pixels.chunks_exact(whole.width as usize * 3))
-            .skip(top)
-            .take(height as usize)
-            .flat_map(|row| &row[left..left + width as usize * 3])
-            .copied()
-            .collect();
+        // Moved within the picture, which can take over 100 MB.
+        let Rgb {
+            width: whole_width,
+            mut pixels,
+            ..
+        } = whole;
+        let (row, whole_row) = (width as usize * 3, whole_width as usize * 3);
+        for y in 0..height as usize {
+            let from = (top + y) * whole_row + left;
+            pixels.copy_within(from..from + row, y * row);
+        }
+        pixels.truncate(row * height as usize);
         Rgb {
             width,
             height,
