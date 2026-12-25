@@ -220,7 +220,8 @@ fn show_group(ui: &mut egui::Ui, group: &Group) {
     ui.add_space(12.0);
 }
 
-fn show_cap(ui: &mut egui::Ui, cap: &str) {
+/// Adds the cap of one key to `ui`, with what's written on the key.
+pub fn show_cap(ui: &mut egui::Ui, cap: &str) {
     let arrow = match cap {
         "←" => Some((egui::vec2(-1.0, 0.0), "Left arrow")),
         "→" => Some((egui::vec2(1.0, 0.0), "Right arrow")),

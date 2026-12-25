@@ -98,7 +98,8 @@ fn main() -> eframe::Result {
             .with_app_id("cerno")
             // The window's icon, where the system takes it from the window (D-96).
             .with_icon(window_icon())
-            .with_inner_size([1200.0, 800.0]),
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size(cerno_app::app::MIN_SIZE),
         ..Default::default()
     };
     let place = Place::of_this_copy();

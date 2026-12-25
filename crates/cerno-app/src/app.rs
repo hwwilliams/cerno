@@ -1,4 +1,4 @@
-//! The window: the title bar, the folder tree on the left, the browser view, and the status bar.
+//! The window: the top bar, the folder tree on the left, the browser view, and the status bar.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +43,7 @@ use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
 use crate::task::Task;
 use crate::thumbs::{Thumb, Thumbs};
+use crate::tools::{self, Tool};
 use crate::update::{Checker, Updates};
 use crate::update_dialog::{Asked, UpdateDialog};
 use crate::updated::Updated;
@@ -100,10 +101,16 @@ const OUTLINE_GAP: f32 = 1.0;
 /// The least width of a cell in the grid. The cells widen to fill each row.
 const GRID_CELL_WIDTH: f32 = 150.0;
 
+/// The smallest the window gets, in points. The top bar's buttons fit in it (D-177).
+pub const MIN_SIZE: [f32; 2] = [720.0, 480.0];
+
+/// The space over and under the buttons in the top bar.
+const TOP_BAR_MARGIN: i8 = 7;
+
 /// The status bar's update button, once the newer version is in place.
 pub const RESTART: &str = "Restart to update";
 
-/// The widest that the current filter's name shows in the title bar and the status bar.
+/// The widest that the current filter's name shows in the top bar and the status bar.
 const FILTER_MAX: f32 = 200.0;
 
 /// The least width of a text that gives way to others in a bar, which shows that it's cut short.
@@ -237,6 +244,9 @@ pub struct App {
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
+    /// When the Full view button was last clicked, in egui's time. The second click of a double-click
+    /// on it lands on the picture, and does nothing there.
+    opened_at: f64,
     /// The pointer was on full view's "Exit full view" button last frame.
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
@@ -381,6 +391,7 @@ impl App {
             show_clipped: false,
             show_details: true,
             moved_at: 0.0,
+            opened_at: f64::NEG_INFINITY,
             exit_hovered: false,
             stale: false,
             changed: HashSet::new(),
@@ -801,50 +812,79 @@ impl App {
         self.rows.get(self.current.index()?)
     }
 
-    fn title_bar(&mut self, ui: &mut egui::Ui) {
+    /// The top bar: Open folder, the folder's path, and the buttons that do what a key does.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let mut clicked = None;
+        ui.spacing_mut().interact_size.y = tools::HEIGHT;
         ui.horizontal(|ui| {
             if ui.button("Open folder").clicked()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
                 self.open_picked(folder);
             }
-            let export = ui.add_enabled(self.scan.is_some(), egui::Button::new("Export"));
-            if export.on_hover_text("E").clicked() {
-                self.export.open();
-            }
-            let Some(path) = &self.selected else {
-                return;
-            };
-            let export = &self.export_folder.1;
-            let text = match self.selected_folder() {
-                Some(folder) => {
-                    let subfolders = folder.subfolders_in_view(export);
-                    list::title(path, folder.photos_in_view(export), subfolders)
-                }
-                None => path.display().to_string(),
-            };
-            // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
-            // window, the name is cut short too, and the count always shows.
+            // The buttons keep their width and their place, and the path gets the rest.
             let gap = ui.spacing().item_spacing.x;
-            let count = format!("({})", list::photos(self.rows.len()));
-            let count = one_line(ui, count, f32::INFINITY);
-            let room = ui.available_width() - count.size().x - CUT_MIN - 2.0 * gap;
-            let name = self.filter_name(ui, room);
-            let filter: Vec<_> = (name.into_iter())
-                .flat_map(|name| [name, count.clone()])
-                .collect();
-            let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
-            ui.scope(|ui| {
-                ui.set_max_width((ui.available_width() - kept).max(CUT_MIN));
-                ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+            let room = (ui.available_width() - tools::width(ui) - gap).max(0.0);
+            let size = egui::vec2(room, ui.available_height());
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, left, |ui| {
+                ui.set_min_width(room);
+                self.path(ui);
             });
-            for text in filter {
-                ui.label(text);
-            }
+            clicked = tools::show(ui, self.layout, self.scan.is_some());
         });
+        let act = match clicked {
+            Some(Tool::Layout(layout)) if layout == self.layout => return,
+            Some(Tool::Layout(_)) => Act::Layout,
+            Some(Tool::FullView) => {
+                self.opened_at = ui.input(|i| i.time);
+                Act::FullView
+            }
+            Some(Tool::Export) => Act::Open(Dialog::Export),
+            Some(Tool::Settings) => Act::Open(Dialog::Settings),
+            Some(Tool::Keys) => Act::Open(Dialog::KeyList),
+            None => return,
+        };
+        self.act(act, &ui.ctx().clone());
+        // The bar was drawn as it was before.
+        ui.ctx()
+            .request_discard("a button in the top bar was clicked");
     }
 
-    /// The current filter for the title bar and the status bar, such as "Show: 1 Picks", or None when
+    /// The path of the folder picked, with its counts and the filter. The path is cut short to fit.
+    fn path(&self, ui: &mut egui::Ui) {
+        let Some(path) = &self.selected else {
+            return;
+        };
+        let export = &self.export_folder.1;
+        let text = match self.selected_folder() {
+            Some(folder) => {
+                let subfolders = folder.subfolders_in_view(export);
+                list::title(path, folder.photos_in_view(export), subfolders)
+            }
+            None => path.display().to_string(),
+        };
+        // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
+        // window, the name is cut short too, and the count always shows.
+        let gap = ui.spacing().item_spacing.x;
+        let count = format!("({})", list::photos(self.rows.len()));
+        let count = one_line(ui, count, f32::INFINITY);
+        let room = ui.available_width() - count.size().x - CUT_MIN - 2.0 * gap;
+        let name = self.filter_name(ui, room);
+        let filter: Vec<_> = (name.into_iter())
+            .flat_map(|name| [name, count.clone()])
+            .collect();
+        let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - kept).max(CUT_MIN));
+            ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+        });
+        for text in filter {
+            ui.label(text);
+        }
+    }
+
+    /// The current filter for the top bar and the status bar, such as "Show: 1 Picks", or None when
     /// every photo shows. A long name is cut short, and so is one wider than `room`.
     fn filter_name(&self, ui: &egui::Ui, room: f32) -> Option<Arc<egui::Galley>> {
         let text = format!("Show: {}", self.show.picked()?.label());
@@ -911,7 +951,7 @@ impl App {
             if self.show.picked().is_some() && shown {
                 ui.weak("·");
             }
-            // It gives way in a narrow window, where the title bar still has it. The export doesn't.
+            // It gives way in a narrow window, where the top bar still has it. The export doesn't.
             let room = ui.available_width() - CUT_MIN - ui.spacing().item_spacing.x - export_room;
             if let Some(filter) = self.filter_name(ui, room) {
                 ui.label(filter);
@@ -1356,7 +1396,9 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        if response.clicked() && self.zoom.is_fit() {
+        let double_click = ui.options(|o| o.input_options.max_double_click_delay);
+        let clickable = self.zoom.is_fit() && ui.input(|i| i.time) - self.opened_at >= double_click;
+        if response.clicked() && clickable {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
                 Some(x) if x > 0.75 => Some(Move::Next),
@@ -1369,7 +1411,7 @@ impl App {
             }
         }
         if response.double_clicked()
-            && self.zoom.is_fit()
+            && clickable
             && across.is_some_and(|x| (0.25..=0.75).contains(&x))
         {
             self.leave_full_view(ui);
@@ -2565,7 +2607,12 @@ impl eframe::App for App {
             self.end_frame(&ctx);
             return;
         }
-        egui::Panel::top("title").show(ui, |ui| self.title_bar(ui));
+        let mut bar = egui::Frame::side_top_panel(ui.style());
+        bar.inner_margin.top = TOP_BAR_MARGIN;
+        bar.inner_margin.bottom = TOP_BAR_MARGIN;
+        egui::Panel::top("title")
+            .frame(bar)
+            .show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("tree")
             .resizable(true)

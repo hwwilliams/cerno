@@ -12,6 +12,24 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ## Views
 
+### Top bar
+
+The top bar has the Open folder button at its left end. The path of the open folder comes after it. These buttons are at the right end (D-177):
+
+| Button | What it does | Key |
+|---|---|---|
+| Strip, Grid | Switches to that layout. The one in use is lit. | G |
+| Full view | Opens full view | Enter |
+| Export | Opens the export dialog | E |
+| Settings | Opens Settings | , |
+| Keys | Opens the key list | ? |
+
+- Each button does what its key does. Pointing at the button shows the key.
+- Export is off while no folder is open, because its key does nothing then.
+- The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
+- The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
+- Full view has no top bar.
+
 ### Folder tree
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
@@ -20,7 +38,7 @@ The tree starts at a top folder picked with the Open folder button, given on the
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
-- The title bar gives the folder's path, the number of photos, and how many subfolders the view includes.
+- The top bar gives the folder's path, the number of photos, and how many subfolders the view includes.
 - The status bar names the subfolder of a photo that isn't directly in the selected folder.
 - Marking, applying and clearing all work on the photos in view.
 - Selecting a folder returns to the photo last viewed in it (D-104).
@@ -36,7 +54,7 @@ The Show section sits under the folder tree. It filters the strip or grid by mar
 
 **Apply marks** and **Clear all** sit under the list (D-112). The Apply button counts the marks it will act on, such as "Apply 10 marks", and opens the plan. In a panel too narrow for that, it reads "Apply 10". Both buttons are off only when no photo shown and no photo in another folder has a mark. Until Cerno has read the marks in the other folders, the buttons stay on.
 
-- The title bar and the status bar name the filter while it's on.
+- The top bar and the status bar name the filter while it's on.
 - The filter stays on when you pick another folder (D-127).
 - Picking a filter keeps the current photo when the filter shows it. Otherwise the first photo shown becomes the current one.
 - While the filter shows no photo, Cerno keeps the photo that was current before. When photos come into view again, that photo becomes current if it's shown. Otherwise the first photo shown becomes the current one.
