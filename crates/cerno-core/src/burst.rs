@@ -30,9 +30,9 @@ type Known = Option<Option<Frame>>;
 /// The next photo joins a burst when its number is higher than the one before, unless the camera's
 /// image count shows that it's from a later burst. So a burst with frames missing is still one, its
 /// first frame too. It carries on past an edited copy of a frame. A frame on its own isn't a burst,
-/// even with a copy. A duplicate (D-72) is passed over, since it repeats a number.
+/// even with a copy. A duplicate (D-72) is passed over, since it repeats a number, and so is a GIF (D-180).
 pub fn bursts<'a>(photos: &'a [Photo], frame: impl Fn(&Photo) -> Known) -> Vec<Run<'a>> {
-    let members = members(photos.iter().filter(|photo| !photo.is_duplicate()), frame);
+    let members = members(photos.iter().filter(|photo| photo.can_be_marked()), frame);
     let runs =
         members.chunk_by(|(_, before), (next, frame)| next.is_copy || may_follow(*before, *frame));
     // A frame on its own can't be in a burst, whatever its number turns out to be.
@@ -241,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_is_in_no_burst_and_ends_none() {
-        let files = ["/s/a.jpg", "/s/b.JPG", "/s/b.jpg", "/s/c.jpg"];
+    fn a_duplicate_or_a_gif_is_in_no_burst_and_ends_none() {
+        let files = ["/s/a.jpg", "/s/b.JPG", "/s/b.gif", "/s/b.jpg", "/s/c.jpg"];
         let photos = crate::pair(files.map(PathBuf::from));
         let number = |photo: &Photo| match photo.base().to_str().unwrap() {
             "a" => 1,
@@ -255,7 +255,7 @@ mod tests {
         };
         assert!(run.is_burst);
         assert_eq!(run.photos.len(), 3);
-        assert!(run.photos.iter().all(|m| !m.photo.is_duplicate()));
+        assert!(run.photos.iter().all(|m| m.photo.can_be_marked()));
     }
 
     /// The runs among photos with these names and frames, in the order of their names. Each photo is

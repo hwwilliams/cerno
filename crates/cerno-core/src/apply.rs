@@ -300,7 +300,7 @@ fn refuse_company(photo: &Photo, folder: &Path, own: &[PathBuf]) -> io::Result<(
 
 /// Gives the photo's sidecar when its files and its mark are still as the plan has them.
 fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
-    sidecar::refuse_duplicate(photo)?;
+    sidecar::refuse_unmarkable(photo)?;
     for file in photo.images() {
         let meta = fs::symlink_metadata(file).map_err(|e| about(file, e))?;
         if !meta.is_file() && !meta.is_symlink() {
@@ -1151,6 +1151,16 @@ mod tests {
         mark(tmp.path(), "./picks");
         move_photo(&photo(tmp.path(), "a"), "./picks", None).unwrap();
         assert_eq!(paths(tmp.path()), ["a.jpg", "picks/a.jpeg"]);
+    }
+
+    #[test]
+    fn a_gif_stays_when_the_photo_with_its_name_moves() {
+        let tmp = folder(&[("a.jpg", "a.jpg"), ("a.gif", "a.gif")]);
+        mark(tmp.path(), "./picks");
+        let photos = crate::scan_folder(tmp.path()).unwrap();
+        fails(tmp.path(), &photos[1], "./picks");
+        move_photo(&photos[0], "./picks", None).unwrap();
+        assert_eq!(paths(tmp.path()), ["a.gif", "picks/a.jpg"]);
     }
 
     #[test]

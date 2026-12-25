@@ -11,6 +11,7 @@ mod develop;
 pub mod export;
 mod file;
 mod folders;
+mod gif;
 pub mod instance;
 #[cfg(test)]
 mod kills;
