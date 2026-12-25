@@ -293,8 +293,12 @@ pub struct App {
     tree_room: f32,
     /// How far down the tree was when Cerno last closed on this folder, until it's scrolled there again.
     tree_left_at: Option<f32>,
+    /// The last folder and how far down its tree was, until the first folder opens.
+    last_tree: Option<(PathBuf, f32)>,
     /// Cerno opened this folder by itself, as the last one.
     opened_last: bool,
+    /// The settings file couldn't be read, so what Settings says about the last folder is unknown.
+    settings_unread: bool,
     thumbs: Thumbs,
     picture: Picture,
     /// The photo whose picture has been on screen, or that has none to show. A held key waits for
@@ -430,7 +434,9 @@ impl App {
             tree_at: 0.0,
             tree_room: 0.0,
             tree_left_at: None,
+            last_tree: None,
             opened_last: false,
+            settings_unread: false,
             thumbs: Thumbs::new(ctx, cache.clone(), THUMB_LONG),
             picture: Picture::new(ctx),
             drawn: None,
@@ -529,6 +535,14 @@ impl App {
         self
     }
 
+    /// Says that the settings file couldn't be read. The switches in it are unknown then, so there's no
+    /// check for a newer version at start (D-134), and the last folder stays saved (D-77).
+    pub fn with_unread_settings(mut self) -> App {
+        self.updates.skip_check_at_start();
+        self.settings_unread = true;
+        self
+    }
+
     /// Says where deleted photos go, and which folder a move target's `~/` stands for. Without it, no
     /// photo can be deleted, so a test never fills the user's own trash.
     pub fn with_places(mut self, places: Places) -> App {
@@ -551,14 +565,17 @@ impl App {
         let Some(last) = last.map(PathBuf::from) else {
             return self;
         };
-        if self.root.is_none() && !self.requests.holds_folder() {
-            log::info!("Opening the last folder, {}", last.display());
-            self.open(last.clone());
-            self.opened_last = true;
-        }
+        let at = get(TREE_AT).and_then(|at| at.parse().ok());
+        let at = at.filter(|at: &f32| at.is_finite()).unwrap_or(0.0);
         if self.root.as_ref() == Some(&last) {
-            let at = get(TREE_AT).and_then(|at| at.parse().ok());
-            self.tree_left_at = at.filter(|at: &f32| at.is_finite());
+            self.tree_left_at = Some(at);
+        } else if self.root.is_none() {
+            self.last_tree = Some((last.clone(), at));
+            if !self.requests.holds_folder() {
+                log::info!("Opening the last folder, {}", last.display());
+                self.open(last);
+                self.opened_last = true;
+            }
         }
         self
     }
@@ -597,9 +614,11 @@ impl App {
         let wake = self.ctx.clone();
         self.scan = Some(Scan::watch(folder.clone(), move || wake.request_repaint()));
         self.show_folder(folder.clone());
+        (self.tree_at, self.tree_room) = (0.0, 0.0);
+        let last = self.last_tree.take().filter(|(last, _)| *last == folder);
+        self.tree_left_at = last.map(|(_, at)| at);
         self.root = Some(folder);
         self.opened_last = false;
-        (self.tree_at, self.tree_room, self.tree_left_at) = (0.0, 0.0, None);
         self.all_marks = false;
         self.stale = false;
         // The cache may still have what was made before these changed.
@@ -864,20 +883,26 @@ impl App {
     }
 
     /// What storage should have as the last folder: the open one, or `Some(None)` for none while the
-    /// switch is off (D-77). None when what it has stays, since no folder is open.
+    /// switch is off (D-77). None when what it has stays, since no folder is open or the switch is
+    /// unknown.
     fn folder_to_save(&self) -> Option<Option<&str>> {
         if !self.settings.in_use.open_last_folder {
-            return Some(None);
+            return (!self.settings_unread).then_some(None);
         }
         // Storage holds text, so a name that isn't UTF-8 can't be kept. The older folder is removed
         // then, rather than opened in its place.
         self.opened_root().map(Path::to_str)
     }
 
-    /// Whether `storage` has another last folder than it should.
-    fn is_last_folder_stale(&self, storage: &dyn eframe::Storage) -> bool {
-        (self.folder_to_save())
-            .is_some_and(|last| last != storage.get_string(LAST_FOLDER).as_deref())
+    /// Writes the last folder to the disk when `storage` has another one than it should. A crash then
+    /// doesn't lose a newly opened folder, or keep one after the switch went off.
+    fn update_last_folder(&self, storage: &mut dyn eframe::Storage) {
+        let is_stale = (self.folder_to_save())
+            .is_some_and(|last| last != storage.get_string(LAST_FOLDER).as_deref());
+        if is_stale {
+            self.save_last_folder(storage);
+            storage.flush();
+        }
     }
 
     /// Saves the open folder and how far down its tree is, or removes what was saved.
@@ -1167,6 +1192,17 @@ impl App {
             .id_salt("tree")
             // Never taller than its space, so it stays off the preview under it.
             .min_scrolled_height(0.0);
+        // Once the user does something in the tree, it stays where it is.
+        let space = ui.available_rect_before_wrap();
+        let is_pressed = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|at| space.contains(at))
+        });
+        if is_pressed || ui.memory(|memory| memory.focused().is_some()) {
+            self.tree_left_at = None;
+        }
         // Until enough folders are listed, the tree is too short to go back to where it was left.
         let room = self.tree_room;
         let back = (self.tree_left_at).take_if(|at| scanned.is_listed() || *at <= room);
@@ -2303,6 +2339,7 @@ impl App {
         let emptied = self.settings.show(ctx);
         // Later crash reports and log files have the cache's new limit, and its size once emptied.
         let saved = std::mem::take(&mut self.settings.saved);
+        self.settings_unread &= !saved;
         if let Some(system) = self.system.as_ref().filter(|_| saved || emptied) {
             let limit = self.settings.in_use.cache_limit();
             system.set_cache_limit(limit);
@@ -2740,12 +2777,8 @@ impl eframe::App for App {
         let near = self.current.near(self.rows.len());
         let near = near.map(|(i, _)| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
-        // At once, so a crash doesn't lose a newly opened folder or keep one after the switch went off.
-        if let Some(storage) = frame.storage_mut()
-            && self.is_last_folder_stale(storage)
-        {
-            self.save_last_folder(storage);
-            storage.flush();
+        if let Some(storage) = frame.storage_mut() {
+            self.update_last_folder(storage);
         }
         self.update_window_title(&ui.ctx().clone());
         // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
@@ -5896,6 +5929,47 @@ mod tests {
         }
     }
 
+    /// A window on the last folder, whose tree was left at 300, with 25 of its 60 folders listed. The
+    /// scan goes on once the barrier is waited for again.
+    fn partly_listed(folder: &Path) -> (Harness<'static, App>, Arc<std::sync::Barrier>) {
+        let mut harness = started(&saved(folder, "300"), &last_folder(true), None);
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let (theirs, sent) = (gate.clone(), std::sync::atomic::AtomicUsize::new(0));
+        // Each folder is sent by itself, the top one first.
+        let scan = Scan::start(folder.into(), move || {
+            if sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 25 {
+                theirs.wait();
+                theirs.wait();
+            }
+        });
+        let app = harness.state_mut();
+        app.open(folder.into());
+        app.scan = Some(scan);
+        app.tree_left_at = Some(300.0);
+        gate.wait();
+        harness.run_steps(5);
+        let app = harness.state();
+        assert!(app.tree_room > 0.0 && app.tree_room < 300.0);
+        assert_eq!((app.tree_at, app.tree_left_at), (0.0, Some(300.0)));
+        (harness, gate)
+    }
+
+    #[test]
+    fn a_tree_listed_bit_by_bit_goes_back_once_it_has_room_unless_its_used_first() {
+        let (folder, row) = &long_folders()[0];
+        for (is_used, expected) in [(false, 300.0), (true, 0.0)] {
+            let (mut harness, gate) = partly_listed(folder.path());
+            if is_used {
+                harness.get_by_label(row).click();
+                harness.run_steps(5);
+            }
+            gate.wait();
+            settle(harness.state_mut());
+            harness.run_steps(30);
+            assert_eq!(harness.state().tree_at, expected);
+        }
+    }
+
     #[test]
     fn a_tree_shorter_than_it_was_goes_back_to_its_end() {
         let (folder, _) = &long_folders()[0];
@@ -6611,32 +6685,43 @@ mod tests {
         fn remove_string(&mut self, key: &str) {
             self.0.remove(key);
         }
-        fn flush(&mut self) {}
+        fn flush(&mut self) {
+            self.set_string("flushes", (self.flushes() + 1).to_string());
+        }
+    }
+
+    impl Memory {
+        /// How many times it was written to the disk.
+        fn flushes(&self) -> usize {
+            let count = self.get_string("flushes");
+            count.map_or(0, |count| count.parse().unwrap())
+        }
     }
 
     #[test]
-    fn with_the_switch_off_a_save_keeps_no_folder_and_removes_the_one_before() {
+    fn with_the_switch_off_no_folder_is_kept_and_the_one_before_goes_at_once() {
         let tmp = shoot(&["a.jpg"]);
-        let storage = saved(tmp.path(), "10");
+        let last = saved(tmp.path(), "10");
         let is_kept = |storage: &Memory| {
             let kept = tmp.path().to_str().unwrap();
             storage.get_string(TREE_AT).is_some()
                 || storage.0.values().any(|value| value.contains(kept))
         };
-        assert!(is_kept(&storage));
+        assert!(is_kept(&last));
         for folder in [None, Some(tmp.path())] {
             // The switch is off by default.
-            let mut harness = started(&storage, &Settings::default(), folder);
+            let mut harness = started(&last, &Settings::default(), folder);
             assert_eq!(harness.state().root.as_deref(), folder);
-            // The first frame removes it.
-            assert!(harness.state().is_last_folder_stale(&storage));
             if folder.is_some() {
                 settle(harness.state_mut());
             }
-            let mut storage = storage.clone();
-            eframe::App::save(harness.state_mut(), &mut storage);
-            assert!(!is_kept(&storage));
-            assert!(!harness.state().is_last_folder_stale(&storage));
+            let mut storage = last.clone();
+            for _ in 0..2 {
+                harness.state().update_last_folder(&mut storage);
+                assert!(!is_kept(&storage));
+                assert_eq!(storage.flushes(), 1);
+            }
+            assert!(!is_kept(&closed(&mut harness)));
         }
     }
 
@@ -6644,26 +6729,24 @@ mod tests {
     fn with_the_switch_on_the_open_folder_is_kept_until_the_switch_goes_off() {
         let folders = [shoot(&["a.jpg"]), shoot(&["b.jpg"])];
         let mut storage = Memory::default();
-        let mut app = App::new(&egui::Context::default(), None, None).with_settings(
-            None,
-            last_folder(true),
-            None,
-        );
-        assert!(!app.is_last_folder_stale(&storage));
-        for folder in &folders {
+        let app = App::new(&egui::Context::default(), None, None);
+        let mut app = app.with_settings(None, last_folder(true), None);
+        app.update_last_folder(&mut storage);
+        assert_eq!(storage.flushes(), 0);
+        for (i, folder) in folders.iter().enumerate() {
             app.open(folder.path().into());
             settle(&mut app);
-            assert!(app.is_last_folder_stale(&storage));
-            app.save_last_folder(&mut storage);
-            assert!(!app.is_last_folder_stale(&storage));
-            assert_eq!(
-                storage.get_string(LAST_FOLDER).as_deref(),
-                folder.path().to_str()
-            );
+            for _ in 0..2 {
+                app.update_last_folder(&mut storage);
+                let last = storage.get_string(LAST_FOLDER);
+                assert_eq!(last.as_deref(), folder.path().to_str());
+                assert_eq!(storage.flushes(), i + 1);
+            }
         }
         // One that can't be opened leaves the last one that was.
         app.open("/shoots/typo".into());
         settle(&mut app);
+        app.update_last_folder(&mut storage);
         app.save_last_folder(&mut storage);
         let last = folders[1].path();
         assert_eq!(storage.get_string(LAST_FOLDER).as_deref(), last.to_str());
@@ -6671,12 +6754,13 @@ mod tests {
         let mut next = started(&storage, &last_folder(true), None);
         assert_eq!(next.state().root.as_deref(), Some(last));
         settle(next.state_mut());
-        assert!(!next.state().is_last_folder_stale(&storage));
+        next.state().update_last_folder(&mut storage);
+        assert_eq!(storage.flushes(), 2);
         next.state_mut().settings.in_use.open_last_folder = false;
-        assert!(next.state().is_last_folder_stale(&storage));
-        next.state_mut().save_last_folder(&mut storage);
-        assert!(storage.0.is_empty());
-        assert!(!next.state().is_last_folder_stale(&storage));
+        next.state().update_last_folder(&mut storage);
+        assert_eq!(storage.flushes(), 3);
+        assert_eq!(storage.get_string(LAST_FOLDER), None);
+        assert_eq!(storage.get_string(TREE_AT), None);
         assert_eq!(
             started(&storage, &last_folder(true), None).state().root,
             None
@@ -6684,16 +6768,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_cant_be_read_leave_the_last_folder_saved_until_a_save() {
+        let tmp = shoot(&["a.jpg"]);
+        let last = saved(tmp.path(), "10");
+        let mut storage = last.clone();
+        let app = App::new(&egui::Context::default(), None, None)
+            .with_settings(None, Settings::default(), Some(&storage))
+            .with_last_folder(Some(&storage))
+            .with_unread_settings();
+        assert_eq!(app.root, None);
+        app.update_last_folder(&mut storage);
+        app.save_last_folder(&mut storage);
+        assert_eq!(storage.0, last.0);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.state_mut().settings.saved = true;
+        harness.step();
+        harness.state().update_last_folder(&mut storage);
+        assert_eq!(storage.get_string(LAST_FOLDER), None);
+    }
+
+    #[test]
     fn a_folder_given_or_asked_for_comes_before_the_last_one() {
         let (last, given) = (shoot(&["a.jpg"]), shoot(&["b.jpg"]));
-        let storage = saved(last.path(), "0");
+        let storage = saved(last.path(), "10");
         let harness = started(&storage, &last_folder(true), Some(given.path()));
         assert_eq!(harness.state().root.as_deref(), Some(given.path()));
 
         // The Mac sends one from the Dock before the window opens.
         for (request, expected) in [
-            (Request::Open(given.path().into()), None),
-            (Request::Front, Some(last.path())),
+            (Request::Open(given.path().into()), given.path()),
+            // The tree of the last folder goes back to where it was, also when the Mac sends it.
+            (Request::Open(last.path().into()), last.path()),
+            (Request::Front, last.path()),
         ] {
             let requests = Mailbox::default();
             requests.put(request);
@@ -6701,7 +6807,13 @@ mod tests {
                 .with_settings(None, last_folder(true), Some(&storage))
                 .with_requests(requests)
                 .with_last_folder(Some(&storage));
-            assert_eq!(app.root.as_deref(), expected);
+            let is_opened = app.root.is_some();
+            let mut app = app;
+            app.take_requests(&egui::Context::default());
+            assert_eq!(app.root.as_deref(), Some(expected));
+            assert_eq!(app.tree_left_at, (expected == last.path()).then_some(10.0));
+            // Only one that nobody asked for may be left out when it can't be read.
+            assert_eq!(app.opened_last, is_opened);
         }
     }
 
@@ -6742,7 +6854,8 @@ mod tests {
         settle(&mut app);
         app.save_last_folder(&mut storage);
         assert!(storage.0.is_empty());
-        assert!(!app.is_last_folder_stale(&storage));
+        app.update_last_folder(&mut storage);
+        assert_eq!(storage.flushes(), 0);
     }
 
     #[test]

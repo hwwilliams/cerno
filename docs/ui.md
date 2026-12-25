@@ -38,7 +38,7 @@ Cerno starts with no folder open, unless it's given one or Settings says to open
 - Tab reaches each button, and Enter or Space presses it.
 - The keys that act on photos do nothing.
 
-With "Open the last folder when Cerno starts" on in Settings, Cerno saves which folder is open and starts on it. A folder given on the command line, by the file manager or by the Dock comes first. When the last folder is gone or can't be read, Cerno starts with no folder open. Turning the switch off removes the saved folder.
+With "Open the last folder when Cerno starts" on in Settings, Cerno saves which folder is open and starts on it. A folder given on the command line, by the file manager or by the Dock comes first. When the last folder is gone or can't be read, Cerno starts with no folder open. Turning the switch off removes the saved folder. It stays saved when the settings file can't be read, because Cerno doesn't know then whether the switch is on.
 
 ### Folder tree
 
@@ -46,7 +46,7 @@ Clicking a folder shows every photo in it and in all of its subfolders, sorted t
 
 The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
 
-The tree of a folder starts at its top. The one exception is the last folder with the switch for it on (D-77). When Cerno starts on that folder again, its tree is scrolled to where it was left.
+The tree of a folder starts at its top. The one exception is the last folder with the switch for it on (D-77). When Cerno starts on that folder again, its tree is scrolled to where it was left. That waits until enough folders are listed, and it's left out once the user does something in the tree.
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
