@@ -2060,6 +2060,7 @@ type Pressed = (egui::Key, egui::Modifiers);
 const X: Pressed = (egui::Key::X, egui::Modifiers::NONE);
 const D: Pressed = (egui::Key::D, egui::Modifiers::NONE);
 const UNDO: Pressed = (egui::Key::Z, egui::Modifiers::COMMAND);
+const SHIFT_Z: Pressed = (egui::Key::Z, egui::Modifiers::SHIFT);
 
 /// Presses the keys and lets them go, all in the next frame. The harness gives each event sent the
 /// other way a frame of its own.
@@ -4538,10 +4539,22 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
     }
 }
 
-/// Shift+Z, pressed with the mouse at `mouse`.
+/// Shift+Z, pressed with the mouse at `mouse`, once the photo is up to date. The key does nothing
+/// while the photo loads again, and news of its file can come at any time.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
-    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Z);
+    harness.step();
+    loop {
+        until(harness, "the photo as it is now", |harness| {
+            !harness.state().is_outdated()
+        });
+        press_in_one_frame(harness, &[SHIFT_Z]);
+        harness.step();
+        // Otherwise the news came in the key's own frame.
+        if !harness.state().is_outdated() {
+            break;
+        }
+    }
     harness.run();
 }
 
@@ -4559,7 +4572,6 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
     ]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    let_late_news_pass(&mut harness);
     // b first, at fit, so its details are there when it's stepped to while zoomed.
     for (key, picture) in [
         (egui::Key::D, "Picture of b"),
@@ -4602,7 +4614,6 @@ fn shift_z_zooms_to_the_focus_point_from_fit_and_from_any_zoom() {
 #[test]
 fn shift_z_with_no_focus_point_zooms_like_z() {
     let (_tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
-    let_late_news_pass(&mut harness);
     wait_for_split_photo_at_fit(&mut harness);
     // At 100%, the seam 100 points from the pointer at fit is 400 points away.
     press_shift_z(&mut harness, egui::pos2(400.0, 350.0));
@@ -4652,10 +4663,9 @@ fn a_photo_that_wont_load_doesnt_zoom_so_esc_leaves_full_view() {
     let mut harness = open(tmp.path());
     let plain = |key| (key, egui::Modifiers::NONE);
     let (z, esc) = (plain(egui::Key::Z), plain(egui::Key::Escape));
-    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
     for keys in [
         &[z, esc][..],
-        &[shift_z, esc],
+        &[SHIFT_Z, esc],
         &[plain(egui::Key::A), z, D, esc],
     ] {
         press(&mut harness, egui::Key::Home);
@@ -4856,7 +4866,6 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
     // Focused a quarter of the way in from the left.
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
     let (_tmp, mut harness) = open_full_photo(photo);
-    let_late_news_pass(&mut harness);
     let turns: [(&[Pressed], _, _, _); 2] = [
         (&[RIGHT], RED, BLUE, 0.25),
         (&[LEFT, LEFT], BLUE, RED, 0.75),
@@ -4880,7 +4889,6 @@ fn the_focus_square_and_shift_z_follow_a_turned_photo() {
 #[test]
 fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_point() {
     let photo = focused(&split_jpeg(RED, BLUE), [4000, 1000], [999, 500], 1);
-    let shift_z = (egui::Key::Z, egui::Modifiers::SHIFT);
     let esc = (egui::Key::Escape, egui::Modifiers::NONE);
     let plain = exposed_jpeg((1, 250), 28, 400);
     for (photo, loaded, zooms) in [
@@ -4892,7 +4900,7 @@ fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_poin
         press(&mut harness, egui::Key::I);
         wait_for_label(&mut harness, loaded);
         // Esc leaves full view when Shift+Z did nothing, and goes back to fit when it zoomed.
-        press_in_one_frame(&mut harness, &[RIGHT, shift_z, esc]);
+        press_in_one_frame(&mut harness, &[RIGHT, SHIFT_Z, esc]);
         harness.run();
         let left = harness.query_by_label("Open folder").is_some();
         assert_eq!(left, !zooms);
