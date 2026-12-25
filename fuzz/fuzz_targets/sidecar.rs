@@ -1,4 +1,4 @@
-//! Reads a mark and a turn from any text, writes a mark and a turn into it, and checks the result
+//! Reads a mark, a turn and a crop from any text, writes them into it, and checks the result
 //! (`cerno_fuzz::sidecar`).
 
 #![no_main]
