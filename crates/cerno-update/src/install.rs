@@ -147,8 +147,8 @@ impl Place {
     }
 
     /// Starts the copy at this place on `folder`, at once. Call it after this Cerno's window has
-    /// closed and its files are saved. Without a folder the new copy opens on the one open when
-    /// Cerno last closed (D-77).
+    /// closed and its files are saved. Without a folder the new copy starts with none open
+    /// (D-77).
     pub fn relaunch(&self, folder: Option<&Path>) -> io::Result<()> {
         match self {
             Place::AppImage(appimage) => {
