@@ -32,7 +32,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use cerno_app::app::App;
-use cerno_app::update::FOUND;
 use cerno_core::log_file::{Homes, LogFile};
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Settings, Size, load_picture, scan_folder};
 use cerno_test_files::sample_folder;
@@ -40,8 +39,10 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
+use newer_found::{NEWER, newer_found};
 use sample_pairs::sample_pairs;
 
+mod newer_found;
 mod sample_pairs;
 
 const FPS: u32 = 60;
@@ -70,8 +71,6 @@ const GIVE_MEMORY_BACK: [(&str, &str); 2] = [
     ("MALLOC_MMAP_THRESHOLD_", "131072"),
     ("MALLOC_TRIM_THRESHOLD_", "131072"),
 ];
-/// The version the Update dialog offers. Nothing downloads it.
-const NEWER: &str = "99.0.0";
 
 /// The two folders the rounds take turns on, and the kind of photo in each of their subfolders.
 /// Photos with a RAF alone have their raw developed at 100%.
@@ -163,37 +162,6 @@ fn sidecars(folder: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     }
     found.sort();
     found
-}
-
-/// eframe's storage, held in memory. It tells the window that a newer version is out, so the
-/// Update dialog can open.
-#[derive(Default)]
-struct Memory(HashMap<String, String>);
-
-impl eframe::Storage for Memory {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.0.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.0.insert(key.to_owned(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.0.remove(key);
-    }
-    fn flush(&mut self) {}
-}
-
-fn newer_found() -> Memory {
-    let release = cerno_update::Release {
-        version: cerno_update::Version::parse(NEWER).unwrap(),
-        page: "https://example.com/release".into(),
-        changes: String::new(),
-        files: Vec::new(),
-    };
-    Memory(HashMap::from([(
-        FOUND.to_owned(),
-        cerno_update::Newer::from(release).to_json(),
-    )]))
 }
 
 fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
@@ -603,7 +571,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
                 "discard texture uploads",
                 Arc::new(|ctx| ctx.tex_manager().write().take_delta().clear()),
             );
-            let storage = newer_found();
+            let storage = newer_found("");
             App::new(&cc.egui_ctx, None, Some(cache))
                 .with_settings(None, Settings::default(), Some(&storage))
                 .without_check_at_start()

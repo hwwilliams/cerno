@@ -7,7 +7,6 @@
 //! Run with `cargo test --release -p cerno-app --test dialog_speed -- --ignored --nocapture`.
 //! This test is ignored because it needs a release build, real samples and a quiet machine.
 
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -17,14 +16,17 @@ use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::look;
-use cerno_app::update::FOUND;
 use cerno_core::{Cache, DEFAULT_LIMIT, Mark, Settings, scan_folder, write_mark};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use newer_found::{NEWER, newer_found};
 use sample_pairs::sample_pairs;
+use shade::shade;
 
+mod newer_found;
 mod sample_pairs;
+mod shade;
 
 const PHOTOS: usize = 3000;
 const START: u64 = 128 * 1024;
@@ -32,8 +34,6 @@ const FPS: u32 = 60;
 const TIMES: usize = 9;
 /// How long a scan or a dialog may take. The machine may be busy with other work.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// The version the Update dialog offers. Nothing downloads it.
-const NEWER: &str = "99.0.0";
 
 fn shoot(target: &Path) -> tempfile::TempDir {
     let start = |path: Option<&Path>| {
@@ -57,34 +57,6 @@ fn shoot(target: &Path) -> tempfile::TempDir {
     folder
 }
 
-/// eframe's storage, held in memory. It tells the window that a newer version is out, so the
-/// Update dialog can open.
-struct Newer(HashMap<String, String>);
-
-impl eframe::Storage for Newer {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.0.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.0.insert(key.to_owned(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.0.remove(key);
-    }
-    fn flush(&mut self) {}
-}
-
-fn newer_found() -> Newer {
-    let release = cerno_update::Release {
-        version: cerno_update::Version::parse(NEWER).unwrap(),
-        page: "https://example.com/release".into(),
-        changes: include_str!("../../../CHANGELOG.md").into(),
-        files: Vec::new(),
-    };
-    let newer = cerno_update::Newer::from(release).to_json();
-    Newer(HashMap::from([(FOUND.to_owned(), newer)]))
-}
-
 /// The window, whose clock runs in real time.
 struct Window {
     harness: Harness<'static, App>,
@@ -99,15 +71,13 @@ impl Window {
             .with_size([1920.0, 1080.0])
             .with_step_dt(1.0 / FPS as f32)
             .build_eframe(move |cc| {
+                let storage = newer_found(include_str!("../../../CHANGELOG.md"));
                 App::new(&cc.egui_ctx, Some(folder), Some(cache))
-                    .with_settings(None, Settings::default(), Some(&newer_found()))
+                    .with_settings(None, Settings::default(), Some(&storage))
                     .without_check_at_start()
             });
         // egui_kittest turned the fades off, so this puts back what a real window has.
-        let fade = egui::Style::default().animation_time;
-        let ctx = &harness.ctx;
-        ctx.all_styles_mut(|style| style.animation_time = fade);
-        look::apply(ctx);
+        look::apply(&harness.ctx);
         Window {
             harness,
             start: Instant::now(),
@@ -135,19 +105,6 @@ impl Window {
         }
     }
 
-    /// How much of the shade behind a dialog shows, from 0 to 1. A dialog fades in with its shade.
-    fn shown(&self) -> f32 {
-        let window = self.harness.ctx.content_rect();
-        let shades = self.harness.output().shapes.iter();
-        let shades = shades.filter_map(|paint| match &paint.shape {
-            egui::Shape::Rect(rect) if rect.rect == window => Some(rect.fill.a()),
-            _ => None,
-        });
-        // The window's own background is as big, and isn't see-through.
-        let shade = shades.filter(|&alpha| alpha < u8::MAX).max();
-        f32::from(shade.unwrap_or(0)) / f32::from(look::BEHIND_DIALOG.a())
-    }
-
     /// Opens a dialog with `open` and closes it again. Gives the time until it first shows, the
     /// time until it shows in full, and the time the slowest frame took to draw.
     fn time(&mut self, open: &Open) -> [Duration; 3] {
@@ -159,7 +116,7 @@ impl Window {
             let began = pressed.elapsed();
             let took = self.frame();
             slowest = slowest.max(took);
-            let shown = self.shown();
+            let shown = shade(&self.harness);
             if shown > 0.0 {
                 first.get_or_insert(began + took);
             }
@@ -168,7 +125,7 @@ impl Window {
             }
         };
         press(&mut self.harness, egui::Key::Escape, egui::Modifiers::NONE);
-        self.until("a dialog to close", |window| window.shown() == 0.0);
+        self.until("a dialog to close", |window| shade(&window.harness) == 0.0);
         [first.unwrap(), full, slowest]
     }
 }
