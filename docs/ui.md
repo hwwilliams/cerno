@@ -449,6 +449,8 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 
 In full view at fit, a click on the left or right quarter of the picture goes to the previous or next photo, and a double-click in the middle leaves full view. Zoomed in, the left button only pans.
 
+When Tab or Shift+Tab moves the keyboard focus to a control that is scrolled out of view, Cerno scrolls to it (#363, #373). This holds in the dialogs, the folder tree and the filters. A click or the mouse wheel never makes the view jump back to the focus.
+
 Holding a step key steps again and again. In the strip and in full view each step waits until the current photo's picture shows (D-107).
 
 When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by move targets.

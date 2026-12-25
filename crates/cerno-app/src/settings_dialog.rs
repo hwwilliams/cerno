@@ -592,25 +592,27 @@ impl Open {
                 .auto_shrink(false)
                 .min_scrolled_height(0.0)
                 .show(ui, |ui| {
-                    ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
-                        Section::Marking => {
-                            clicked = self.marking_section(ui, can_save).map(Button::Marking);
-                        }
-                        Section::Viewing => self.viewing_section(ui, can_save),
-                        Section::Export => {
-                            clicked = self.export_section(ui, can_save).map(Button::Export);
-                        }
-                        Section::Metadata => self.metadata_section(ui, can_save),
-                        Section::Cache => {
-                            clicked = self
-                                .cache_section(ui, can_save, around.default_folder, around.held)
-                                .map(Button::Cache);
-                        }
-                        Section::About => {
-                            clicked = (self.about_section(ui, can_save, around.update_line))
-                                .map(Button::About);
-                        }
-                    });
+                    dialog::follow_focus(ui, |ui| {
+                        ui.add_enabled_ui(self.saving.is_none(), |ui| match section {
+                            Section::Marking => {
+                                clicked = self.marking_section(ui, can_save).map(Button::Marking);
+                            }
+                            Section::Viewing => self.viewing_section(ui, can_save),
+                            Section::Export => {
+                                clicked = self.export_section(ui, can_save).map(Button::Export);
+                            }
+                            Section::Metadata => self.metadata_section(ui, can_save),
+                            Section::Cache => {
+                                clicked = self
+                                    .cache_section(ui, can_save, around.default_folder, around.held)
+                                    .map(Button::Cache);
+                            }
+                            Section::About => {
+                                clicked = (self.about_section(ui, can_save, around.update_line))
+                                    .map(Button::About);
+                            }
+                        })
+                    })
                 });
         });
         ui.scope_builder(part(foot), |ui| self.foot(ui, can_save))
@@ -1137,6 +1139,20 @@ mod tests {
         settle(&mut harness);
         assert!(!harness.state().is_open());
         assert_eq!(Settings::load(&file).unwrap().cache_limit_mb, 300);
+    }
+
+    #[test]
+    fn tab_shows_each_control_it_moves_to_in_every_section() {
+        let mut text = "[marking.targets]\n".to_owned();
+        for key in 1..=9 {
+            text += &format!("{key} = {{ name = \"{key}\", folder = \"./{key}\" }}\n");
+        }
+        for section in Section::ALL {
+            let (_tmp, _file, mut harness) = open_at(section, &text);
+            settle(&mut harness);
+            // The sections and the two buttons, and then what's in the section.
+            crate::dialog::tab_shows_each_control(&mut harness, Section::ALL.len() + 3);
+        }
     }
 
     #[test]

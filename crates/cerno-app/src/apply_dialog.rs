@@ -401,7 +401,9 @@ impl Open {
         };
         let list_top = ui.cursor().top();
         let list = dialog::list_area(height.min(room)).show(ui, |ui| {
-            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
+            dialog::follow_focus(ui, |ui| {
+                ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
+            })
         });
         let in_view = list.inner.inner;
         let height = self.keep_height(if with_others {
@@ -556,7 +558,7 @@ impl Open {
     }
 
     /// The group's thumbnails, in rows. Only the rows on screen are drawn, and those next to them, so
-    /// Tab can go on to them.
+    /// Tab can go on to them. The last row is always there, for Shift+Tab from what's below the group.
     fn photos<'a>(
         &self,
         ui: &mut egui::Ui,
@@ -575,9 +577,15 @@ impl Open {
         let clip = ui.clip_rect();
         let first = row_at(clip.top()).saturating_sub(1);
         let last = (row_at(clip.bottom()) + 2).min(rows);
-        let photos = group.photos.iter().enumerate().take(last * columns);
-        for (i, photo) in photos.skip(first * columns) {
-            let (row, column) = (i / columns, i % columns);
+        let end = rows.checked_sub(1).filter(|&row| row >= last);
+        let drawn = (first..last).chain(end);
+        let photos = drawn.flat_map(|row| {
+            let photos = group.photos.iter().skip(row * columns).take(columns);
+            photos
+                .enumerate()
+                .map(move |(column, photo)| (row, column, photo))
+        });
+        for (row, column, photo) in photos {
             let at = space.min + egui::vec2(column as f32 * cell.x, row as f32 * cell.y);
             let rect = egui::Rect::from_min_size(at, cell);
             let has = self.live.plan.has(photo);
@@ -594,9 +602,6 @@ impl Open {
                 let role = egui::Role::CheckBox;
                 egui::WidgetInfo::selected(role, ui.is_enabled(), has, &name)
             });
-            if response.gained_focus() {
-                response.scroll_to_me(None);
-            }
             if response.clicked() {
                 toggles.push(Toggle::Photo(photo.row.key.clone()));
             }
