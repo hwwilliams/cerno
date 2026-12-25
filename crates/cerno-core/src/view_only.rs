@@ -6,13 +6,14 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::picture::{Picture, Size, invalid, upright};
-use crate::{gif, png};
+use crate::{gif, png, webp};
 
 /// A format that can only be looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     Gif,
     Png,
+    WebP,
 }
 
 impl Format {
@@ -21,6 +22,7 @@ impl Format {
         match ext {
             "gif" => Some(Format::Gif),
             "png" => Some(Format::Png),
+            "webp" => Some(Format::WebP),
             _ => None,
         }
     }
@@ -30,6 +32,7 @@ impl Format {
         match self {
             Format::Gif => "GIF",
             Format::Png => "PNG",
+            Format::WebP => "WebP",
         }
     }
 }
@@ -63,6 +66,7 @@ pub(crate) fn picture(format: Format, path: &Path, wanted: Size, whom: For) -> i
     let (whole, orientation) = match format {
         Format::Gif => (gif::first_frame(path, whom)?, 1),
         Format::Png => png::whole(path, whom)?,
+        Format::WebP => webp::whole(path, whom)?,
     };
     let full = upright((whole.width, whole.height), orientation);
     let rgb = whole.shrunk_and_turned(wanted.long(full), orientation);
