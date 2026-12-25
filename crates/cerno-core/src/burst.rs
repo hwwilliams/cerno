@@ -241,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_is_in_no_burst_and_ends_none() {
-        let files = ["/s/a.jpg", "/s/b.JPG", "/s/b.jpg", "/s/c.jpg"];
+    fn a_duplicate_or_a_gif_is_in_no_burst_and_ends_none() {
+        let files = ["/s/a.jpg", "/s/b.JPG", "/s/b.gif", "/s/b.jpg", "/s/c.jpg"];
         let photos = crate::pair(files.map(PathBuf::from));
         let number = |photo: &Photo| match photo.base().to_str().unwrap() {
             "a" => 1,
@@ -255,7 +255,7 @@ mod tests {
         };
         assert!(run.is_burst);
         assert_eq!(run.photos.len(), 3);
-        assert!(run.photos.iter().all(|m| !m.photo.is_duplicate()));
+        assert!(run.photos.iter().all(|m| m.photo.can_be_marked()));
     }
 
     /// The runs among photos with these names and frames, in the order of their names. Each photo is

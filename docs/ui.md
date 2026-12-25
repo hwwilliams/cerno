@@ -169,7 +169,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - A copy has to sort right after its frame, or after another copy of it. Files can be named so that other frames come in between, such as "101500", "101500-1", "101500-2" and then the copy "101500-edit". Cerno takes that copy for a photo of its own.
 - A copy whose original is gone is a frame like the others when it kept its number.
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
-- A duplicate is in no group and doesn't end one. The line breaks at a duplicate that sits between two frames.
+- A duplicate or a GIF is in no group and doesn't end one. The line breaks at one that sits between two frames.
 - Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When the photo right before the group may be an edited copy, the group also waits for the frame before that copy (D-131). When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
 
 ### Selecting photos
@@ -344,7 +344,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 ### Export (dialog)
 
 E opens the export dialog. Nothing is written until Export is pressed.
-- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. GIFs are left out of the choices and their counts (D-180). The selection is chosen first when there is one, then the group the filter shows.
+- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. GIFs are left out of the choices and their counts (D-180). When the current photo is a GIF, nothing is chosen unless there is a selection or a filter, and the dialog says that GIFs can't be exported. The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
   - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.

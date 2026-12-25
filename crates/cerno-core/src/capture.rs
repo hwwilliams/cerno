@@ -447,6 +447,15 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_uses_its_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.gif", b"GIF89a".to_vec())]);
+        let when = utc("2025-03-04T05:06:07Z");
+        set_modified(p.gif().unwrap(), when);
+        assert_eq!(sort_time(&p), when);
+    }
+
+    #[test]
     fn a_missing_jpeg_falls_back_to_the_raf_modified_time() {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(
