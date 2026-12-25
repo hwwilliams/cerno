@@ -4872,7 +4872,7 @@ fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
 }
 
 #[test]
-fn with_no_detail_picked_nothing_covers_the_picture() {
+fn with_no_detail_picked_only_the_place_in_full_view_covers_the_picture() {
     let tmp = exposed_then_plain();
     let settings = cerno_core::Settings {
         overlay: Default::default(),
@@ -4883,6 +4883,10 @@ fn with_no_detail_picked_nothing_covers_the_picture() {
     });
     wait_for_label(&mut harness, "a · JPG only · 1/250 · f/2.8 · ISO 400");
     assert!(!overlay_shows(&harness));
+    // Full view has no status bar, so the place shows there.
+    enter_full_view(&mut harness);
+    assert!(!overlay_shows(&harness));
+    assert_eq!(place(&harness).as_deref(), Some("1 of 2"));
 }
 
 #[test]
