@@ -88,6 +88,16 @@ pub fn ico(pictures: &[(u8, u8, u8, Vec<u8>)]) -> Vec<u8> {
     file
 }
 
+/// A picture as `bmp` makes it, in the form that an ICO holds: with no file header, twice the height,
+/// and a mask after it, which here hides nothing.
+pub fn ico_bitmap(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut picture = bmp(width, height, rgb).split_off(14);
+    picture[8..12].copy_from_slice(&(height * 2).to_le_bytes());
+    let mask = width.div_ceil(32) * 4 * height;
+    picture.resize(picture.len() + mask as usize, 0);
+    picture
+}
+
 /// An SVG of `width` × `height`, with `parts` in it.
 pub fn svg(width: u32, height: u32, parts: &str) -> String {
     format!(

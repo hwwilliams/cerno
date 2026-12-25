@@ -63,7 +63,7 @@ fn size_and_colours(entry: &[u8; 16]) -> (u32, u16) {
 mod tests {
     use super::*;
     use crate::view_only::{self, Format};
-    use cerno_test_files::{bmp, ico, png};
+    use cerno_test_files::{ico, ico_bitmap, png};
 
     const RED: [u8; 3] = [255, 0, 0];
     const BLUE: [u8; 3] = [0, 0, 255];
@@ -73,22 +73,13 @@ mod tests {
         view_only::tests::read(Format::Ico, bytes)
     }
 
-    /// The picture of a BMP as an ICO holds it: with no file header, twice the height, and a mask
-    /// after it, which here hides nothing.
-    fn bitmap(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
-        let mut file = bmp(width, height, rgb).split_off(14);
-        file[8..12].copy_from_slice(&(height * 2).to_le_bytes());
-        file.resize(file.len() + (width.div_ceil(32) * 4 * height) as usize, 0);
-        file
-    }
-
     #[test]
     fn the_biggest_picture_shows_whatever_its_colours_and_its_place() {
-        let small = || (16, 16, 32, bitmap(16, 16, BLUE));
+        let small = || (16, 16, 32, ico_bitmap(16, 16, BLUE));
         // Many programs don't say how many bits a PNG's pixels have.
         for big in [
             (48, 24, 0, png(48, 24, RED)),
-            (48, 24, 24, bitmap(48, 24, RED)),
+            (48, 24, 24, ico_bitmap(48, 24, RED)),
         ] {
             for file in [ico(&[small(), big.clone()]), ico(&[big, small()])] {
                 let rgb = read(&file).unwrap();
@@ -103,7 +94,7 @@ mod tests {
 
     #[test]
     fn the_part_that_the_mask_hides_is_white() {
-        let mut picture = bitmap(2, 1, RED);
+        let mut picture = ico_bitmap(2, 1, RED);
         let mask = picture.len() - 4;
         picture[mask] = 0b0100_0000;
         let rgb = read(&ico(&[(2, 1, 24, picture)])).unwrap();
@@ -112,7 +103,7 @@ mod tests {
 
     #[test]
     fn a_damaged_ico_or_one_that_claims_a_huge_picture_is_an_error() {
-        let file = ico(&[(16, 16, 24, bitmap(16, 16, RED))]);
+        let file = ico(&[(16, 16, 24, ico_bitmap(16, 16, RED))]);
         assert!(read(&file).is_ok());
         for end in [0, 5, 6, 21, 22, 40, 200] {
             assert!(read(&file[..end]).is_err(), "{end}");
@@ -121,7 +112,7 @@ mod tests {
         let mut huge = png(16, 16, RED);
         huge[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
         assert!(read(&ico(&[(16, 16, 32, huge)])).is_err());
-        let mut huge = bitmap(16, 16, RED);
+        let mut huge = ico_bitmap(16, 16, RED);
         huge[4..8].copy_from_slice(&60_000u32.to_le_bytes());
         assert!(read(&ico(&[(16, 16, 24, huge)])).is_err());
     }
