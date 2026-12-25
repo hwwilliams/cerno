@@ -23,7 +23,9 @@ use crate::view_only::Format;
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
-const IMAGES: [&str; 7] = ["raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF"];
+const IMAGES: [&str; 9] = [
+    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG",
+];
 /// The spellings of a sidecar's extension.
 const SIDECARS: [&str; 2] = ["xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
@@ -199,9 +201,9 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
             (None, Some(_)) => Some(Kind::Jpg),
             (None, None) => None,
         };
-        let photo = |kind, duplicate, raf, jpeg, gif, sidecar| {
+        let photo = |kind, duplicate, raf, jpeg, view_only, sidecar| {
             let (folder, base) = (folder.clone(), base.to_owned());
-            (folder, base, kind, duplicate, raf, jpeg, gif, sidecar)
+            (folder, base, kind, duplicate, raf, jpeg, view_only, sidecar)
         };
         // A sidecar with no photo is left out.
         if let Some(kind) = kind {
@@ -210,16 +212,10 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
         }
         seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None, None)));
         seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None, None)));
-        let gifs = of_kind(&["gif"]);
-        seen.extend(gifs.map(|gif| {
-            photo(
-                Kind::ViewOnly(Format::Gif),
-                false,
-                None,
-                None,
-                Some(gif),
-                None,
-            )
+        seen.extend(of_kind(&["gif", "png"]).map(|file| {
+            let is_gif = file.to_ascii_lowercase().ends_with(".gif");
+            let format = if is_gif { Format::Gif } else { Format::Png };
+            photo(Kind::ViewOnly(format), false, None, None, Some(file), None)
         }));
     }
     seen

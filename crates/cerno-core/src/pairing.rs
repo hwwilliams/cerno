@@ -365,9 +365,9 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_is_an_item_of_its_own_with_no_sidecar() {
+    fn a_view_only_file_is_an_item_of_its_own_with_no_sidecar() {
         let photos = pair(paths(&[
-            "a.gif", "a.jpg", "a.GIF", "a.raf", "a.xmp", "b.gif", "b.xmp",
+            "a.gif", "a.jpg", "a.GIF", "a.raf", "a.png", "a.xmp", "b.gif", "b.xmp",
         ]));
         assert_eq!(
             summary(&photos),
@@ -375,12 +375,13 @@ mod tests {
                 ("a".into(), Kind::RafJpg, false),
                 ("a".into(), Kind::ViewOnly(Format::Gif), false),
                 ("a".into(), Kind::ViewOnly(Format::Gif), false),
+                ("a".into(), Kind::ViewOnly(Format::Png), false),
                 ("b".into(), Kind::ViewOnly(Format::Gif), false),
             ]
         );
-        let names = ["a.GIF", "a.gif", "b.gif"].map(|name| Path::new("/shoot").join(name));
+        let names = ["a.GIF", "a.gif", "a.png", "b.gif"].map(|name| Path::new("/shoot").join(name));
         for (photo, name) in photos[1..].iter().zip(&names) {
-            assert_eq!(photo.view_only(), Some((Format::Gif, &**name)));
+            assert_eq!(photo.view_only().map(|(_, path)| path), Some(&**name));
             assert_eq!(photo.key(), Some(&**name));
             assert!(photo.images().eq([name]) && photo.files().eq([name]));
             assert!(!photo.can_be_marked());

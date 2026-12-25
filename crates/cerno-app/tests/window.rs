@@ -2323,25 +2323,32 @@ fn a_duplicate_says_why_it_cant_be_marked() {
 }
 
 #[test]
-fn a_gif_shows_but_cant_be_marked_or_turned() {
+fn a_view_only_file_shows_but_cant_be_marked_or_turned() {
     let gif = cerno_test_files::gif(300, 200, &[BLUE, [200, 0, 0]]);
-    let tmp = in_order(&[("0.gif", gif), ("1.jpg", jpeg(300, 200, BLUE))]);
-    let mut harness = open(tmp.path());
-    harness.get_by_label("0  ·  GIF");
-    assert_eq!(pictured(&harness), "0");
-    for (key, message) in [
-        (egui::Key::X, "0.gif can't be marked."),
-        (egui::Key::CloseBracket, "0.gif can't be turned."),
-    ] {
-        press(&mut harness, key);
-        harness.get_by_label(&format!(
-            "{message} Cerno only shows GIF files, and can't mark, turn or export them."
-        ));
+    let png = cerno_test_files::png(300, 200, BLUE);
+    for (ext, name, file) in [("gif", "GIF", gif), ("png", "PNG", png)] {
+        let tmp = in_order(&[
+            (&*format!("0.{ext}"), file),
+            ("1.jpg", jpeg(300, 200, BLUE)),
+        ]);
+        let mut harness = open(tmp.path());
+        harness.get_by_label(&format!("0  ·  {name}"));
         assert_eq!(pictured(&harness), "0");
+        for (key, done) in [
+            (egui::Key::X, "marked"),
+            (egui::Key::CloseBracket, "turned"),
+        ] {
+            press(&mut harness, key);
+            harness.get_by_label(&format!(
+                "0.{ext} can't be {done}. Cerno only shows {name} files, and can't mark, turn or \
+                 export them."
+            ));
+            assert_eq!(pictured(&harness), "0");
+        }
+        enter_full_view(&mut harness);
+        assert_eq!(pictured(&harness), "0");
+        assert!(sidecars(tmp.path()).is_empty());
     }
-    enter_full_view(&mut harness);
-    assert_eq!(pictured(&harness), "0");
-    assert!(sidecars(tmp.path()).is_empty());
 }
 
 #[test]

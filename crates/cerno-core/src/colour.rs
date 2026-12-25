@@ -1,4 +1,5 @@
-//! Converts a JPEG's picture from its own colours, such as Adobe RGB, to sRGB for export (D-51).
+//! Converts a picture from its own colours, such as Adobe RGB, to sRGB: a JPEG's for export (D-51),
+//! and a view-only file's to show it (D-180).
 
 use exif::{In, Reader, Tag, Value};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
@@ -7,8 +8,8 @@ use rayon::prelude::*;
 use crate::preview::{IccPart, colour_headers};
 use crate::thumb::Rgb;
 
-/// How many bytes of a picture are converted at once: 8192 pixels, a row of the biggest picture.
-const PART: usize = 8192 * 3;
+/// How many pixels of a picture are converted at once: a row of the biggest picture.
+const PART: usize = 8192;
 
 /// What EXIF's colour space says when it's neither sRGB nor unknown. Some cameras write it for
 /// Adobe RGB, though the standard has no such value.
@@ -22,17 +23,27 @@ const UNCALIBRATED: u32 = 0xFFFF;
 /// or else with its EXIF, as a camera that shot in Adobe RGB does. A JPEG that says neither is
 /// taken to be sRGB, and so is one whose profile can't be read or isn't for RGB.
 pub(crate) fn to_srgb(rgb: &mut Rgb, jpeg: &[u8]) {
-    let Some(profile) = profile(jpeg) else {
-        return;
+    if let Some(profile) = profile(jpeg) {
+        convert(&mut rgb.pixels, false, &profile);
+    }
+}
+
+/// Turns RGB `pixels` from the colours of `profile` into sRGB. With `alpha`, each has a fourth byte,
+/// which stays as it is.
+pub(crate) fn convert(pixels: &mut [u8], alpha: bool, profile: &ColorProfile) {
+    let (layout, size) = if alpha {
+        (Layout::Rgba, 4)
+    } else {
+        (Layout::Rgb, 3)
     };
     let srgb = ColorProfile::new_srgb();
     let Ok(transform) =
-        profile.create_transform_8bit(Layout::Rgb, &srgb, Layout::Rgb, TransformOptions::default())
+        profile.create_transform_8bit(layout, &srgb, layout, TransformOptions::default())
     else {
         return;
     };
     // A row of a big picture at a time, on every core, so no second full-size picture is needed.
-    rgb.pixels.par_chunks_mut(PART).for_each(|part| {
+    pixels.par_chunks_mut(PART * size).for_each(|part| {
         let mut out = vec![0; part.len()];
         if transform.transform(part, &mut out).is_ok() {
             part.copy_from_slice(&out);
@@ -40,14 +51,38 @@ pub(crate) fn to_srgb(rgb: &mut Rgb, jpeg: &[u8]) {
     });
 }
 
+/// The colour profile in `icc`, when it can be read and is for pictures in `space`.
+pub(crate) fn built_in(icc: &[u8], space: DataColorSpace) -> Option<ColorProfile> {
+    (ColorProfile::new_from_slice(icc).ok()).filter(|profile| profile.color_space == space)
+}
+
+/// The sRGB colour of each of the 256 grays, by the gray profile in `icc`. Without one that can be
+/// used, each stays as it is.
+pub(crate) fn gray_levels(icc: Option<&[u8]>) -> [[u8; 3]; 256] {
+    let grays: [u8; 256] = std::array::from_fn(|gray| gray as u8);
+    let mut colours = grays.map(|gray| [gray; 3]);
+    let srgb = ColorProfile::new_srgb();
+    let transform = icc
+        .and_then(|icc| built_in(icc, DataColorSpace::Gray))
+        .and_then(|profile| {
+            let options = TransformOptions::default();
+            (profile.create_transform_8bit(Layout::Gray, &srgb, Layout::Rgb, options)).ok()
+        });
+    let mut out = [0; 256 * 3];
+    if let Some(transform) = transform
+        && transform.transform(&grays, &mut out).is_ok()
+    {
+        colours.copy_from_slice(out.as_chunks().0);
+    }
+    colours
+}
+
 /// The colour profile `jpeg`'s picture is in, or None when it says nothing. A profile built in
 /// comes first, when it can be read and is for RGB. The EXIF comes next.
 fn profile(jpeg: &[u8]) -> Option<ColorProfile> {
     let (exif, icc) = colour_headers(jpeg).ok()?;
-    let built_in = joined(icc)
-        .and_then(|icc| ColorProfile::new_from_slice(&icc).ok())
-        .filter(|p| p.color_space == DataColorSpace::Rgb);
-    built_in.or_else(|| {
+    let own = joined(icc).and_then(|icc| built_in(&icc, DataColorSpace::Rgb));
+    own.or_else(|| {
         let adobe = exif.is_some_and(|tiff| is_adobe_rgb(&tiff));
         adobe.then(ColorProfile::new_adobe_rgb)
     })
@@ -79,7 +114,7 @@ fn joined(mut parts: Vec<IccPart>) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::preview::ICC_NAME;
     use crate::preview::tests::{jpeg_with, segment, solid_jpeg};
@@ -89,7 +124,7 @@ mod tests {
 
     /// `ADOBE` in sRGB, worked out from the two spaces' definitions: Adobe RGB's gamma of 563/256
     /// and its primaries, then sRGB's curve.
-    fn adobe_in_srgb() -> [u8; 3] {
+    pub(crate) fn adobe_in_srgb() -> [u8; 3] {
         let linear = ADOBE.map(|v| (f64::from(v) / 255.0).powf(563.0 / 256.0));
         // From Adobe RGB's linear light to sRGB's, both with a D65 white.
         let m = [
