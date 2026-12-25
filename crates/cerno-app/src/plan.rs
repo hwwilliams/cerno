@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use cerno_core::{Mark, MoveTarget};
 
 use crate::list::{self, Row};
-use crate::marks::{Marks, base};
+use crate::marks::{Marks, base, base_text};
 
 /// The photos that applying the marks will move or trash, in groups.
 #[derive(Default)]
@@ -134,11 +134,11 @@ impl Plan {
         let in_view: HashSet<&Path> = (source.in_view.iter()).map(|row| &*row.key).collect();
         let others = (source.all.iter()).filter(|row| !in_view.contains(&*row.key));
         let groups_before = std::mem::take(&mut self.groups);
-        // The group each photo was in. Most of the time no photo needs it.
+        // The group each photo was in, for those whose mark isn't known.
         let before = LazyCell::new(|| {
             let photos = groups_before.iter().flat_map(|group| {
                 let photos = group.photos.iter();
-                photos.map(move |photo| (base(&photo.row.key), group))
+                photos.map(move |photo| (base_text(&photo.row.key), group))
             });
             photos.collect::<HashMap<_, _>>()
         });
@@ -166,7 +166,7 @@ impl Plan {
             }
             let (place, action) = match mark {
                 Some(mark) => source.action(mark),
-                None => match before.get(&base(&row.key)) {
+                None => match before.get(base_text(&row.key)) {
                     Some(group) => (group.place.clone(), group.action.clone()),
                     None => continue,
                 },
