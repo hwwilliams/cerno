@@ -103,7 +103,10 @@ fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'st
     let mut harness = Harness::builder()
         .with_size(SIZE)
         .with_pixels_per_point(1.0)
-        .with_max_steps(30)
+        .with_max_steps(45)
+        // A screen's rate, for the same reason as `FRAME` in `window.rs`: at the harness's own, full
+        // view's button hides after eight frames.
+        .with_step_dt(1.0 / 60.0)
         .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
     until(&mut harness, "the end of the scan", |h| {
         !h.state().is_scanning()
