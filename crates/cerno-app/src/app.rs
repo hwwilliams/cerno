@@ -2504,7 +2504,10 @@ impl App {
         self.show_export(ctx);
         if let Some(Picked { entry, file, photo }) = self.menu.show(ctx) {
             match entry {
-                Entry::Copy => (self.copy_image).start(ctx, photo, file, &mut self.notice),
+                Entry::Copy => {
+                    let turned = self.marks.when_written();
+                    (self.copy_image).start(ctx, (photo, file), turned, &mut self.notice);
+                }
                 Entry::OtherApp(action) => self.other_apps.start(ctx, action, file),
             }
         }

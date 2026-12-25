@@ -1,10 +1,10 @@
-//! Reads a PNG's picture (D-180).
+//! Reads a PNG's picture (D-180), and writes one for the clipboard (D-182).
 
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::Path;
 
-use png::{ColorType, Decoder, Transformations};
+use png::{ColorType, Compression, Decoder, Encoder, SrgbRenderingIntent, Transformations};
 
 use crate::flat::{Channels, Decoded};
 use crate::picture::{invalid, pixel_count};
@@ -12,6 +12,19 @@ use crate::thumb::Rgb;
 use crate::view_only::For;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// The picture as a PNG file that says its colours are sRGB. It's written fast rather than small.
+pub fn to_png(rgb: &Rgb) -> io::Result<Vec<u8>> {
+    let mut file = Vec::new();
+    let mut encoder = Encoder::new(&mut file, rgb.width, rgb.height);
+    encoder.set_color(ColorType::Rgb);
+    encoder.set_source_srgb(SrgbRenderingIntent::Perceptual);
+    encoder.set_compression(Compression::Fast);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgb.pixels)?;
+    writer.finish()?;
+    Ok(file)
+}
 
 /// The picture in the PNG at `path`, at its full size, and the orientation to turn it by. An
 /// animated PNG gives the picture that programs without animation show, which is most often its
@@ -106,6 +119,22 @@ mod tests {
         read(&encoded(info(width, 1, color_type, BitDepth::Eight), data))
             .unwrap()
             .pixels
+    }
+
+    #[test]
+    fn a_written_png_reads_back_the_same_and_says_its_srgb() {
+        let rgb = Rgb {
+            width: 3,
+            height: 2,
+            pixels: (0..18).map(|n| n * 14).collect(),
+        };
+        let file = to_png(&rgb).unwrap();
+        let mut reader = Decoder::new(io::Cursor::new(&file)).read_info().unwrap();
+        assert!(reader.info().srgb.is_some());
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((frame.width, frame.height), (3, 2));
+        assert_eq!((frame.color_type, pixels), (ColorType::Rgb, rgb.pixels));
     }
 
     #[test]
@@ -228,6 +257,6 @@ mod tests {
         let writer = Encoder::new(&mut huge, 100_000, 100_000).write_header();
         drop(writer.unwrap());
         let error = read(&huge).unwrap_err().to_string();
-        assert_eq!(error, "the picture is empty, or too big to show");
+        assert_eq!(error, "the picture is empty, or too big to load whole");
     }
 }

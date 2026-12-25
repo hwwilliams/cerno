@@ -257,7 +257,7 @@ pub(crate) fn srgb_picture(jpeg: &Preview, wanted: Size) -> io::Result<Rgb> {
 pub(crate) fn pixel_count(width: usize, height: usize) -> Result<usize, Error> {
     (width.checked_mul(height))
         .filter(|&n| n > 0 && n <= MOST_PIXELS)
-        .ok_or_else(|| "the picture is empty, or too big to show".into())
+        .ok_or_else(|| "the picture is empty, or too big to load whole".into())
 }
 
 /// The size the RAF's raw develops to, as stored, cut to the shape of its `preview`. None when
