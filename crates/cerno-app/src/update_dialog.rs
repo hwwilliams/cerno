@@ -77,8 +77,11 @@ impl UpdateDialog {
         });
     }
 
-    pub fn close(&mut self) {
-        self.open = None;
+    /// Closes the dialog, unless an update runs. A download is stopped with Stop.
+    pub fn close(&mut self, state: State<'_>) {
+        if !state.is_running() {
+            self.open = None;
+        }
     }
 
     /// The release the dialog is open for.
@@ -109,8 +112,7 @@ impl UpdateDialog {
             }
             Some(Click::Install) => return Some(Asked::Install),
             Some(Click::Stop) => return Some(Asked::Stop),
-            // A download that runs is stopped with Stop.
-            None if modal.should_close() && !state.is_running() => self.open = None,
+            None if modal.should_close() => self.close(state),
             None => {}
         }
         None
