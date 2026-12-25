@@ -7,7 +7,7 @@ use std::path::Path;
 use png::{ColorType, Decoder, Transformations};
 
 use crate::flat::{Channels, Decoded};
-use crate::picture::{invalid, pixel_count};
+use crate::picture::invalid;
 use crate::thumb::Rgb;
 use crate::view_only::For;
 
@@ -29,7 +29,7 @@ fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
     decoder.set_transformations(Transformations::normalize_to_color8());
     let header = decoder.read_header_info()?;
     let (width, height) = (header.width, header.height);
-    let _turn = whom.turn(pixel_count(width as usize, height as usize)?);
+    let _turn = whom.admit(width, height)?;
     let mut reader = decoder.read_info()?;
     let size = reader
         .output_buffer_size()
@@ -64,9 +64,7 @@ fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
 mod tests {
     use super::*;
     use crate::colour::tests::{ADOBE, adobe_in_srgb, near};
-    use crate::picture::{Size, load_picture};
-    use crate::preview::tests::{exif_block, photo};
-    use crate::thumb::make_thumbnail;
+    use crate::preview::tests::exif_block;
     use crate::view_only::{self, Format};
     use ::png::{BitDepth, Encoder, Info};
     use cerno_test_files::png;
@@ -78,10 +76,7 @@ mod tests {
     const WHITE: [u8; 3] = [255; 3];
 
     fn read(bytes: &[u8]) -> io::Result<Rgb> {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("a.png");
-        std::fs::write(&path, bytes).unwrap();
-        Ok(view_only::picture(Format::Png, &path, Size::long_side(100), For::Picture)?.rgb)
+        view_only::tests::read(Format::Png, bytes)
     }
 
     /// A PNG whose header is `info`, holding `data`.
@@ -106,18 +101,6 @@ mod tests {
         read(&encoded(info(width, 1, color_type, BitDepth::Eight), data))
             .unwrap()
             .pixels
-    }
-
-    #[test]
-    fn a_png_gives_a_picture_and_a_thumbnail() {
-        let tmp = tempfile::tempdir().unwrap();
-        let photo = photo(tmp.path(), &[("a.PNG", png(600, 300, RED))]);
-        let picture = load_picture(&photo, Size::long_side(200)).unwrap();
-        assert_eq!((picture.rgb.width, picture.rgb.height), (200, 100));
-        assert_eq!(picture.full, (600, 300));
-        assert!(picture.rgb.pixels.chunks(3).all(|pixel| pixel == RED));
-        let thumbnail = make_thumbnail(&photo).unwrap();
-        assert_eq!((thumbnail.width, thumbnail.height), (512, 256));
     }
 
     #[test]

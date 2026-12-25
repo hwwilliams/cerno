@@ -2326,7 +2326,12 @@ fn a_duplicate_says_why_it_cant_be_marked() {
 fn a_view_only_file_shows_but_cant_be_marked_or_turned() {
     let gif = cerno_test_files::gif(300, 200, &[BLUE, [200, 0, 0]]);
     let png = cerno_test_files::png(300, 200, BLUE);
-    for (ext, name, file) in [("gif", "GIF", gif), ("png", "PNG", png)] {
+    let webp = cerno_test_files::webp(300, 200, BLUE);
+    for (ext, name, file) in [
+        ("gif", "GIF", gif),
+        ("png", "PNG", png),
+        ("webp", "WebP", webp),
+    ] {
         let tmp = in_order(&[
             (&*format!("0.{ext}"), file),
             ("1.jpg", jpeg(300, 200, BLUE)),
