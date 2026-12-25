@@ -445,6 +445,8 @@ mod tests {
             (ON_DELETE, DELETE.blend(LIT_CAP)),
             (ON_MOVE, MOVE.blend(LIT_CAP)),
             (visuals.text_color(), NO_MARK_LIT.blend(LIT_CAP)),
+            // The photo's place in full view, over a white photo.
+            (visuals.weak_text_color(), Color32::WHITE.blend(SHADE)),
         ]);
         let widgets = &visuals.widgets;
         for widget in [

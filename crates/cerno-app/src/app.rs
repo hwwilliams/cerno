@@ -1085,6 +1085,17 @@ impl App {
         Some(one_line(ui, text, room.clamp(0.0, FILTER_MAX)))
     }
 
+    /// The current photo's place among the photos in view, such as "31 of 48".
+    fn place(&self) -> Option<String> {
+        (self.current.index()).map(|i| list::place(i + 1, self.rows.len()))
+    }
+
+    /// The longest that `place` gets in the folder, whatever the filter shows.
+    fn longest_place(&self) -> String {
+        let photos = self.show.photos().len();
+        list::place(photos, photos)
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let bold = egui::FontId::new(egui::TextStyle::Body.resolve(ui.style()).size, look::bold());
         let name_slot = *self.name_slot.get_or_insert_with(|| {
@@ -1117,8 +1128,8 @@ impl App {
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         // As wide for every photo, and with a filter on. So the keys stay put.
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let place_slot = (photos > 0).then(|| slots::fit(ui, &list::place(photos, photos), &font));
-        let place = (self.current.index()).map(|i| list::place(i + 1, self.rows.len()));
+        let place_slot = (photos > 0).then(|| slots::fit(ui, &self.longest_place(), &font));
+        let place = self.place();
         let mut clicked = None;
         let mut stop_export = false;
         let update_text = self.update_text();
@@ -1543,7 +1554,7 @@ impl App {
     }
 
     /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
-    /// has turned them off.
+    /// has turned them off. Full view has no status bar, so its place in the view is there too.
     fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
@@ -1565,7 +1576,11 @@ impl App {
                         ink: look::ON_DELETE,
                     },
                 });
-        overlay::show(ui, space, &texts, tag);
+        let place = (self.full_view.then(|| self.place()).flatten()).map(|text| overlay::Place {
+            text,
+            longest: self.longest_place(),
+        });
+        overlay::show(ui, space, &texts, tag, place);
     }
 
     /// While an export runs in full view, a bar under the picture with its count and Stop, which the
@@ -3062,7 +3077,7 @@ fn show_place(ui: &mut egui::Ui, place: Option<&str>, slot: f32, font: egui::Fon
     let right = egui::Align2::RIGHT_CENTER;
     ui.painter()
         .text(rect.right_center(), right, place, font, colour);
-    let label = format!("Photo {place}");
+    let label = list::place_label(place);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
@@ -4228,6 +4243,8 @@ mod tests {
         );
         let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
         assert!(picture.bottom() <= bar.top(), "{picture:?} {bar:?}");
+        let place = harness.get_by_label("Photo 1 of 3").rect();
+        assert!(place.bottom() <= bar.top(), "{place:?} {bar:?}");
         // The pointer hides when it rests on the picture, but not on Stop (D-62).
         let rests = |harness: &mut Harness<'_, App>| {
             let frames = ((HIDE_AFTER + 0.5) / harness.ctx.input(|i| i.stable_dt) as f64) as usize;

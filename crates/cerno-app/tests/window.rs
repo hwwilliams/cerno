@@ -1561,7 +1561,8 @@ fn text_after(harness: &Harness<'_, App>, start: &str) -> Option<String> {
     Some(node.accesskit_node().value()?[start.len()..].to_owned())
 }
 
-/// The current photo's place in the status bar, such as "3 of 12".
+/// The current photo's place, such as "3 of 12". The status bar has it, or the shot details in full
+/// view.
 fn place(harness: &Harness<'_, App>) -> Option<String> {
     text_after(harness, "Photo ")
 }
@@ -1602,6 +1603,64 @@ fn the_status_bar_gives_the_current_photos_place_in_the_view() {
     until(&mut harness, "2 of 2", |h| {
         place(h).as_deref() == Some("2 of 2")
     });
+}
+
+#[test]
+fn full_view_gives_the_place_that_the_status_bar_does_until_i_hides_it() {
+    let tmp = numbered(12);
+    for name in ["p0001.jpg", "p0003.jpg", "p0004.jpg"] {
+        mark(&tmp.path().join(name), cerno_core::Mark::Delete);
+    }
+    let mut harness = open(tmp.path());
+    wait_for_label(&mut harness, "3 to delete");
+    for (filter, photos) in [("All", 12), ("Delete", 3)] {
+        pick_filter(&mut harness, &format!("Show {filter}, {photos} photos"));
+        press(&mut harness, egui::Key::Home);
+        press(&mut harness, egui::Key::D);
+        let expected = format!("2 of {photos}");
+        // Only the status bar has it, though the shot details show too.
+        assert!(overlay_shows(&harness));
+        assert_eq!(place(&harness), Some(expected.clone()));
+        enter_full_view(&mut harness);
+        assert_eq!(place(&harness), Some(expected));
+        press(&mut harness, egui::Key::D);
+        assert_eq!(place(&harness), Some(format!("3 of {photos}")));
+        press(&mut harness, egui::Key::I);
+        assert_eq!(place(&harness), None);
+        press(&mut harness, egui::Key::I);
+        press(&mut harness, egui::Key::Escape);
+        assert_eq!(place(&harness), Some(format!("3 of {photos}")));
+    }
+}
+
+#[test]
+fn the_place_in_full_view_stays_put_from_a_marked_photo_to_one_without_a_mark() {
+    let tmp = numbered(4);
+    let long = "./a folder with a long name for the photos to print";
+    mark(&tmp.path().join("p0001.jpg"), cerno_core::Mark::Delete);
+    let to_print = cerno_core::Mark::Move(long.into());
+    mark(&tmp.path().join("p0002.jpg"), to_print);
+    let mut settings = with_targets(&[long]);
+    settings.overlay = cerno_core::Detail::ALL.into();
+    let mut harness = open_to_mark(tmp.path(), settings);
+    wait_for_label(&mut harness, "1 to delete · 1 to move");
+    enter_full_view(&mut harness);
+    let [width, height] = cerno_app::app::MIN_SIZE;
+    // In the narrow one, the mark needs a line of its own.
+    for size in [[width, height], [1200.0, 800.0], [260.0, height]] {
+        harness.set_size(size.into());
+        press(&mut harness, egui::Key::Home);
+        let at = |harness: &Harness<'_, App>, n: usize| {
+            let label = format!("Photo {n} of 4");
+            harness.get_by_label(&label).rect().right_center()
+        };
+        let first = at(&harness, 1);
+        for n in 2..=4 {
+            press(&mut harness, egui::Key::D);
+            let off = at(&harness, n).distance(first);
+            assert!(off < 0.1, "{n} of 4 at {size:?} is off by {off}");
+        }
+    }
 }
 
 #[test]
@@ -4813,7 +4872,7 @@ fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
 }
 
 #[test]
-fn with_no_detail_picked_nothing_covers_the_picture() {
+fn with_no_detail_picked_only_the_place_in_full_view_covers_the_picture() {
     let tmp = exposed_then_plain();
     let settings = cerno_core::Settings {
         overlay: Default::default(),
@@ -4824,6 +4883,10 @@ fn with_no_detail_picked_nothing_covers_the_picture() {
     });
     wait_for_label(&mut harness, "a · JPG only · 1/250 · f/2.8 · ISO 400");
     assert!(!overlay_shows(&harness));
+    // Full view has no status bar, so the place shows there.
+    enter_full_view(&mut harness);
+    assert!(!overlay_shows(&harness));
+    assert_eq!(place(&harness).as_deref(), Some("1 of 2"));
 }
 
 #[test]
@@ -4858,8 +4921,9 @@ fn the_overlay_reads_on_a_white_photo_and_has_the_photos_mark() {
     let at = block.center().round();
     let behind = pixels(&mut harness, egui::Rect::from_min_size(at, egui::Vec2::ONE))[0];
     assert!(behind[..3].iter().all(|&c| c <= 105), "{behind:?}");
-    // The mark is at the right end.
-    let right = block.with_min_x(block.right() - 80.0);
+    // The mark is at the right end, before the place.
+    let place = harness.get_by_label("Photo 1 of 1").rect();
+    let right = egui::Rect::from_x_y_ranges(place.left() - 80.0..=place.left(), block.y_range());
     let red = count_pixels(&mut harness, right, rgb(look::DELETE));
     assert!(red > 300, "{red} red pixels");
     press(&mut harness, egui::Key::I);
