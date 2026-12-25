@@ -7,6 +7,7 @@ use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
+use crate::crop::Cut;
 use crate::pairing::Photo;
 use crate::picture::{Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
@@ -84,7 +85,12 @@ impl Thumbnail {
 impl Rgb {
     /// The picture at most `long` px on its long side, shrunk with a proper filter if it's bigger.
     pub(crate) fn shrunk(self, long: u32) -> Result<Rgb, Error> {
-        let (width, height) = fit(self.width, self.height, long.max(1));
+        let size = fit(self.width, self.height, long.max(1));
+        self.resized(size)
+    }
+
+    /// The picture made this wide and high with a proper filter.
+    fn resized(self, (width, height): (u32, u32)) -> Result<Rgb, Error> {
         if (width, height) == (self.width, self.height) {
             return Ok(self);
         }
@@ -96,6 +102,33 @@ impl Rgb {
             height,
             pixels: small.into_vec(),
         })
+    }
+
+    /// The part of the picture that `cut` keeps, at the size it asks for, turned by the EXIF
+    /// `orientation`. This is the whole stored photo, at `cut.long()` px or more.
+    pub(crate) fn cut_and_turned(self, cut: &Cut, orientation: u16) -> Result<Rgb, Error> {
+        match cut.part((self.width, self.height)) {
+            Some((part, size)) => {
+                (self.only(part).resized(size)?).shrunk_and_turned(u32::MAX, orientation)
+            }
+            None => self.shrunk_and_turned(cut.long(), orientation),
+        }
+    }
+
+    /// The part of the picture at this left and top, of this width and height, which lies within it. The
+    /// pixels are moved in place, since a picture can take over 100 MB.
+    fn only(mut self, [left, top, width, height]: [u32; 4]) -> Rgb {
+        let (row, whole_row) = (width as usize * 3, self.width as usize * 3);
+        for y in 0..height as usize {
+            let from = (top as usize + y) * whole_row + left as usize * 3;
+            self.pixels.copy_within(from..from + row, y * row);
+        }
+        self.pixels.truncate(row * height as usize);
+        Rgb {
+            width,
+            height,
+            pixels: self.pixels,
+        }
     }
 
     /// The picture `shrunk` to `long` px and turned by the EXIF `orientation`.

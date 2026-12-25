@@ -23,6 +23,7 @@ use rawler::rawsource::RawSource;
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
+use crate::crop::Cut;
 use crate::maker_notes::{maker_notes, number};
 use crate::preview::{Preview, exif_block};
 use crate::sharpen::sharpen;
@@ -58,14 +59,14 @@ const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The RAF's raw developed, at most `long` px on its long side, cut to the shape of its `preview`
-/// and turned upright as the preview is. `size` is the preview's width and height, as stored.
+/// The RAF's raw developed, cut to the shape of its `preview` and then as `cut` says, and turned
+/// upright as the preview is. `size` is the preview's width and height, as stored.
 /// `sharpened` says whether to sharpen it (D-108).
 pub(crate) fn develop_raw(
     raf: &Path,
     preview: &Preview,
     size: (u32, u32),
-    long: u32,
+    cut: &Cut,
     sharpened: bool,
 ) -> io::Result<Rgb> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,7 +88,7 @@ pub(crate) fn develop_raw(
     catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
         let light = linear_light(bytes)?;
         let picture = toned(light, size, &tone_table(stops), sharpened)?;
-        picture.shrunk_and_turned(long, preview.orientation)
+        picture.cut_and_turned(cut, preview.orientation)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
     .map_err(invalid)
@@ -577,7 +578,7 @@ pub(crate) mod tests {
         let preview = solid_jpeg(60, 40, [0; 3]);
         std::fs::write(&path, raf_with(&preview)).unwrap();
         let preview = raf_preview(&path).unwrap();
-        assert!(develop_raw(&path, &preview, (60, 40), 100, true).is_err());
+        assert!(develop_raw(&path, &preview, (60, 40), &Cut::whole(100), true).is_err());
     }
 
     #[test]
@@ -590,7 +591,7 @@ pub(crate) mod tests {
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let _ = develop_raw(&path, &preview, (60, 40), 100, true);
+                let _ = develop_raw(&path, &preview, (60, 40), &Cut::whole(100), true);
                 done.send(()).unwrap();
             });
             let wait = std::time::Duration::from_millis(200);

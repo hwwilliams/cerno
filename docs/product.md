@@ -29,7 +29,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A file that is resized or turned leaves out the focus point and the face positions, since they're measured on the picture as the camera stored it. |
+| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A file that is resized, turned or cropped leaves out the focus point and the face positions, since they're measured on the picture as the camera stored it. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |
@@ -84,7 +84,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-64 | Border text comes in two sizes in every layout. The camera name and exposure are full size, and everything else is smaller and lighter. |
 | D-65 | Borders carry no brand logos. The camera name is plain text. |
 | D-66 | Cerno decodes and encodes JPEGs with libjpeg-turbo and resizes with fast_image_resize, with no libvips. It decodes raw files with rawler, which is written in Rust and develops 2.5 times faster than LibRaw. The spike's numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
-| D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added (D-106). The developed raw has no film simulation. |
+| D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added (D-106). For a cropped photo, the chosen size is that of the crop. So the raw is also developed when the crop's part of the preview is smaller than that size. The developed raw has no film simulation. |
 | D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
 | D-70 | `.jpeg`, `.jpe` and `.jfif` count as JPEG extensions, like `.jpg`. Some browsers save a JPEG as `.jfif` (user, 2026-12-25). Extensions match in any case. |

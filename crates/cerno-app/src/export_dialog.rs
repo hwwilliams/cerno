@@ -399,6 +399,7 @@ impl<'a> Plan<'a> {
                 most_bytes: preset.max_bytes(),
                 from_raf: picked.from_raf,
                 sharpen: settings.sharpen_raws,
+                crop: false,
             },
             metadata: MetadataChoices::from_settings(settings),
             output,
@@ -858,7 +859,7 @@ impl Open {
                 self.full = Some(FullSize {
                     key: row.key.clone(),
                     from_raf,
-                    size: full_size(&row.photo, from_raf).ok(),
+                    size: full_size(&row.photo, from_raf, false).ok(),
                 });
             }
             self.full.as_ref()?.size

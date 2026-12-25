@@ -25,6 +25,12 @@ const COPYRIGHT: &str = "Export Test Copyright";
 static JPEG: LazyLock<Vec<u8>> = LazyLock::new(|| private_jpeg(48, 32, true));
 static RAF: LazyLock<Vec<u8>> = LazyLock::new(private_raf);
 
+/// The sidecar of a photo with a crop, which keeps an uneven part near the photo's middle.
+const CROPPED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""
+xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasCrop="True" crs:CropLeft="0.21"
+crs:CropTop="0.13" crs:CropRight="0.83" crs:CropBottom="0.57" crs:CropAngle="0"/></rdf:RDF></x:xmpmeta>"#;
+
 /// The file each export is saved to, in a folder of its own in the scratch folder.
 static OUT: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = scratch().join("export-out");
@@ -44,6 +50,8 @@ pub struct Choices {
     /// Whether a pair starts from its RAF.
     pub from_raf: bool,
     pub sharpen: bool,
+    /// Whether the photo has a crop, which the export applies.
+    pub crop: bool,
     /// The long side, as a step of 2 px from 1 px, so at most 511 px. A big export would spend
     /// the run on developing raws.
     pub long: u8,
@@ -75,6 +83,7 @@ impl Choices {
             long,
             quality,
             limit: bit(flags, 4).then_some(limit),
+            crop: bit(flags, 5),
         };
         Some((choices, file))
     }
@@ -92,6 +101,7 @@ impl Choices {
             self.from_raf,
             self.sharpen,
             self.limit.is_some(),
+            self.crop,
         ];
         let flags = (flags.into_iter().zip(0..)).fold(0, |byte, (on, n)| byte | u8::from(on) << n);
         [
@@ -123,6 +133,7 @@ impl Choices {
             most_bytes: self.limit.map(|n| 64 * (u64::from(n) + 1)),
             from_raf: self.from_raf,
             sharpen: self.sharpen,
+            crop: self.crop,
         }
     }
 
@@ -187,6 +198,7 @@ pub fn seeds() -> Vec<(&'static str, Choices, Vec<u8>)> {
                 damaged_raf: true,
                 from_raf: true,
                 sharpen: true,
+                crop: true,
                 copyright: true,
                 long: 40,
                 quality: 70,
@@ -208,11 +220,17 @@ pub fn check(data: &[u8]) -> Vec<Exported> {
         true => ("raf", "x.JPG", &*JPEG),
         false => ("jpeg", "x.RAF", &*RAF),
     };
-    let alone = photo(&format!("export-{kind}-alone"), &[(name, file)]);
-    let pair = photo(
-        &format!("export-{kind}-pair"),
-        &[(name, file), (other, intact)],
-    );
+    // Photos without a crop get folders of their own, where no sidecar is left from another input.
+    let (kind, sidecar) = match choices.crop {
+        true => (format!("{kind}-crop"), Some(("x.xmp", CROPPED.as_bytes()))),
+        false => (kind.to_owned(), None),
+    };
+    let made = |folder: &str, files: &[(&str, &[u8])]| {
+        let files: Vec<_> = files.iter().copied().chain(sidecar).collect();
+        photo(&format!("export-{kind}-{folder}"), &files)
+    };
+    let alone = made("alone", &[(name, file)]);
+    let pair = made("pair", &[(name, file), (other, intact)]);
     let metadata = choices.metadata();
     [alone, pair]
         .iter()

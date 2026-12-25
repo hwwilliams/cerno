@@ -1,6 +1,6 @@
 //! A photo's crop (D-04): which part of the photo it keeps. The `xmp` module reads and writes it.
 
-use crate::thumb::orient_point;
+use crate::thumb::{fit, orient_point};
 
 /// Steps in a crop's edges across the photo. The sidecar holds six decimals, as Adobe's apps write
 /// them, so a crop reads back the same.
@@ -46,6 +46,19 @@ impl Crop {
             .expect("a crop turned by 90° is as big as before")
     }
 
+    /// The part of a `width` × `height` picture that this crop keeps, in whole pixels: its left and top,
+    /// then its width and height, which are at least 1.
+    pub(crate) fn pixels(&self, (width, height): (u32, u32)) -> [u32; 4] {
+        let side = |start: f64, end: f64, long: u32| {
+            let at = |edge: f64| (edge * f64::from(long)).round() as u32;
+            let first = at(start).min(long.saturating_sub(1));
+            (first, at(end).max(first + 1) - first)
+        };
+        let (left, wide) = side(self.left, self.right, width);
+        let (top, high) = side(self.top, self.bottom, height);
+        [left, top, wide, high]
+    }
+
     /// This crop of the photo turned by the EXIF `orientation`, as a crop of the stored photo.
     pub fn stored(self, orientation: u16) -> Crop {
         // A quarter turn is taken back by the other one. Every other orientation takes itself back.
@@ -54,6 +67,64 @@ impl Crop {
             8 => 6,
             same => same,
         })
+    }
+}
+
+/// How to make a picture from a stored photo: how big, and which part of it to keep. It's worked out from
+/// the photo's own size, before any turn, so a crop keeps the same pixels whichever way it's turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Cut {
+    /// The long side that the whole photo needs, so that the part kept is as big as asked for.
+    long: u32,
+    /// The part to keep, and the width and height to make it. None keeps the whole photo.
+    keep: Option<(Crop, (u32, u32))>,
+}
+
+impl Cut {
+    /// The whole photo, at most `long` px on its long side.
+    pub fn whole(long: u32) -> Cut {
+        Cut { long, keep: None }
+    }
+
+    /// The part that `crop` keeps of a photo `stored` in size, at most `long` px on its long side. It
+    /// never grows. A crop that keeps every pixel counts as none.
+    pub fn new(stored: (u32, u32), crop: Option<Crop>, long: u32) -> Cut {
+        let part = crop.map(|crop| (crop, crop.pixels(stored)));
+        let Some((crop, [_, _, width, height])) =
+            part.filter(|(_, [.., width, height])| (*width, *height) != stored)
+        else {
+            return Cut::whole(long.min(stored.0.max(stored.1)));
+        };
+        let kept = fit(width, height, long);
+        // As much bigger than the part it keeps as the photo is, so never more than the photo's own size.
+        let whole = u64::from(stored.0.max(stored.1)) * u64::from(kept.0.max(kept.1));
+        Cut {
+            long: whole.div_ceil(u64::from(width.max(height))) as u32,
+            keep: Some((crop, kept)),
+        }
+    }
+
+    pub fn long(&self) -> u32 {
+        self.long
+    }
+
+    /// Whether a part of the photo is left out.
+    pub fn crops(&self) -> bool {
+        self.keep.is_some()
+    }
+
+    /// The part to keep of the photo made `size` big, as `Crop::pixels` gives it, and the width and height
+    /// to make it. None keeps the whole photo.
+    pub fn part(&self, size: (u32, u32)) -> Option<([u32; 4], (u32, u32))> {
+        self.keep.map(|(crop, kept)| (crop.pixels(size), kept))
+    }
+
+    /// Whether a smaller copy of the photo, `size` big, has all the pixels this asks for.
+    pub fn fits_in(&self, size: (u32, u32)) -> bool {
+        match self.part(size) {
+            Some(([_, _, width, height], kept)) => width >= kept.0 && height >= kept.1,
+            None => self.long <= size.0.max(size.1),
+        }
     }
 }
 
@@ -119,6 +190,29 @@ mod tests {
             assert_eq!(turned.edges(), upright, "{orientation}");
             assert_eq!(turned.stored(orientation), crop, "{orientation}");
         }
+    }
+
+    #[test]
+    fn a_crop_keeps_whole_pixels_and_at_least_one() {
+        let pixels = |edges, size| Crop::new(edges).unwrap().pixels(size);
+        assert_eq!(
+            pixels([0.25, 0.5, 0.75, 1.0], (600, 400)),
+            [150, 200, 300, 200]
+        );
+        assert_eq!(pixels([0.0, 0.0, 1.0, 1.0], (7, 5)), [0, 0, 7, 5]);
+        // Less than a pixel wide, in the middle and at the far edge.
+        assert_eq!(pixels([0.5, 0.0, 0.501, 1.0], (10, 10)), [5, 0, 1, 10]);
+        assert_eq!(pixels([0.999, 0.0, 1.0, 1.0], (10, 10)), [9, 0, 1, 10]);
+    }
+
+    #[test]
+    fn a_preview_with_enough_pixels_of_the_crop_will_do() {
+        let crop = |edges| Cut::new((7728, 5152), Crop::new(edges), 2048);
+        // The whole photo would have to be 4418 px, but the preview's part is 2048 px all the same.
+        let cut = crop([0.0, 0.0, 0.4637, 0.5]);
+        assert_eq!(cut.long(), 4418);
+        assert!(cut.fits_in((4416, 2944)));
+        assert!(!crop([0.0, 0.0, 0.46, 0.5]).fits_in((4416, 2944)));
     }
 
     #[test]
