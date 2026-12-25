@@ -221,10 +221,8 @@ fn install_contents(
         if let Some(failure) = failure {
             let area = dialog::list_area(kept + more).id_salt("update failure");
             area.show(ui, |ui| {
-                if open.changes.is_empty() {
-                    // Otherwise the keys scroll the list.
-                    dialog::scroll_with_keys(ui, false);
-                }
+                // The keys scroll the list of changes too.
+                dialog::scroll_with_keys(ui, false);
                 failure.show(ui)
             });
         }
@@ -278,7 +276,7 @@ fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
         };
         let finish = finish.map(|(text, click)| {
             let button = ui.add(look::finish_button(text));
-            if button.clicked() {
+            if dialog::is_single_click(&button) {
                 clicked = Some(click);
             }
             button
@@ -577,6 +575,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_failure_scrolls_with_the_keys() {
+        for changes in ["", "- A change."] {
+            let newer = Newer::from(release("99.0.0", changes));
+            let why = "it timed out ".repeat(40);
+            let mut harness = shown_for(newer, install(), Owned::Failed(why));
+            let bottom = |harness: &Harness<'_, Shown>| {
+                let failure = harness.get_by_label_contains("stays as it is.");
+                failure.rect().bottom()
+            };
+            let install = harness.get_by_label(INSTALL).rect().top();
+            assert!(bottom(&harness) > install);
+            harness.key_press(egui::Key::End);
+            harness.run_ok();
+            assert!(bottom(&harness) < install);
+        }
+    }
+
+    #[test]
     fn a_failed_install_says_why_and_that_this_copy_stays() {
         let state = Owned::Failed("the download's signature doesn't match: bad".into());
         let harness = shown(install(), state);
@@ -642,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_click_on_install_doesnt_stop_the_download() {
+    fn a_double_click_presses_only_the_button_that_was_there_first() {
         let mut harness = shown(install(), Owned::Idle);
         // Two frames of a test are half a second apart.
         (harness.ctx).options_mut(|options| options.input_options.max_double_click_delay = 2.0);
@@ -659,6 +675,11 @@ mod tests {
         harness.state_mut().state = Owned::Running(0, 100, false);
         harness.step();
         assert!(harness.get_by_label(STOP).rect().contains(at));
+        click(&mut harness);
+        assert_eq!(harness.state().asked, [Asked::Install]);
+        // Nor does one on Stop start another.
+        harness.state_mut().state = Owned::Idle;
+        harness.step();
         click(&mut harness);
         assert_eq!(harness.state().asked, [Asked::Install]);
     }
