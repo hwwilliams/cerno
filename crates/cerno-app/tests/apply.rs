@@ -423,7 +423,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
     }
     harness.get_by_label("day1").click();
     harness.run();
-    harness.get_by_label("a · JPG only");
+    wait_for(&mut harness, "Picture of a");
     // Marking a photo goes on to the next one.
     harness.key_press(egui::Key::X);
     harness.run();
@@ -433,7 +433,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
     harness.run();
     harness.key_press(egui::Key::ArrowLeft);
     harness.run();
-    harness.get_by_label("c · JPG only");
+    wait_for(&mut harness, "Picture of c");
     open_plan(&mut harness, "Apply 3 marks");
     harness.get_by_label("a").click();
     harness.run();
@@ -443,7 +443,7 @@ fn after_apply_the_place_the_tree_and_undo_stay() {
         "Done: 2 to the trash (2 files). 1 still marked.",
     );
     // The one after those that went is current, and the folders that were opened still are.
-    wait_for(&mut harness, "d · JPG only");
+    wait_for(&mut harness, "Picture of d");
     wait(&mut harness, "the scan", |h| !h.state().is_scanning());
     harness.get_by_label("trip");
     assert_eq!(

@@ -235,10 +235,6 @@ body.grid .im{aspect-ratio:3/2}
 footer{display:flex;align-items:center;background:var(--panel);border-top:1px solid var(--line);white-space:nowrap;overflow-x:auto;padding:6px 14px;gap:16px}
 #st{display:flex;align-items:baseline;gap:0;flex:0 1 auto;overflow:hidden}
 #st>*{margin-right:14px;flex:none}
-.c1{min-width:58px}
-.c2{min-width:54px}
-.c3{min-width:32px}
-.c4{min-width:58px}
 #pos{min-width:72px;text-align:right;flex:none}
 .mk{display:flex;gap:2px;flex:none}
 .mk button{min-width:34px;display:flex;align-items:center;gap:6px;padding:3px 8px;flex:none}
@@ -682,7 +678,7 @@ function renderViewer(){
 function renderStatus(){
  const f=cur(),fs=frames();renderFilter();
  const bb=f&&burst(f);
- $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${ssT(f)}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
+ $('#st').innerHTML=f?`${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}`:'<span class="dim">No photo selected</span>';
  const mb=(m,l)=>`<button type="button" data-m="${m}" title="${m==='x'?'X':m} ${esc(l)}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
  $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+'<span class="lit"></span>';
  const on=$('#mk .on'),lit=$('#mk .lit');lit.textContent=on?on.querySelector('span').textContent:'';lit.title=on?on.title:'';
