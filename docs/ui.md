@@ -226,7 +226,7 @@ The overlay is light text along the bottom of the picture, on a dark shade that 
 ### Focus and highlights
 
 These work in the browser view and in full view.
-- **Focus point:** a small square marks where the camera focused (D-98). F shows or hides it, and Settings decides whether it shows when Cerno starts. It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Focus point:** a small square marks where the camera focused (D-98). F shows or hides it, and it stays that way while stepping, until F is pressed again. Settings decides whether it shows when Cerno starts, and saving a change to that shows or hides it at once. It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom, and also while the square is hidden. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
 - **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
 
 ### Turning a photo
