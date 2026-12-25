@@ -217,6 +217,37 @@ pub fn scroll_with_keys(ui: &egui::Ui, arrows: bool) {
     }
 }
 
+/// Draws `contents`, which `ui` scrolls. When Tab or Shift+Tab moves the focus to a control in there, it
+/// scrolls that control into view, since egui doesn't. A focus that a screen reader moves counts too.
+/// One that comes with a click doesn't, so the view stays under the mouse.
+pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let before = ctx.viewport(|view| view.this_pass.widgets.get_layer(layer).count());
+    let drawn = contents(ui);
+    let Some(id) = ctx.memory(egui::Memory::focused) else {
+        return drawn;
+    };
+    // A control outside `contents` can have the focus too, and so can one in an open list.
+    let place = ctx.viewport(|view| view.this_pass.widgets.order(id));
+    let is_inside = place.is_some_and(|(on, at)| on == layer && at >= before);
+    let by_tab = matches!(
+        ctx.memory(egui::Memory::focused_via),
+        Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
+    );
+    let by_reader = || {
+        let focus = egui::accesskit::Action::Focus;
+        ctx.input(|input| input.has_accesskit_action_request(id, focus))
+    };
+    if is_inside
+        && (by_tab || by_reader())
+        && let Some(control) = ctx.read_response(id)
+        && control.gained_focus()
+    {
+        control.scroll_to_me(None);
+    }
+    drawn
+}
+
 /// Where the dialog called `name` is.
 #[cfg(test)]
 pub fn rect(ctx: &egui::Context, name: &str) -> egui::Rect {
@@ -224,10 +255,113 @@ pub fn rect(ctx: &egui::Context, name: &str) -> egui::Rect {
     ctx.memory(|memory| memory.area_rect(id)).unwrap()
 }
 
+/// Presses Tab, or Shift+Tab to go `back`, until the focus is back where it started. Checks that all of
+/// each control on the way is in view, and gives how many there are.
+#[cfg(test)]
+pub fn tab_around<T>(harness: &mut egui_kittest::Harness<'_, T>, back: bool) -> usize {
+    let modifiers = match back {
+        true => egui::Modifiers::SHIFT,
+        false => egui::Modifiers::NONE,
+    };
+    let focused = |ctx: &egui::Context| ctx.memory(egui::Memory::focused);
+    let start = focused(&harness.ctx).unwrap();
+    for moves in 1..100 {
+        harness.key_press_modifiers(modifiers, egui::Key::Tab);
+        harness.run();
+        let id = focused(&harness.ctx).unwrap();
+        let control = harness.ctx.read_response(id).unwrap();
+        // What's scrolled out of view is cut off the part that takes the mouse.
+        let (all, seen) = (control.rect, control.interact_rect);
+        // How far a dialog scrolls is rounded to whole pixels.
+        assert!(
+            seen.expand(0.5).contains_rect(all),
+            "move {moves}, back: {back}: {all:?} shows only {seen:?}"
+        );
+        if id == start {
+            return moves;
+        }
+    }
+    panic!("the focus never came back");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
+
+    #[test]
+    fn a_wheel_or_a_click_doesnt_scroll_to_the_focus_but_tab_does() {
+        // Ten rows, which a click gives the focus as it does a text field, between two buttons. The room
+        // is for two rows and a half.
+        let mut harness = Harness::new_ui(|ui| {
+            let _ = ui.button("Top");
+            list_area(100.0).show(ui, |ui| {
+                follow_focus(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for i in 0..10 {
+                        let row = egui::Button::new(i.to_string());
+                        let row = ui.add_sized([80.0, 40.0], row);
+                        if row.clicked() {
+                            row.request_focus();
+                        }
+                    }
+                })
+            });
+            let _ = ui.button("Done");
+        });
+        harness.run();
+        // How far the rows are scrolled, and what has the focus.
+        let first = harness.get_by_label("0").rect().top();
+        let state = |harness: &Harness<'_>| {
+            let labels = (0..10)
+                .map(|i| i.to_string())
+                .chain(["Top", "Done"].map(str::to_owned));
+            let focused = labels.into_iter().find(|label| {
+                let node = harness.get_by_label(label);
+                node.accesskit_node().is_focused()
+            });
+            let down = first - harness.get_by_label("0").rect().top();
+            (down, focused.unwrap_or_default())
+        };
+        let tab = |harness: &mut Harness<'_>| {
+            harness.key_press(egui::Key::Tab);
+            harness.run();
+            state(harness)
+        };
+        assert_eq!(tab(&mut harness), (0.0, "Top".to_owned()));
+        assert_eq!(tab(&mut harness), (0.0, "0".to_owned()));
+
+        // The wheel takes the row with the focus out of view, and it stays there.
+        harness.hover_at(egui::pos2(40.0, 40.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run();
+        assert_eq!(state(&harness), (120.0, "0".to_owned()));
+        // The row that's cut off at the bottom takes a click where it is.
+        let cut_off = harness.get_by_label("5").rect();
+        let at = egui::pos2(cut_off.center().x, cut_off.top() + 5.0);
+        harness.hover_at(at);
+        harness.drag_at(at);
+        harness.drop_at(at);
+        harness.run();
+        assert_eq!(state(&harness), (120.0, "5".to_owned()));
+
+        let (down, focused) = tab(&mut harness);
+        assert!(down > 150.0 && focused == "6", "{focused} at {down}");
+        for _ in 7..10 {
+            tab(&mut harness);
+        }
+        // The buttons don't scroll with the rows.
+        let end = state(&harness).0;
+        for button in ["Done", "Top"] {
+            assert_eq!(tab(&mut harness), (end, button.to_owned()));
+        }
+    }
 
     #[test]
     fn the_keyboard_follows_the_finishing_button_unless_the_user_moved_it() {
