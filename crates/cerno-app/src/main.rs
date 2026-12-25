@@ -1,6 +1,6 @@
-//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else a window with
-//! none, or with the last folder when Settings says so (D-77). On Linux, a Cerno that's already open opens the folder instead, and
-//! `cerno --new-window [folder]` starts a window of its own (D-140).
+//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder. Without one, it opens the last
+//! folder when Settings says so, or else a window with none (D-77). On Linux, a Cerno that's already
+//! open opens the folder instead, and `cerno --new-window [folder]` starts a window of its own (D-140).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ fn main() -> eframe::Result {
     let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
-    let check_at_start = saved(loaded.as_ref()).is_some();
+    let settings_read = saved(loaded.as_ref()).is_some();
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
@@ -135,8 +135,8 @@ fn main() -> eframe::Result {
             let mut app = app
                 .with_checker(update::github())
                 .with_install(offer, asked);
-            if !check_at_start {
-                app = app.without_check_at_start();
+            if !settings_read {
+                app = app.with_unread_settings();
             }
             if starts_updated() {
                 app = app.after_update();
@@ -431,8 +431,8 @@ impl log::Log for Terminal {
 }
 
 /// The settings from the last time (D-114), or None when there's no file to keep them in or it
-/// can't be used. Cerno then runs with the defaults, and leaves out the check at start, since the
-/// switch for it is unknown (D-134).
+/// can't be used. Cerno then runs with the defaults. It leaves out the check at start and keeps the last
+/// folder saved, since the switches for them are unknown (D-134, D-77).
 fn saved(loaded: Option<&std::io::Result<Settings>>) -> Option<&Settings> {
     loaded?.as_ref().ok()
 }
