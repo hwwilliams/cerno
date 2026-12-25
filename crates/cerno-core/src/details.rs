@@ -10,6 +10,7 @@ use jiff::civil::DateTime;
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
+use crate::settings::ShutterUnit;
 
 /// The Fujifilm maker notes' tag for a colour film simulation.
 const FILM_MODE: u16 = 0x1401;
@@ -119,16 +120,9 @@ impl ShotDetails {
         }
     }
 
-    /// The shutter speed, such as "1/250" or "2.5 s".
-    pub fn shutter_text(&self) -> Option<String> {
-        self.shutter.map(|seconds| {
-            // From about 1/4 up, a camera shows it as a decimal, as exiftool does.
-            if seconds < 0.25001 {
-                format!("1/{:.0}", 1.0 / seconds)
-            } else {
-                format!("{} s", one_decimal(seconds))
-            }
-        })
+    /// The shutter speed with its unit, such as "1/250 s" or "2.5 s".
+    pub fn shutter_text(&self, unit: ShutterUnit) -> Option<String> {
+        self.shutter.map(|seconds| unit.write(seconds))
     }
 
     /// The aperture, such as "f/2.8" or "f/2".
@@ -154,6 +148,26 @@ impl ShotDetails {
     pub fn taken_text(&self) -> Option<String> {
         self.taken
             .map(|at| at.strftime("%Y-%m-%d %H:%M").to_string())
+    }
+}
+
+impl ShutterUnit {
+    /// The shutter speed `seconds` with this unit.
+    pub fn write(self, seconds: f64) -> String {
+        // From about 1/4 up, a camera shows it as a decimal, as exiftool does.
+        let is_fraction = seconds < 0.25001;
+        let number = if is_fraction {
+            format!("1/{:.0}", 1.0 / seconds)
+        } else {
+            one_decimal(seconds)
+        };
+        let unit = match self {
+            ShutterUnit::S => " s",
+            ShutterUnit::Sec => " sec",
+            ShutterUnit::Quote if is_fraction => "",
+            ShutterUnit::Quote => "\"",
+        };
+        number + unit
     }
 }
 
@@ -288,7 +302,7 @@ pub(crate) mod tests {
 
     fn texts(details: &ShotDetails) -> [Option<String>; 7] {
         [
-            details.shutter_text(),
+            details.shutter_text(ShutterUnit::S),
             details.aperture_text(),
             details.iso_text(),
             details.focal_length_text(),
@@ -303,7 +317,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.jpg", detailed_jpeg((1, 250)))]);
         let expected = [
-            "1/250",
+            "1/250 s",
             "f/2.8",
             "ISO 400",
             "18.5 mm",
@@ -323,11 +337,11 @@ pub(crate) mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let raf = raf_with(&detailed_jpeg((1, 60)));
             let p = photo(tmp.path(), &[("a.jpg", jpeg), ("a.raf", raf)]);
-            shot_details(&p).unwrap().shutter_text().unwrap()
+            (shot_details(&p).unwrap().shutter_text(ShutterUnit::S)).unwrap()
         };
-        assert_eq!(shutter(detailed_jpeg((1, 250))), "1/250");
-        assert_eq!(shutter(solid_jpeg(64, 48, [0; 3])), "1/60");
-        assert_eq!(shutter(Vec::new()), "1/60");
+        assert_eq!(shutter(detailed_jpeg((1, 250))), "1/250 s");
+        assert_eq!(shutter(solid_jpeg(64, 48, [0; 3])), "1/60 s");
+        assert_eq!(shutter(Vec::new()), "1/60 s");
     }
 
     #[test]
@@ -335,7 +349,7 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let p = photo(tmp.path(), &[("a.raf", raf_with(&detailed_jpeg((1, 60))))]);
         let details = shot_details(&p).unwrap();
-        assert_eq!(details.shutter_text().unwrap(), "1/60");
+        assert_eq!(details.shutter_text(ShutterUnit::S).unwrap(), "1/60 s");
     }
 
     #[test]
@@ -405,19 +419,16 @@ pub(crate) mod tests {
 
     #[test]
     fn numbers_read_as_a_camera_shows_them() {
-        let shutter = |seconds| {
-            let details = ShotDetails {
-                shutter: Some(seconds),
-                ..Default::default()
-            };
-            details.shutter_text().unwrap()
-        };
-        assert_eq!(shutter(1.0 / 32000.0), "1/32000");
-        assert_eq!(shutter(10.0 / 1700.0), "1/170");
-        assert_eq!(shutter(0.25), "1/4");
-        assert_eq!(shutter(0.3), "0.3 s");
-        assert_eq!(shutter(2.5), "2.5 s");
-        assert_eq!(shutter(30.0), "30 s");
+        for (seconds, expected) in [
+            (1.0 / 32000.0, ["1/32000 s", "1/32000 sec", "1/32000"]),
+            (10.0 / 1700.0, ["1/170 s", "1/170 sec", "1/170"]),
+            (0.25, ["1/4 s", "1/4 sec", "1/4"]),
+            (0.3, ["0.3 s", "0.3 sec", "0.3\""]),
+            (2.5, ["2.5 s", "2.5 sec", "2.5\""]),
+            (30.0, ["30 s", "30 sec", "30\""]),
+        ] {
+            assert_eq!(ShutterUnit::ALL.map(|unit| unit.write(seconds)), expected);
+        }
         let aperture = |f| {
             let details = ShotDetails {
                 aperture: Some(f),

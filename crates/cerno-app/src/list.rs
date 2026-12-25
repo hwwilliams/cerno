@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::{
-    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched,
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, ShutterUnit,
+    Unwatched,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -219,28 +220,30 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The shutter speed, the aperture and the ISO, such as "1/250", "f/2.8" and "ISO 400".
-pub fn exposure(details: &ShotDetails) -> [Option<String>; 3] {
+/// The shutter speed, the aperture and the ISO, such as "1/250 s", "f/2.8" and "ISO 400".
+pub fn exposure(details: &ShotDetails, unit: ShutterUnit) -> [Option<String>; 3] {
     [
-        details.shutter_text(),
+        details.shutter_text(unit),
         details.aperture_text(),
         details.iso_text(),
     ]
 }
 
 /// The texts the overlay shows for the details `picked` in Settings, in their order (D-117). A detail
-/// the photo doesn't have, or that hasn't loaded, is left out.
+/// the photo doesn't have, or that hasn't loaded, is left out. The shutter speed is written with
+/// `unit`.
 pub fn overlay(
     row: &Row,
     details: Option<&ShotDetails>,
     picked: &BTreeSet<Detail>,
+    unit: ShutterUnit,
 ) -> Vec<(Detail, String)> {
     let unknown = ShotDetails::default();
     let details = details.unwrap_or(&unknown);
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
-        Detail::Exposure => exposure(details).to_vec(),
+        Detail::Exposure => exposure(details, unit).to_vec(),
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
@@ -374,17 +377,22 @@ mod tests {
             ..Default::default()
         };
         let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
-            let texts = overlay(row, details, &picked.iter().copied().collect());
+            let texts = overlay(
+                row,
+                details,
+                &picked.iter().copied().collect(),
+                ShutterUnit::S,
+            );
             let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
             texts.join(", ")
         };
         assert_eq!(
             texts(Some(&details), &Detail::ALL),
-            "a, RAF+JPG, 1/250, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
+            "a, RAF+JPG, 1/250 s, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
         );
         details.aperture = None;
         let picked = [Detail::Lens, Detail::Exposure];
-        assert_eq!(texts(Some(&details), &picked), "1/250, ISO 400, XF23mmF2");
+        assert_eq!(texts(Some(&details), &picked), "1/250 s, ISO 400, XF23mmF2");
         // Not loaded yet.
         assert_eq!(texts(None, &Detail::ALL), "a, RAF+JPG");
         assert_eq!(texts(Some(&details), &[]), "");

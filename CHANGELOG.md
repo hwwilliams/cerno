@@ -10,6 +10,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
 - Open a photo in Cerno from your file manager, or pick Cerno as the app that opens JPEG and Fujifilm RAF files. On Linux, this needs one of the packages, because the system doesn't know about an AppImage.
+- Shutter speeds show with their unit, such as 1/250 s and 2.5 s. Settings has two other ways to write them.
 - The status bar shows the current photo's place among the photos in view, such as 31 of 48.
 - Full view shows that place too, at the right end of the shot details. The I key shows and hides them together.
 - Full view shows how far a photo is zoomed, such as 100%, in its top right corner.
