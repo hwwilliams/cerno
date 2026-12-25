@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 
-use cerno_core::{Photo, Picture, Size, load_picture, make_thumbnail, pair, svg};
+use cerno_core::{Photo, Picture, Size, load_picture, make_thumbnail, pair, picture_to_copy, svg};
 use tempfile::TempDir;
 
 const RED: &str = r#"<path fill="red" d="M0 0H200V100H0Z"/>"#;
@@ -34,6 +34,14 @@ fn the_helper_draws_a_picture_and_a_thumbnail() {
     assert!(picture.rgb.pixels.chunks(3).all(|p| p == [255, 0, 0]));
     let thumbnail = make_thumbnail(&photo).unwrap();
     assert_eq!((thumbnail.width, thumbnail.height), (512, 256));
+}
+
+#[test]
+fn an_svg_is_copied_at_its_size_at_100_percent() {
+    let (_tmp, photo) = photo(RED);
+    let copied = picture_to_copy(&photo, photo.images().next().unwrap()).unwrap();
+    assert_eq!((copied.width, copied.height), (4096, 2048));
+    assert!(copied.pixels.chunks(3).all(|p| p == [255, 0, 0]));
 }
 
 #[test]

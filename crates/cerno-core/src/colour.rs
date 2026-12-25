@@ -122,6 +122,16 @@ pub(crate) mod tests {
     /// A colour in Adobe RGB that sRGB can show too.
     pub(crate) const ADOBE: [u8; 3] = [100, 150, 50];
 
+    /// `jpeg` with the EXIF by which a Fujifilm camera says that its colours are Adobe RGB.
+    pub(crate) fn adobe_jpeg(jpeg: &[u8]) -> Vec<u8> {
+        let index = Value::Ascii(vec![b"R03".to_vec()]);
+        let fields = [
+            (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
+            (Tag::InteroperabilityIndex, index),
+        ];
+        jpeg_with(jpeg, &fields)
+    }
+
     /// `ADOBE` in sRGB, worked out from the two spaces' definitions: Adobe RGB's gamma of 563/256
     /// and its primaries, then sRGB's curve.
     pub(crate) fn adobe_in_srgb() -> [u8; 3] {
@@ -184,17 +194,7 @@ pub(crate) mod tests {
         let expected = adobe_in_srgb();
         assert!(!near(expected, ADOBE), "the two spaces differ here");
         let plain = solid_jpeg(8, 8, [0; 3]);
-        // As Fujifilm marks it.
-        let camera = jpeg_with(
-            &plain,
-            &[
-                (Tag::ColorSpace, Value::Short(vec![0xFFFF])),
-                (
-                    Tag::InteroperabilityIndex,
-                    Value::Ascii(vec![b"R03".to_vec()]),
-                ),
-            ],
-        );
+        let camera = adobe_jpeg(&plain);
         let other = jpeg_with(&plain, &[(Tag::ColorSpace, Value::Short(vec![2]))]);
         // A profile that can't be read leaves the EXIF to say.
         let unreadable = with_icc(&camera, b"not a profile", 100);

@@ -271,6 +271,6 @@ mod tests {
             whole[12..].to_vec(),
         ]);
         let error = read(&huge).unwrap_err().to_string();
-        assert_eq!(error, "the picture is empty, or too big to show");
+        assert_eq!(error, "the picture is empty, or too big to load whole");
     }
 }
