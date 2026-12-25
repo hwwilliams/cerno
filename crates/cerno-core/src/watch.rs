@@ -995,15 +995,16 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_and_the_photo_with_its_name_change_apart() {
-        let tmp = shoot(&["a.jpg", "a.gif"]);
+    fn view_only_files_and_the_photo_with_their_name_change_apart() {
+        let tmp = shoot(&["a.jpg", "a.gif", "a.png"]);
         let mut scan = watch(tmp.path());
         let_late_news_pass(&mut scan);
-        for (file, is_gif) in [("a.gif", true), ("a.jpg", false), ("a.gif", true)] {
-            fs::write(tmp.path().join(file), b"other").unwrap();
+        for file in ["a.gif", "a.png", "a.jpg", "a.gif"] {
+            let path = tmp.path().join(file);
+            fs::write(&path, b"other").unwrap();
             let change = change(&mut scan, "a");
             assert!(change.files);
-            assert_eq!(change.photo.view_only().is_some(), is_gif, "{file}");
+            assert_eq!(change.photo.key(), Some(&*path));
         }
     }
 

@@ -11,7 +11,7 @@ use crate::pairing::Photo;
 use crate::picture::{Size, invalid};
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
-use crate::view_only::{self, Format};
+use crate::view_only::{self, For, Format};
 
 /// A thumbnail's long side, in pixels (D-55).
 pub const THUMBNAIL_SIZE: u32 = 512;
@@ -137,7 +137,13 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
 }
 
 fn view_only_thumbnail(format: Format, path: &Path) -> io::Result<Thumbnail> {
-    let small = view_only::picture(format, path, Size::long_side(THUMBNAIL_SIZE))?.rgb;
+    let small = view_only::picture(
+        format,
+        path,
+        Size::long_side(THUMBNAIL_SIZE),
+        For::Thumbnail,
+    )?
+    .rgb;
     encoded(small.width, small.height, &small.pixels).map_err(invalid)
 }
 

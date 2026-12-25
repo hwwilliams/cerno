@@ -14,7 +14,7 @@ use crate::preview::{
 };
 use crate::sidecar::shown_orientation;
 use crate::thumb::{Rgb, decompressor, scale_for};
-use crate::view_only;
+use crate::view_only::{self, For};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
@@ -86,7 +86,7 @@ pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
 
 fn load(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     if let Some((format, path)) = photo.view_only() {
-        return view_only::picture(format, path, wanted);
+        return view_only::picture(format, path, wanted, For::Picture);
     }
     let turned = shown_orientation(photo);
     let Some(raf) = photo.raf() else {
