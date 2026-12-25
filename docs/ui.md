@@ -328,6 +328,8 @@ The first start after an update shows the message "Updated to 0.2.0" near the bo
 
 A click outside a dialog closes it when nothing in it has changed (D-39). If you changed something, the dialog stays open and asks you to save or cancel. For the apply dialog, a change means leaving a group or a photo out of the plan. Esc always closes a dialog, except while it saves or applies marks.
 
+A dialog fades in over 0.1 seconds (#348). It takes keys and clicks from the start, so nobody has to wait for the fade. Menus and tooltips fade in as fast, and a folder in the tree opens and closes in the same time.
+
 ### Apply marks (dialog)
 
 Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The plan groups photos by action: "Move to the trash", then one group per move target. Each group shows its photo and file counts and a thumbnail of every photo in it.
