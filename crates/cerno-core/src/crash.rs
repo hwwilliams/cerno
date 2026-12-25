@@ -21,7 +21,7 @@ mod signals;
 #[cfg(test)]
 pub(crate) use hook::append;
 #[cfg(test)]
-pub(crate) use hook::tests::{child_command, child_folder, no_spawns};
+pub(crate) use hook::tests::{child_command, child_folder};
 pub use hook::{Reports, WAIT};
 pub use marker::{Ending, Marker, last_ending};
 pub use signals::finish_on_signals;
