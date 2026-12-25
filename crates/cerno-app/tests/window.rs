@@ -14,6 +14,16 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
 
+/// How far a frame moves the window's clock, in seconds. With egui_kittest's own quarter of a second,
+/// a few frames more change what the window does: a mouse button held down for four is no click any
+/// more, and full view's button hides after eight. How many `Harness::run` draws depends on how fast
+/// the photos load.
+const FRAME: f32 = 1.0 / 60.0;
+
+/// The most frames that `Harness::run` draws. Thumbnails coming in ask for frames as they load, and a
+/// fade takes about 20. All of these take less than the 0.8 seconds that a click may last.
+const MOST_FRAMES: u64 = 45;
+
 /// Empty photo files under a temp folder. Each sorts by its modified time, given in minutes.
 fn shoot(files: &[(&str, i64)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -48,11 +58,10 @@ fn start(
     set_up: impl FnOnce(App) -> App + 'static,
 ) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
-    // Thumbnails coming in ask for frames as they load, so the window can take a few more frames
-    // than the default 4 to settle on a slow machine.
     let mut harness = Harness::builder()
         .with_size([1000.0, 700.0])
-        .with_max_steps(30)
+        .with_max_steps(MOST_FRAMES)
+        .with_step_dt(FRAME)
         .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), cache)));
     let deadline = Instant::now() + Duration::from_secs(10);
     while harness.state().is_scanning() {
@@ -62,6 +71,11 @@ fn start(
     }
     harness.run();
     harness
+}
+
+/// Draws frames until `seconds` have passed on the window's clock.
+fn let_pass(harness: &mut Harness<'_, App>, seconds: f32) {
+    harness.run_steps((seconds / FRAME).ceil() as usize);
 }
 
 #[test]
@@ -352,8 +366,8 @@ fn scroll_to_the_end(harness: &mut Harness<'static, App>, first_row: &str) {
         source: egui::MouseWheelSource::Unknown,
         modifiers: egui::Modifiers::NONE,
     });
-    // The scroll eases into place over a few frames.
-    harness.run_steps(30);
+    // The scroll eases into place.
+    let_pass(harness, 3.0);
 }
 
 /// A folder of `count` empty photos, p0000 and on, in that order.
@@ -2037,9 +2051,7 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     harness
         .get_by_label(&format!("Show {name}, 1 photo"))
         .hover();
-    harness.run();
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    harness.run();
+    let_pass(&mut harness, 1.0);
     harness.get_by_label(&settings.targets[0].name);
 }
 
@@ -3444,7 +3456,7 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
         wait_for_split_photo_at_4_times_fit(&mut harness);
         harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
-        harness.run_steps(12);
+        let_pass(&mut harness, 3.0);
         wait_for_split_photo_at_fit(&mut harness);
     }
 }
@@ -3496,7 +3508,7 @@ fn a_two_finger_swipe_does_nothing_at_fit() {
         egui::MouseWheelSource::Momentum,
     ] {
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
-        harness.run_steps(12);
+        let_pass(&mut harness, 3.0);
         wait_for_split_photo_at_fit(&mut harness);
     }
 }
@@ -3577,7 +3589,7 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
     harness.get_by_label("Exit full view");
-    harness.run_steps(12);
+    let_pass(&mut harness, 3.0);
     assert!(harness.query_by_label("Exit full view").is_none());
     assert_eq!(
         harness.output().platform_output.cursor_icon,
@@ -3588,7 +3600,7 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
     harness.event(egui::Event::Zoom(1.2));
     harness.run_steps(2);
     harness.get_by_label("Exit full view");
-    harness.run_steps(12);
+    let_pass(&mut harness, 3.0);
     assert!(harness.query_by_label("Exit full view").is_none());
 
     harness.event(egui::Event::PointerMoved(egui::pos2(500.0, 350.0)));
@@ -3902,10 +3914,10 @@ fn the_pointer_shows_over_a_dialog_in_full_view() {
     let cursor = |harness: &Harness<'_, App>| harness.output().platform_output.cursor_icon;
     for (opens, _) in DIALOGS {
         // Long enough for full view to hide the pointer.
-        harness.run_steps(200);
+        let_pass(&mut harness, 3.0);
         assert_eq!(cursor(&harness), egui::CursorIcon::None);
         press(&mut harness, opens);
-        harness.run_steps(200);
+        let_pass(&mut harness, 3.0);
         assert_ne!(cursor(&harness), egui::CursorIcon::None);
         press(&mut harness, egui::Key::Escape);
     }
