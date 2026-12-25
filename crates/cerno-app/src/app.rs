@@ -2589,7 +2589,8 @@ impl App {
             }
             return;
         }
-        let Some(outcome) = self.apply.show(ctx, window, &mut self.thumbs) else {
+        let outcome = (self.apply).show(ctx, window, &mut self.thumbs, &mut self.menu);
+        let Some(outcome) = outcome else {
             return;
         };
         match outcome {
@@ -4329,6 +4330,109 @@ mod tests {
     fn plan_and_apply(harness: &Harness<'_, App>) -> (egui::Rect, egui::Rect) {
         let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
         (dialog, harness.get_by_label("Apply 2 marks").rect())
+    }
+
+    /// The plan with `a.jpg` and `b.jpg` beside each other in it, both to delete.
+    fn plan_open_with_two() -> (tempfile::TempDir, Harness<'static, App>) {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut harness = plan_open(with_picks(tmp.path()), "Apply 2 marks");
+        step_until(&mut harness, |harness| {
+            is_apply_on(harness, "Apply 2 marks")
+        });
+        harness.run();
+        (tmp, harness)
+    }
+
+    /// Hears what the menu's entries ask for. No other app opens.
+    fn hear_menu(harness: &mut Harness<'_, App>) -> mpsc::Receiver<(Action, PathBuf)> {
+        let (send, asked) = mpsc::channel();
+        harness.state_mut().other_apps = OtherApps::with_run(move |action, file| {
+            send.send((action, file.to_path_buf())).unwrap();
+            Ok(())
+        });
+        asked
+    }
+
+    #[test]
+    fn a_photo_in_the_plan_has_its_menu_and_the_plan_stays_as_it_was() {
+        let (tmp, mut harness) = plan_open_with_two();
+        let asked = hear_menu(&mut harness);
+        assert!(has_keyboard(&harness, "Apply 2 marks"));
+        let is_as_before = |harness: &Harness<'_, App>| {
+            assert!(!harness.state().menu.is_open());
+            assert!(harness.state().apply.is_open() && !harness.state().apply.is_running());
+            assert!(!harness.state().apply.has_changes());
+            assert!(has_keyboard(harness, "Apply 2 marks"));
+        };
+        // More than once, since egui remembers which of its layers was on top.
+        for _ in 0..3 {
+            let photo = harness.get_by_label("b").rect().center();
+            click_with(&mut harness, photo, egui::PointerButton::Secondary);
+            harness.run();
+            harness.get_by_label("Show in folder: b.jpg").click();
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
+            assert_eq!(picked(&asked), expected);
+            is_as_before(&harness);
+
+            // Enter picks an entry, and never presses Apply.
+            click_with(&mut harness, photo, egui::PointerButton::Secondary);
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert!(harness.state().menu.is_open());
+            assert!(!harness.state().apply.is_running());
+            for _ in 0..2 {
+                harness.key_press(egui::Key::ArrowDown);
+                harness.run();
+            }
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(picked(&asked).0, Action::Open);
+            is_as_before(&harness);
+
+            // Esc closes the menu alone, and so does a click on another photo or outside the plan.
+            click_with(&mut harness, photo, egui::PointerButton::Secondary);
+            harness.run();
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+            is_as_before(&harness);
+            let other = harness.get_by_label("a").rect().center();
+            for at in [other, egui::pos2(3.0, 3.0)] {
+                click_with(&mut harness, photo, egui::PointerButton::Secondary);
+                harness.run();
+                assert!(harness.state().menu.is_open());
+                click_with(&mut harness, at, egui::PointerButton::Primary);
+                harness.run();
+                is_as_before(&harness);
+            }
+        }
+        assert!(asked.try_recv().is_err());
+        assert!(tmp.path().join("a.jpg").exists());
+    }
+
+    #[test]
+    fn a_right_click_beside_the_plan_doesnt_move_its_menu_to_a_photo_behind() {
+        let (_tmp, mut harness) = plan_open_with_two();
+        let photo = harness.get_by_label("b").rect().center();
+        click_with(&mut harness, photo, egui::PointerButton::Secondary);
+        harness.run();
+        // The strip is behind the plan, and under the menu's cover.
+        let strip = harness.get_by_label_contains("b  ·  JPG only").rect();
+        let behind = strip.left_bottom() + egui::vec2(4.0, -4.0);
+        let (plan, _) = plan_and_apply(&harness);
+        assert!(!plan.contains(behind), "{plan:?} covers {behind:?}");
+        click_with(&mut harness, behind, egui::PointerButton::Secondary);
+        harness.run();
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().apply.is_open());
+        // Another photo in the plan does take it.
+        for name in ["b", "a"] {
+            let photo = harness.get_by_label(name).rect().center();
+            click_with(&mut harness, photo, egui::PointerButton::Secondary);
+            harness.run();
+            harness.get_by_label(&format!("Show in folder: {name}.jpg"));
+        }
     }
 
     /// Lets go of the mark of `a.jpg`, as when the system says that something happened to the photo.
