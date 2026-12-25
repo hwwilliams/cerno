@@ -6,8 +6,8 @@ use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use cerno_test_files::{
-    bmp, camera_jpeg, camera_raf, developable_raf, gif, ico, lossy_webp, png, private_jpeg,
-    private_raf, raf, solid_jpeg, webp,
+    bmp, camera_jpeg, camera_raf, developable_raf, gif, ico, ico_bitmap, lossy_webp, png,
+    private_jpeg, private_raf, raf, solid_jpeg, webp,
 };
 
 pub mod export;
@@ -68,12 +68,9 @@ pub fn crash_on_panics_outside_rawler() {
     });
 }
 
-/// An ICO with a bitmap of 24 × 16 pixels. It has no file header, and the height counts the mask that
-/// may follow.
+/// An ICO with a bitmap, the older kind of picture in one.
 fn bitmap_ico() -> Vec<u8> {
-    let mut bitmap = bmp(24, 16, [180, 90, 40]).split_off(14);
-    bitmap[8] = 32;
-    ico(&[(24, 16, 24, bitmap)])
+    ico(&[(24, 16, 24, ico_bitmap(24, 16, [180, 90, 40]))])
 }
 
 /// The files the fuzz tests start from, as the test, the file's name and its bytes. The photos come
