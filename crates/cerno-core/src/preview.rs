@@ -44,12 +44,13 @@ impl Preview {
 }
 
 /// The preview to make the photo's thumbnail from. A JPEG's FlashPix preview comes first. A
-/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview.
+/// JPEG without one gives the whole JPEG, and a photo with only a RAF gives the RAF's preview. A GIF
+/// has none.
 pub(crate) fn preview(photo: &Photo) -> io::Result<Preview> {
     match (photo.jpg(), photo.raf()) {
         (Some(jpg), _) => jpeg_preview(jpg),
         (None, Some(raf)) => raf_preview(raf),
-        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+        (None, None) => Err(invalid("a GIF has no preview")),
     }
 }
 
@@ -69,7 +70,8 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
         (Some(Ok(orientation)), _) => Ok(orientation),
         (_, Some(Ok(_))) => Ok(1),
         (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
-        (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+        // A GIF, which has no orientation.
+        (None, None) => Ok(1),
     }
 }
 
