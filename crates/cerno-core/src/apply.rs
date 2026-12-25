@@ -939,12 +939,31 @@ mod tests {
         let theirs = xmp::with_orientation(Some(&theirs), Some(6))
             .unwrap()
             .unwrap();
+        let crop = crate::Crop::new([0.1, 0.2, 0.9, 0.8]);
+        let theirs = xmp::with_crop(Some(&theirs), crop).unwrap().unwrap();
         let tmp = folder(&[("a.raf", ""), ("a.XMP", &theirs)]);
         mark(tmp.path(), "./picks");
         move_photo(&photo(tmp.path(), "a"), "./picks", None).unwrap();
         assert_eq!(paths(tmp.path()), ["picks/a.XMP", "picks/a.raf"]);
         let now = fs::read_to_string(tmp.path().join("picks/a.XMP")).unwrap();
         assert_eq!(now, theirs);
+    }
+
+    /// Cerno deletes a sidecar of its own once nothing is left in it, but a crop is something.
+    #[test]
+    fn a_crop_goes_along_in_a_sidecar_that_cerno_made() {
+        let (tmp, a) = marked("./picks");
+        let crop = crate::Crop::new([0.1, 0.2, 0.9, 0.8]);
+        sidecar::write_crop(&a, crop).unwrap();
+        move_photo(&a, "./picks", None).unwrap();
+        assert_eq!(
+            paths(tmp.path()),
+            ["picks/a.jpg", "picks/a.raf", "picks/a.xmp"]
+        );
+        let there = photo(&tmp.path().join("picks"), "a");
+        let read = sidecar::read_sidecar(&there).unwrap();
+        assert_eq!(read.mark, None);
+        assert_eq!(read.crop, crop.map(crate::SavedCrop::Straight));
     }
 
     #[test]

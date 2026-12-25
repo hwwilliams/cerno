@@ -10,7 +10,7 @@ use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
 use cerno_core::{
-    ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings,
+    ExportFolder, Format, MetadataChoices, NamePart, NameTag, Preset, SavedCrop, Scanned, Settings,
 };
 
 use eframe::egui;
@@ -20,7 +20,7 @@ use crate::dialog;
 use crate::export_run::{ExportRun, IfExists, Job, Order, Outcome, Protected, folder_text};
 use crate::list::{self, Row};
 use crate::look;
-use crate::marks::Marks;
+use crate::marks::{Marks, Unreadable};
 use crate::run::count;
 use crate::selection::Selection;
 use crate::settings_dialog::export::{FOLDER, PATTERN, folder_advice, pattern_advice};
@@ -173,6 +173,8 @@ pub struct Picked {
     pub custom: [String; 3],
     /// Whether a RAF+JPEG pair starts from its RAF (D-23).
     pub from_raf: bool,
+    /// Whether the photos' crops are applied (D-04).
+    pub crop: bool,
     pub folder: String,
     pub pattern: String,
     pub if_exists: IfExists,
@@ -197,6 +199,7 @@ impl Picked {
             },
             custom: typed_numbers(&custom),
             from_raf: false,
+            crop: true,
             folder: settings.export_folder.clone(),
             pattern: settings.name_pattern.clone(),
             if_exists: IfExists::default(),
@@ -218,10 +221,66 @@ impl Picked {
     }
 }
 
+/// What the sidecars of the photos to export say of their crops.
+#[derive(Default)]
+struct Crops {
+    /// How many photos have a crop that Cerno applies.
+    applied: usize,
+    /// How many have a tilted one, which it doesn't (O-20).
+    tilted: usize,
+    /// How many have a sidecar that can't be read, which keeps them from being exported.
+    unreadable: usize,
+    /// Whether some haven't been read yet, so the counts may still go up.
+    reading: bool,
+}
+
+impl Crops {
+    fn of(photos: &[&Row], marks: &Marks) -> Crops {
+        let mut crops = Crops::default();
+        for Row { key, .. } in photos {
+            match marks.known(key) {
+                None => crops.reading = true,
+                Some(Err(Unreadable)) => crops.unreadable += 1,
+                Some(Ok(_)) if marks.applied_crop(key).is_some() => crops.applied += 1,
+                Some(Ok(_)) => {
+                    crops.tilted += usize::from(marks.crop(key) == Some(SavedCrop::Tilted));
+                }
+            }
+        }
+        crops
+    }
+
+    /// What the summary says of them, each part after a space.
+    fn text(&self) -> String {
+        if self.reading {
+            return " Still counting the crops.".to_owned();
+        }
+        let mut text = String::new();
+        if self.applied > 0 {
+            text += &format!(" {} cropped.", self.applied);
+        }
+        match self.tilted {
+            0 => {}
+            1 => text += " 1 has a tilted crop, so it's exported whole.",
+            n => text += &format!(" {n} have a tilted crop, so they're exported whole."),
+        }
+        match self.unreadable {
+            0 => {}
+            1 => text += " 1 has a sidecar that can't be read, so it isn't exported.",
+            n => {
+                text +=
+                    &format!(" {n} have a sidecar that can't be read, so they aren't exported.");
+            }
+        }
+        text
+    }
+}
+
 /// What an export with the choices made would do, and what keeps it from starting.
 pub struct Plan<'a> {
     pub photos: Vec<&'a Row>,
     pub preset: Result<Preset, &'static str>,
+    crops: Crops,
     output: Option<OutputFolder>,
     /// The names of the photos, once they can be given.
     named: Option<Rc<(Vec<Named>, Names)>>,
@@ -316,6 +375,7 @@ impl<'a> Plan<'a> {
             }
         }
         Plan {
+            crops: Crops::of(&photos, window.marks),
             photos,
             preset,
             output: output.ok(),
@@ -331,7 +391,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The line that sums up the export: how many photos go where, at what size, how many are converted
-    /// from RAF, and the first file name (D-23).
+    /// from RAF (D-23), how many are cropped, and the first file name.
     pub fn summary(&self, picked: &Picked) -> String {
         let Ok(preset) = &self.preset else {
             return String::new();
@@ -354,6 +414,9 @@ impl<'a> Plan<'a> {
             .count();
         if converted > 0 {
             text += &format!(" {converted} converted from RAF.");
+        }
+        if picked.crop {
+            text += &self.crops.text();
         }
         if let Some(named) = &self.named {
             let (named, _) = &**named;
@@ -399,7 +462,7 @@ impl<'a> Plan<'a> {
                 most_bytes: preset.max_bytes(),
                 from_raf: picked.from_raf,
                 sharpen: settings.sharpen_raws,
-                crop: false,
+                crop: picked.crop,
             },
             metadata: MetadataChoices::from_settings(settings),
             output,
@@ -611,6 +674,11 @@ struct FullSize {
     key: PathBuf,
     /// Whether the export starts from its RAF.
     from_raf: bool,
+    /// Whether the crop is applied.
+    crop: bool,
+    /// Whether the sidecar could be read then, its orientation and its crop. Another app may change it
+    /// while the dialog is open.
+    sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>),
     /// None when it can't be read.
     size: Option<(u32, u32)>,
 }
@@ -852,14 +920,24 @@ impl Open {
         let first = plan.photos.first();
         let from_raf = picked.from_raf;
         let full = first.and_then(|row| {
-            let known = (self.full.as_ref())
-                .filter(|full| full.key == row.key && full.from_raf == from_raf);
+            let crop = picked.crop;
+            let read = window.marks.known(&row.key).map(|known| known.is_ok());
+            let marks = window.marks;
+            let sidecar = (read, marks.orientation(&row.key), marks.crop(&row.key));
+            let known = (self.full.as_ref()).filter(|full| {
+                full.key == row.key
+                    && full.from_raf == from_raf
+                    && full.crop == crop
+                    && full.sidecar == sidecar
+            });
             if known.is_none() {
-                // Only the file's headers are read, once for each photo.
+                // Only the file's headers and the sidecar are read, once for each photo.
                 self.full = Some(FullSize {
                     key: row.key.clone(),
                     from_raf,
-                    size: full_size(&row.photo, from_raf, false).ok(),
+                    crop,
+                    sidecar,
+                    size: full_size(&row.photo, from_raf, crop).ok(),
                 });
             }
             self.full.as_ref()?.size
@@ -914,6 +992,9 @@ impl Open {
         ui.weak(
             "A photo with only a RAF is always converted. A photo with only a JPEG always uses it.",
         );
+
+        ui.add_space(12.0);
+        look::checkbox(ui, &mut picked.crop, "Apply crops");
 
         ui.add_space(12.0);
         ui.weak(metadata_line(window.settings));
@@ -1242,6 +1323,64 @@ mod tests {
             "3 photos to each photo's own folder, full size, quality up to 95, lowered to fit \
              under 10 MB. First file: a_under-10-mb.jpg."
         );
+    }
+
+    #[test]
+    fn the_summary_counts_the_crops_until_apply_crops_is_off() {
+        let mut shoot = shoot(&[None, None, None]);
+        let crop = cerno_core::Crop::new([0.0, 0.0, 0.5, 1.0]);
+        for row in &shoot.rows[..2] {
+            cerno_core::write_crop(&row.photo, crop).unwrap();
+        }
+        let tilt = |shoot: &Shoot, name: &str| {
+            let sidecar = shoot.root.join(name);
+            let text = fs::read_to_string(&sidecar).unwrap();
+            let tilted = text.replace(r#"crs:CropAngle="0""#, r#"crs:CropAngle="2""#);
+            assert_ne!(tilted, text);
+            fs::write(sidecar, tilted).unwrap();
+        };
+        let read = |shoot: &mut Shoot| {
+            shoot.marks.clear();
+            for row in &shoot.rows {
+                shoot.marks.read_now(row);
+            }
+        };
+        let summary = |shoot: &Shoot, crop| {
+            let window = shoot.window();
+            let picked = Picked {
+                which: Some(Which::All),
+                crop,
+                ..Picked::new(&window)
+            };
+            assert!(Picked::new(&window).crop, "on at first");
+            let plan = Plan::new(&picked, &window, &mut NameCache::default());
+            let summary = plan.summary(&picked);
+            assert_eq!(plan.order(&picked, &window).unwrap().export.crop, crop);
+            let (_, crops) = summary.split_once("quality 90.").unwrap();
+            crops.replace(" First file: a_24-mp.jpg.", "")
+        };
+        read(&mut shoot);
+        assert_eq!(summary(&shoot, true), " 2 cropped.");
+        assert_eq!(summary(&shoot, false), "");
+        tilt(&shoot, "b.xmp");
+        read(&mut shoot);
+        let one = " 1 cropped. 1 has a tilted crop, so it's exported whole.";
+        assert_eq!(summary(&shoot, true), one);
+        tilt(&shoot, "a.xmp");
+        read(&mut shoot);
+        let both = " 2 have a tilted crop, so they're exported whole.";
+        assert_eq!(summary(&shoot, true), both);
+        fs::write(shoot.root.join("a.xmp"), "<not a sidecar").unwrap();
+        read(&mut shoot);
+        let unreadable = " 1 has a tilted crop, so it's exported whole. 1 has a sidecar that can't be \
+                          read, so it isn't exported.";
+        assert_eq!(summary(&shoot, true), unreadable);
+        // Only the last photo's sidecar is still to be read.
+        shoot.marks.clear();
+        for row in &shoot.rows[..2] {
+            shoot.marks.read_now(row);
+        }
+        assert_eq!(summary(&shoot, true), " Still counting the crops.");
     }
 
     #[test]
