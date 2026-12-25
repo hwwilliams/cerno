@@ -757,6 +757,63 @@ mod tests {
         }
     }
 
+    /// Adobe's exports of cropped photos show the part that the edges keep of the stored picture, turned
+    /// afterwards. The numbers here are from a square crop in one of its sidecars.
+    #[test]
+    fn a_crop_from_adobe_is_measured_before_the_photo_is_turned_or_mirrored() {
+        const RED: [u8; 3] = [200, 0, 0];
+        // Green where the crop is, with its right part red, and blue outside it.
+        let stored = jpeg(600, 400, |x, y| match (x, y) {
+            (408.., ..384) => RED,
+            (216.., ..384) => GREEN,
+            _ => BLUE,
+        });
+        // The right of the stored picture is the left of a mirrored one, and the top of one turned to the left.
+        for (orientation, red, green) in [(2, (96, 192), (288, 192)), (8, (192, 96), (192, 288))] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = camera_jpeg(&stored, Some(orientation), None, 0);
+            let p = photo(tmp.path(), &[("a.jpg", file)]);
+            let sidecar = format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   tiff:Orientation="{orientation}"
+   crs:CropTop="0"
+   crs:CropLeft="0.359556"
+   crs:CropBottom="0.960666"
+   crs:CropRight="1"
+   crs:CropAngle="0"
+   crs:HasCrop="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#
+            );
+            std::fs::write(tmp.path().join("a.xmp"), sidecar).unwrap();
+            let (rgb, _) = export_picture(&p, &sized(None, false)).unwrap();
+            assert_eq!((rgb.width, rgb.height), (384, 384), "{orientation}");
+            let at = |(x, y): (usize, usize)| {
+                let start = (y * rgb.width as usize + x) * 3;
+                [0, 1, 2].map(|i| rgb.pixels[start + i])
+            };
+            for (place, colour) in [(red, RED), (green, GREEN)] {
+                let near = at(place)
+                    .iter()
+                    .zip(colour)
+                    .all(|(a, b)| a.abs_diff(b) < 20);
+                assert!(near, "{orientation}: {:?} for {colour:?}", at(place));
+            }
+            // None of what's outside the crop, away from the blur at its edges.
+            for place in [(8, 8), (375, 8), (8, 375), (375, 375)] {
+                assert!(
+                    at(place)[2] < 60,
+                    "{orientation}: {:?} at {place:?}",
+                    at(place)
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_turn_keeps_every_pixel_of_a_crop_between_two_of_them() {
         let tmp = tempfile::tempdir().unwrap();

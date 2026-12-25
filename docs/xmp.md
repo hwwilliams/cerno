@@ -55,7 +55,7 @@ A photo marked for target 1 with a crop:
 
 The edges are fractions of the photo's width and height, with up to six decimals. The left and top edges of the photo are 0, and the right and bottom edges are 1.
 
-- **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps are expected to measure them the same way, as darktable's import of Lightroom sidecars does. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
+- **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps measure them the same way, and so does darktable's import of Lightroom sidecars. This was checked on 2026-12-25 with six photos that Lightroom or Camera Raw had cropped without a tilt. Five were stored on their side and one was mirrored. In all six, the part that the sidecar's edges keep before the turn was the part in Adobe's own export. Cerno's export of one of them had the same size and showed the same part. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
 - **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. A crop with a missing edge, or a straight one with no picture left between two edges, counts as no crop.
 - **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it, so the photo is exported whole (D-184).
 
@@ -95,6 +95,6 @@ Which apps can read Cerno's sidecars is expected behavior, still to be confirmed
 - **Lightroom** keeps its pick and reject flags in its own catalog, not in XMP. It's not expected to show Cerno's delete marks.
 - **digiKam** reads ratings from XMP sidecars, and has a setting for sidecars named like Adobe's.
 - **darktable** treats a rating of -1 as rejected. It reads only its own sidecars, named `2026-12-20_0001.raf.xmp`, so it doesn't see Cerno's file without a manual import (D-16).
-- **Crops** are read only by Adobe apps, through the `crs:` fields.
+- **Crops** are read only by Adobe apps, through the `crs:` fields. Cerno reads the crops that Adobe apps write, which was checked ([The crop](#the-crop)). Whether Lightroom shows a crop that Cerno wrote is still untested.
 - **Turns** use the standard `tiff:Orientation` field, which Adobe apps are expected to read.
 - **Move marks** are Cerno's own, and no other app reads them.
