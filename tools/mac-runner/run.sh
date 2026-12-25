@@ -263,10 +263,11 @@ approval_policy() {
 }
 
 # Prints "yes" when a job in the repo is waiting for a runner with the label. A job waits in a run
-# that's queued, or in one that's in progress when an earlier job of the run has started.
+# that's queued, or in one that's in progress when an earlier job of the run has started. It also
+# waits in a pending run: GitHub can leave a run pending after the run it replaced was cancelled.
 job_waiting() {
     local status id
-    for status in queued in_progress; do
+    for status in queued pending in_progress; do
         github GET "/repos/$1/actions/runs?status=$status&per_page=50" | jq -r '.workflow_runs[].id'
     done | sort -u | while read -r id; do
         if github GET "/repos/$1/actions/runs/$id/jobs?filter=latest&per_page=100" |
