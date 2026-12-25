@@ -126,8 +126,8 @@ pub(crate) enum FileType {
     Xmp,
 }
 
-/// Extensions match in any case, and `.jpeg` counts as a JPEG (D-70). Names that start with a
-/// dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
+/// Extensions match in any case, and `.jpeg`, `.jpe` and `.jfif` count as a JPEG (D-70). Names that
+/// start with a dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
 /// are left out (D-73).
 pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     if path.file_name()?.as_encoded_bytes().starts_with(b".") {
@@ -136,7 +136,7 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "raf" => Some(FileType::Raf),
-        "jpg" | "jpeg" => Some(FileType::Jpg),
+        "jpg" | "jpeg" | "jpe" | "jfif" => Some(FileType::Jpg),
         "xmp" => Some(FileType::Xmp),
         ext => Format::of(ext).map(FileType::ViewOnly),
     }
@@ -257,13 +257,17 @@ mod tests {
 
     #[test]
     fn extensions_match_in_any_case_and_jpeg_counts() {
-        let photos = pair(paths(&["a.RAF", "a.jpg", "b.Raf", "b.JPEG", "c.jpeg"]));
+        let photos = pair(paths(&[
+            "a.RAF", "a.jpg", "b.Raf", "b.JPEG", "c.jpeg", "d.raf", "d.jfif", "e.JPE",
+        ]));
         assert_eq!(
             summary(&photos),
             [
                 ("a".into(), Kind::RafJpg, false),
                 ("b".into(), Kind::RafJpg, false),
                 ("c".into(), Kind::Jpg, false),
+                ("d".into(), Kind::RafJpg, false),
+                ("e".into(), Kind::Jpg, false),
             ]
         );
     }
