@@ -28,6 +28,7 @@ use crate::installing::{Installing, Offer, Restart};
 use crate::key_list::{COMMAND_Z, KeyList};
 use crate::last_photos::LastPhotos;
 use crate::list::{self, Row, TagTexts};
+use crate::logo;
 use crate::look;
 use crate::mark_keys::{self, MarkKeys};
 use crate::marks::{self, HeldKeys, MarkKey, Marks, ToUndo};
@@ -51,6 +52,7 @@ use crate::zoom::Zoom;
 use crate::zoom_level;
 use cerno_core::crash::{Ending, Marker};
 use cerno_core::instance::{Mailbox, Request};
+use cerno_core::log_file::Homes;
 use cerno_core::system_info::{self, CacheUse, Latest};
 
 /// The storage key for the last folder, to start on it again. It's there only while the switch for that
@@ -228,6 +230,8 @@ pub struct App {
     root: Option<PathBuf>,
     /// The folder picked in the tree. The browser view shows it and its subfolders (D-31).
     selected: Option<PathBuf>,
+    /// The home folders, which the top bar's path shows as `~`.
+    homes: Homes,
     /// The photos shown, in order: those of the folder picked that the filter lets through. What
     /// acts on the photos in view acts on these (D-38). One marked since the filter was picked may
     /// not match it any more.
@@ -411,6 +415,7 @@ impl App {
             scan: None,
             root: None,
             selected: None,
+            homes: Homes::default(),
             rows: Vec::new(),
             show: Show::default(),
             name_slot: None,
@@ -562,6 +567,12 @@ impl App {
     /// photo can be deleted, so a test never fills the user's own trash.
     pub fn with_places(mut self, places: Places) -> App {
         self.apply.places = places;
+        self
+    }
+
+    /// Shows each of `homes` as `~` in the top bar's path. Without it, every path shows whole.
+    pub fn with_homes(mut self, homes: Homes) -> App {
+        self.homes = homes;
         self
     }
 
@@ -973,11 +984,12 @@ impl App {
         self.rows.get(self.current.index()?)
     }
 
-    /// The top bar: Open folder, the folder's path, and the buttons that do what a key does.
+    /// The top bar: the logo, Open folder, the folder's path, and the buttons that do what a key does.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut clicked = None;
         ui.spacing_mut().interact_size.y = tools::HEIGHT;
         ui.horizontal(|ui| {
+            logo::show(ui);
             if ui.button(OPEN_FOLDER).clicked() {
                 self.pick_folder(ui.ctx());
             }
@@ -1010,19 +1022,25 @@ impl App {
             .request_discard("a button in the top bar was clicked");
     }
 
-    /// The path of the folder picked, with its counts and the filter. The path is cut short to fit.
+    /// The path of the folder picked, with its counts and the filter. The home folder shows as `~`, and
+    /// the path is cut short to fit.
     fn path(&self, ui: &mut egui::Ui) {
         let Some(path) = &self.selected else {
             return;
         };
         let export = &self.export_folder.1;
-        let text = match self.selected_folder() {
-            Some(folder) => {
-                let subfolders = folder.subfolders_in_view(export);
-                list::title(path, folder.photos_in_view(export), subfolders)
-            }
-            None => path.display().to_string(),
+        let text = |path: String| {
+            let text = match self.selected_folder() {
+                Some(folder) => {
+                    let subfolders = folder.subfolders_in_view(export);
+                    list::title(&path, folder.photos_in_view(export), subfolders)
+                }
+                None => path,
+            };
+            egui::RichText::new(text).weak()
         };
+        let whole = || text(path.display().to_string());
+        let short = self.homes.short(path).map(text);
         // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
         // window, the name is cut short too, and the count always shows.
         let gap = ui.spacing().item_spacing.x;
@@ -1036,7 +1054,12 @@ impl App {
         let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
         ui.scope(|ui| {
             ui.set_max_width((ui.available_width() - kept).max(CUT_MIN));
-            ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+            // egui's own tooltip for a text that's cut short would show the `~`.
+            let label = egui::Label::new(short.clone().unwrap_or_else(whole)).truncate();
+            let response = ui.add(label.show_tooltip_when_elided(short.is_none()));
+            if short.is_some() {
+                response.on_hover_ui(|ui| drop(ui.label(whole())));
+            }
         });
         for text in filter {
             ui.label(text);
@@ -6406,6 +6429,13 @@ mod tests {
         assert!(is_open_on(&harness, photo.parent().unwrap()));
     }
 
+    /// The current photo's picture. The logo is an image too.
+    fn the_picture<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
+        harness.get_by(|node| {
+            node.role() == egui::accesskit::Role::Image && node.label().as_deref() != Some("Cerno")
+        })
+    }
+
     #[test]
     fn a_file_that_cant_be_opened_says_why_in_the_window() {
         for full_view in [false, true] {
@@ -6416,8 +6446,7 @@ mod tests {
                 ("Open with the default app", "Can't open a.jpg: why"),
                 ("Show in folder", "Can't show a.jpg in its folder: why"),
             ] {
-                let image = egui::accesskit::Role::Image;
-                harness.get_by_role(image).click_secondary();
+                the_picture(&harness).click_secondary();
                 harness.step();
                 harness.step();
                 harness.get_by_label(&format!("{entry}: a.jpg")).click();
@@ -6528,9 +6557,7 @@ mod tests {
             let (tmp, mut harness, asked) = with_menu(&["a.jpg", "b.jpg"], full_view);
             harness.key_press(egui::Key::ArrowRight);
             harness.run();
-            harness
-                .get_by_role(egui::accesskit::Role::Image)
-                .click_secondary();
+            the_picture(&harness).click_secondary();
             harness.run();
             harness.get_by_label("Show in folder: b.jpg").click();
             harness.run();
