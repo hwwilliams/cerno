@@ -18,7 +18,7 @@ const PADDING: egui::Vec2 = egui::vec2(8.0, 4.0);
 /// What an entry does with its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// Puts its picture on the clipboard (D-182).
+    /// Puts its picture on the clipboard (D-183).
     Copy,
     OtherApp(Action),
 }

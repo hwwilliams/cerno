@@ -3,8 +3,7 @@
 
 use std::sync::Arc;
 
-use cerno_core::Detail;
-use eframe::egui::{self, Color32, FontId};
+use eframe::egui::{self, Color32};
 
 use crate::list::{self, TagTexts};
 use crate::{look, slots};
@@ -92,7 +91,7 @@ enum Part {
 pub fn show(
     ui: &mut egui::Ui,
     space: egui::Rect,
-    details: &[(Detail, String)],
+    details: &[String],
     tag: Option<Tag>,
     place: Option<Place>,
 ) {
@@ -147,15 +146,14 @@ pub fn show(
 /// Lays the details, the tag and the place out in lines `width` wide.
 fn lay_out(
     ui: &egui::Ui,
-    details: &[(Detail, String)],
+    details: &[String],
     tag: Option<Tag>,
     place: Option<Place>,
     width: f32,
     sizes: &Sizes,
 ) -> Vec<Placed> {
     let (line, gap) = (ui.text_style_height(&sizes.style), sizes.gap);
-    let regular = sizes.style.resolve(ui.style());
-    let bold = FontId::new(regular.size, look::bold());
+    let font = sizes.style.resolve(ui.style());
     // The place is dimmer, as in the status bar.
     let (grey, dim) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
     let mut at = egui::Pos2::ZERO;
@@ -169,26 +167,22 @@ fn lay_out(
         place
     };
     let mut placed = Vec::new();
-    for (detail, text) in details {
-        let (font, colour) = match detail {
-            Detail::FileName => (&bold, Color32::WHITE),
-            _ => (&regular, grey),
-        };
+    for text in details {
         let truncate = Some(egui::TextWrapMode::Truncate);
         let galley = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()))
             .into_galley(ui, truncate, width, sizes.style.clone());
         placed.push(Placed {
             galley,
             // Its digits can change without moving what's after it (D-110).
-            at: next(slots::fit(ui, text, font)),
-            colour,
+            at: next(slots::fit(ui, text, &font)),
+            colour: grey,
             part: Part::Detail,
         });
     }
     // The tag and the place go on one line, at its right end.
     let place = place.map(|Place { text, longest }| {
-        let galley = ui.painter().layout_no_wrap(text, regular.clone(), dim);
-        (galley, slots::fit(ui, &longest, &regular))
+        let galley = ui.painter().layout_no_wrap(text, font.clone(), dim);
+        (galley, slots::fit(ui, &longest, &font))
     });
     let right = (place.as_ref()).map_or(width, |(_, slot)| width - slot - gap.x);
     let tag = tag.and_then(|Tag { texts, fill, ink }| {
@@ -248,13 +242,13 @@ mod tests {
     /// mark that shows as `tag` when it has one. The place is the last.
     fn laid_out(ui: &egui::Ui, width: f32, tag: Option<&str>, place: &str) -> Vec<egui::Rect> {
         let details = [
-            (Detail::FileName, "DSCF0001-a-name-given-by-another-app"),
-            (Detail::FileKind, "RAF+JPG"),
-            (Detail::Exposure, "1/250 s"),
-            (Detail::Lens, "XF16-55mmF2.8 R LM WR II"),
-            (Detail::CaptureTime, "2026-12-20 14:03:27"),
+            "DSCF0001-a-name-given-by-another-app",
+            "RAF+JPG",
+            "1/250 s",
+            "XF16-55mmF2.8 R LM WR II",
+            "2026-12-20 14:03:27",
         ]
-        .map(|(detail, text)| (detail, text.to_owned()));
+        .map(str::to_owned);
         let tag = tag.map(|text| Tag {
             texts: Box::new([text, "2"].map(str::to_owned).into_iter()),
             fill: look::MOVE,
@@ -315,6 +309,23 @@ mod tests {
                 seen.push(has_room);
             }
             assert!(seen.contains(&true) && seen.contains(&false));
+        });
+    }
+
+    #[test]
+    fn details_that_differ_only_in_digits_start_at_the_same_places() {
+        in_a_window(|ui| {
+            // 1 is the narrowest digit, and 0 the widest.
+            let starts = |details: [&str; 4]| {
+                let sizes = Sizes::for_space(egui::Rect::EVERYTHING);
+                let details = details.map(str::to_owned);
+                let placed = lay_out(ui, &details, None, None, 700.0, &sizes);
+                placed.iter().map(|text| text.at).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                starts(["2026-11-11_1111", "1/111 s", "f/1.1", "ISO 111"]),
+                starts(["2026-08-30_0042", "1/500 s", "f/2.8", "ISO 400"]),
+            );
         });
     }
 

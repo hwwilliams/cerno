@@ -53,9 +53,7 @@ body.full header,body.full footer,body.full #tree,body.full #thumbs{display:none
 body.info #ov{display:flex}
 body:not(.full) #ov .pos{display:none}
 body.grid:not(.full) #ov{padding:18px 8px 6px;gap:2px 10px;font-size:12px}
-body.grid:not(.full) #ov b{font-size:12px}
 #viewer.bordering #ov,#viewer.bordering #crop{display:none}
-#ov b{font-size:16px}
 #ov .pos{margin-left:auto;color:var(--dim)}
 #zl{position:absolute;top:12px;right:12px;background:rgba(0,0,0,.65);padding:3px 10px;border-radius:5px;font-size:13px}
 #flash{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 20px;border-radius:999px;font-weight:600;font-size:17px;background:rgba(30,30,34,.92);opacity:0;transition:opacity .35s;pointer-events:none;white-space:nowrap}
@@ -294,7 +292,7 @@ dialog h2{margin:0;line-height:1.15;font-size:18px}
 .pf{padding:0;min-height:0;line-height:0;border:2px solid transparent;border-radius:0;background:var(--film)}
 .snav button.on{background:var(--raise);color:var(--ink);border-color:transparent;font-weight:600;box-shadow:none}
 body.full main{grid-template:"view" minmax(0,1fr)/minmax(0,1fr)}
-#ov{position:absolute;left:0;right:0;bottom:0;padding:36px 20px 16px;display:none;gap:8px 16px;align-items:baseline;flex-wrap:wrap;pointer-events:none;background:linear-gradient(transparent,rgba(0,0,0,.72))}
+#ov{position:absolute;left:0;right:0;bottom:0;padding:36px 20px 16px;display:none;gap:8px 16px;align-items:baseline;flex-wrap:wrap;pointer-events:none;background:linear-gradient(transparent,rgba(0,0,0,.72) 18px)}
 #ov span:not(.mc):not(.pos){color:#dcdcdc}
 .unsaved{margin-right:auto;align-self:center;font-weight:700;color:var(--warn)}
 .warn{font-weight:700;color:var(--warn)}
@@ -675,7 +673,7 @@ function renderViewer(){
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L,Rt);$('#labB').innerHTML=lab(Rt,L)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
  const ovs=S.ov,ex=[...(ovs.exp?[ssT(f),f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm',ovs.lens&&'23mm f/2'].filter(Boolean).join('</span><span>');
- $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(11,15)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
+ $('#ov').innerHTML=`${ovs.file?`<span>${f.id}</span>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(11,15)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderBorder();renderTools();
 }
 function renderStatus(){

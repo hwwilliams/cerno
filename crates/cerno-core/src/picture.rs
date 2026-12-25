@@ -75,12 +75,13 @@ pub struct Picture {
 }
 
 /// The photo's picture at the `wanted` size, turned by the orientation in its sidecar (D-105), or
-/// else upright by its files' own. A smaller picture stays its own size. A RAF+JPG pair shows the
-/// RAF's 4416 px preview, turned by the JPEG's orientation (D-97). It shows the camera JPEG when more
-/// is asked for than the preview holds, as at 100%, and when the preview won't load. A photo with
-/// only a RAF shows no more than its preview here, since the raw is slow to develop (D-22). A JPEG
-/// is decoded at the smallest scale that still fills that size, then shrunk to it with a proper
-/// filter. A view-only file, such as a GIF, shows its whole picture (D-180).
+/// else upright by its files' own. A smaller picture stays its own size, except an SVG. A RAF+JPG
+/// pair shows the RAF's 4416 px preview, turned by the JPEG's orientation (D-97). It shows the
+/// camera JPEG when more is asked for than the preview holds, as at 100%, and when the preview
+/// won't load. A photo with only a RAF shows no more than its preview here, since the raw is slow
+/// to develop (D-22). A JPEG is decoded at the smallest scale that still fills that size, then
+/// shrunk to it with a proper filter. A view-only file, such as a GIF, shows its whole picture
+/// (D-180).
 pub fn load_picture(photo: &Photo, wanted: Size) -> io::Result<Picture> {
     timed(photo, "load", || load(photo, wanted))
 }
@@ -229,7 +230,7 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
     })
 }
 
-/// The picture to copy from `file`, which is one of the photo's (D-182): the whole of it, in sRGB and
+/// The picture to copy from `file`, which is one of the photo's (D-183): the whole of it, in sRGB and
 /// turned the way the photo shows. A RAF gives its preview, which keeps the film simulation.
 pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
     let whole = Size::long_side(u32::MAX);

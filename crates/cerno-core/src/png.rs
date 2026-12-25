@@ -1,4 +1,4 @@
-//! Reads a PNG's picture (D-180), and writes one for the clipboard (D-182).
+//! Reads a PNG's picture (D-180), and writes one for the clipboard (D-183).
 
 use std::fs::File;
 use std::io::{self, BufReader};
