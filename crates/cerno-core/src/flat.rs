@@ -76,7 +76,7 @@ impl Decoded {
 }
 
 /// Puts RGBA `pixels` on white, in place, so a big picture isn't held twice.
-fn without_alpha(pixels: &mut Vec<u8>) {
+pub(crate) fn without_alpha(pixels: &mut Vec<u8>) {
     let count = pixels.len() / 4;
     for i in 0..count {
         let [r, g, b, alpha] = [0, 1, 2, 3].map(|part| pixels[i * 4 + part]);

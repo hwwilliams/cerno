@@ -50,6 +50,21 @@ pub fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     file
 }
 
+/// An SVG of `width` × `height`, with `parts` in it.
+pub fn svg(width: u32, height: u32, parts: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{parts}</svg>"#
+    )
+}
+
+/// The parts of a 200 × 100 SVG that takes minutes to draw: thousands of shapes as big as the picture,
+/// each blurred.
+pub fn slow_svg_parts() -> String {
+    let blur = r#"<filter id="b"><feGaussianBlur stdDeviation="50"/></filter>"#;
+    let shape = r##"<path filter="url(#b)" d="M0 0H200V100H0Z"/>"##;
+    format!("{blur}{}", shape.repeat(5000))
+}
+
 /// A WebP of `width` × `height` pixels, all one colour.
 pub fn webp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut file = Vec::new();

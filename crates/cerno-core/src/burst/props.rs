@@ -23,14 +23,15 @@ use crate::view_only::Format;
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
-const IMAGES: [&str; 11] = [
-    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG", "webp", "WEBP",
+const IMAGES: [&str; 13] = [
+    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG", "webp", "WEBP", "svg", "SVG",
 ];
 /// The extensions of the view-only files among them, and their formats (D-180).
-const VIEW_ONLY: [(&str, Format); 3] = [
+const VIEW_ONLY: [(&str, Format); 4] = [
     ("gif", Format::Gif),
     ("png", Format::Png),
     ("webp", Format::WebP),
+    ("svg", Format::Svg),
 ];
 /// The spellings of a sidecar's extension.
 const SIDECARS: [&str; 2] = ["xmp", "XMP"];

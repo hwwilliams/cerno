@@ -1,4 +1,4 @@
-//! Puts a photo's picture on the clipboard, for the right-click menu's Copy image (D-182).
+//! Puts a photo's picture on the clipboard, for the right-click menu's Copy image (D-183).
 
 use std::io;
 use std::path::{Path, PathBuf};
