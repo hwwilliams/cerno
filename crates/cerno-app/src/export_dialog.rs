@@ -226,7 +226,7 @@ impl Picked {
 struct Crops {
     /// How many photos have a crop that Cerno applies.
     applied: usize,
-    /// How many have a tilted one, which it doesn't (O-20).
+    /// How many have a tilted one, which it doesn't (D-184).
     tilted: usize,
     /// How many have a sidecar that can't be read, which keeps them from being exported.
     unreadable: usize,
@@ -469,6 +469,7 @@ impl<'a> Plan<'a> {
             folder_text: folder_text(picked.folder.trim()),
             if_exists: picked.if_exists,
             protected,
+            written: window.marks.when_written(),
         })
     }
 }
@@ -679,6 +680,8 @@ struct FullSize {
     /// Whether the sidecar could be read then, its orientation and its crop. Another app may change it
     /// while the dialog is open.
     sidecar: (Option<bool>, Option<u16>, Option<SavedCrop>),
+    /// Whether a crop was still on its way to the sidecar then.
+    cropping: bool,
     /// None when it can't be read.
     size: Option<(u32, u32)>,
 }
@@ -924,11 +927,13 @@ impl Open {
             let read = window.marks.known(&row.key).map(|known| known.is_ok());
             let marks = window.marks;
             let sidecar = (read, marks.orientation(&row.key), marks.crop(&row.key));
+            let cropping = marks.is_cropping(&row.key);
             let known = (self.full.as_ref()).filter(|full| {
                 full.key == row.key
                     && full.from_raf == from_raf
                     && full.crop == crop
                     && full.sidecar == sidecar
+                    && full.cropping == cropping
             });
             if known.is_none() {
                 // Only the file's headers and the sidecar are read, once for each photo.
@@ -937,6 +942,7 @@ impl Open {
                     from_raf,
                     crop,
                     sidecar,
+                    cropping,
                     size: full_size(&row.photo, from_raf, crop).ok(),
                 });
             }

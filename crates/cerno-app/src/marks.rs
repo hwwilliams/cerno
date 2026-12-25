@@ -1,5 +1,5 @@
-//! Reads the marks of the photos in view from their sidecars, and writes the marks and turns that
-//! change, in the background (D-05, D-16, D-105).
+//! Reads the marks of the photos in view from their sidecars, and writes the marks, turns and crops that
+//! change, in the background (D-04, D-05, D-16, D-105).
 //!
 //! The rows ask for their photos' marks each time they're rebuilt. Only photos not asked for
 //! before are read, so a scan that streams in reads each photo once. One whose sidecar may have
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use cerno_core::settings::TARGETS;
 use cerno_core::{
     Before, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
-    write_mark_keeping,
+    write_crop, write_mark_keeping,
 };
 use eframe::egui;
 
@@ -150,6 +150,8 @@ pub struct Marks {
     turning: Vec<PathBuf>,
     /// The photos turned since `take_turned` last gave them, by their rows' keys.
     turned: Vec<PathBuf>,
+    /// The crops written since `take_cropped` last gave them.
+    cropped: Vec<Option<Crop>>,
     /// The last write before the window last started over. Undo doesn't go back past it.
     old_writes: u64,
     /// Goes up each time the window starts over, so marks asked for before are left out.
@@ -177,6 +179,8 @@ struct Held {
     orientation: Option<u16>,
     /// The crop in its sidecar, if there is one.
     crop: Option<SavedCrop>,
+    /// The number of the last write of its crop, until the worker says what came of it.
+    cropping: Option<u64>,
     /// When the sidecar was last written or put there (`touched`). The time it was read when it came or
     /// went after the scan. None when there never was one.
     written: Option<SystemTime>,
@@ -190,6 +194,7 @@ impl Held {
             writing: None,
             orientation: None,
             crop: None,
+            cropping: None,
             written: None,
         }
     }
@@ -245,6 +250,12 @@ enum Edit {
         key: PathBuf,
         photo: Photo,
         turn: Turn,
+    },
+    Crop {
+        number: u64,
+        key: PathBuf,
+        photo: Photo,
+        crop: Option<Crop>,
     },
     /// Says when every edit queued before it is done.
     Tell(mpsc::Sender<()>),
@@ -324,6 +335,14 @@ enum Done {
         photo: Photo,
         result: io::Result<Option<u16>>,
     },
+    /// A crop with the number of its write, whether it was written, and the crop the sidecar holds now.
+    Cropped {
+        number: u64,
+        key: PathBuf,
+        photo: Photo,
+        result: io::Result<Option<Crop>>,
+        holds: Option<SavedCrop>,
+    },
 }
 
 enum Written {
@@ -334,7 +353,7 @@ enum Written {
     Undone,
 }
 
-/// A mark or a turn that couldn't be written. For a batch, the first of its marks that couldn't be.
+/// A mark, a turn or a crop that couldn't be written. For a batch, the first of its marks that couldn't be.
 pub struct Failed {
     photo: Photo,
     /// What Cerno can't do, up to the photo's name.
@@ -393,6 +412,7 @@ impl Marks {
             in_flight: HashMap::new(),
             turning: Vec::new(),
             turned: Vec::new(),
+            cropped: Vec::new(),
             old_writes: 0,
             generation: 0,
             began: SystemTime::now(),
@@ -465,6 +485,30 @@ impl Marks {
                         }),
                     }
                 }
+                Done::Cropped {
+                    number,
+                    key,
+                    photo,
+                    result,
+                    holds,
+                } => {
+                    // Unless a newer crop of this photo is on its way, it shows what it has.
+                    if let Some(held) = self.marks.get_mut(key.as_os_str())
+                        && held.cropping.is_none_or(|newest| newest == number)
+                    {
+                        held.cropping = None;
+                        held.crop = holds;
+                    }
+                    match result {
+                        Ok(crop) => self.cropped.push(crop),
+                        Err(error) => failures.push(Failed {
+                            photo,
+                            action: "change the crop of",
+                            error,
+                            count: 1,
+                        }),
+                    }
+                }
             }
         }
         failures
@@ -486,7 +530,8 @@ impl Marks {
         self.in_flight.remove(&batch)?.failed
     }
 
-    /// Takes in what was `read` for a photo. A mark made since stays, as it's about to be written.
+    /// Takes in what was `read` for a photo. A mark or a crop made since stays, as it's about to be
+    /// written.
     fn take_in(&mut self, key: PathBuf, read: Held) {
         let Some(held) = self.marks.get_mut(key.as_os_str()) else {
             // Its picture may have loaded before that, and nothing else would tell that it turned.
@@ -501,7 +546,9 @@ impl Marks {
             held.mark = read.mark;
             self.version += 1;
         }
-        held.crop = read.crop;
+        if held.cropping.is_none() {
+            held.crop = read.crop;
+        }
         if std::mem::replace(&mut held.orientation, read.orientation) != read.orientation {
             self.turned.push(key);
         }
@@ -662,6 +709,33 @@ impl Marks {
         std::mem::take(&mut self.turned)
     }
 
+    /// Gives `row`'s photo this crop, or none, in place of the one it has. It's one of the photo as its
+    /// files store it (`Crop::stored`). It shows at once, and is written to the sidecar in the background.
+    /// `take_cropped` gives it once that's done, and `poll` says when it fails.
+    pub fn set_crop(&mut self, row: &Row, crop: Option<Crop>) {
+        self.writes += 1;
+        let number = self.writes;
+        let held = self.held(&row.key, &row.photo);
+        held.crop = crop.map(SavedCrop::Straight);
+        held.cropping = Some(number);
+        self.queue(Edit::Crop {
+            number,
+            key: row.key.clone(),
+            photo: row.photo.clone(),
+            crop,
+        });
+    }
+
+    /// Whether a crop of the photo is still to be written, by its row's key.
+    pub fn is_cropping(&self, key: &Path) -> bool {
+        (self.marks.get(key.as_os_str())).is_some_and(|held| held.cropping.is_some())
+    }
+
+    /// The crops written since the last call, with None for one that was removed.
+    pub fn take_cropped(&mut self) -> Vec<Option<Crop>> {
+        std::mem::take(&mut self.cropped)
+    }
+
     /// Queues a write for `row`'s photo, as part of `batch` if it has one. It has `mark` until the worker
     /// says what its sidecar holds.
     fn write(&mut self, row: &Row, mark: Option<Mark>, what: What, batch: Option<u64>) {
@@ -704,6 +778,11 @@ impl Marks {
     /// What's known of the photo, by its row's key, read now if it hasn't been yet.
     fn held(&mut self, key: &Path, photo: &Photo) -> &mut Held {
         if !self.marks.contains_key(key.as_os_str()) {
+            // What the worker may have read before this, and not sent yet, is older.
+            if let Some(ask) = self.asked.get_mut(key.as_os_str()) {
+                self.asks += 1;
+                *ask = self.asks;
+            }
             self.take_in(key.to_path_buf(), read(photo));
         }
         self.marks
@@ -759,7 +838,7 @@ impl Marks {
         self.version
     }
 
-    /// Gives what to wait on, off the window's thread, until every mark and turn made so far has been
+    /// Gives what to wait on, off the window's thread, until every mark, turn and crop made so far has been
     /// written, or has failed. `recv` gives an error when the window has closed, and they're done then
     /// too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
@@ -916,6 +995,25 @@ fn work(shared: &Shared, send: &mpsc::Sender<Done>, ctx: &egui::Context) {
                         let result = guarded("edit", || turn_photo(&photo, turn));
                         Done::Turned { key, photo, result }
                     }
+                    Edit::Crop {
+                        number,
+                        key,
+                        photo,
+                        crop,
+                    } => {
+                        let result = guarded("edit", || write_crop(&photo, crop)).map(|()| crop);
+                        let holds = match result {
+                            Ok(crop) => crop.map(SavedCrop::Straight),
+                            Err(_) => read(&photo).crop,
+                        };
+                        Done::Cropped {
+                            number,
+                            key,
+                            photo,
+                            result,
+                            holds,
+                        }
+                    }
                 });
                 ctx.request_repaint();
             }
@@ -1016,6 +1114,7 @@ fn read(photo: &Photo) -> Held {
         writing: None,
         orientation,
         crop,
+        cropping: None,
         written: match photo.sidecar() {
             Some(path) => {
                 let written = cerno_core::touched(path);
@@ -1077,6 +1176,7 @@ pub(crate) mod tests {
             writing: None,
             orientation: None,
             crop: None,
+            cropping: None,
             written: None,
         }
     }
@@ -1316,6 +1416,145 @@ pub(crate) mod tests {
         assert!(marks.poll().is_empty());
         assert_eq!(marks.get(&rows[0].key), None);
         assert_eq!(marks.get(&rows[1].key), Some(&Mark::Delete));
+    }
+
+    #[test]
+    fn what_was_read_before_a_key_read_the_sidecar_doesnt_replace_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let key = &rows[0].key;
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        // The worker has read it and not sent it yet, and another app then changes the sidecar.
+        let older = Done::Read {
+            generation: marks.generation,
+            marks: vec![late(&marks, &rows[0], None)],
+        };
+        let crop = Crop::new([0.0, 0.0, 0.5, 0.5]);
+        write_mark(&rows[0].photo, Some(&Mark::Delete)).unwrap();
+        write_crop(&rows[0].photo, crop).unwrap();
+        assert_eq!(marks.read_now(&rows[0]), delete());
+        marks.send.send(older).unwrap();
+        marks.poll();
+        assert_eq!(marks.get(key), Some(&Mark::Delete));
+        assert_eq!(marks.applied_crop(key), crop);
+        // One read after that counts.
+        marks.renew(key.clone(), rows[0].photo.clone());
+        let newer = Done::Read {
+            generation: marks.generation,
+            marks: vec![late(&marks, &rows[0], None)],
+        };
+        marks.send.send(newer).unwrap();
+        marks.poll();
+        assert_eq!(marks.get(key), None);
+        assert_eq!(marks.applied_crop(key), None);
+    }
+
+    /// Polls until `count` crops have been written or have failed. Gives those written, and the failures.
+    fn settle_crops(marks: &mut Marks, count: usize) -> (Vec<Option<Crop>>, Vec<String>) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (mut cropped, mut failed) = (Vec::new(), Vec::new());
+        while cropped.len() + failed.len() < count {
+            assert!(Instant::now() < deadline, "the crops were never written");
+            thread::sleep(Duration::from_millis(1));
+            failed.extend(marks.poll().iter().map(Failed::to_string));
+            cropped.extend(marks.take_cropped());
+        }
+        (cropped, failed)
+    }
+
+    #[test]
+    fn a_crop_shows_at_once_and_is_written_changed_and_removed_beside_a_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = rows(tmp.path(), &["a"]).remove(0);
+        let mut marks = Marks::new(&egui::Context::default());
+        let crops = [[0.0, 0.0, 0.5, 0.5], [0.1, 0.2, 0.9, 0.8]].map(Crop::new);
+        marks.set(&row, delete());
+        for crop in crops {
+            marks.set_crop(&row, crop);
+            assert_eq!(marks.applied_crop(&row.key), crop);
+            assert!(marks.is_cropping(&row.key));
+        }
+        assert_eq!(settle_crops(&mut marks, 2), (crops.to_vec(), vec![]));
+        assert!(!marks.is_cropping(&row.key));
+        assert_eq!(marks.applied_crop(&row.key), crops[1]);
+        // Undo takes back the mark alone.
+        undo(&mut marks);
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+        let fields = read_sidecar(&row.photo).unwrap();
+        assert_eq!(fields.mark, None);
+        assert_eq!(fields.crop, crops[1].map(SavedCrop::Straight));
+        marks.set_crop(&row, None);
+        assert_eq!(marks.crop(&row.key), None);
+        // Closing the window finishes the write.
+        drop(marks);
+        assert!(!row.key.with_extension("xmp").exists());
+    }
+
+    #[test]
+    fn a_crop_read_late_doesnt_replace_one_made_since() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let key = &rows[0].key;
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.read_now(&rows[0]);
+        marks.renew(key.clone(), rows[0].photo.clone());
+        let [first, second] = [0.5, 0.7].map(|right| Crop::new([0.0, 0.0, right, 1.0]));
+        marks.set_crop(&rows[0], first);
+        marks.set_crop(&rows[0], second);
+        let older = Done::Read {
+            generation: marks.generation,
+            marks: vec![late(&marks, &rows[0], None)],
+        };
+        marks.send.send(older).unwrap();
+        marks.poll();
+        assert_eq!(marks.applied_crop(key), second);
+        let numbers: Vec<_> = (lock(&marks.shared).edits.iter())
+            .map(|edit| match edit {
+                Edit::Crop { number, .. } => *number,
+                _ => panic!("no crop to write"),
+            })
+            .collect();
+        for (number, crop) in numbers.into_iter().zip([first, second]) {
+            let wrote = Done::Cropped {
+                number,
+                key: key.clone(),
+                photo: rows[0].photo.clone(),
+                result: Ok(crop),
+                holds: crop.map(SavedCrop::Straight),
+            };
+            marks.send.send(wrote).unwrap();
+            marks.poll();
+            assert_eq!(marks.applied_crop(key), second, "the first one is older");
+        }
+        assert!(!marks.is_cropping(key));
+    }
+
+    #[test]
+    fn a_crop_that_cant_be_written_says_why_and_shows_what_the_sidecar_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = photo_that_can_fail(tmp.path());
+        let sidecar = row.key.with_extension("xmp");
+        let crop = Crop::new([0.0, 0.0, 0.5, 0.5]);
+        write_crop(&row.photo, crop).unwrap();
+        let text = std::fs::read_to_string(&sidecar).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        // Another app tilts the crop just before Cerno would write one.
+        assert_eq!(marks.read_now(&row), None);
+        let tilted = text.replace("CropAngle=\"0\"", "CropAngle=\"2.5\"");
+        assert_ne!(tilted, text);
+        std::fs::write(&sidecar, &tilted).unwrap();
+        for new in [Crop::new([0.2, 0.2, 0.5, 0.5]), None] {
+            marks.set_crop(&row, new);
+            let (cropped, failed) = settle_crops(&mut marks, 1);
+            assert_eq!(cropped, []);
+            let why = "Can't change the crop of a: another app tilted its crop";
+            assert!(failed[0].starts_with(why), "{failed:?}");
+            assert_eq!(marks.crop(&row.key), Some(SavedCrop::Tilted));
+            assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), tilted);
+        }
     }
 
     #[test]
@@ -2190,6 +2429,7 @@ pub(crate) mod tests {
         let mut next = || match queue.next().unwrap() {
             Job::Edit(Edit::Mark(write)) => (write.key, "write"),
             Job::Edit(Edit::Turn { key, .. }) => (key, "turn"),
+            Job::Edit(Edit::Crop { key, .. }) => (key, "crop"),
             Job::Edit(Edit::Tell(_)) => unreachable!("nothing waits"),
             Job::Read { key, .. } => (key, "read"),
         };

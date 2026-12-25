@@ -4295,38 +4295,14 @@ fn the_zoom_level_stays_while_stepping_and_a_drag_from_it_pans() {
 }
 
 #[test]
-fn a_photo_shown_at_fit_as_it_loads_or_that_cant_show_has_no_zoom_level() {
-    // The last one is too far from the first to have loaded with it.
+fn a_photo_that_cant_show_has_no_zoom_level() {
     let photo = split_jpeg(RED, BLUE);
-    let names: Vec<String> = (0..8).map(|i| format!("p{i}.jpg")).collect();
-    let mut files: Vec<_> = (names.iter())
-        .map(|name| (name.as_str(), photo.clone()))
-        .collect();
-    files[1].1 = b"not a photo".to_vec();
-    let tmp = in_order(&files);
+    let tmp = in_order(&[("p0.jpg", photo), ("p1.jpg", b"not a photo".to_vec())]);
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
     wait_for_label(&mut harness, "Picture of p0");
     press(&mut harness, egui::Key::Z);
     assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
-    harness.key_press(egui::Key::End);
-    let mut was_loading = false;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while harness.query_by_label("Picture of p7").is_none() {
-        assert!(Instant::now() < deadline, "p7 never showed");
-        if harness
-            .query_by_label("Loading the picture of p7")
-            .is_some()
-        {
-            was_loading = true;
-            assert_eq!(zoom_level(&harness), None);
-        }
-        harness.step();
-    }
-    assert!(was_loading);
-    assert_eq!(zoom_level(&harness).as_deref(), Some("100%"));
-    press(&mut harness, egui::Key::Home);
-    wait_for_label(&mut harness, "Picture of p0");
     press(&mut harness, egui::Key::D);
     wait_for_label(&mut harness, "Can't show p1");
     assert_eq!(zoom_level(&harness), None);

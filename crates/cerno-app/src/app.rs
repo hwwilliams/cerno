@@ -1571,7 +1571,7 @@ impl App {
     }
 
     /// The outline of the current photo's saved crop, while the shot details show. The picture is drawn in
-    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (O-20).
+    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (D-184).
     fn crop_outline(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
         let Some(row) = self.current_row().filter(|_| self.show_details) else {
             return;
@@ -6395,6 +6395,34 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    #[test]
+    fn a_photo_shown_at_fit_as_it_loads_has_no_zoom_level() {
+        let (_tmp, mut app) = open_jpegs(9);
+        app.full_view = true;
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let shows = |harness: &Harness<'_, App>, label: &str| {
+            harness.query_all_by_label_contains(label).next().is_some()
+        };
+        step_until(&mut harness, |h| shows(h, "Picture of 0"));
+        harness.state_mut().zoom.centre_on(egui::pos2(0.5, 0.5));
+        harness.step();
+        assert!(shows(&harness, "Zoomed to 100%"));
+        // A key draws the frame twice, and the picture of a photo this small can load in between. So it
+        // comes only once the test lets it.
+        let app = harness.state_mut();
+        app.picture = Picture::with_workers(&app.ctx, Vec::new());
+        harness.key_press(egui::Key::End);
+        harness.step();
+        assert!(shows(&harness, "Loading the picture of 8"));
+        assert!(!shows(&harness, "Zoomed to"));
+        let app = harness.state_mut();
+        app.picture = Picture::new(&app.ctx);
+        step_until(&mut harness, |h| shows(h, "Picture of 8"));
+        assert!(shows(&harness, "Zoomed to 100%"));
     }
 
     #[test]
