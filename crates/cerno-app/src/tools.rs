@@ -56,7 +56,7 @@ pub fn width(ui: &egui::Ui) -> f32 {
 }
 
 /// Adds the buttons to `ui`, from left to right, with that of the `layout` in use lit. Gives the one
-/// clicked. Export is off with no folder open, as its key does nothing then. Where `ui` has no room for
+/// clicked. Those that need a folder are off with none open, as their keys do nothing then. Where `ui` has no room for
 /// them all, as when egui's zoom makes everything bigger, they scroll sideways.
 pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
     // So a mouse wheel scrolls them too.
@@ -67,6 +67,7 @@ pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool>
 
 fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
     let mut clicked = None;
+    let is_on = |tool| has_folder || !matches!(tool, Tool::FullView | Tool::Export);
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.spacing_mut().button_padding.x = PADDING;
     let mut add = |ui: &mut egui::Ui, (tool, name, key): Button| {
@@ -77,7 +78,7 @@ fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> 
             Tool::Layout(_) => egui::Button::selectable(false, name),
             _ => egui::Button::new(name).frame_when_inactive(false),
         };
-        let response = ui.add_enabled(tool != Tool::Export || has_folder, button);
+        let response = ui.add_enabled(is_on(tool), button);
         let show_key = |ui: &mut egui::Ui| key_list::show_cap(ui, key);
         let response = response
             .on_hover_ui(show_key)

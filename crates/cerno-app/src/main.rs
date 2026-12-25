@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
+use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
 
 use cerno_app::app::App;
 use cerno_app::installing::{Offer, Restart};
@@ -126,7 +127,12 @@ fn main() -> eframe::Result {
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
-            let app = app.with_requests(requests);
+            let mut app = app.with_requests(requests);
+            if let Ok(display) = cc.display_handle()
+                && !takes_drops(&display.as_raw())
+            {
+                app = app.without_drops();
+            }
             let mut app = app
                 .with_checker(update::github())
                 .with_install(offer, asked);
@@ -391,6 +397,11 @@ fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
     log::info!("{}\n{}", now.graphics_line(), now.screens_line());
 }
 
+/// Whether a window on `display` takes what's dropped on it. winit gives it no drops on Wayland (D-161).
+fn takes_drops(display: &RawDisplayHandle) -> bool {
+    !matches!(display, RawDisplayHandle::Wayland(_))
+}
+
 /// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
 /// moment (D-162).
 fn count_cache(details: &Latest, cache: Arc<Cache>) {
@@ -542,6 +553,15 @@ mod tests {
             assert!(matches!(started, Begin::Window(None)));
             assert_eq!(OneWindow::serve(None).mailbox().take(), None);
         }
+    }
+
+    #[test]
+    fn a_window_takes_drops_except_on_wayland() {
+        use eframe::wgpu::rwh::{AppKitDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
+        let wayland = WaylandDisplayHandle::new(std::ptr::NonNull::dangling());
+        assert!(!takes_drops(&wayland.into()));
+        assert!(takes_drops(&XlibDisplayHandle::new(None, 0).into()));
+        assert!(takes_drops(&AppKitDisplayHandle::new().into()));
     }
 
     #[test]
