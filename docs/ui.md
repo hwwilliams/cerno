@@ -27,7 +27,7 @@ The top bar has the Open folder button at its left end. The path of the open fol
 - Each button does what its key does. Pointing at the button shows the key.
 - Export is off while no folder is open, because its key does nothing then.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
-- The window gets no smaller than 720 × 480, so every button always fits.
+- The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
 
 ### Folder tree

@@ -56,8 +56,16 @@ pub fn width(ui: &egui::Ui) -> f32 {
 }
 
 /// Adds the buttons to `ui`, from left to right, with that of the `layout` in use lit. Gives the one
-/// clicked. Export is off with no folder open, as its key does nothing then.
+/// clicked. Export is off with no folder open, as its key does nothing then. Where `ui` has no room for
+/// them all, as when egui's zoom makes everything bigger, they scroll sideways.
 pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
+    // So a mouse wheel scrolls them too.
+    ui.style_mut().always_scroll_the_only_direction = true;
+    let scroll = egui::ScrollArea::horizontal().id_salt("tools");
+    scroll.show(ui, |ui| buttons(ui, layout, has_folder)).inner
+}
+
+fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
     let mut clicked = None;
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.spacing_mut().button_padding.x = PADDING;
@@ -70,7 +78,14 @@ pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool>
             _ => egui::Button::new(name).frame_when_inactive(false),
         };
         let response = ui.add_enabled(tool != Tool::Export || has_folder, button);
-        let response = response.on_hover_ui(|ui| key_list::show_cap(ui, key));
+        let show_key = |ui: &mut egui::Ui| key_list::show_cap(ui, key);
+        let response = response
+            .on_hover_ui(show_key)
+            .on_disabled_hover_ui(show_key);
+        if response.gained_focus() {
+            // It can be out of view in a window too narrow for all of them.
+            response.scroll_to_me(None);
+        }
         if response.clicked() {
             clicked = Some(tool);
         }

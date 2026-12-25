@@ -244,6 +244,9 @@ pub struct App {
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
+    /// When the Full view button was last clicked, in egui's time. The second click of a double-click
+    /// on it lands on the picture, and does nothing there.
+    opened_at: f64,
     /// The pointer was on full view's "Exit full view" button last frame.
     exit_hovered: bool,
     /// The scan sent something the view doesn't show yet.
@@ -388,6 +391,7 @@ impl App {
             show_clipped: false,
             show_details: true,
             moved_at: 0.0,
+            opened_at: f64::NEG_INFINITY,
             exit_hovered: false,
             stale: false,
             changed: HashSet::new(),
@@ -832,7 +836,10 @@ impl App {
         let act = match clicked {
             Some(Tool::Layout(layout)) if layout == self.layout => return,
             Some(Tool::Layout(_)) => Act::Layout,
-            Some(Tool::FullView) => Act::FullView,
+            Some(Tool::FullView) => {
+                self.opened_at = ui.input(|i| i.time);
+                Act::FullView
+            }
             Some(Tool::Export) => Act::Open(Dialog::Export),
             Some(Tool::Settings) => Act::Open(Dialog::Settings),
             Some(Tool::Keys) => Act::Open(Dialog::KeyList),
@@ -1389,7 +1396,9 @@ impl App {
         let across = response
             .interact_pointer_pos()
             .map(|at| (at.x - space.left()) / space.width());
-        if response.clicked() && self.zoom.is_fit() {
+        let double_click = ui.options(|o| o.input_options.max_double_click_delay);
+        let clickable = self.zoom.is_fit() && ui.input(|i| i.time) - self.opened_at >= double_click;
+        if response.clicked() && clickable {
             let step = match across {
                 Some(x) if x < 0.25 => Some(Move::Previous),
                 Some(x) if x > 0.75 => Some(Move::Next),
@@ -1402,7 +1411,7 @@ impl App {
             }
         }
         if response.double_clicked()
-            && self.zoom.is_fit()
+            && clickable
             && across.is_some_and(|x| (0.25..=0.75).contains(&x))
         {
             self.leave_full_view(ui);

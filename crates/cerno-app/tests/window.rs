@@ -268,9 +268,69 @@ fn with_no_folder_only_export_is_off_in_the_top_bar() {
         let is_off = tool(&harness, name).accesskit_node().is_disabled();
         assert_eq!(is_off, name == "Export", "{name}");
     }
+    // It still shows its key.
+    tool(&harness, "Export").hover();
+    let_pass(&mut harness, 1.0);
+    harness.get_by_label("E");
     tool(&harness, "Keys").click();
     harness.run();
     harness.get_by_label("Moving around");
+}
+
+#[test]
+fn a_double_click_on_the_full_view_button_only_opens_full_view() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let first = pictured(&harness);
+    // The button is over full view's right quarter in the wide window, and over its middle in the
+    // narrow one.
+    for width in [1200.0, 800.0] {
+        harness.set_size(egui::vec2(width, 700.0));
+        harness.run();
+        let at = tool(&harness, "Full view").rect().center();
+        assert_eq!(at.x > 0.75 * width, width == 1200.0);
+        harness.event(egui::Event::PointerMoved(at));
+        harness.step();
+        for _ in 0..2 {
+            let click = [true, false];
+            let click = click.map(|down| pointer_button(at, egui::PointerButton::Primary, down));
+            harness.input_mut().events.extend(click);
+            harness.step();
+        }
+        harness.run();
+        assert!(harness.query_by_label("Open folder").is_none(), "{width}");
+        assert_eq!(pictured(&harness), first, "{width}");
+        press(&mut harness, egui::Key::Escape);
+    }
+}
+
+#[test]
+fn buttons_that_dont_fit_in_the_top_bar_scroll_into_view() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    // Narrower than the window gets by itself, as with egui's zoom or a tiling window manager.
+    let width = 400.0;
+    harness.set_size(egui::vec2(width, 480.0));
+    harness.run();
+    assert!(tool(&harness, "Keys").rect().right() > width);
+    let over = tool(&harness, "Strip").rect().center();
+    harness.hover_at(over);
+    for _ in 0..5 {
+        let down = egui::vec2(0.0, -100.0);
+        harness.event(scroll(egui::MouseWheelSource::Wheel, down));
+        harness.run();
+    }
+    assert!(tool(&harness, "Keys").rect().right() <= width);
+    tool(&harness, "Keys").click();
+    harness.run();
+    harness.get_by_label("Moving around");
+    press(&mut harness, egui::Key::Escape);
+    // The keyboard brings a button into view too.
+    tool(&harness, "Strip").focus();
+    harness.run();
+    assert!(tool(&harness, "Strip").rect().left() >= 0.0);
+    let strip = tool(&harness, "Strip").rect();
+    assert!(strip.left() >= harness.get_by_label("Open folder").rect().right());
 }
 
 #[test]
