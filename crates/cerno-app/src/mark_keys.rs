@@ -2,7 +2,8 @@
 //! (D-112). The current photo's is lit, and a click on one does what the key does.
 //!
 //! How much of them shows depends on the window and the targets, and never on the current photo. So
-//! they always take the same width, and the text beside them stays put while stepping (D-110).
+//! they always take the same width, and the text beside them stays put while stepping (D-110). The
+//! current photo's place in the view shows beside them where there's room.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ const MOST_NAMED: usize = 5;
 const NAME_MAX: f32 = 120.0;
 
 /// The height of a key, and of the cap in it.
-const HEIGHT: f32 = 24.0;
+pub const HEIGHT: f32 = 24.0;
 const CAP_HEIGHT: f32 = 18.0;
 
 /// The narrowest a cap gets, and the space at each side of its letter in a wider one.
@@ -226,17 +227,45 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     (Form::LitCap, widest(|key| key.width(false)))
 }
 
+/// The keys, laid out for the room they have.
+pub struct MarkKeys {
+    keys: Vec<Key>,
+    form: Form,
+    width: f32,
+    /// Whether the photo's place shows beside them.
+    pub has_place: bool,
+}
+
+impl MarkKeys {
+    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place, `place`
+    /// wide, takes its room from the photo's shot details. It's left out where it would take room from
+    /// the photo's name, so the keys are the same with it and without it.
+    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
+        let keys = keys(ui, targets);
+        let (form, width) = form(&keys, room);
+        MarkKeys {
+            keys,
+            form,
+            width,
+            has_place: width + place <= room.short,
+        }
+    }
+}
+
 /// Adds the keys to `ui`, with `lit` lit, and gives the one clicked. They don't take clicks when no
 /// photo is there to mark.
 pub fn show(
     ui: &mut egui::Ui,
-    targets: &[MoveTarget],
+    keys: &MarkKeys,
     lit: Option<MarkKey>,
     has_photo: bool,
-    room: &Room,
 ) -> Option<MarkKey> {
-    let keys = keys(ui, targets);
-    let (form, width) = form(&keys, room);
+    let &MarkKeys {
+        ref keys,
+        form,
+        width,
+        ..
+    } = keys;
     let mut clicked = None;
     ui.add_enabled_ui(has_photo, |ui| {
         let size = egui::vec2(width, HEIGHT);
@@ -253,7 +282,7 @@ pub fn show(
         match form {
             Form::Named | Form::Short => {
                 let mut right = space.left() - KEY_GAP;
-                for key in &keys {
+                for key in keys {
                     right = show(key, right + KEY_GAP, form == Form::Named);
                 }
                 if form == Form::Short
@@ -356,6 +385,40 @@ mod tests {
         assert_eq!(cap, Form::LitCap);
         assert!(narrowest < alone);
         assert_eq!(of(&six, f32::INFINITY).0, Form::Short);
+    }
+
+    #[test]
+    fn the_keys_are_the_same_with_the_photos_place_and_it_leaves_the_name_its_room() {
+        let targets: Vec<_> = (1..=5)
+            .map(|i| target(&format!("Name {i}"), &format!("./{i}")))
+            .collect();
+        const PLACE: f32 = 60.0;
+        let mut seen = Vec::new();
+        in_a_window(|ui| {
+            for width in (50..1200).rev().step_by(5).map(|width| width as f32) {
+                // The photo's name takes 80, and its details 200.
+                let room = Room {
+                    named: width - 280.0,
+                    short: width - 80.0,
+                    lit_only: width,
+                };
+                let [without, with] =
+                    [0.0, PLACE].map(|place| MarkKeys::new(ui, &targets, &room, place));
+                assert_eq!((with.form, with.width), (without.form, without.width));
+                assert_eq!(with.has_place, with.width + PLACE + 80.0 <= width);
+                seen.push((with.form, with.has_place));
+            }
+        });
+        seen.dedup();
+        let expected = [
+            (Form::Named, true),
+            (Form::Short, true),
+            (Form::Short, false),
+            (Form::LitOnly, true),
+            (Form::LitOnly, false),
+            (Form::LitCap, false),
+        ];
+        assert_eq!(seen, expected);
     }
 
     #[test]

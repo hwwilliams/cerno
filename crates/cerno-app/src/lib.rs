@@ -46,3 +46,4 @@ pub mod update;
 pub mod update_dialog;
 pub mod updated;
 pub mod zoom;
+mod zoom_level;
