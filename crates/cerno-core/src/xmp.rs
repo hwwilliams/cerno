@@ -127,9 +127,16 @@ impl Field {
     fn find(ns: &str, local: &str) -> Option<Field> {
         Field::ALL
             .into_iter()
-            .find(|f| f.ns() == ns && f.local() == local)
+            .find(|f| f.local() == local && f.ns() == ns)
     }
 }
+
+/// The namespaces Cerno declares for the standard fields, each with the flag that says it did (D-90).
+const ADDED: [(&str, Field); 3] = [
+    (XMP_NS, Field::AddedXmp),
+    (TIFF_NS, Field::AddedTiff),
+    (CRS_NS, Field::AddedCrs),
+];
 
 /// One place a field is written: as an attribute of an `rdf:Description`, or as a child
 /// element holding only text.
@@ -597,12 +604,6 @@ pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Resu
 /// A sidecar's text with `crop` in place of its old one, or without one, as `with_mark` does for a
 /// mark. A tilted crop from another app stays as it is, so changing it is an error (O-20).
 pub fn with_crop(xml: Option<&str>, crop: Option<Crop>) -> io::Result<Option<String>> {
-    if let Some(xml) = xml
-        && fields(xml)?.crop == Some(SavedCrop::Tilted)
-    {
-        let why = "another app tilted its crop, and Cerno leaves a tilted crop as it is";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-    }
     with_change(xml, Change::Crop(crop))
 }
 
@@ -632,6 +633,10 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     };
     let (bom, body) = split_bom(xml);
     let doc = parse(body)?;
+    if matches!(change, Change::Crop(_)) && doc.crop() == Some(SavedCrop::Tilted) {
+        let why = "another app tilted its crop, and Cerno leaves a tilted crop as it is";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
     let created = doc.flag(Field::Created);
     let new = edit(body, &doc, created, change);
     // Nothing else is left only when the file is the one Cerno made, apart from white space. Another
@@ -730,17 +735,16 @@ fn orientation_values(doc: &Doc, orientation: Option<u16>) -> Vec<(Field, Option
 
 /// The fields a crop changes, and what each holds after. None takes the field out.
 fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
-    let crop_fields = Field::ALL.into_iter().filter(|field| field.ns() == CRS_NS);
-    let Some(crop) = crop else {
-        let added = std::iter::once(Field::AddedCrs);
-        return added.chain(crop_fields).map(|f| (f, None)).collect();
-    };
-    let mut crop_fields = crop_fields;
-    let added = doc.flag(Field::AddedCrs) || crop_fields.any(|field| doc.declares(field));
-    let mut values = vec![(Field::AddedCrs, flag(added)), (Field::HasCrop, flag(true))];
-    let edges = Field::EDGES.into_iter().zip(crop.edges());
-    values.extend(edges.map(|(field, edge)| (field, Some(edge.to_string()))));
-    values.push((Field::CropAngle, Some("0".to_owned())));
+    let edges = crop.map(|crop| crop.edges().map(|edge| edge.to_string()));
+    let mut values = vec![
+        (Field::HasCrop, flag(crop.is_some())),
+        (Field::CropAngle, crop.map(|_| "0".to_owned())),
+    ];
+    for (i, field) in Field::EDGES.into_iter().enumerate() {
+        values.push((field, edges.as_ref().map(|edges| edges[i].clone())));
+    }
+    let added = doc.flag(Field::AddedCrs) || values.iter().any(|(field, _)| doc.declares(*field));
+    values.insert(0, (Field::AddedCrs, flag(crop.is_some() && added)));
     values
 }
 
@@ -771,12 +775,7 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
         // Another app may have removed the mark, the turn or the crop that these were for.
-        for field in [
-            Field::AddedXmp,
-            Field::RatingBefore,
-            Field::AddedTiff,
-            Field::AddedCrs,
-        ] {
+        for field in (ADDED.map(|(_, field)| field).into_iter()).chain([Field::RatingBefore]) {
             if values.iter().all(|(f, _)| *f != field) {
                 values.push((field, None));
             }
@@ -792,13 +791,10 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     // which one is Cerno's.
     let alone = |ns: &str| doc.declared.iter().filter(|(uri, _)| uri == ns).count() == 1;
     let goes = |ns: &str| {
-        let ours = match ns {
-            CERNO_NS => true,
-            XMP_NS => doc.flag(Field::AddedXmp) && alone(ns),
-            TIFF_NS => doc.flag(Field::AddedTiff) && alone(ns),
-            CRS_NS => doc.flag(Field::AddedCrs) && alone(ns),
-            _ => false,
-        };
+        let ours = ns == CERNO_NS
+            || ADDED
+                .into_iter()
+                .any(|(added, field)| added == ns && doc.flag(field) && alone(ns));
         ours && doc.other_uses(ns) == 0 && !Field::ALL.into_iter().any(|f| f.ns() == ns && there(f))
     };
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
