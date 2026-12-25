@@ -16,6 +16,7 @@
 //! 1 = { name = "Picks", folder = "./picks" }
 //!
 //! [viewing]
+//! crop_darkness = 60
 //! show_focus_point = true
 //! sharpen_raws = true
 //! copies_in_bursts = false
@@ -128,6 +129,8 @@ pub struct Settings {
     pub go_to_next: bool,
     /// How a thumbnail shows that its photo is marked for delete (D-111).
     pub delete_mark: DeleteMark,
+    /// How dark the outside of a crop shows in crop mode, in percent (D-40). From 0 to 100.
+    pub crop_darkness: u8,
     /// Whether the square on the focus point shows when Cerno starts (D-98).
     pub show_focus_point: bool,
     /// Whether a developed raw is sharpened, on screen and at export (D-108).
@@ -173,6 +176,7 @@ impl Default for Settings {
             targets: Default::default(),
             go_to_next: true,
             delete_mark: DeleteMark::Dot,
+            crop_darkness: 60,
             show_focus_point: true,
             sharpen_raws: true,
             copies_in_bursts: false,
@@ -273,6 +277,7 @@ impl Settings {
             targets,
             go_to_next,
             delete_mark,
+            crop_darkness,
             show_focus_point,
             sharpen_raws,
             copies_in_bursts,
@@ -298,6 +303,7 @@ impl Settings {
         }
         copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
         copy_change(delete_mark, &before.delete_mark, &mut now.delete_mark);
+        copy_change(crop_darkness, &before.crop_darkness, &mut now.crop_darkness);
         copy_change(
             show_focus_point,
             &before.show_focus_point,
@@ -434,6 +440,7 @@ impl Settings {
         }
 
         let (viewing, viewing_inline) = section(doc.as_table_mut(), false, "viewing");
+        set(viewing, "crop_darkness", i64::from(self.crop_darkness));
         set(viewing, "show_focus_point", self.show_focus_point);
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
@@ -595,6 +602,11 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)? {
+        let percent = |item: &Item| u8::try_from(item.as_integer()?).ok().filter(|&p| p <= 100);
+        let want = "a whole number from 0 to 100";
+        if let Some(darkness) = get(viewing, "viewing.crop_darkness", want, percent)? {
+            settings.crop_darkness = darkness;
+        }
         if let Some(on) = switch(viewing, "viewing.show_focus_point")? {
             settings.show_focus_point = on;
         }
@@ -1435,6 +1447,7 @@ mod tests {
         assert!(settings.targets.iter().all(MoveTarget::is_empty));
         assert!(settings.go_to_next);
         assert_eq!(settings.delete_mark, DeleteMark::Dot);
+        assert_eq!(settings.crop_darkness, 60);
         assert!(settings.show_focus_point);
         assert!(settings.sharpen_raws);
         assert!(!settings.copies_in_bursts);
@@ -1545,6 +1558,7 @@ mod tests {
         let mut settings = Settings {
             go_to_next: false,
             delete_mark: DeleteMark::Cross,
+            crop_darkness: 0,
             show_focus_point: false,
             sharpen_raws: false,
             copies_in_bursts: true,
@@ -1624,6 +1638,7 @@ delete_mark = "dot"
 1 = { name = "Picks", folder = "./picks" }
 
 [viewing]
+crop_darkness = 60
 show_focus_point = true
 sharpen_raws = true
 copies_in_bursts = false
@@ -1764,6 +1779,7 @@ crop_dim = 60
 sharpen_raws = false # softer than the JPEG
 # details
 overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
+crop_darkness = 60
 show_focus_point = true
 copies_in_bursts = false
 open_last_folder = false
@@ -1869,6 +1885,9 @@ check_for_updates = true
             b"[marking.targets]\n01 = { name = \"a\" }",
             b"[marking.targets]\n10 = { name = \"a\" }",
             b"[marking.targets]\n1 = \"./picks\"",
+            b"[viewing]\ncrop_darkness = 101",
+            b"[viewing]\ncrop_darkness = -1",
+            b"[viewing]\ncrop_darkness = \"60\"",
             b"[viewing]\nshow_focus_point = 1",
             b"[viewing]\nsharpen_raws = 1",
             b"[viewing]\ncopies_in_bursts = 1",
@@ -2432,6 +2451,10 @@ presets = [ # mine
             (
                 "[marking]\ndelete_mark = \"circle\"",
                 "marking.delete_mark should be \"dot\" or \"cross\"",
+            ),
+            (
+                "[viewing]\ncrop_darkness = 300",
+                "viewing.crop_darkness should be a whole number from 0 to 100",
             ),
             (
                 "[viewing]\nsharpen_raws = 1",
