@@ -6398,6 +6398,34 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_shown_at_fit_as_it_loads_has_no_zoom_level() {
+        let (_tmp, mut app) = open_jpegs(9);
+        app.full_view = true;
+        let mut harness = Harness::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let shows = |harness: &Harness<'_, App>, label: &str| {
+            harness.query_all_by_label_contains(label).next().is_some()
+        };
+        step_until(&mut harness, |h| shows(h, "Picture of 0"));
+        harness.state_mut().zoom.centre_on(egui::pos2(0.5, 0.5));
+        harness.step();
+        assert!(shows(&harness, "Zoomed to 100%"));
+        // A key draws the frame twice, and the picture of a photo this small can load in between. So it
+        // comes only once the test lets it.
+        let app = harness.state_mut();
+        app.picture = Picture::with_workers(&app.ctx, Vec::new());
+        harness.key_press(egui::Key::End);
+        harness.step();
+        assert!(shows(&harness, "Loading the picture of 8"));
+        assert!(!shows(&harness, "Zoomed to"));
+        let app = harness.state_mut();
+        app.picture = Picture::new(&app.ctx);
+        step_until(&mut harness, |h| shows(h, "Picture of 8"));
+        assert!(shows(&harness, "Zoomed to 100%"));
+    }
+
+    #[test]
     fn u_held_down_waits_for_the_picture_too() {
         for full_view in [false, true] {
             let (_tmp, app) = open_jpegs(5);
