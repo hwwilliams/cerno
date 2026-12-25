@@ -21,6 +21,7 @@ use crate::clear_dialog::ClearDialog;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::details::Details;
+use crate::dialog;
 use crate::export_dialog::{self, ExportDialog};
 use crate::filter_list::{self, Pressed};
 use crate::flash::Flash;
@@ -1316,7 +1317,9 @@ impl App {
             ui.visuals_mut().widgets.inactive.fg_stroke.color = dim;
             let show = &mut self.reveal_folder;
             let (selected, export) = (self.selected.as_deref(), &self.export_folder.1);
-            folder_row(ui, tree, true, (selected, export), show, &mut picked);
+            dialog::follow_focus(ui, |ui| {
+                folder_row(ui, tree, true, (selected, export), show, &mut picked);
+            });
         });
         self.tree_at = shown.state.clamped_offset().y;
         self.tree_room = shown.content_size.y - shown.inner_rect.height();
@@ -5364,6 +5367,42 @@ mod tests {
         });
     }
 
+    #[test]
+    fn tab_shows_each_choice_it_moves_to_in_the_export_dialog() {
+        let tmp = shoot(&["a.jpg"]);
+        let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
+        let mut app = app.with_settings(None, Settings::default(), None);
+        settle(&mut app);
+        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        harness.key_press(egui::Key::E);
+        step_until(&mut harness, |h| {
+            h.query_by_label("Export 1 photo").is_some()
+        });
+        harness.run();
+        // It adds the fields for a size of the user's own.
+        harness.get_by_label_contains("Custom: ").click();
+        harness.run();
+        dialog::tab_shows_each_control(&mut harness, 15);
+    }
+
+    #[test]
+    fn tab_shows_each_checkbox_it_moves_to_in_the_plan() {
+        let names: Vec<String> = (0..56)
+            .map(|i| format!("day{}/{i:02}", i / 28 + 1))
+            .collect();
+        let files: Vec<String> = names.iter().map(|name| format!("{name}.jpg")).collect();
+        let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
+        mark_deletes(
+            tmp.path(),
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        let mut harness = plan_open(app, "Apply 56 marks");
+        // Each photo, and the checkbox over each of the two folders.
+        dialog::tab_shows_each_control(&mut harness, 58);
+    }
+
     /// The window with the Clear marks dialog open, once it says `text`.
     fn clear_open(app: App, text: &str) -> Harness<'static, App> {
         let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
@@ -6874,6 +6913,17 @@ mod tests {
             let expected = if is_at_end { app.tree_room } else { 0.0 };
             assert_eq!(app.tree_at, expected, "{left_at}");
         }
+    }
+
+    #[test]
+    fn tab_shows_each_folder_it_moves_to_in_the_tree() {
+        let (folder, row) = &long_folders()[0];
+        let mut harness = empty_window([900.0, 700.0]);
+        open_in(&mut harness, folder.path(), row);
+        settle(harness.state_mut());
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        dialog::tab_shows_each_control(&mut harness, 60);
     }
 
     #[test]

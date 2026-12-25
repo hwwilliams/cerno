@@ -780,7 +780,9 @@ impl Open {
         let top = ui.cursor().top();
         let scrolled = egui::ScrollArea::vertical()
             .max_height(middle - text)
-            .show(ui, |ui| self.choices(ui, window, choices, &plan));
+            .show(ui, |ui| {
+                dialog::follow_focus(ui, |ui| self.choices(ui, window, choices, &plan))
+            });
         if self.picked != before {
             ui.ctx().request_repaint();
         }
