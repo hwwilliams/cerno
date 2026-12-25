@@ -34,6 +34,13 @@ pub(crate) fn read(decoder: impl ImageDecoder, whom: For) -> Result<(Rgb, u16), 
     };
     let mut pixels = vec![0; usize::try_from(decoder.total_bytes())?];
     decoder.read_image(&mut pixels)?;
+    // Some programs leave the alpha at 0 without meaning it.
+    if channels == Channels::Rgba {
+        let (pixels, _) = pixels.as_chunks_mut::<4>();
+        if pixels.iter().all(|pixel| pixel[3] == 0) {
+            pixels.iter_mut().for_each(|pixel| pixel[3] = 255);
+        }
+    }
     let decoded = Decoded {
         width,
         height,
@@ -85,8 +92,16 @@ mod tests {
 
     #[test]
     fn see_through_pixels_are_on_white() {
-        // A header of the kind that says where each colour's bits are, and the alpha's.
-        let mut file = two_pixels(32, &[], &[0, 0, 255, 255, 0, 0, 255, 0]);
+        let read = |alphas| read(&with_alpha(alphas)).unwrap().pixels;
+        assert_eq!(read([255, 0]), [RED, WHITE].concat());
+        // Alpha that is 0 everywhere isn't meant.
+        assert_eq!(read([0, 0]), [RED, RED].concat());
+    }
+
+    /// Two red pixels with these alphas. The header is the kind that says where each colour's bits are,
+    /// and the alpha's.
+    fn with_alpha([first, second]: [u8; 2]) -> Vec<u8> {
+        let mut file = two_pixels(32, &[], &[0, 0, 255, first, 0, 0, 255, second]);
         file[10] = 122;
         file[14] = 108;
         file[30] = 3;
@@ -96,7 +111,7 @@ mod tests {
             .chain([0; 52])
             .collect();
         file.splice(54..54, masks);
-        assert_eq!(read(&file).unwrap().pixels, [RED, WHITE].concat());
+        file
     }
 
     #[test]
