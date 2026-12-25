@@ -2589,7 +2589,8 @@ impl App {
             }
             return;
         }
-        let Some(outcome) = self.apply.show(ctx, window, &mut self.thumbs) else {
+        let outcome = (self.apply).show(ctx, window, &mut self.thumbs, &mut self.menu);
+        let Some(outcome) = outcome else {
             return;
         };
         match outcome {
@@ -4331,6 +4332,148 @@ mod tests {
     fn plan_and_apply(harness: &Harness<'_, App>) -> (egui::Rect, egui::Rect) {
         let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
         (dialog, harness.get_by_label("Apply 2 marks").rect())
+    }
+
+    /// The plan with `a.jpg` and `b.jpg` beside each other in it, both to delete.
+    fn plan_open_with_two() -> (tempfile::TempDir, Harness<'static, App>) {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut harness = plan_open(with_picks(tmp.path()), "Apply 2 marks");
+        step_until(&mut harness, |harness| {
+            is_apply_on(harness, "Apply 2 marks")
+        });
+        harness.run();
+        (tmp, harness)
+    }
+
+    /// Hears what the menu's entries ask for. No other app opens.
+    fn hear_menu(app: &mut App) -> mpsc::Receiver<(Action, PathBuf)> {
+        let (send, asked) = mpsc::channel();
+        app.other_apps = OtherApps::with_run(move |action, file| {
+            send.send((action, file.to_path_buf())).unwrap();
+            Ok(())
+        });
+        asked
+    }
+
+    #[test]
+    fn a_photo_in_the_plan_has_its_menu_and_the_plan_stays_as_it_was() {
+        let (tmp, mut harness) = plan_open_with_two();
+        let asked = hear_menu(harness.state_mut());
+        assert!(has_keyboard(&harness, "Apply 2 marks"));
+        let is_as_before = |harness: &Harness<'_, App>| {
+            assert!(!harness.state().menu.is_open());
+            assert!(harness.state().apply.is_open() && !harness.state().apply.is_running());
+            assert!(!harness.state().apply.has_changes());
+            assert!(has_keyboard(harness, "Apply 2 marks"));
+        };
+        // More than once, since egui remembers which of its layers was on top.
+        for _ in 0..3 {
+            let photo = harness.get_by_label("b").rect().center();
+            right_click(&mut harness, photo);
+            harness.get_by_label("Show in folder: b.jpg").click();
+            harness.run();
+            let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
+            assert_eq!(picked(&asked), expected);
+            is_as_before(&harness);
+
+            // Enter picks an entry, and never presses Apply.
+            click_with(&mut harness, photo, egui::PointerButton::Secondary);
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert!(harness.state().menu.is_open());
+            assert!(!harness.state().apply.is_running());
+            for _ in 0..2 {
+                harness.key_press(egui::Key::ArrowDown);
+                harness.run();
+            }
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(picked(&asked).0, Action::Open);
+            is_as_before(&harness);
+
+            // Esc closes the menu alone, and so does a click on another photo or outside the plan.
+            right_click(&mut harness, photo);
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+            is_as_before(&harness);
+            let other = harness.get_by_label("a").rect().center();
+            for at in [other, egui::pos2(3.0, 3.0)] {
+                right_click(&mut harness, photo);
+                assert!(harness.state().menu.is_open());
+                click_with(&mut harness, at, egui::PointerButton::Primary);
+                harness.run();
+                is_as_before(&harness);
+            }
+        }
+        assert!(asked.try_recv().is_err());
+        assert!(tmp.path().join("a.jpg").exists());
+    }
+
+    #[test]
+    fn a_key_right_after_the_right_click_never_reaches_the_plan() {
+        for key in [egui::Key::Enter, egui::Key::Space, egui::Key::Escape] {
+            for (before, on_photo) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+                let (_tmp, mut harness) = plan_open_with_two();
+                if on_photo {
+                    harness.get_by_label("b").focus();
+                    harness.run();
+                    assert!(has_keyboard(&harness, "b"));
+                }
+                let at = harness.get_by_label("b").rect().center();
+                harness.event(egui::Event::PointerMoved(at));
+                harness.step();
+                // A frame for each, as with a real mouse. The press puts the plan above the menu's cover.
+                for pressed in [true, false] {
+                    harness.input_mut().events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    harness.step();
+                }
+                for _ in 0..before {
+                    harness.step();
+                }
+                harness.key_press(key);
+                harness.step();
+                harness.run();
+                let app = harness.state();
+                let case = format!("{key:?} after {before} more frames, {on_photo}");
+                assert!(app.apply.is_open() && !app.apply.is_running(), "{case}");
+                assert!(!app.apply.has_changes(), "{case}");
+                // Esc closes the menu, and the photo that had the keyboard gets it back.
+                assert_eq!(app.menu.is_open(), key != egui::Key::Escape, "{case}");
+                harness.key_press(egui::Key::Escape);
+                if key != egui::Key::Escape {
+                    harness.run();
+                    let focused = if on_photo { "b" } else { "Apply 2 marks" };
+                    assert!(has_keyboard(&harness, focused), "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_right_click_beside_the_plan_doesnt_move_its_menu_to_a_photo_behind() {
+        let (_tmp, mut harness) = plan_open_with_two();
+        let photo = harness.get_by_label("b").rect().center();
+        right_click(&mut harness, photo);
+        // The strip is behind the plan, and under the menu's cover.
+        let strip = harness.get_by_label_contains("b  ·  JPG only").rect();
+        let behind = strip.left_bottom() + egui::vec2(4.0, -4.0);
+        let (plan, _) = plan_and_apply(&harness);
+        assert!(!plan.contains(behind), "{plan:?} covers {behind:?}");
+        right_click(&mut harness, behind);
+        assert!(!harness.state().menu.is_open());
+        assert!(harness.state().apply.is_open());
+        // Another photo in the plan does take it.
+        for name in ["b", "a"] {
+            let photo = harness.get_by_label(name).rect().center();
+            right_click(&mut harness, photo);
+            harness.get_by_label(&format!("Show in folder: {name}.jpg"));
+        }
     }
 
     /// Lets go of the mark of `a.jpg`, as when the system says that something happened to the photo.
@@ -6923,11 +7066,7 @@ mod tests {
         let mut app = App::new(&egui::Context::default(), folder, None);
         settle(&mut app);
         app.full_view = full_view;
-        let (send, asked) = mpsc::channel();
-        app.other_apps = OtherApps::with_run(move |action, file| {
-            send.send((action, file.to_path_buf())).unwrap();
-            Ok(())
-        });
+        let asked = hear_menu(&mut app);
         let mut harness = Harness::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
@@ -6939,6 +7078,12 @@ mod tests {
     /// Clicks in one frame, since the harness draws a frame for each event it's given.
     fn click_with(harness: &mut Harness<'_, App>, at: egui::Pos2, button: egui::PointerButton) {
         click_holding(harness, at, button, egui::Modifiers::NONE);
+    }
+
+    /// Right-clicks, and draws until nothing moves.
+    fn right_click(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+        click_with(harness, at, egui::PointerButton::Secondary);
+        harness.run();
     }
 
     /// Clicks in one frame with `modifiers` held down.
