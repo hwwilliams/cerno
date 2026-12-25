@@ -14,6 +14,8 @@ workspace = true
 fast_image_resize = "6.2.0"
 # Reads GIFs, in Rust (D-180). Without its default features, which are for writing them.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
+# Reads WebPs, in Rust (D-180). It's the decoder that the image crate uses.
+image-webp = "0.2.5"
 # Dates and times, which take the system's time zone and its database from the system's own files
 # (D-164). No copy of the database is built in.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
