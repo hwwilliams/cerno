@@ -30,6 +30,10 @@ zbus = { version = "5.19.0", default-features = false, features = [
     "blocking-api",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asks a Wayland system how large the window can be. egui-winit's clipboard uses the same version.
+smithay-client-toolkit = { version = "0.20.0", default-features = false }
+
 # eframe's default features turn on egui-wgpu's `macos-window-resize-jitter-fix`, and there is no
 # switch for that alone. With it, a window that grows by its green button stops for a second at a
 # time (#79). So this lists the features Cerno uses, without egui-wgpu's defaults. Builds with the
