@@ -120,7 +120,7 @@ pub(crate) mod tests {
     use crate::preview::tests::{jpeg_with, segment, solid_jpeg};
 
     /// A colour in Adobe RGB that sRGB can show too.
-    const ADOBE: [u8; 3] = [100, 150, 50];
+    pub(crate) const ADOBE: [u8; 3] = [100, 150, 50];
 
     /// `ADOBE` in sRGB, worked out from the two spaces' definitions: Adobe RGB's gamma of 563/256
     /// and its primaries, then sRGB's curve.
@@ -159,7 +159,7 @@ pub(crate) mod tests {
         [rgb.pixels[0], rgb.pixels[1], rgb.pixels[2]]
     }
 
-    fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    pub(crate) fn near(a: [u8; 3], b: [u8; 3]) -> bool {
         (0..3).all(|i| a[i].abs_diff(b[i]) <= 2)
     }
 

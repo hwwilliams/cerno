@@ -7,7 +7,7 @@ use std::path::Path;
 
 use gif::{DecodeOptions, MemoryLimit};
 
-use crate::picture::{MOST_PIXELS, invalid};
+use crate::picture::{MOST_PIXELS, invalid, pixel_count};
 use crate::thumb::Rgb;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -34,11 +34,8 @@ fn decode(file: File) -> Result<Rgb, Error> {
     if frame_w > w || frame_h > h {
         (w, h, left, top) = (frame_w, frame_h, 0, 0);
     }
-    if w * h == 0 || w * h > MOST_PIXELS {
-        return Err("the picture is empty, or too big to show".into());
-    }
     let palette = (frame.palette.as_deref().or(global.as_deref())).unwrap_or_default();
-    let mut pixels = vec![255; w * h * 3];
+    let mut pixels = vec![255; pixel_count(w, h)? * 3];
     let lines = pixels.chunks_exact_mut(w * 3).skip(top);
     for (line, indexes) in lines.zip(frame.buffer.chunks_exact(frame_w.max(1))) {
         let (line, _) = line.as_chunks_mut::<3>();

@@ -127,21 +127,18 @@ mod tests {
     }
 
     #[test]
-    fn the_gif_gives_a_thumbnail_and_a_picture() {
-        let gif = gif(24, 16, &[[180, 90, 40]]);
-        let photo = photo("seed-gif", &[("x.gif", &gif)]);
-        make_thumbnail(&photo).unwrap();
-        let picture = load_picture(&photo, Size::long_side(1000)).unwrap();
-        assert_eq!(picture.full, (24, 16));
-    }
-
-    #[test]
-    fn the_png_gives_a_thumbnail_and_a_picture() {
-        let png = png(24, 16, [180, 90, 40]);
-        let photo = photo("seed-png", &[("x.png", &png)]);
-        make_thumbnail(&photo).unwrap();
-        let picture = load_picture(&photo, Size::long_side(1000)).unwrap();
-        assert_eq!(picture.full, (24, 16));
+    fn each_view_only_file_gives_a_thumbnail_and_a_picture() {
+        let colour = [180, 90, 40];
+        let files = [
+            ("x.gif", gif(24, 16, &[colour])),
+            ("x.png", png(24, 16, colour)),
+        ];
+        for (name, file) in files {
+            let photo = photo("seed-view-only", &[(name, &file)]);
+            make_thumbnail(&photo).unwrap();
+            let picture = load_picture(&photo, Size::long_side(1000)).unwrap();
+            assert_eq!(picture.full, (24, 16));
+        }
     }
 
     #[test]

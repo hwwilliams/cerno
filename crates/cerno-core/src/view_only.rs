@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::thumb::Rgb;
+use crate::picture::{Picture, Size, invalid, upright};
 use crate::{gif, png};
 
 /// A format that can only be looked at.
@@ -33,11 +33,19 @@ impl Format {
     }
 }
 
-/// The picture in the file at `path`, at its full size. See-through areas are white, and an animated
-/// file gives its first frame.
-pub(crate) fn picture(format: Format, path: &Path) -> io::Result<Rgb> {
-    match format {
-        Format::Gif => gif::first_frame(path),
-        Format::Png => png::whole(path),
-    }
+/// The still picture in the file at `path`, at the `wanted` size and upright. A smaller picture stays
+/// its own size. See-through areas are white.
+pub(crate) fn picture(format: Format, path: &Path, wanted: Size) -> io::Result<Picture> {
+    let (whole, orientation) = match format {
+        Format::Gif => (gif::first_frame(path)?, 1),
+        Format::Png => png::whole(path)?,
+    };
+    let full = upright((whole.width, whole.height), orientation);
+    let rgb = whole.shrunk_and_turned(wanted.long(full), orientation);
+    Ok(Picture {
+        rgb: rgb.map_err(invalid)?,
+        full,
+        preview: None,
+        orientation,
+    })
 }

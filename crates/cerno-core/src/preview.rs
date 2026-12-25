@@ -80,7 +80,7 @@ pub(crate) fn camera_orientation(photo: &Photo) -> io::Result<u16> {
         (Some(Ok(orientation)), _) => Ok(orientation),
         (_, Some(Ok(_))) => Ok(1),
         (Some(Err(e)), _) | (None, Some(Err(e))) => Err(e),
-        // A view-only file, which shows as it is.
+        // A view-only file, which its own reader turns upright.
         (None, None) => Ok(1),
     }
 }

@@ -49,7 +49,7 @@ impl Photo {
         (self.view_only.as_ref()).map(|(format, path)| (*format, path.as_path()))
     }
 
-    fn view_only_file(&self) -> Option<&Path> {
+    pub(crate) fn view_only_file(&self) -> Option<&Path> {
         self.view_only().map(|(_, path)| path)
     }
 
@@ -381,7 +381,7 @@ mod tests {
         );
         let names = ["a.GIF", "a.gif", "a.png", "b.gif"].map(|name| Path::new("/shoot").join(name));
         for (photo, name) in photos[1..].iter().zip(&names) {
-            assert_eq!(photo.view_only().map(|(_, path)| path), Some(&**name));
+            assert_eq!(photo.view_only_file(), Some(&**name));
             assert_eq!(photo.key(), Some(&**name));
             assert!(photo.images().eq([name]) && photo.files().eq([name]));
             assert!(!photo.can_be_marked());

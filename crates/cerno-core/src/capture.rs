@@ -39,7 +39,7 @@ pub(crate) fn modified(photo: &Photo) -> Option<Timestamp> {
         .jpg()
         .into_iter()
         .chain(photo.raf())
-        .chain(photo.view_only().map(|(_, path)| path))
+        .chain(photo.view_only_file())
         .find_map(|p| std::fs::metadata(p).ok()?.modified().ok())
         .and_then(|time| Timestamp::try_from(time).ok())
 }

@@ -1,10 +1,10 @@
-//! Makes a decoded picture ready to show: in sRGB, upright and with nothing see-through (D-180).
+//! Makes a decoded picture ready to show: in sRGB, and with nothing see-through (D-180).
 
 use moxcms::DataColorSpace;
 
 use crate::colour::{built_in, convert, gray_levels};
 use crate::preview::exif_orientation;
-use crate::thumb::{Rgb, orient};
+use crate::thumb::Rgb;
 
 /// What each pixel of a decoded picture holds, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +28,9 @@ pub(crate) struct Decoded {
 }
 
 impl Decoded {
-    /// The picture in sRGB, turned upright by its EXIF. What it leaves see-through is white.
-    pub(crate) fn flat(self) -> Rgb {
+    /// The picture in sRGB, and the EXIF orientation to turn it by, from 1 to 8. What it leaves
+    /// see-through is white.
+    pub(crate) fn flat(self) -> (Rgb, u16) {
         let icc = self.icc.as_deref();
         let mut pixels = self.pixels;
         let pixels = match self.channels {
@@ -58,12 +59,12 @@ impl Decoded {
             }
         };
         let orientation = self.exif.and_then(exif_orientation).unwrap_or(1);
-        let (width, height, pixels) = orient(self.width, self.height, pixels, orientation);
-        Rgb {
-            width,
-            height,
+        let rgb = Rgb {
+            width: self.width,
+            height: self.height,
             pixels,
-        }
+        };
+        (rgb, orientation)
     }
 }
 
@@ -79,6 +80,10 @@ fn without_alpha(pixels: &mut Vec<u8>) {
 }
 
 fn on_white(colour: [u8; 3], alpha: u8) -> [u8; 3] {
+    // Most pictures with alpha are opaque.
+    if alpha == 255 {
+        return colour;
+    }
     let alpha = u16::from(alpha);
     colour.map(|part| ((u16::from(part) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
 }

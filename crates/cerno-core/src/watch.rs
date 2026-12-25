@@ -677,7 +677,7 @@ impl<'a> Follower<'a> {
             let files = !matches!(kind, Some(FileType::Xmp));
             let alone = matches!(kind, Some(FileType::ViewOnly(_))).then_some(path.as_path());
             // A view-only file changes apart from the others with its name (D-180).
-            let has_it = |photo: &&Photo| photo.view_only().map(|(_, file)| file) == alone;
+            let has_it = |photo: &&Photo| photo.view_only_file() == alone;
             for photo in named(photos, base).iter().filter(has_it) {
                 if let Some(key) = photo.key() {
                     let photo = photo.clone();

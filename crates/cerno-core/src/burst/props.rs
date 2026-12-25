@@ -26,6 +26,8 @@ const BASES: [&str; 3] = ["a", "A", "b"];
 const IMAGES: [&str; 9] = [
     "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG",
 ];
+/// The extensions of the view-only files among them, and their formats (D-180).
+const VIEW_ONLY: [(&str, Format); 2] = [("gif", Format::Gif), ("png", Format::Png)];
 /// The spellings of a sidecar's extension.
 const SIDECARS: [&str; 2] = ["xmp", "XMP"];
 /// Files that never make a photo: other kinds, and hidden ones (D-73).
@@ -165,7 +167,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
                 photo.is_duplicate(),
                 photo.raf().map(file_name),
                 photo.jpg().map(file_name),
-                photo.view_only().map(|(_, path)| file_name(path)),
+                photo.view_only_file().map(file_name),
                 photo.sidecar().map(file_name),
             )
         })
@@ -212,9 +214,9 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
         }
         seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None, None)));
         seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None, None)));
-        seen.extend(of_kind(&["gif", "png"]).map(|file| {
-            let is_gif = file.to_ascii_lowercase().ends_with(".gif");
-            let format = if is_gif { Format::Gif } else { Format::Png };
+        seen.extend(of_kind(&VIEW_ONLY.map(|(ext, _)| ext)).map(|file| {
+            let is_its = |(ext, _): &&(&str, Format)| file.to_ascii_lowercase().ends_with(ext);
+            let (_, format) = *VIEW_ONLY.iter().find(is_its).unwrap();
             photo(Kind::ViewOnly(format), false, None, None, Some(file), None)
         }));
     }
