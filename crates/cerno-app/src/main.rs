@@ -1,5 +1,5 @@
-//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else the folder open
-//! when Cerno last closed (D-77). On Linux, a Cerno that's already open opens the folder instead, and
+//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else a window with
+//! none (D-77). On Linux, a Cerno that's already open opens the folder instead, and
 //! `cerno --new-window [folder]` starts a window of its own (D-140).
 
 use std::ffi::OsString;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 
-use cerno_app::app::{App, LAST_FOLDER};
+use cerno_app::app::App;
 use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
@@ -114,23 +114,16 @@ fn main() -> eframe::Result {
             add_window(&details, cc);
             #[cfg(target_os = "macos")]
             cerno_app::menu::show();
-            let last = cc
-                .storage
-                .and_then(|s| s.get_string(LAST_FOLDER))
-                .map(PathBuf::from);
             let cache = open_cache(&settings).map(Arc::new);
             if let Some(cache) = &cache {
                 count_cache(&details, cache.clone());
             }
-            // A folder the Mac sent with Cerno's start, as from the Dock, opens in the last one's
-            // place, and the window takes it from the mailbox (D-160).
-            let last = last.filter(|_| !requests.holds_folder());
-            let folder = given.or(last);
-            match &folder {
+            // A folder the Mac sent with Cerno's start, as from the Dock, comes from the mailbox (D-160).
+            match &given {
                 Some(folder) => log::info!("Opening {}", folder.display()),
                 None => log::info!("No folder to open"),
             }
-            let app = App::new(&cc.egui_ctx, folder, cache);
+            let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
             let app = app.with_requests(requests);
