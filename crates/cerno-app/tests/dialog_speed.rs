@@ -19,7 +19,7 @@ use cerno_app::look;
 use cerno_core::{Cache, DEFAULT_LIMIT, Mark, Settings, scan_folder, write_mark};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use newer_found::{NEWER, newer_found};
 use sample_pairs::sample_pairs;
 use shade::shade;
@@ -71,7 +71,11 @@ impl Window {
             .with_size([1920.0, 1080.0])
             .with_step_dt(1.0 / FPS as f32)
             .build_eframe(move |cc| {
-                let storage = newer_found(include_str!("../../../CHANGELOG.md"));
+                // The changes of a real version are after its heading.
+                let changelog = include_str!("../../../CHANGELOG.md");
+                let (_, changes) = changelog.split_once("\n## ").unwrap();
+                let (_, changes) = changes.split_once('\n').unwrap();
+                let storage = newer_found(changes);
                 App::new(&cc.egui_ctx, Some(folder), Some(cache))
                     .with_settings(None, Settings::default(), Some(&storage))
                     .without_check_at_start()
@@ -140,7 +144,18 @@ impl Open {
     fn press(&self, harness: &mut Harness<'_, App>) {
         match self {
             Open::Key(modifiers, key) => press(harness, *key, *modifiers),
-            Open::Button(label) => harness.get_by_label(label).click(),
+            // All in one frame, since kittest's own click takes three.
+            Open::Button(label) => {
+                let pos = harness.get_by_label(label).rect().center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let click = [egui::Event::PointerMoved(pos), button(true), button(false)];
+                harness.input_mut().events.extend(click);
+            }
         }
     }
 }
@@ -169,10 +184,10 @@ fn every_dialog_opens_quickly() {
         let app = window.harness.state();
         !app.is_scanning() && app.has_all_details()
     });
-    // It's on once the marks are read.
-    window.until("Clear all", |window| {
-        let button = window.harness.query_by_label("Clear all");
-        button.is_some_and(|button| !button.accesskit_node().is_disabled())
+    let marked = format!("Show Delete, {} photos", PHOTOS / 2);
+    window.until("the marks", |window| {
+        let filter = window.harness.query_by_label_contains(&marked);
+        filter.is_some()
     });
     let (none, shift, command) = (
         egui::Modifiers::NONE,
