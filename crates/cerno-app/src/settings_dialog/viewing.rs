@@ -54,7 +54,7 @@ impl Open {
 
         ui.add_space(16.0);
         ui.label(look::bold_text("Focus point"));
-        ui.weak("A square marks where the camera focused. F shows or hides it until Cerno closes.");
+        ui.weak("A square marks where the camera focused. F shows or hides it. This is for when Cerno starts.");
         ui.add_space(8.0);
         look::checkbox(ui, &mut self.draft.show_focus_point, FOCUS);
 
