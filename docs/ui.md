@@ -251,6 +251,7 @@ While an export runs, a slim bar along the bottom of full view shows its count a
 The shot details are the one place that shows the current photo's file name and exposure (D-179). They're an overlay of light text along the bottom of the picture, on a dark shade that fades out above it. The overlay shows in the browser view and in full view.
 - It is on when Cerno starts, and I turns it off and on.
 - Settings picks its details (D-117). A detail the photo doesn't have is left out.
+- All of the details, the file name included, have the same font, size and color (#377).
 - The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).
 - The photo's mark sits at the right end of the last line.
 - In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.

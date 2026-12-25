@@ -235,7 +235,7 @@ pub fn overlay(
     details: Option<&ShotDetails>,
     picked: &BTreeSet<Detail>,
     unit: ShutterUnit,
-) -> Vec<(Detail, String)> {
+) -> Vec<String> {
     let unknown = ShotDetails::default();
     let details = details.unwrap_or(&unknown);
     let texts = |detail| match detail {
@@ -251,8 +251,10 @@ pub fn overlay(
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
         Detail::CaptureTime => vec![details.taken_text()],
     };
-    let known = |&detail| (texts(detail).into_iter().flatten()).map(move |text| (detail, text));
-    picked.iter().flat_map(known).collect()
+    (picked.iter())
+        .flat_map(|&detail| texts(detail))
+        .flatten()
+        .collect()
 }
 
 /// What the status bar says about a photo in `subfolder`, such as "in card2".
@@ -374,14 +376,8 @@ mod tests {
             ..Default::default()
         };
         let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
-            let texts = overlay(
-                row,
-                details,
-                &picked.iter().copied().collect(),
-                ShutterUnit::S,
-            );
-            let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
-            texts.join(", ")
+            let picked = picked.iter().copied().collect();
+            overlay(row, details, &picked, ShutterUnit::S).join(", ")
         };
         assert_eq!(
             texts(Some(&details), &Detail::ALL),
