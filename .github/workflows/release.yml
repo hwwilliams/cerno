@@ -175,6 +175,8 @@ jobs:
       - run: packaging/macos/build-dmg.sh
         env:
           CERNO_VERSION: ${{ needs.version.outputs.version }}
+      # The app that the .dmg holds. The machine is thrown away after the job.
+      - run: packaging/macos/test-app.sh target/macos/dmg/Cerno.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos
