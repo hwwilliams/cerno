@@ -34,10 +34,6 @@ package_version=${package_version//-/.}
 rm -rf "$work"
 mkdir -p "$out"
 stage "$files"
-# The time of the commit, so two builds of it have the same times. It's set after `stage`, because
-# Cargo compiles Cerno again when it changes, and build-appimage.sh compiles without it.
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-export SOURCE_DATE_EPOCH
 # The newest glibc that the program asks for, such as 2.35. rpmbuild finds it by itself.
 glibc=$(objdump -T "$files/usr/bin/cerno" | grep -oP 'GLIBC_\K[0-9.]+' | sort -V | tail -n 1)
 
