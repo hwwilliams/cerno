@@ -50,9 +50,8 @@ impl PhotoMenu {
         let Some(at) = self.right_click(response) else {
             return;
         };
-        let files = photo.raf().into_iter().chain(photo.jpg());
         self.open = Some(Open {
-            files: files.map(Path::to_path_buf).collect(),
+            files: photo.images().map(Path::to_path_buf).collect(),
             at,
         });
         self.second = !self.second;

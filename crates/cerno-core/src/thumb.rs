@@ -1,12 +1,15 @@
 //! Makes a photo's thumbnail: 512 px on its long side, upright, as a JPEG (D-55).
 
 use std::io;
+use std::path::Path;
 
 use fast_image_resize::images::{CroppedImage, Image as Pixels};
 use fast_image_resize::{PixelType, Resizer};
 use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Subsamp};
 
+use crate::gif::first_frame;
 use crate::pairing::Photo;
+use crate::picture::invalid;
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
 
@@ -51,7 +54,6 @@ impl Thumbnail {
     /// A JPEG that doesn't decode to the thumbnail's own size is an error, so a damaged one
     /// can't ask for a huge picture.
     pub fn rgb(&self, long: u32) -> io::Result<Rgb> {
-        let invalid = |e: Error| io::Error::new(io::ErrorKind::InvalidData, e);
         let (w, h) = (self.width, self.height);
         let mut d = decompressor().map_err(|e| invalid(e.into()))?;
         let header = d.read_header(&self.jpeg).map_err(|e| invalid(e.into()))?;
@@ -70,31 +72,48 @@ impl Thumbnail {
             },
         )
         .map_err(|e| invalid(e.into()))?;
-        let (out_w, out_h) = fit(w, h, long.max(1));
-        if (out_w, out_h) == (w, h) {
-            return Ok(Rgb {
-                width: w,
-                height: h,
-                pixels,
-            });
+        let whole = Rgb {
+            width: w,
+            height: h,
+            pixels,
+        };
+        whole.shrunk(long).map_err(invalid)
+    }
+}
+
+impl Rgb {
+    /// The picture at most `long` px on its long side, shrunk with a proper filter if it's bigger.
+    pub(crate) fn shrunk(self, long: u32) -> Result<Rgb, Error> {
+        let (width, height) = fit(self.width, self.height, long.max(1));
+        if (width, height) == (self.width, self.height) {
+            return Ok(self);
         }
-        let big =
-            Pixels::from_vec_u8(w, h, pixels, PixelType::U8x3).map_err(|e| invalid(e.into()))?;
-        let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
-        Resizer::new()
-            .resize(&big, &mut small, None)
-            .map_err(|e| invalid(e.into()))?;
+        let big = Pixels::from_vec_u8(self.width, self.height, self.pixels, PixelType::U8x3)?;
+        let mut small = Pixels::new(width, height, PixelType::U8x3);
+        Resizer::new().resize(&big, &mut small, None)?;
         Ok(Rgb {
-            width: out_w,
-            height: out_h,
+            width,
+            height,
             pixels: small.into_vec(),
+        })
+    }
+
+    /// The picture `shrunk` to `long` px and turned by the EXIF `orientation`.
+    pub(crate) fn shrunk_and_turned(self, long: u32, orientation: u16) -> Result<Rgb, Error> {
+        let small = self.shrunk(long)?;
+        let (width, height, pixels) = orient(small.width, small.height, small.pixels, orientation);
+        Ok(Rgb {
+            width,
+            height,
+            pixels,
         })
     }
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
 /// are cut off, and the thumbnail is turned by the orientation in the photo's sidecar (D-105), or
-/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size.
+/// else by the camera's, as the picture is. A picture smaller than 512 px stays its own size. A GIF's
+/// thumbnail is made from its first frame (D-180).
 pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
     make_turned(photo, shown_orientation(photo))
 }
@@ -102,6 +121,9 @@ pub fn make_thumbnail(photo: &Photo) -> io::Result<Thumbnail> {
 /// Makes the photo's thumbnail as `make_thumbnail` does, turned by the orientation `turned`, or by
 /// the camera's when that's None.
 pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thumbnail> {
+    if let Some(gif) = photo.gif() {
+        return gif_thumbnail(gif);
+    }
     let turned = turned.or_else(|| camera_orientation(photo).ok());
     let preview = preview(photo)?.turned_by(turned);
     let made = match (thumbnail(&preview), photo.jpg()) {
@@ -111,7 +133,12 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
         }
         (made, _) => made,
     };
-    made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    made.map_err(invalid)
+}
+
+fn gif_thumbnail(gif: &Path) -> io::Result<Thumbnail> {
+    let small = first_frame(gif)?.shrunk(THUMBNAIL_SIZE).map_err(invalid)?;
+    encoded(small.width, small.height, &small.pixels).map_err(invalid)
 }
 
 fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
@@ -157,10 +184,14 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
     let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
+    encoded(width, height, &pixels)
+}
+
+fn encoded(width: u32, height: u32, pixels: &[u8]) -> Result<Thumbnail, Error> {
     Ok(Thumbnail {
         width,
         height,
-        jpeg: encode(width, height, &pixels)?,
+        jpeg: encode(width, height, pixels)?,
     })
 }
 
@@ -304,7 +335,6 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, turbojpeg::
 mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_with, solid_jpeg};
-    use std::path::Path;
     use turbojpeg::{Compressor, Image, PixelFormat};
 
     const RED: [u8; 3] = [220, 30, 30];
