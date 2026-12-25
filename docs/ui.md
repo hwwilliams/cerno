@@ -12,6 +12,20 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ## Views
 
+### Window size and place
+
+The window opens at 1200 × 800 the first time. After that, it opens as it was closed. What comes back depends on the system:
+
+| System | Size | Place | Maximized |
+|---|---|---|---|
+| Linux with Wayland | Yes | No. The system places the window, and an app can't choose or find out where. | Yes |
+| Linux with X11 | Yes | Yes | Yes |
+| macOS | Yes | Yes | Yes |
+
+A window that was closed maximized also keeps the size it had before that, and goes back to it when it's no longer maximized.
+
+A size that doesn't fit on the screen is made smaller, so the title bar and the bottom edge both show (D-180). This can happen at the first start on a small screen, or after a move to a smaller one.
+
 ### Top bar
 
 The top bar has Cerno's logo at its left end, and then the Open folder button. The path of the open folder comes after them. These buttons are at the right end (D-177):
