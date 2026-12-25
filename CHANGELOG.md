@@ -8,7 +8,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - Cerno starts with no folder open, and an Open folder button in the middle of the window. You can also drop a folder on the window, except on Wayland. A switch in Settings opens the last folder instead.
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo.
-- GIF, PNG and WebP files show too, as still pictures. You can't mark, turn or export them, so Cerno never moves or deletes one.
+- GIF, PNG, WebP and SVG files show too, as still pictures. You can't mark, turn or export them, so Cerno never moves or deletes one.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
 - Open a photo in Cerno from your file manager, or pick Cerno as the app that opens JPEG and Fujifilm RAF files. On Linux, this needs one of the packages, because the system doesn't know about an AppImage.
 - Shutter speeds show with their unit, such as 1/250 s and 2.5 s. Settings has two other ways to write them.
