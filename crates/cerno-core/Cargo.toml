@@ -26,6 +26,8 @@ log = "0.4.35"
 moxcms = "0.8.2"
 # Says when another app changes the open folders: inotify on Linux, FSEvents on macOS (D-103).
 notify = "9.0.1"
+# Reads PNGs, in Rust (D-180). eframe uses the same version.
+png = "0.18.1"
 quick-xml = "0.43.0"
 # Develops raw files, in Rust (D-66).
 rawler = "0.8.0"
