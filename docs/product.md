@@ -107,7 +107,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-87 | When a sidecar holds both `xmp:Rating -1` and a move target, Cerno shows the move mark, since applying a move loses nothing. Setting a new mark clears both. |
 | D-88 | A sidecar that Cerno creates carries `cerno:Created="True"`. That field is how Cerno knows it may delete the file (D-42). |
 | D-89 | Cerno's licence is GPL-3.0-or-later, and the full text is in `LICENSE`. Anyone who shares a changed version of Cerno must publish its source under the same licence. |
-| D-90 | When Cerno declares the `xmp:` namespace for its rating, it records that in `cerno:AddedXmp`. Clearing the mark removes only a declaration Cerno added, so another app's stays. When another app has declared the same namespace next to Cerno's, both stay. A turn (D-105) does the same for `tiff:`, in `cerno:AddedTiff`. |
+| D-90 | When Cerno declares the `xmp:` namespace for its rating, it records that in `cerno:AddedXmp`. Clearing the mark removes only a declaration Cerno added, so another app's stays. When another app has declared the same namespace next to Cerno's, both stay. A turn (D-105) does the same for `tiff:`, in `cerno:AddedTiff`, and a crop does it for `crs:`, in `cerno:AddedCrs`. |
 | D-91 | A sidecar that is a link to a file is written through the link, so the link stays a link. Cerno never deletes a sidecar through a link. When it would delete one it created (D-88), it empties the file instead. A link to a file that isn't there is left alone, and the photo can't be marked. |
 | D-92 | Cerno doesn't change a read-only sidecar. Marking its photo fails, and the UI says why. |
 | D-93 | On a disk that ignores letter case, two photos whose base names differ only in case would share one sidecar (D-71). Cerno then refuses to mark the second photo, so the first one's marks stay. The rule is the same on Linux and macOS, and only the disk decides when it applies. |
@@ -256,6 +256,7 @@ A new question gets the next O-xx number, with a recommendation.
 | ID | Question | Recommendation |
 |---|---|---|
 | O-17 | The first language besides English (D-126) | German. The typeface (D-110) has all its letters, and its long words show early where the window lacks room for a translation. |
+| O-20 | What Cerno does with a crop that Lightroom tilted, since Cerno's own crops are straight (#314) | Leave the crop in the sidecar as it is, export the photo uncropped, and say so. |
 
 ## Findings from the sample files (X100VI)
 
