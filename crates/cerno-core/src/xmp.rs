@@ -1,6 +1,6 @@
-//! Reads and edits the mark (D-16) and the turn (D-105) in an XMP sidecar's text. An edit changes
-//! only Cerno's own fields, `xmp:Rating` and `tiff:Orientation`, and leaves every other byte as it
-//! was (D-85).
+//! Reads and edits the mark (D-16), the turn (D-105) and the crop (D-04) in an XMP sidecar's text. An
+//! edit changes only Cerno's own fields, `xmp:Rating`, `tiff:Orientation` and the crop's `crs:`
+//! fields, and leaves every other byte as it was (D-85).
 
 use std::io;
 use std::ops::Range;
@@ -10,10 +10,14 @@ use quick_xml::escape::{escape, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
+use crate::crop::{Crop, SavedCrop};
+
 /// The `cerno:` namespace (D-83).
 pub const CERNO_NS: &str = "https://github.com/hwwilliams/cerno/xmp/1.0/";
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 const TIFF_NS: &str = "http://ns.adobe.com/tiff/1.0/";
+/// Adobe Camera Raw's settings, which hold the crop.
+const CRS_NS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// The namespace the `xml` prefix always has, as in `xml:lang`.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -28,6 +32,15 @@ pub enum Mark {
     Move(String),
 }
 
+/// What Cerno reads from a sidecar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fields {
+    pub mark: Option<Mark>,
+    /// The photo's EXIF orientation, from 1 to 8 (D-105).
+    pub orientation: Option<u16>,
+    pub crop: Option<SavedCrop>,
+}
+
 /// The fields Cerno reads and writes, by namespace and local name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -37,25 +50,58 @@ enum Field {
     Created,
     AddedXmp,
     AddedTiff,
+    AddedCrs,
     Orientation,
+    HasCrop,
+    CropLeft,
+    CropTop,
+    CropRight,
+    CropBottom,
+    CropAngle,
 }
 
 impl Field {
-    const ALL: [Field; 7] = [
+    const ALL: [Field; 14] = [
         Field::Rating,
         Field::MoveTarget,
         Field::RatingBefore,
         Field::Created,
         Field::AddedXmp,
         Field::AddedTiff,
+        Field::AddedCrs,
         Field::Orientation,
+        Field::HasCrop,
+        Field::CropLeft,
+        Field::CropTop,
+        Field::CropRight,
+        Field::CropBottom,
+        Field::CropAngle,
+    ];
+
+    /// The crop's edges, in the order `Crop::edges` gives them.
+    const EDGES: [Field; 4] = [
+        Field::CropLeft,
+        Field::CropTop,
+        Field::CropRight,
+        Field::CropBottom,
     ];
 
     fn ns(self) -> &'static str {
         match self {
             Field::Rating => XMP_NS,
             Field::Orientation => TIFF_NS,
-            _ => CERNO_NS,
+            Field::HasCrop
+            | Field::CropLeft
+            | Field::CropTop
+            | Field::CropRight
+            | Field::CropBottom
+            | Field::CropAngle => CRS_NS,
+            Field::MoveTarget
+            | Field::RatingBefore
+            | Field::Created
+            | Field::AddedXmp
+            | Field::AddedTiff
+            | Field::AddedCrs => CERNO_NS,
         }
     }
 
@@ -67,16 +113,30 @@ impl Field {
             Field::Created => "Created",
             Field::AddedXmp => "AddedXmp",
             Field::AddedTiff => "AddedTiff",
+            Field::AddedCrs => "AddedCrs",
             Field::Orientation => "Orientation",
+            Field::HasCrop => "HasCrop",
+            Field::CropLeft => "CropLeft",
+            Field::CropTop => "CropTop",
+            Field::CropRight => "CropRight",
+            Field::CropBottom => "CropBottom",
+            Field::CropAngle => "CropAngle",
         }
     }
 
     fn find(ns: &str, local: &str) -> Option<Field> {
         Field::ALL
             .into_iter()
-            .find(|f| f.ns() == ns && f.local() == local)
+            .find(|f| f.local() == local && f.ns() == ns)
     }
 }
+
+/// The namespaces Cerno declares for the standard fields, each with the flag that says it did (D-90).
+const ADDED: [(&str, Field); 3] = [
+    (XMP_NS, Field::AddedXmp),
+    (TIFF_NS, Field::AddedTiff),
+    (CRS_NS, Field::AddedCrs),
+];
 
 /// One place a field is written: as an attribute of an `rdf:Description`, or as a child
 /// element holding only text.
@@ -87,8 +147,19 @@ struct Found {
     /// The bytes that hold the value, still escaped. An empty element has none.
     value_at: Option<Range<usize>>,
     in_attribute: bool,
+    /// Whether it's in the first description, where the namespaces Cerno declares reach.
+    in_first: bool,
     /// The bytes to cut to remove the field, with the white space before it.
     whole: Range<usize>,
+}
+
+/// How many names use the namespace `ns`.
+#[derive(Debug)]
+struct Uses {
+    ns: String,
+    all: usize,
+    /// Those in the first description and the elements inside it.
+    in_first: usize,
 }
 
 /// What a sidecar holds, as far as Cerno cares. Offsets count from after any byte order mark.
@@ -103,7 +174,7 @@ struct Doc {
     /// them: those on the first top-level description, and any other of its own namespace.
     declared: Vec<(String, Range<usize>)>,
     /// How many element and attribute names use each namespace, Cerno's fields included.
-    uses: Vec<(String, usize)>,
+    uses: Vec<Uses>,
     /// The line end new lines take: the file's own.
     newline: &'static str,
 }
@@ -132,6 +203,33 @@ impl Doc {
         (1..=8).contains(&value).then_some(value)
     }
 
+    /// The crop. Cerno does what's settled for a tilted one by what this gives for it (O-20).
+    fn crop(&self) -> Option<SavedCrop> {
+        if !self.flag(Field::HasCrop) {
+            return None;
+        }
+        let number = |field| {
+            let number = self.get(field)?.trim().parse::<f64>().ok();
+            number.filter(|number| number.is_finite())
+        };
+        let [left, top, right, bottom] = Field::EDGES.map(number);
+        let edges = [left?, top?, right?, bottom?];
+        // An app that doesn't tilt crops may leave the angle out. The edges aren't compared before this,
+        // since they're two corners of a tilted crop, and a steep tilt can put either one on the left.
+        if self.get(Field::CropAngle).is_some() && number(Field::CropAngle)? != 0.0 {
+            return Some(SavedCrop::Tilted);
+        }
+        Crop::new(edges).map(SavedCrop::Straight)
+    }
+
+    fn fields(&self) -> Fields {
+        Fields {
+            mark: self.mark(),
+            orientation: self.orientation(),
+            crop: self.crop(),
+        }
+    }
+
     /// Whether the flag `field` is set.
     fn flag(&self, field: Field) -> bool {
         self.get(field).map(str::trim) == Some("True")
@@ -143,21 +241,28 @@ impl Doc {
             && bound_prefix(field.ns(), &self.bindings).is_none()
     }
 
-    fn count_use(&mut self, ns: &str) {
-        match self.uses.iter_mut().find(|(u, _)| u == ns) {
-            Some((_, n)) => *n += 1,
-            None => self.uses.push((ns.to_owned(), 1)),
-        }
+    fn count_use(&mut self, ns: &str, in_first: bool) {
+        let at = self.uses.iter().position(|uses| uses.ns == ns);
+        let at = at.unwrap_or_else(|| {
+            self.uses.push(Uses {
+                ns: ns.to_owned(),
+                all: 0,
+                in_first: 0,
+            });
+            self.uses.len() - 1
+        });
+        self.uses[at].all += 1;
+        self.uses[at].in_first += usize::from(in_first);
     }
 
-    /// Names in `ns` other than the fields Cerno writes.
+    /// Names in `ns` other than the fields Cerno writes, where a declaration of Cerno's reaches. That's
+    /// the first description, or any for its own namespace.
     fn other_uses(&self, ns: &str) -> usize {
-        let all = self
-            .uses
-            .iter()
-            .find(|(u, _)| u == ns)
-            .map_or(0, |(_, n)| *n);
-        all.saturating_sub(self.found.iter().filter(|f| f.field.ns() == ns).count())
+        let anywhere = ns == CERNO_NS;
+        let uses = self.uses.iter().find(|uses| uses.ns == ns);
+        let uses = uses.map_or(0, |uses| if anywhere { uses.all } else { uses.in_first });
+        let ours = self.found.iter().filter(|f| f.field.ns() == ns);
+        uses.saturating_sub(ours.filter(|f| anywhere || f.in_first).count())
     }
 }
 
@@ -175,10 +280,9 @@ pub fn mark(xml: &str) -> io::Result<Option<Mark>> {
     Ok(parse(split_bom(xml).1)?.mark())
 }
 
-/// The mark and the orientation in a sidecar's text, as `mark` and `orientation` give them.
-pub fn mark_and_orientation(xml: &str) -> io::Result<(Option<Mark>, Option<u16>)> {
-    let doc = parse(split_bom(xml).1)?;
-    Ok((doc.mark(), doc.orientation()))
+/// Everything Cerno reads from a sidecar's text.
+pub fn fields(xml: &str) -> io::Result<Fields> {
+    Ok(parse(split_bom(xml).1)?.fields())
 }
 
 /// The photo's EXIF orientation in a sidecar's text, from 1 to 8, if it has one (D-105).
@@ -220,6 +324,8 @@ fn parse(xml: &str) -> io::Result<Doc> {
     // How deep the open elements are, and the depth of the `rdf:Description` being read.
     let mut depth = 0;
     let mut description: Option<usize> = None;
+    // Whether that's the first one.
+    let mut in_first = false;
     let mut doc = Doc {
         found: Vec::new(),
         insert_at: 0,
@@ -239,8 +345,11 @@ fn parse(xml: &str) -> io::Result<Doc> {
                 scopes.push(declarations(tag)?);
                 let name = tag.name();
                 let (ns, local) = resolve(&scopes, name.as_ref(), true)?;
-                doc.count_use(&ns);
-                count_attribute_uses(&scopes, tag, &mut doc)?;
+                let is_description =
+                    description.is_none() && ns == RDF_NS && local == "Description";
+                in_first |= is_description && !seen_description;
+                doc.count_use(&ns, in_first);
+                count_attribute_uses(&scopes, tag, in_first, &mut doc)?;
                 depth += 1;
                 if description.is_some_and(|d| depth == d + 1) {
                     // A property written as a child element.
@@ -256,13 +365,14 @@ fn parse(xml: &str) -> io::Result<Doc> {
                             value,
                             value_at,
                             in_attribute: false,
+                            in_first,
                             whole: space_before(xml, before)..end,
                         });
                         scopes.pop();
                         depth -= 1;
                         continue;
                     }
-                } else if description.is_none() && ns == RDF_NS && local == "Description" {
+                } else if is_description {
                     // A top-level description. One inside another app's property is part of
                     // that property's value, and its parent counts it already.
                     let first = !seen_description;
@@ -275,6 +385,8 @@ fn parse(xml: &str) -> io::Result<Doc> {
                     read_attributes(xml, &scopes, tag, first, &mut doc)?;
                     if !empty {
                         description = Some(depth);
+                    } else {
+                        in_first = false;
                     }
                 }
                 if empty {
@@ -285,6 +397,7 @@ fn parse(xml: &str) -> io::Result<Doc> {
             Event::End(_) => {
                 if description == Some(depth) {
                     description = None;
+                    in_first = false;
                 }
                 scopes.pop();
                 depth -= 1;
@@ -357,12 +470,13 @@ fn is_declaration(key: &str) -> bool {
 fn count_attribute_uses(
     scopes: &[Vec<(String, String)>],
     tag: &BytesStart,
+    in_first: bool,
     doc: &mut Doc,
 ) -> io::Result<()> {
     for attr in tag.attributes() {
         let attr = attr.map_err(invalid)?;
         if !is_declaration(attr.key.as_ref()) {
-            doc.count_use(&resolve(scopes, attr.key.as_ref(), false)?.0);
+            doc.count_use(&resolve(scopes, attr.key.as_ref(), false)?.0, in_first);
         }
     }
     Ok(())
@@ -440,6 +554,7 @@ fn read_attributes(
             value: value(&attr)?,
             value_at: Some(value_at),
             in_attribute: true,
+            in_first: first,
             whole,
         });
     }
@@ -520,16 +635,26 @@ pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Resu
     with_change(xml, Change::Orientation(orientation))
 }
 
-/// What an edit changes. The mark and the turn each leave the other as it is.
+/// A sidecar's text with `crop` in place of its old one, or without one, as `with_mark` does for a
+/// mark. A tilted crop from another app stays as it is, so changing it is an error (O-20).
+pub fn with_crop(xml: Option<&str>, crop: Option<Crop>) -> io::Result<Option<String>> {
+    with_change(xml, Change::Crop(crop))
+}
+
+/// What an edit changes. The mark, the turn and the crop each leave the others as they are.
 #[derive(Clone, Copy)]
 enum Change<'a> {
     Mark(Option<&'a Mark>),
     Orientation(Option<u16>),
+    Crop(Option<Crop>),
 }
 
 impl Change<'_> {
     fn clears(self) -> bool {
-        matches!(self, Change::Mark(None) | Change::Orientation(None))
+        matches!(
+            self,
+            Change::Mark(None) | Change::Orientation(None) | Change::Crop(None)
+        )
     }
 }
 
@@ -542,6 +667,10 @@ fn with_change(xml: Option<&str>, change: Change) -> io::Result<Option<String>> 
     };
     let (bom, body) = split_bom(xml);
     let doc = parse(body)?;
+    if matches!(change, Change::Crop(_)) && doc.crop() == Some(SavedCrop::Tilted) {
+        let why = "another app tilted its crop, and Cerno leaves a tilted crop as it is";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
     let created = doc.flag(Field::Created);
     let new = edit(body, &doc, created, change);
     // Nothing else is left only when the file is the one Cerno made, apart from white space. Another
@@ -638,6 +767,25 @@ fn orientation_values(doc: &Doc, orientation: Option<u16>) -> Vec<(Field, Option
     ]
 }
 
+/// The fields a crop changes, and what each holds after. None takes the field out.
+fn crop_values(doc: &Doc, crop: Option<Crop>) -> Vec<(Field, Option<String>)> {
+    // Another app may have switched its crop off, and there's nothing to clear then.
+    if crop.is_none() && doc.crop().is_none() && !doc.flag(Field::AddedCrs) {
+        return Vec::new();
+    }
+    let edges = crop.map(|crop| crop.edges().map(|edge| edge.to_string()));
+    let mut values = vec![
+        (Field::HasCrop, flag(crop.is_some())),
+        (Field::CropAngle, crop.map(|_| "0".to_owned())),
+    ];
+    for (i, field) in Field::EDGES.into_iter().enumerate() {
+        values.push((field, edges.as_ref().map(|edges| edges[i].clone())));
+    }
+    let added = doc.flag(Field::AddedCrs) || values.iter().any(|(field, _)| doc.declares(*field));
+    values.insert(0, (Field::AddedCrs, flag(crop.is_some() && added)));
+    values
+}
+
 /// A flag's value: a flag that's off isn't written.
 fn flag(on: bool) -> Option<String> {
     on.then(|| "True".to_owned())
@@ -645,21 +793,27 @@ fn flag(on: bool) -> Option<String> {
 
 /// The text of `xml` with the fields that `change` is about changed.
 fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
-    // Cerno's own fields stay while the photo has a mark or a turn.
-    let (mut values, stays) = match change {
-        Change::Mark(mark) => (
-            mark_values(doc, mark),
-            mark.is_some() || doc.orientation().is_some(),
-        ),
-        Change::Orientation(o) => (
-            orientation_values(doc, o),
-            o.is_some() || doc.mark().is_some(),
-        ),
+    let mut after = doc.fields();
+    let mut values = match change {
+        Change::Mark(mark) => {
+            after.mark = mark.cloned();
+            mark_values(doc, mark)
+        }
+        Change::Orientation(orientation) => {
+            after.orientation = orientation;
+            orientation_values(doc, orientation)
+        }
+        Change::Crop(crop) => {
+            after.crop = crop.map(SavedCrop::Straight);
+            crop_values(doc, crop)
+        }
     };
+    // Cerno's own fields stay while the photo has a mark, a turn or a crop.
+    let stays = after != Fields::default();
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
-        // Another app may have removed the mark or the turn that these were for.
-        for field in [Field::AddedXmp, Field::RatingBefore, Field::AddedTiff] {
+        // Another app may have removed the mark, the turn or the crop that these were for.
+        for field in (ADDED.map(|(_, field)| field).into_iter()).chain([Field::RatingBefore]) {
             if values.iter().all(|(f, _)| *f != field) {
                 values.push((field, None));
             }
@@ -675,12 +829,10 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     // which one is Cerno's.
     let alone = |ns: &str| doc.declared.iter().filter(|(uri, _)| uri == ns).count() == 1;
     let goes = |ns: &str| {
-        let ours = match ns {
-            CERNO_NS => true,
-            XMP_NS => doc.flag(Field::AddedXmp) && alone(ns),
-            TIFF_NS => doc.flag(Field::AddedTiff) && alone(ns),
-            _ => false,
-        };
+        let ours = ns == CERNO_NS
+            || ADDED
+                .into_iter()
+                .any(|(added, field)| added == ns && doc.flag(field) && alone(ns));
         ours && doc.other_uses(ns) == 0 && !Field::ALL.into_iter().any(|f| f.ns() == ns && there(f))
     };
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
@@ -770,6 +922,7 @@ fn prefix_for(
     let usual = match ns {
         XMP_NS => "xmp",
         TIFF_NS => "tiff",
+        CRS_NS => "crs",
         _ => "cerno",
     };
     let taken = |p: &str| declared.iter().any(|(q, _)| q == p);
@@ -1458,5 +1611,295 @@ mod tests {
         assert_eq!(mark_of(&xml), Some(Mark::Delete));
         let again = set(&xml, Some(Mark::Delete)).unwrap();
         assert!(again.contains(r#"xmp:Rating=" -1 ""#), "{again}");
+    }
+
+    fn crop_of(xml: &str) -> Option<SavedCrop> {
+        fields(xml).unwrap().crop
+    }
+
+    fn cropped(xml: &str, crop: Option<Crop>) -> Option<String> {
+        with_crop(Some(xml), crop).unwrap()
+    }
+
+    fn crop(edges: [f64; 4]) -> Crop {
+        Crop::new(edges).unwrap()
+    }
+
+    /// The change that takes away what `change` gave.
+    fn clear(change: Change) -> Change<'static> {
+        match change {
+            Change::Mark(_) => Change::Mark(None),
+            Change::Orientation(_) => Change::Orientation(None),
+            Change::Crop(_) => Change::Crop(None),
+        }
+    }
+
+    /// Shaped like a sidecar from Lightroom, with its crop tilted by `angle`. The settings around the
+    /// crop's fields aren't Cerno's, and neither are those of the look inside.
+    fn lightroom(angle: &str) -> String {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0-c000 1.000000">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   tiff:Make="FUJIFILM"
+   tiff:Orientation="8"
+   crs:Version="17.0"
+   crs:Exposure2012="+0.35"
+   crs:CropTop="0.064286"
+   crs:CropLeft="0.125"
+   crs:CropBottom="0.935714"
+   crs:CropRight="0.75"
+   crs:CropAngle="{angle}"
+   crs:CropConstrainToWarp="0"
+   crs:HasCrop="True"
+   crs:HasSettings="True">
+   <crs:Look>
+    <rdf:Description crs:Name="Provia" crs:HasCrop="False" crs:CropLeft="0.5"/>
+   </crs:Look>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#
+        )
+    }
+
+    #[test]
+    fn a_crop_reads_back_and_the_new_sidecar_goes_once_it_is_cleared() {
+        assert_eq!(with_crop(None, None).unwrap(), None);
+        let first = crop([0.1, 0.05, 0.8, 0.95]);
+        let xml = with_crop(None, Some(first)).unwrap().unwrap();
+        for field in [
+            r#"cerno:Created="True""#,
+            r#"crs:HasCrop="True""#,
+            r#"crs:CropLeft="0.1""#,
+            r#"crs:CropTop="0.05""#,
+            r#"crs:CropRight="0.8""#,
+            r#"crs:CropBottom="0.95""#,
+            r#"crs:CropAngle="0""#,
+        ] {
+            assert_eq!(xml.matches(field).count(), 1, "{field} in {xml}");
+        }
+        assert_eq!(crop_of(&xml), Some(SavedCrop::Straight(first)));
+        let second = crop([0.0, 0.333_333, 0.000_001, 1.0]);
+        let xml = cropped(&xml, Some(second)).unwrap();
+        assert_eq!(crop_of(&xml), Some(SavedCrop::Straight(second)));
+        assert_eq!(cropped(&xml, None), None);
+    }
+
+    #[test]
+    fn another_apps_crop_is_read_however_its_written() {
+        let theirs = SavedCrop::Straight(crop([0.125, 0.064_286, 0.75, 0.935_714]));
+        for angle in ["0", "0.0", "-0"] {
+            assert_eq!(crop_of(&lightroom(angle)), Some(theirs), "{angle}");
+        }
+        for angle in ["1.25", "-0.03"] {
+            assert_eq!(crop_of(&lightroom(angle)), Some(SavedCrop::Tilted));
+        }
+        let elements = wrap(
+            &format!(r#"xmlns:c="{CRS_NS}""#),
+            "<c:HasCrop>True</c:HasCrop><c:CropLeft> 0.125 </c:CropLeft>\
+             <c:CropTop>0.064286</c:CropTop><c:CropRight>0.75</c:CropRight>\
+             <c:CropBottom>0.935714</c:CropBottom>",
+        );
+        assert_eq!(crop_of(&elements), Some(theirs), "with no angle");
+        assert_eq!(crop_of(BRIDGE), None);
+    }
+
+    #[test]
+    fn a_crop_that_is_off_or_has_no_usable_edges_is_none() {
+        let theirs = lightroom("0");
+        for (from, to) in [
+            (r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#),
+            (r#"crs:HasCrop="True""#, ""),
+            (r#"crs:CropLeft="0.125""#, ""),
+            (r#"crs:CropLeft="0.125""#, r#"crs:CropLeft="0.75""#),
+            (r#"crs:CropBottom="0.935714""#, r#"crs:CropBottom="low""#),
+            (r#"crs:CropAngle="0""#, r#"crs:CropAngle="level""#),
+            (r#"crs:CropAngle="0""#, r#"crs:CropAngle="NaN""#),
+            (r#"crs:CropAngle="0""#, r#"crs:CropAngle="inf""#),
+        ] {
+            let off = theirs.replacen(from, to, 1);
+            assert_ne!(off, theirs);
+            assert_eq!(crop_of(&off), None, "{to}");
+            // There is nothing to clear, and a new crop can take its place.
+            assert_eq!(cropped(&off, None).as_ref(), Some(&off));
+            let new = crop([0.2, 0.3, 0.4, 0.5]);
+            let again = cropped(&off, Some(new)).unwrap();
+            assert_eq!(crop_of(&again), Some(SavedCrop::Straight(new)), "{to}");
+        }
+        // The same goes for a tilted crop, but its corners can be in either order.
+        let tilted = lightroom("40");
+        for (from, to, is) in [
+            (r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, None),
+            (r#"crs:CropLeft="0.125""#, "", None),
+            (
+                r#"crs:CropLeft="0.125""#,
+                r#"crs:CropLeft="0.99""#,
+                Some(SavedCrop::Tilted),
+            ),
+        ] {
+            let changed = tilted.replacen(from, to, 1);
+            assert_ne!(changed, tilted);
+            assert_eq!(crop_of(&changed), is, "{to}");
+            let new = with_crop(Some(&changed), Some(crop([0.2, 0.3, 0.4, 0.5])));
+            assert_eq!(new.is_err(), is.is_some(), "{to}");
+        }
+    }
+
+    #[test]
+    fn cropping_and_clearing_gives_back_another_apps_bytes() {
+        let ours = crop([0.25, 0.0, 1.0, 0.5]);
+        let with_crs = BRIDGE.replace(
+            r#"   xmp:Rating="3""#,
+            &format!(
+                "    xmlns:crs=\"{CRS_NS}\"\n   crs:Exposure2012=\"+0.35\"\n   xmp:Rating=\"3\""
+            ),
+        );
+        for original in [BRIDGE, NO_XMP, &digikam("2"), &with_crs] {
+            let once = cropped(original, Some(ours)).unwrap();
+            assert_eq!(crop_of(&once), Some(SavedCrop::Straight(ours)));
+            assert!(!once.contains("cerno:Created"), "{once}");
+            let again = cropped(&once, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
+            assert_eq!(cropped(&again, None).as_deref(), Some(original));
+        }
+    }
+
+    /// Some apps write a description for each namespace, as exiftool does.
+    #[test]
+    fn a_namespace_another_description_uses_too_still_gives_back_its_bytes() {
+        let used = [TIFF_NS, CRS_NS, XMP_NS].map(|ns| {
+            format!("  <rdf:Description rdf:about=\"\" xmlns:n=\"{ns}\" n:Theirs=\"1\"/>\n")
+        });
+        let theirs = NO_XMP.replace(" </rdf:RDF>", &format!("{} </rdf:RDF>", used.concat()));
+        for change in [
+            Change::Mark(Some(&Mark::Delete)),
+            Change::Orientation(Some(6)),
+            Change::Crop(Some(crop([0.1, 0.1, 0.9, 0.9]))),
+        ] {
+            let new = with_change(Some(&theirs), change).unwrap().unwrap();
+            assert_ne!(new, theirs);
+            let back = with_change(Some(&new), clear(change)).unwrap();
+            assert_eq!(back.as_ref(), Some(&theirs), "{new}");
+        }
+    }
+
+    #[test]
+    fn a_crop_over_lightrooms_changes_only_the_crops_own_fields() {
+        let theirs = lightroom("0");
+        let new = cropped(&theirs, Some(crop([0.2, 0.3, 0.4, 0.5]))).unwrap();
+        let expected = theirs
+            .replacen("\"0.064286\"", "\"0.3\"", 1)
+            .replacen("\"0.125\"", "\"0.2\"", 1)
+            .replacen("\"0.935714\"", "\"0.5\"", 1)
+            .replacen("\"0.75\"", "\"0.4\"", 1);
+        assert_eq!(new, expected);
+
+        let mut without = theirs;
+        for field in [
+            "CropTop=\"0.064286\"",
+            "CropLeft=\"0.125\"",
+            "CropBottom=\"0.935714\"",
+            "CropRight=\"0.75\"",
+            "CropAngle=\"0\"",
+            "HasCrop=\"True\"",
+        ] {
+            without = without.replacen(&format!("\n   crs:{field}"), "", 1);
+        }
+        assert_eq!(cropped(&new, None), Some(without));
+    }
+
+    #[test]
+    fn a_tilted_crop_is_left_as_it_is() {
+        let theirs = lightroom("1.25");
+        for new in [None, Some(crop([0.2, 0.3, 0.4, 0.5]))] {
+            let err = with_crop(Some(&theirs), new).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("tilted"), "{err}");
+        }
+        // A mark and a turn go beside it.
+        let marked = set(&theirs, Some(Mark::Delete)).unwrap();
+        let both = turned(&marked, Some(3)).unwrap();
+        assert_eq!(crop_of(&both), Some(SavedCrop::Tilted));
+        let back = turned(&both, Some(8)).unwrap();
+        assert_eq!(set(&back, None), Some(theirs));
+    }
+
+    #[test]
+    fn a_mark_a_turn_and_a_crop_are_each_cleared_without_changing_the_others() {
+        let changes = [
+            Change::Mark(Some(&Mark::Delete)),
+            Change::Orientation(Some(6)),
+            Change::Crop(Some(crop([0.1, 0.05, 0.8, 0.95]))),
+        ];
+        let make = |original: Option<&str>, changes: &[Change]| {
+            changes
+                .iter()
+                .fold(original.map(str::to_owned), |xml, change| {
+                    with_change(xml.as_deref(), *change).unwrap()
+                })
+        };
+        for original in [None, Some(BRIDGE), Some(NO_XMP), Some(&digikam("2"))] {
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let mut xml = make(original, &changes);
+                for (gone, i) in (1..).zip(order) {
+                    let before = fields(xml.as_deref().unwrap()).unwrap();
+                    xml = with_change(xml.as_deref(), clear(changes[i])).unwrap();
+                    let expected = match i {
+                        0 => Fields {
+                            mark: None,
+                            ..before
+                        },
+                        1 => Fields {
+                            orientation: None,
+                            ..before
+                        },
+                        _ => Fields {
+                            crop: None,
+                            ..before
+                        },
+                    };
+                    if gone < changes.len() {
+                        let xml = xml.as_deref().unwrap();
+                        assert_eq!(fields(xml).unwrap(), expected);
+                        let created = xml.contains("cerno:Created");
+                        assert_eq!(created, original.is_none(), "{xml}");
+                    }
+                }
+                assert_eq!(xml.as_deref(), original, "cleared in the order {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crop_another_app_removed_leaves_nothing_of_cernos_behind() {
+        let marked = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let mut both = cropped(&marked, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
+        while let Some(at) = both.find("\n   crs:") {
+            let end = at + 1 + both[at + 1..].find(['\n', '/']).unwrap();
+            both.replace_range(at..end, "");
+        }
+        assert!(both.contains("cerno:AddedCrs"), "{both}");
+        assert_eq!(set(&both, None), None);
+    }
+
+    #[test]
+    fn another_apps_crs_field_keeps_the_namespace_cerno_declared() {
+        let ours = cropped(NO_XMP, Some(crop([0.1, 0.1, 0.9, 0.9]))).unwrap();
+        let shared = ours.replace(
+            r#"crs:HasCrop="True""#,
+            r#"crs:HasCrop="True" crs:Exposure2012="+0.35""#,
+        );
+        let left = cropped(&shared, None).unwrap();
+        assert!(left.contains("xmlns:crs") && left.contains("crs:Exposure2012"));
+        assert!(!left.contains("cerno") && !left.contains("Crop"), "{left}");
     }
 }

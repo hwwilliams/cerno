@@ -233,7 +233,7 @@ mod linux {
     /// Writes a new sidecar, reads it back, then changes the mark in it. Gives the mark read back.
     fn mark_twice(photo: &Photo) -> Option<Mark> {
         write_mark(photo, Some(&Mark::Delete)).expect("the mark is written");
-        let (read, _) = read_sidecar(photo).expect("the sidecar is read");
+        let read = read_sidecar(photo).expect("the sidecar is read").mark;
         let to = Mark::Move("./picks".to_owned());
         write_mark(photo, Some(&to)).expect("the mark is changed");
         read
