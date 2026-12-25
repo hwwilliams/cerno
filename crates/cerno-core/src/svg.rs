@@ -8,15 +8,17 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::{Color, Pixmap, Transform};
 use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
 
+use crate::flat::without_alpha;
 use crate::picture::{Size, invalid, pixel_count};
-use crate::thumb::Rgb;
+use crate::thumb::{Rgb, fit};
 use crate::view_only::For;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -44,13 +46,19 @@ const MOST_WAIT: Duration = Duration::from_secs(20);
 fn most_memory(whom: For) -> u64 {
     match whom {
         For::Picture => 2 << 30,
-        For::Thumbnail => 1 << 30,
+        For::Thumbnail => 512 << 20,
     }
 }
 
 /// The program to start as the helper. Unset in tests and other programs, which draw the SVG
 /// themselves.
 static PROGRAM: OnceLock<OsString> = OnceLock::new();
+
+/// Set once Cerno closes.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// How often a wait for the helper looks at whether Cerno closes.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// A drawn SVG, and its width and height at 100%.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,6 +71,11 @@ pub(crate) struct Drawn {
 pub fn use_helper(program: impl Into<OsString>) {
     // Set already means that a helper is in use.
     let _ = PROGRAM.set(program.into());
+}
+
+/// Ends the helpers for good, as Cerno closes, so that a slow SVG doesn't keep it open.
+pub fn stop_helpers() {
+    CLOSING.store(true, Ordering::Relaxed);
 }
 
 /// Does the helper's work when `args`, without the program's name, ask for it. Gives the code to quit
@@ -78,8 +91,8 @@ pub fn run_helper(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
         return Some(1);
     };
     limit(memory);
-    let answer = to_bytes(draw(io::stdin().lock(), wanted));
-    match io::stdout().lock().write_all(&answer) {
+    let drawn = draw(io::stdin().lock(), wanted);
+    match write_answer(io::stdout().lock(), drawn) {
         Ok(()) => Some(0),
         Err(_) => Some(1),
     }
@@ -126,18 +139,21 @@ fn ask_helper(program: &OsStr, svg: File, wanted: Size, memory: u64) -> io::Resu
     let mut output = helper.stdout.take().expect("its output is a pipe");
     let (sender, receiver) = channel();
     // Ends when the helper does, which closes the pipe.
-    std::thread::spawn(move || {
-        let mut answer = Vec::new();
-        let read = output.read_to_end(&mut answer).map(|_| answer);
-        let _ = sender.send(read);
-    });
-    let answer = receiver.recv_timeout(MOST_WAIT);
-    if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+    std::thread::spawn(move || sender.send(read_answer(&mut output)));
+    let start = Instant::now();
+    let answer = loop {
+        let answer = receiver.recv_timeout(LOOK);
+        let waiting = matches!(answer, Err(RecvTimeoutError::Timeout));
+        if !waiting || start.elapsed() > MOST_WAIT || CLOSING.load(Ordering::Relaxed) {
+            break answer;
+        }
+    };
+    if answer.is_err() {
         let _ = helper.kill();
     }
     let done = helper.wait()?;
     match answer {
-        Ok(answer) if done.success() => from_bytes(&answer?).map_err(invalid),
+        Ok(answer) if done.success() => answer.map_err(invalid),
         // It ended by itself, and not at a limit.
         Ok(_) if done.code().is_some() => Err(invalid("the SVG can't be drawn".into())),
         _ => Err(invalid(
@@ -163,23 +179,22 @@ fn draw(svg: impl Read, wanted: Size) -> Result<Drawn, Error> {
     let tree = Tree::from_str(&text, &Options::default(), &resolvers)?;
     let (width, height) = (tree.size().width(), tree.size().height());
     let own = width.max(height);
-    let sized = |long: f32| {
-        let side = |side: f32| ((side / own * long).round() as u32).max(1);
-        (side(width), side(height))
-    };
-    let full = sized(own.clamp(LEAST_LONG, MOST_LONG));
-    let (w, h) = sized(wanted.long(full) as f32);
+    // At least 1 px on the short side.
+    let full = [width, height].map(|side| side / own * own.clamp(LEAST_LONG, MOST_LONG));
+    let full = full.map(|side| (side.round() as u32).max(1));
+    let full = (full[0], full[1]);
+    let (w, h) = fit(full.0, full.1, wanted.long(full));
     pixel_count(w as usize, h as usize)?;
     let mut drawn = Pixmap::new(w, h).ok_or("the picture is too big to show")?;
     drawn.fill(Color::WHITE);
     let scale = Transform::from_scale(w as f32 / width, h as f32 / height);
     resvg::render(&tree, scale, &mut drawn.as_mut());
-    // On white, so nothing is see-through.
-    let (pixels, _) = drawn.data().as_chunks::<4>();
+    let mut pixels = drawn.take();
+    without_alpha(&mut pixels);
     let rgb = Rgb {
         width: w,
         height: h,
-        pixels: pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect(),
+        pixels,
     };
     Ok(Drawn { rgb, full })
 }
@@ -255,37 +270,44 @@ fn from_text(text: &OsStr) -> Option<Size> {
     Some(Size { within, scale })
 }
 
-/// What the helper writes: a 1, four sizes and the pixels. Or a 0 and what went wrong.
-fn to_bytes(drawn: Result<Drawn, Error>) -> Vec<u8> {
+/// Writes the helper's answer: a 1, four sizes and the pixels. Or a 0 and what went wrong.
+fn write_answer(mut to: impl Write, drawn: Result<Drawn, Error>) -> io::Result<()> {
     match drawn {
         Ok(Drawn { rgb, full }) => {
             let sizes = [rgb.width, rgb.height, full.0, full.1].map(u32::to_le_bytes);
-            [&[1], sizes.as_flattened(), &rgb.pixels].concat()
+            to.write_all(&[1])?;
+            to.write_all(sizes.as_flattened())?;
+            to.write_all(&rgb.pixels)?;
         }
-        Err(e) => [&[0], e.to_string().as_bytes()].concat(),
+        Err(e) => {
+            to.write_all(&[0])?;
+            to.write_all(e.to_string().as_bytes())?;
+        }
     }
+    to.flush()
 }
 
-fn from_bytes(answer: &[u8]) -> Result<Drawn, Error> {
-    let cut_off = "the helper's answer is cut off";
-    let (&drew, rest) = answer.split_first().ok_or(cut_off)?;
-    if drew == 0 {
-        return Err(String::from_utf8_lossy(rest).into());
+fn read_answer(mut from: impl Read) -> Result<Drawn, Error> {
+    let mut drew = [0];
+    from.read_exact(&mut drew)?;
+    if drew == [0] {
+        let mut why = String::new();
+        from.read_to_string(&mut why)?;
+        return Err(why.into());
     }
-    let (sizes, pixels) = rest.split_at_checked(16).ok_or(cut_off)?;
-    let size = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|i| sizes[at * 4 + i]));
-    let (width, height) = (size(0), size(1));
-    if pixels.len() != pixel_count(width as usize, height as usize)? * 3 {
-        return Err(cut_off.into());
-    }
+    let mut sizes = [[0; 4]; 4];
+    from.read_exact(sizes.as_flattened_mut())?;
+    let [width, height, full_width, full_height] = sizes.map(u32::from_le_bytes);
+    let mut pixels = vec![0; pixel_count(width as usize, height as usize)? * 3];
+    from.read_exact(&mut pixels)?;
     let rgb = Rgb {
         width,
         height,
-        pixels: pixels.to_vec(),
+        pixels,
     };
     Ok(Drawn {
         rgb,
-        full: (size(2), size(3)),
+        full: (full_width, full_height),
     })
 }
 
@@ -398,12 +420,17 @@ mod tests {
             },
             full: (4096, 2048),
         };
-        let bytes = to_bytes(Ok(picture()));
-        assert_eq!(from_bytes(&bytes).unwrap(), picture());
+        let written = |drawn| {
+            let mut bytes = Vec::new();
+            write_answer(&mut bytes, drawn).unwrap();
+            bytes
+        };
+        let bytes = written(Ok(picture()));
+        assert_eq!(read_answer(&bytes[..]).unwrap(), picture());
         for end in 0..bytes.len() {
-            assert!(from_bytes(&bytes[..end]).is_err(), "{end}");
+            assert!(read_answer(&bytes[..end]).is_err(), "{end}");
         }
-        let error = from_bytes(&to_bytes(Err("why".into()))).unwrap_err();
+        let error = read_answer(&written(Err("why".into()))[..]).unwrap_err();
         assert_eq!(error.to_string(), "why");
         let size = Size {
             within: [u32::MAX, 7],
