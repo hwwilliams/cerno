@@ -1480,7 +1480,8 @@ pub(crate) mod tests {
         assert_eq!(marks.applied_crop(&row.key), crops[1]);
         // Undo takes back the mark alone.
         undo(&mut marks);
-        marks.when_written().recv().unwrap();
+        let written = marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
         let fields = read_sidecar(&row.photo).unwrap();
         assert_eq!(fields.mark, None);
         assert_eq!(fields.crop, crops[1].map(SavedCrop::Straight));
