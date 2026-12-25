@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Puts a photo's picture on the clipboard (D-182). egui copies images with the same version, but on
-# the window's thread, which a big picture would hold up for seconds.
+# the window's thread, which a 40 MP picture would hold up for about a second.
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 cerno-core = { path = "../cerno-core" }
 # Checks for a newer version, and installs it (D-134, D-135).
