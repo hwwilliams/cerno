@@ -61,7 +61,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-41 | A move mark stores the target's folder as written in Settings (`./picks`), not its key number. |
 | D-42 | When the last mark or crop on a photo is cleared, Cerno removes its own fields from the sidecar. It deletes the file only if Cerno created it and nothing else is left in it. |
 | D-43 | Stepping back to Free clears the box, so a free crop always starts with a drag. |
-| D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. GIFs are left out of all of them (D-180). |
+| D-44 | The export dialog offers this photo, the selected photos, each Show group that has photos (unmarked, marked for delete, each move target), and all photos in view. View-only files are left out of all of them (D-180). |
 | D-45 | An export folder that starts with `./` is inside each photo's own folder. When a file with the export name already exists, a number is added by default. Skip and Replace are the other choices. Replace never overwrites a photo's own files. |
 | D-46 | Export file names come from a pattern in Settings. When two photos would get the same name, a setting decides whether a number is added to the end or the export is blocked. |
 | D-47 | Export runs in the background with a progress bar, so culling can go on. A Stop button beside the bar finishes the photo it's on and keeps the files already saved. Closing Cerno does the same. One export runs at a time, and it can hold any number of photos. |
@@ -118,7 +118,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-98 | A small square marks where the camera focused. F shows or hides it, and a switch in Settings under Viewing decides whether it shows when Cerno starts (user, 2026-12-24). The switch is on by default. Cerno reads the point from `FocusPixel` in the Fujifilm maker notes. Shift+Z zooms to 100% centred on that point. A photo with no focus point shows no square, and Shift+Z then zooms like Z. |
 | D-99 | Frames from one burst or bracket are grouped in the strip and grid. Cerno groups them by `SequenceNumber` in the Fujifilm maker notes. The next photo in the same folder joins a group when its number is higher than the one before. The frames that are left stay a group when the first one is gone (user, 2026-12-22). `ImageCount`, the camera's own count of its photos, tells one burst from the next. D-131 covers edited copies. The status bar shows a grouped frame's place, such as "Burst 2 of 5". |
 | D-100 | H shows clipped highlights. A pixel whose red, green and blue are all at full brightness shows in solid red. It reads the picture on screen, and stays on while stepping until H is pressed again. |
-| D-101 | U goes to the next unmarked photo in view, and Shift+U to the previous one. Both pass over a duplicate (D-86) and a GIF (D-180), since they can't be marked. The filter stays as it is. When no unmarked photo is left in that direction, the photo stays and a message at the bottom of the window says so. |
+| D-101 | U goes to the next unmarked photo in view, and Shift+U to the previous one. Both pass over a duplicate (D-86) and a view-only file (D-180), since they can't be marked. The filter stays as it is. When no unmarked photo is left in that direction, the photo stays and a message at the bottom of the window says so. |
 | D-102 | Right-clicking the picture or a thumbnail opens a menu. It has "Open with the default app" and "Show in folder" for each file of the photo, so a pair lists its RAF and its JPEG. "Show in folder" selects the file where the file manager supports it. |
 | D-103 | Cerno watches the folders in view. A photo that another app adds joins the strip or grid in its sorted place, and one that another app removes leaves it. A sidecar that another app changes is read again, and the photo's mark and turn follow it. A photo file that another app changes gets a new picture and a new thumbnail. |
 | D-104 | Cerno keeps the last photo viewed in each folder in the cache (D-95). Selecting the folder again, or starting Cerno on it, returns to that photo. When that photo is gone or the cache was emptied, the view starts at the first photo. |
@@ -194,7 +194,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-177 | The top bar has buttons for the two layouts, full view, export, Settings and the key list (#309). Each one does what its key does and shows that key under the mouse, because nothing else on screen says how to reach Settings or the key list. The window gets no smaller than 720 × 480, so the buttons fit. |
 | D-178 | Every shutter speed shows with its unit, such as "1/250 s" and "2.5 s", because "1/5" next to a photo reads like "photo 1 of 5" (user, 2026-12-25). Settings has two other ways to write them: "1/250 sec" with "2.5 sec", and `1/250` with `2.5"`, which is close to how darktable writes them. darktable uses a double prime (″), and Cerno's typeface has none (D-110). The choice holds wherever Cerno shows a shutter speed. |
 | D-179 | The status bar leaves the current photo's file name, file kind, shutter, aperture and ISO to the shot details (D-117), because a second copy right below the picture is noise (user, 2026-12-25). It keeps the photo's subfolder, its place in its burst (D-99), the warning about a duplicate name (D-72) and a mark that no key is lit for (D-121). The photo's place in the view gets its room before the names of the mark keys, and before the keys that aren't lit. So it shows in the smallest window (D-177) with nine move targets set. The subfolder, the burst and the warning come before those too, but a narrow window can cut them short. |
-| D-180 | Cerno shows GIF files, so that a folder of pictures that has nothing to do with culling shows them too (user, 2026-12-25). A GIF is view-only: it can't be marked, turned or exported, and the UI says why when a key would mark or turn it. Apply never moves or deletes one. A GIF is an item of its own and has no sidecar, even when a RAF or a JPEG has its base name. In a view of one folder, it comes right after them then. Only its first frame shows, and see-through areas show as white. |
+| D-180 | Cerno shows GIF and PNG files, so that a folder of pictures that has nothing to do with culling shows them too (user, 2026-12-25). These files are view-only: they can't be marked, turned or exported, and the UI says why when a key would mark or turn one. Apply never moves or deletes one. Each is an item of its own and has no sidecar, even when a RAF or a JPEG has its base name. In a view of one folder, it comes right after them then. See-through areas show as white, and only the first frame of an animated file shows. A PNG with a color profile of its own is converted to sRGB, and one whose EXIF gives an orientation shows upright. |
 
 ## Scope
 
@@ -221,7 +221,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Film recipes, named in Settings and shown on the photos that match (D-58) |
 | Next | Border, with shot details as text (D-56) |
 | Next | Open a photo in Cerno from the file manager (D-176) |
-| Next | GIF files as still pictures, to look at only (D-180) |
+| Next | GIF, PNG, WebP and SVG files as still pictures, to look at only (D-180) |
+| Next | BMP and ICO files, to look at only, and JPEGs whose names end in `.jfif` or `.jpe` |
 | Later | Ratings and color labels |
 | Later | Collage: combine the selected photos into one image |
 | Later | Border text beside the photo, in a wide left or right border |
@@ -230,7 +231,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
 | Later | Windows support, with an installer |
-| Later | Photos in more formats: HEIF, other cameras' raw files, DNG, TIFF, PNG, WebP, AVIF and JPEG XL |
+| Later | Photos in more formats: HEIF, other cameras' raw files, DNG, TIFF, AVIF and JPEG XL |
+| Later | Mark and export PNG and WebP files |
 | Later | Play animated GIFs |
 | Later | Show the focus point, and zoom to it (D-98) |
 | Later | Group bursts and brackets in the strip and grid (D-99, D-131) |

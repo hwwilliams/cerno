@@ -4,13 +4,14 @@
 use std::io;
 use std::path::Path;
 
-use crate::gif::first_frame;
 use crate::thumb::Rgb;
+use crate::{gif, png};
 
 /// A format that can only be looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     Gif,
+    Png,
 }
 
 impl Format {
@@ -18,6 +19,7 @@ impl Format {
     pub(crate) fn of(ext: &str) -> Option<Format> {
         match ext {
             "gif" => Some(Format::Gif),
+            "png" => Some(Format::Png),
             _ => None,
         }
     }
@@ -26,6 +28,7 @@ impl Format {
     pub fn name(self) -> &'static str {
         match self {
             Format::Gif => "GIF",
+            Format::Png => "PNG",
         }
     }
 }
@@ -34,6 +37,7 @@ impl Format {
 /// file gives its first frame.
 pub(crate) fn picture(format: Format, path: &Path) -> io::Result<Rgb> {
     match format {
-        Format::Gif => first_frame(path),
+        Format::Gif => gif::first_frame(path),
+        Format::Png => png::whole(path),
     }
 }

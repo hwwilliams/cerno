@@ -125,7 +125,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 └───────────────────────────────────────────────────────┘
 ```
 
-A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a GIF and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a view-only file (D-180), such as "PNG", and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
@@ -169,7 +169,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 - A copy has to sort right after its frame, or after another copy of it. Files can be named so that other frames come in between, such as "101500", "101500-1", "101500-2" and then the copy "101500-edit". Cerno takes that copy for a photo of its own.
 - A copy whose original is gone is a frame like the others when it kept its number.
 - Any other photo with no number ends the group. The frames after it can form a group of their own.
-- A duplicate or a GIF is in no group and doesn't end one. The line breaks at one that sits between two frames.
+- A duplicate or a view-only file is in no group and doesn't end one. The line breaks at one that sits between two frames.
 - Cerno reads the numbers in the background after a folder opens. A group shows once it has read all of its frames and the photos right before and after them, so a group doesn't grow on screen as numbers come in. When the photo right before the group may be an edited copy, the group also waits for the frame before that copy (D-131). When a photo joins or leaves the folder, its group keeps its old places until Cerno has read the new numbers.
 
 ### Selecting photos
@@ -257,7 +257,7 @@ These work in the browser view and in full view.
 - In full view, a zoomed photo goes back to fit as it turns.
 - On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
 - Undo takes back marks only. The other key turns the photo back.
-- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate or a GIF can't be turned, and Cerno says so (D-86, D-180).
+- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate or a view-only file can't be turned, and Cerno says so (D-86, D-180).
 
 ### Side by side
 
@@ -346,7 +346,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 ### Export (dialog)
 
 E opens the export dialog. Nothing is written until Export is pressed.
-- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. GIFs are left out of the choices and their counts (D-180). When the current photo is a GIF, nothing is chosen unless there is a selection or a filter, and the dialog says that GIFs can't be exported. The selection is chosen first when there is one, then the group the filter shows.
+- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. View-only files are left out of the choices and their counts (D-180). When one is the current photo, nothing is chosen unless there is a selection or a filter. The dialog then says that files of its format can't be exported. The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
   - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
@@ -412,7 +412,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
-| U / Shift+U | Next / previous unmarked photo, passing over duplicates and GIFs, which can't be marked (D-101) |
+| U / Shift+U | Next / previous unmarked photo, passing over duplicates and view-only files, which can't be marked (D-101) |
 | [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |
