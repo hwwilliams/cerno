@@ -225,6 +225,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Later | Card import |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
 | Later | An AppImage for ARM64 Linux |
+| Later | Windows support, with an installer |
 | Later | Show the focus point, and zoom to it (D-98) |
 | Later | Group bursts and brackets in the strip and grid (D-99, D-131) |
 | Later | Show clipped highlights (D-100) |
