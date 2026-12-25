@@ -1,5 +1,6 @@
-//! Takes the folders the Mac asks Cerno to open (D-160). A folder dropped on the Dock icon, opened
-//! with Cerno from the Finder, or given to `open -a Cerno` comes in an Open Documents Apple Event.
+//! Takes the folders and photos the Mac asks Cerno to open (D-160, D-176). One dropped on the Dock
+//! icon, opened with Cerno from the Finder, or given to `open -a Cerno` comes in an Open Documents
+//! Apple Event.
 //! AppKit would pass that event on to the app delegate's `application:openURLs:` and
 //! `application:openFiles:`. winit's delegate has neither method, and winit stops when the
 //! delegate isn't its own. So this crate takes the event itself, with a handler that it installs as
@@ -22,7 +23,7 @@ use objc2_foundation::{
 };
 
 /// Calls `on_open` with the paths of each Open Documents event, in the order the system gives
-/// them. They are usually folders, but `open -a Cerno` sends files too.
+/// them. They are folders and photos, and `open -a Cerno` sends other files too.
 ///
 /// Call it on the main thread before the window's event loop starts, so that an event sent with
 /// Cerno's launch reaches `on_open` too. On any other thread it does nothing.
