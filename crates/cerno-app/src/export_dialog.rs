@@ -530,6 +530,12 @@ const WIDTH: f32 = 560.0;
 /// The room the line at the foot of the dialog and the space above it take.
 const FOOT: f32 = 48.0;
 
+/// The lines of text under the choices that the dialog leaves room for. Most summaries take two.
+const TEXT_LINES: f32 = 2.0;
+
+/// The least height the choices keep when there's a lot of text under them. The text then scrolls.
+const LEAST_CHOICES: f32 = 80.0;
+
 /// The choices for a file that has the export's name, and what the dialog calls each (D-45).
 const IF_EXISTS: [(IfExists, &str); 3] = [
     (IfExists::Number, "Add a number: _2, _3…"),
@@ -574,6 +580,11 @@ struct Open {
     /// The size of the first photo's picture, once it's been read.
     full: Option<FullSize>,
     names: NameCache,
+    /// The height of the choices and the text under them. It's set when the dialog opens, so no choice
+    /// moves the buttons or the dialog's edges (#347).
+    middle: Option<f32>,
+    /// The width of Export, with room for any number of the photos. It's set as `middle` is.
+    export_width: Option<f32>,
 }
 
 /// The size of a photo's picture, for the sizes the dialog offers.
@@ -658,6 +669,8 @@ impl ExportDialog {
                 field_now: false,
                 full: None,
                 names: NameCache::default(),
+                middle: None,
+                export_width: None,
             });
         }
         let running = self.is_running();
@@ -739,35 +752,54 @@ impl Open {
             .iter()
             .map(look::Warning::size)
             .chain(summary.iter().map(|s| s.size()));
-        let under: f32 = heights.map(|size| size.y + gap).sum();
+        let all_text: f32 = heights.map(|size| size.y + gap).sum();
         let used = ui.min_rect().height();
+        let room = (room.y - used - FOOT).max(0.0);
+        let middle = self.middle.map_or(room, |middle| middle.min(room));
+        let text = all_text.min((middle - LEAST_CHOICES).max(0.0));
         let before = self.picked.clone();
         self.field_now = false;
-        egui::ScrollArea::vertical()
-            .max_height((room.y - used - under - FOOT).max(0.0))
+        let top = ui.cursor().top();
+        let scrolled = egui::ScrollArea::vertical()
+            .max_height(middle - text)
             .show(ui, |ui| self.choices(ui, window, choices, &plan));
         if self.picked != before {
             ui.ctx().request_repaint();
         }
-        ui.add_space(8.0);
-        for warning in &warnings {
-            warning.show(ui);
-        }
-        if let Some(summary) = summary {
-            ui.label(summary);
-        }
+        let drawn = ui.cursor().top() - top - gap;
+        let kept = *self.middle.get_or_insert_with(|| {
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            let least = TEXT_LINES * line + gap;
+            scrolled.content_size.y + scrolled.inner + text.max(least)
+        });
+        // Longer text takes the space left here first, and then the choices scroll.
+        let left = kept.min(room) - text - drawn;
+        ui.add_space(8.0 + left.max(0.0));
+        dialog::list_area((text - gap).max(0.0))
+            .id_salt("export text")
+            .show(ui, |ui| {
+                for warning in &warnings {
+                    warning.show(ui);
+                }
+                if let Some(summary) = summary {
+                    ui.label(summary);
+                }
+            });
         ui.separator();
-        (self.foot(ui, &plan, running), plan)
+        (self.foot(ui, window, &plan, running), plan)
     }
 
-    /// The choices: the photos, the size, where the files go and what they're called.
+    /// The choices: the photos, the size, where the files go and what they're called. Gives the height
+    /// of the lines that don't show now but would with other choices.
     fn choices(
         &mut self,
         ui: &mut egui::Ui,
         window: &Window,
         choices: &[(Which, String)],
         plan: &Plan,
-    ) {
+    ) -> f32 {
+        let mut hidden = 0.0;
+        let gap = ui.spacing().item_spacing.y;
         let picked = &mut self.picked;
         let title = ui.label(look::bold_text("Photos"));
         let chosen = choices
@@ -830,12 +862,18 @@ impl Open {
                     self.field_now |= field.has_focus() || field.lost_focus();
                 }
             });
+        } else {
+            // A text box is a line of text with a margin of 2 over and under it.
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            hidden += (line + 4.0).max(ui.spacing().interact_size.y) + gap;
         }
         if let (Some(first), Some(_), 2..) = (first, full, plan.photos.len()) {
             ui.weak(format!(
                 "The sizes are those of {}, the first photo.",
                 first.name
             ));
+        } else if window.show.photos().len() > 1 {
+            hidden += ui.text_style_height(&egui::TextStyle::Body) + gap;
         }
 
         ui.add_space(12.0);
@@ -893,10 +931,17 @@ impl Open {
             })
             .response
             .labelled_by(title.id);
+        hidden
     }
 
     /// The line at the foot of the dialog: Export and Cancel, and what Export waits for.
-    fn foot(&mut self, ui: &mut egui::Ui, plan: &Plan, running: bool) -> Option<Click> {
+    fn foot(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: &Window,
+        plan: &Plan,
+        running: bool,
+    ) -> Option<Click> {
         let mut clicked = None;
         // One line high. By itself, it would take all the height that's left.
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
@@ -906,8 +951,17 @@ impl Open {
                 0 => "Export".to_owned(),
                 n => format!("Export {}", list::photos(n)),
             };
+            let width = *self.export_width.get_or_insert_with(|| {
+                let digits = window.show.photos().len().to_string().len();
+                // While the scan goes on, there may be many more photos.
+                let digits = digits.max(if window.looking.is_some() { 4 } else { 1 });
+                // 0 is the widest digit.
+                let widest = format!("Export {} photos", "0".repeat(digits));
+                look::button_width(ui, look::bold_text(&widest))
+            });
             let ready = plan.is_ready() && !running;
-            let export = ui.add_enabled(ready, look::finish_button(&text));
+            let export = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
+            let export = ui.add_enabled(ready, export);
             if export.clicked() {
                 clicked = Some(Click::Export);
             }
@@ -933,7 +987,7 @@ impl Open {
                 if self.ask {
                     let text = match ready {
                         true => "You changed the options. Export, or Cancel.",
-                        false => "You changed the options. Cancel leaves without exporting.",
+                        false => "You changed the options. Cancel drops them.",
                     };
                     look::Warning::new(ui, text, f32::INFINITY).show(ui);
                 } else if let Some(waiting) = plan.waiting {

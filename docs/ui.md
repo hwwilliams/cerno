@@ -362,6 +362,8 @@ E opens the export dialog. Nothing is written until Export is pressed.
 
 A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137). Export stays off until a running export finishes.
 
+The dialog keeps its size while it's open, and its buttons stay in place, whatever is picked or typed (#347). So it opens with a little space over the summary, which the custom size's fields and longer text can take. When that isn't enough, the choices scroll.
+
 ### Clear marks (dialog)
 
 The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
