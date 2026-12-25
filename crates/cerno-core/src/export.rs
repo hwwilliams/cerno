@@ -87,7 +87,7 @@ pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
 
 /// An error for a GIF, which can only be looked at (D-180).
 fn refuse_gif(photo: &Photo) -> io::Result<()> {
-    if photo.gif().is_some() {
+    if !photo.can_be_exported() {
         let why = "a GIF can't be exported";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }

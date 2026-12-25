@@ -27,9 +27,8 @@ fn decode(file: File) -> Result<Rgb, Error> {
     let (mut w, mut h) = (usize::from(decoder.width()), usize::from(decoder.height()));
     let global = decoder.global_palette().map(<[u8]>::to_vec);
     let frame = (decoder.read_next_frame()?).ok_or("the GIF has no picture")?;
-    let [left, top, frame_w, frame_h] =
+    let [mut left, mut top, frame_w, frame_h] =
         [frame.left, frame.top, frame.width, frame.height].map(usize::from);
-    let (mut left, mut top) = (left, top);
     // Some GIFs give no size of their own, or one too small for the frame. As in web browsers, the
     // frame is the whole picture then.
     if frame_w > w || frame_h > h {

@@ -291,9 +291,14 @@ fn files(row: &Row) -> impl Iterator<Item = &Path> {
     row.photo.images()
 }
 
-/// Whether the photo has a RAF or a JPEG that could have lost the other one of its pair.
-fn is_single(row: &Row) -> bool {
-    !row.duplicate && matches!(row.kind, Kind::Raf | Kind::Jpg)
+/// The kind of a photo that has the other file of a pair than one of this `kind`. A pair has none, and
+/// neither has a GIF, which never pairs (D-180).
+fn other_half(kind: Kind) -> Option<Kind> {
+    match kind {
+        Kind::Raf => Some(Kind::Jpg),
+        Kind::Jpg => Some(Kind::Raf),
+        Kind::RafJpg | Kind::Gif => None,
+    }
 }
 
 /// The row of the photo that was `was`. It goes by its files, since another photo can have its name.
@@ -313,9 +318,8 @@ pub fn row_of(rows: &[Row], path: &Path) -> Option<usize> {
     let kind = cerno_core::pair([path.to_path_buf()]).first()?.kind();
     let wanted = (path.parent(), path.file_stem());
     let other = |row: &Row| {
-        is_single(row)
-            && kind != Kind::Gif
-            && row.kind != kind
+        !row.duplicate
+            && other_half(kind) == Some(row.kind)
             && (row.key.parent(), row.key.file_stem()) == wanted
     };
     with_file(rows, path).or_else(|| rows.iter().position(other))
@@ -334,7 +338,9 @@ impl<'a> FindAgain<'a> {
         let by_file = rows
             .iter()
             .flat_map(|row| files(row).map(move |file| (file, row)));
-        let by_name = rows.iter().filter(|row| is_single(row));
+        let by_name = rows
+            .iter()
+            .filter(|row| !row.duplicate && other_half(row.kind).is_some());
         FindAgain {
             by_file: by_file.collect(),
             by_name: by_name.map(|row| (name_of(&row.key), row)).collect(),
@@ -348,7 +354,7 @@ impl<'a> FindAgain<'a> {
         let by_name = || {
             let kind = cerno_core::pair([was.key.clone()]).first()?.kind();
             let row = self.by_name.get(&name_of(&was.key))?;
-            (kind != Kind::Gif && row.kind != kind).then_some(*row)
+            (other_half(kind) == Some(row.kind)).then_some(*row)
         };
         by_file.or_else(by_name)
     }

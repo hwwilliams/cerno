@@ -9,9 +9,7 @@ use std::thread;
 use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
-use cerno_core::{
-    ExportFolder, Kind, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings,
-};
+use cerno_core::{ExportFolder, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings};
 
 use eframe::egui;
 
@@ -75,14 +73,14 @@ pub enum Which {
 impl Window<'_> {
     /// The photos in view that can be exported, which leaves out the GIFs (D-180).
     fn in_view(&self) -> impl Iterator<Item = &Row> {
-        (self.show.photos().iter()).filter(|row| row.kind != Kind::Gif)
+        (self.show.photos().iter()).filter(|row| row.photo.can_be_exported())
     }
 
     /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
     /// no photos isn't offered.
     pub fn photo_choices(&self) -> Vec<(Which, String)> {
         let mut choices = Vec::new();
-        if let Some(row) = self.current.filter(|row| row.kind != Kind::Gif) {
+        if let Some(row) = self.current.filter(|row| row.photo.can_be_exported()) {
             let this = Which::This(row.key.clone());
             choices.push((this, format!("This photo ({})", row.name)));
         }
