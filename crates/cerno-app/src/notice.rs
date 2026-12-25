@@ -76,6 +76,12 @@ impl Notice {
         self.add(text, true);
     }
 
+    /// The messages shown now, oldest first.
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
+        self.shown.iter().map(|shown| &*shown.text)
+    }
+
     fn add(&mut self, text: String, warning: bool) {
         self.shown.push(Shown {
             slot: None,
