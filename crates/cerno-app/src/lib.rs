@@ -7,6 +7,7 @@ pub mod bursts;
 mod changes;
 pub mod clear_dialog;
 pub mod clipped;
+pub mod copy_image;
 pub mod crash_warning;
 pub mod details;
 mod dialog;
