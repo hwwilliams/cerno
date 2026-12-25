@@ -1,7 +1,8 @@
 //! Cerno's logo in the top bar: the C and its dot, without the icon's square (D-96).
 //!
 //! It's drawn as shapes, so its edges are as sharp at any display scale. The numbers are those of
-//! `assets/logo/svg/cerno-mark-on-dark.svg`.
+//! `assets/logo/svg/cerno-mark-on-dark.svg`. The C takes the text's grey in place of the file's warm
+//! white, because the window's greys have no tint (D-109).
 
 use eframe::egui::{self, emath::GuiRounding};
 
