@@ -4314,8 +4314,7 @@ mod tests {
 
     /// Where the Apply marks dialog and its Apply button are.
     fn plan_and_apply(harness: &Harness<'_, App>) -> (egui::Rect, egui::Rect) {
-        let id = egui::Id::unique("apply marks");
-        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
         (dialog, harness.get_by_label("Apply 2 marks").rect())
     }
 
@@ -4555,24 +4554,15 @@ mod tests {
                 app.pick_filter(Filter::Target(list::full("./picks").into_owned()));
             }
             read_marks(&mut app);
-            let (tick, before, after) = match here {
-                true => (
-                    "Include marks in other folders (24)",
-                    "Apply 1 mark",
-                    "Apply 25 marks",
-                ),
-                false => (
-                    "Include marks in other folders (25)",
-                    "Apply",
-                    "Apply 25 marks",
-                ),
+            let (tick, before) = match here {
+                true => ("Include marks in other folders (24)", "Apply 1 mark"),
+                false => ("Include marks in other folders (25)", "Apply"),
             };
             let mut harness = plan_open(app, tick);
             harness.set_size(size.into());
             harness.run();
             let places = |harness: &Harness<'_, App>, apply: &str| {
-                let id = egui::Id::unique("apply marks");
-                let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+                let dialog = crate::dialog::rect(&harness.ctx, "apply marks");
                 let buttons = ["Back", apply].map(|label| harness.get_by_label(label).rect());
                 let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
                 assert!(window.contains_rect(dialog), "{dialog:?}");
@@ -4580,7 +4570,7 @@ mod tests {
                 (dialog, buttons)
             };
             let start = places(&harness, before);
-            for apply in [after, before] {
+            for apply in ["Apply 25 marks", before] {
                 harness.get_by_label(tick).click();
                 harness.run();
                 assert_eq!(places(&harness, apply), start, "{size:?} {filter} {here}");
@@ -5359,8 +5349,7 @@ mod tests {
 
     /// Where the Clear marks dialog and its two buttons are.
     fn clear_and_buttons(harness: &Harness<'_, App>) -> [egui::Rect; 3] {
-        let id = egui::Id::unique("clear marks");
-        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let dialog = crate::dialog::rect(&harness.ctx, "clear marks");
         let cancel = harness.get_by_label("Cancel").rect();
         [dialog, clear_button(harness).rect(), cancel]
     }

@@ -21,9 +21,6 @@ const STATUS_LINES: f32 = 2.0;
 /// The least height the list of changes keeps when a failure takes more lines. The failure then scrolls.
 const LEAST_LIST: f32 = 60.0;
 
-/// The height of a separator.
-const SEPARATOR: f32 = 6.0;
-
 /// The button that installs the newer version.
 pub const INSTALL: &str = "Install";
 
@@ -194,8 +191,10 @@ fn install_contents(
     let kept = STATUS_LINES * ui.text_style_height(&egui::TextStyle::Body);
     let kept = kept.max(ui.spacing().interact_size.y);
     // The separator over the list takes room too.
-    let left =
-        dialog::list_height(ui, room, top) - kept - SEPARATOR - 2.0 * ui.spacing().item_spacing.y;
+    let left = dialog::list_height(ui, room, top)
+        - kept
+        - dialog::SEPARATOR
+        - 2.0 * ui.spacing().item_spacing.y;
     let changes = open.changes.height(left.max(0.0));
     let needs = failure.as_ref().map_or(0.0, |failure| failure.size().y);
     let more = (needs - kept).clamp(0.0, (changes - LEAST_LIST).max(0.0));
@@ -258,12 +257,8 @@ fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
         match state {
             State::Running { stopping, .. } => {
                 let text = if stopping { STOPPING } else { STOP };
-                // With an id of its own, or a press on Stop as the download fails would press Install.
-                let stop = ui.push_id("stop", |ui| {
-                    ui.add_enabled(!stopping, egui::Button::new(text))
-                });
-                let stop = stop.inner;
-                if dialog::is_single_click(&stop) {
+                let (stop, stopped) = dialog::stop_button(ui, !stopping, text);
+                if stopped {
                     clicked = Some(Click::Stop);
                 }
                 // A focus the user moved elsewhere stays.
@@ -606,8 +601,7 @@ mod tests {
                 harness.set_size(size.into());
                 harness.run_ok();
                 let places = |harness: &Harness<'_, Shown>, button: Option<&str>| {
-                    let id = egui::Id::unique("update");
-                    let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+                    let dialog = dialog::rect(&harness.ctx, "update");
                     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
                     assert!(window.contains_rect(dialog), "{dialog:?}");
                     let button = button.map(|button| harness.get_by_label(button).rect().y_range());
@@ -641,8 +635,7 @@ mod tests {
         let newer = || Newer::from(release("99.0.0", &"- A change.\n".repeat(9)));
         let height = |state| {
             let harness = shown_for(newer(), install(), state);
-            let id = egui::Id::unique("update");
-            harness.ctx.memory(|memory| memory.area_rect(id)).unwrap()
+            dialog::rect(&harness.ctx, "update")
         };
         let failed = Owned::Failed("it timed out ".repeat(20));
         assert_eq!(height(failed), height(Owned::Idle));

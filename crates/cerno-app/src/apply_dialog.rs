@@ -577,12 +577,8 @@ impl Open {
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
             if let Some(run) = &self.run {
-                // With an id of its own, or it would take over the keyboard focus from Apply, and a second
-                // Enter would stop the run.
-                let stop = ui.push_id("stop", |ui| {
-                    ui.add_enabled(!run.is_stopping(), egui::Button::new("Stop"))
-                });
-                if dialog::is_single_click(&stop.inner) {
+                let (_, stopped) = dialog::stop_button(ui, !run.is_stopping(), "Stop");
+                if stopped {
                     clicked = Some(Click::Stop);
                 }
                 let (done, total) = run.progress();
@@ -599,25 +595,20 @@ impl Open {
                 n => format!("Apply {}", count(n, "mark")),
             };
             let ready = photos > 0 && !waiting;
-            if waiting {
-                // Enter on Back would throw away what was left out.
-                dialog::focus_nothing(ui, &mut self.on_back);
-            }
             let width = *self.apply_width.get_or_insert_with(|| {
                 let (most, looking) = (self.live.most(), look.looking.is_some());
                 dialog::count_width(ui, most, looking, |n| format!("Apply {n} marks"))
             });
             let button = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
-            let apply = dialog::finish_button(ui, ready, button);
+            // Enter on Back would throw away what was left out.
+            let state = (ready, waiting);
+            let (apply, back) =
+                dialog::finish_and_back(ui, &mut self.on_back, state, button, "Back");
             if apply.clicked() {
                 clicked = Some(Click::Apply);
             }
-            let back = ui.button("Back");
             if back.clicked() {
                 clicked = Some(Click::Back);
-            }
-            if !waiting {
-                dialog::focus_finish(ui, &mut self.on_back, ready, (&apply, &back));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());

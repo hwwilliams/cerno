@@ -140,21 +140,15 @@ impl Open {
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            if waiting {
-                // An Enter pressed too early would close the dialog.
-                dialog::focus_nothing(ui, &mut self.on_cancel);
-            }
-            let ready = some && !waiting;
-            let clear = dialog::finish_button(ui, ready, look::finish_button("Clear marks"));
+            let state = (some && !waiting, waiting);
+            let button = look::finish_button("Clear marks");
+            let (clear, cancel) =
+                dialog::finish_and_back(ui, &mut self.on_cancel, state, button, "Cancel");
             if clear.clicked() {
                 clicked = Some(Click::Clear);
             }
-            let cancel = ui.button("Cancel");
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
-            }
-            if !waiting {
-                dialog::focus_finish(ui, &mut self.on_cancel, ready, (&clear, &cancel));
             }
         });
         clicked
