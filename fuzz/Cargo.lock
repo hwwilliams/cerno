@@ -152,6 +152,7 @@ name = "cerno-core"
 version = "0.1.0"
 dependencies = [
  "fast_image_resize",
+ "gif",
  "jiff",
  "kamadak-exif",
  "log",
@@ -187,6 +188,7 @@ dependencies = [
 name = "cerno-test-files"
 version = "0.1.0"
 dependencies = [
+ "gif",
  "kamadak-exif",
  "turbojpeg",
 ]
@@ -382,6 +384,15 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "weezl",
 ]
 
 [[package]]
