@@ -4347,9 +4347,9 @@ mod tests {
     }
 
     /// Hears what the menu's entries ask for. No other app opens.
-    fn hear_menu(harness: &mut Harness<'_, App>) -> mpsc::Receiver<(Action, PathBuf)> {
+    fn hear_menu(app: &mut App) -> mpsc::Receiver<(Action, PathBuf)> {
         let (send, asked) = mpsc::channel();
-        harness.state_mut().other_apps = OtherApps::with_run(move |action, file| {
+        app.other_apps = OtherApps::with_run(move |action, file| {
             send.send((action, file.to_path_buf())).unwrap();
             Ok(())
         });
@@ -4359,7 +4359,7 @@ mod tests {
     #[test]
     fn a_photo_in_the_plan_has_its_menu_and_the_plan_stays_as_it_was() {
         let (tmp, mut harness) = plan_open_with_two();
-        let asked = hear_menu(&mut harness);
+        let asked = hear_menu(harness.state_mut());
         assert!(has_keyboard(&harness, "Apply 2 marks"));
         let is_as_before = |harness: &Harness<'_, App>| {
             assert!(!harness.state().menu.is_open());
@@ -4370,8 +4370,7 @@ mod tests {
         // More than once, since egui remembers which of its layers was on top.
         for _ in 0..3 {
             let photo = harness.get_by_label("b").rect().center();
-            click_with(&mut harness, photo, egui::PointerButton::Secondary);
-            harness.run();
+            right_click(&mut harness, photo);
             harness.get_by_label("Show in folder: b.jpg").click();
             harness.run();
             let expected = (Action::ShowInFolder, tmp.path().join("b.jpg"));
@@ -4394,15 +4393,13 @@ mod tests {
             is_as_before(&harness);
 
             // Esc closes the menu alone, and so does a click on another photo or outside the plan.
-            click_with(&mut harness, photo, egui::PointerButton::Secondary);
-            harness.run();
+            right_click(&mut harness, photo);
             harness.key_press(egui::Key::Escape);
             harness.run();
             is_as_before(&harness);
             let other = harness.get_by_label("a").rect().center();
             for at in [other, egui::pos2(3.0, 3.0)] {
-                click_with(&mut harness, photo, egui::PointerButton::Secondary);
-                harness.run();
+                right_click(&mut harness, photo);
                 assert!(harness.state().menu.is_open());
                 click_with(&mut harness, at, egui::PointerButton::Primary);
                 harness.run();
@@ -4417,22 +4414,19 @@ mod tests {
     fn a_right_click_beside_the_plan_doesnt_move_its_menu_to_a_photo_behind() {
         let (_tmp, mut harness) = plan_open_with_two();
         let photo = harness.get_by_label("b").rect().center();
-        click_with(&mut harness, photo, egui::PointerButton::Secondary);
-        harness.run();
+        right_click(&mut harness, photo);
         // The strip is behind the plan, and under the menu's cover.
         let strip = harness.get_by_label_contains("b  ·  JPG only").rect();
         let behind = strip.left_bottom() + egui::vec2(4.0, -4.0);
         let (plan, _) = plan_and_apply(&harness);
         assert!(!plan.contains(behind), "{plan:?} covers {behind:?}");
-        click_with(&mut harness, behind, egui::PointerButton::Secondary);
-        harness.run();
+        right_click(&mut harness, behind);
         assert!(!harness.state().menu.is_open());
         assert!(harness.state().apply.is_open());
         // Another photo in the plan does take it.
         for name in ["b", "a"] {
             let photo = harness.get_by_label(name).rect().center();
-            click_with(&mut harness, photo, egui::PointerButton::Secondary);
-            harness.run();
+            right_click(&mut harness, photo);
             harness.get_by_label(&format!("Show in folder: {name}.jpg"));
         }
     }
@@ -7027,11 +7021,7 @@ mod tests {
         let mut app = App::new(&egui::Context::default(), folder, None);
         settle(&mut app);
         app.full_view = full_view;
-        let (send, asked) = mpsc::channel();
-        app.other_apps = OtherApps::with_run(move |action, file| {
-            send.send((action, file.to_path_buf())).unwrap();
-            Ok(())
-        });
+        let asked = hear_menu(&mut app);
         let mut harness = Harness::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
@@ -7043,6 +7033,12 @@ mod tests {
     /// Clicks in one frame, since the harness draws a frame for each event it's given.
     fn click_with(harness: &mut Harness<'_, App>, at: egui::Pos2, button: egui::PointerButton) {
         click_holding(harness, at, button, egui::Modifiers::NONE);
+    }
+
+    /// Right-clicks, and draws until nothing moves.
+    fn right_click(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+        click_with(harness, at, egui::PointerButton::Secondary);
+        harness.run();
     }
 
     /// Clicks in one frame with `modifiers` held down.

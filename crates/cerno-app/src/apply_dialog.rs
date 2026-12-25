@@ -250,7 +250,7 @@ impl ApplyDialog {
         };
         let room = dialog::room(ctx);
         let modal = dialog::show(ctx, "apply marks", |ui| {
-            open.contents(ui, room, &look, (thumbs, menu))
+            open.contents(ui, room, &look, thumbs, menu)
         });
         if !open.live.plan.is_changed() {
             open.ask = false;
@@ -345,7 +345,8 @@ impl Open {
         ui: &mut egui::Ui,
         room: egui::Vec2,
         look: &Look,
-        (thumbs, menu): (&mut Thumbs, &mut PhotoMenu),
+        thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
     ) -> Option<Click> {
         let top = ui.cursor().top();
         ui.set_width(room.x.min(WIDTH));
@@ -393,9 +394,7 @@ impl Open {
         };
         let list_top = ui.cursor().top();
         let list = dialog::list_area(height.min(room)).show(ui, |ui| {
-            ui.add_enabled_ui(idle, |ui| {
-                self.groups(ui, look, (thumbs, menu), &mut toggles)
-            })
+            ui.add_enabled_ui(idle, |ui| self.groups(ui, look, thumbs, menu, &mut toggles))
         });
         let in_view = list.inner.inner;
         let height = self.keep_height(if with_others {
@@ -439,7 +438,8 @@ impl Open {
         &self,
         ui: &mut egui::Ui,
         look: &Look,
-        (thumbs, menu): (&mut Thumbs, &mut PhotoMenu),
+        thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
         toggles: &mut Vec<Toggle>,
     ) -> f32 {
         if self.live.plan.groups().is_empty() {
@@ -467,7 +467,7 @@ impl Open {
             if self.header(ui, group, look.root) {
                 toggles.push(Toggle::Group(i));
             }
-            self.photos(ui, group, (&mut *thumbs, &mut *menu), &mut wanted, toggles);
+            self.photos(ui, group, thumbs, menu, &mut wanted, toggles);
             if !group.is_other {
                 in_view += ui.cursor().top() - top;
             }
@@ -554,7 +554,8 @@ impl Open {
         &self,
         ui: &mut egui::Ui,
         group: &'a Group,
-        (thumbs, menu): (&mut Thumbs, &mut PhotoMenu),
+        thumbs: &mut Thumbs,
+        menu: &mut PhotoMenu,
         wanted: &mut Vec<&'a Row>,
         toggles: &mut Vec<Toggle>,
     ) {
