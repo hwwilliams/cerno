@@ -1743,7 +1743,7 @@ mod tests {
             let changed = tilted.replacen(from, to, 1);
             assert_ne!(changed, tilted);
             assert_eq!(crop_of(&changed), is, "{to}");
-            let new = cropped(&changed, Some(crop([0.2, 0.3, 0.4, 0.5])));
+            let new = with_crop(Some(&changed), Some(crop([0.2, 0.3, 0.4, 0.5])));
             assert_eq!(new.is_err(), is.is_some(), "{to}");
         }
     }
