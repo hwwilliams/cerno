@@ -23,10 +23,11 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark or a turn, also a turn another app wrote |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn or a crop, also a turn or a crop another app wrote |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
-| Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Edges as fractions of the photo's width and height. These are Adobe Camera Raw's crop fields. |
+| Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
+| Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Whether there is a crop, its edges and its angle. [The crop](#the-crop) says how they are measured. These are Adobe Camera Raw's crop fields. |
 | Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
 | Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. Whichever app wrote it, Cerno shows the photo turned by it. |
 
@@ -43,12 +44,20 @@ A photo marked for target 1 with a crop:
     xmlns:cerno="https://github.com/hwwilliams/cerno/xmp/1.0/"
     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
     cerno:Created="True"
-    cerno:MoveTarget="./picks"
-    crs:HasCrop="True" crs:CropLeft="0.10" crs:CropTop="0.05"
-    crs:CropRight="0.80" crs:CropBottom="0.95" crs:CropAngle="0"/>
+    cerno:MoveTarget="./picks" cerno:AddedCrs="True"
+    crs:HasCrop="True" crs:CropLeft="0.1" crs:CropTop="0.05"
+    crs:CropRight="0.8" crs:CropBottom="0.95" crs:CropAngle="0"/>
  </rdf:RDF>
 </x:xmpmeta>
 ```
+
+## The crop
+
+The edges are fractions of the photo's width and height, with up to six decimals. The left and top edges of the photo are 0, and the right and bottom edges are 1.
+
+- **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps are expected to measure them the same way, as darktable's import of Lightroom sidecars does. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
+- **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. When an edge is missing or no picture is left between two edges, Cerno shows no crop.
+- **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it. What Cerno should do with one is still open (O-20).
 
 ## When Cerno writes it
 
@@ -56,6 +65,7 @@ A photo marked for target 1 with a crop:
 - **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
 - **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
+- **Over another app's crop.** A new crop replaces a straight crop that another app wrote, and clearing the crop removes its fields. Other `crs:` fields stay.
 - **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete.
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42).
@@ -67,7 +77,7 @@ A photo marked for target 1 with a crop:
 ## When Cerno reads it
 
 - **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked or turned.
-- **When its photo comes into view.** Cerno reads the mark and the turn in the background.
+- **When its photo comes into view.** Cerno reads the mark, the turn and the crop in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
 ## What happens to it
