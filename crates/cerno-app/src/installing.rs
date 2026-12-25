@@ -113,6 +113,14 @@ pub enum State<'a> {
     Done,
 }
 
+impl State<'_> {
+    /// Whether a download runs or the new version is going in place. The update dialog then stays
+    /// open, so neither goes on unseen (D-142).
+    pub fn is_running(self) -> bool {
+        matches!(self, State::Running { .. } | State::Replacing)
+    }
+}
+
 /// The install, running or ended.
 #[derive(Default)]
 pub struct Installing {
