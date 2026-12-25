@@ -313,9 +313,10 @@ The crop bar takes the place of the strip, or of the grid, while crop mode is on
 The bar also says what a drag does, and how far the photo is zoomed in. When the bar is too narrow for one row, its buttons wrap onto more rows.
 
 - **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
-- **Nothing else is drawn over the photo.** The shot details, the focus point and full view's buttons are hidden until crop mode ends.
-- **Only the crop's own keys and the zoom keys act on the photo.** Marking, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
-- **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel.
+- **Nothing else is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until crop mode ends. A message shows over the crop bar, and goes away by itself. The warnings that stay until you close them wait until crop mode ends.
+- **Only the crop's own keys and the zoom keys act on the photo.** Marking, Clear all, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
+- **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel. The same happens when another app tilts the photo's crop, and a warning says so.
+- **When another app changes the saved crop** while crop mode is open, the box changes with it, unless you have changed the box.
 - **Saving with no box** leaves the saved crop as it is. A box that holds the whole photo is the same as no crop, so saving it removes the saved crop. A message says so when there was none.
 - **A photo that can't be cropped** gets a message that says why, and crop mode doesn't open. This holds for a duplicate (D-86), a view-only file (D-180), a photo whose picture can't be shown and one whose sidecar can't be read. It also holds for a photo with a tilted crop from another app, because Cerno leaves that crop as it is (O-20).
 

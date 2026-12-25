@@ -91,16 +91,23 @@ impl Notice {
         });
     }
 
-    /// Draws the messages, the newest at the bottom, `below` higher than they'd be alone. When the
+    /// Draws the messages, the newest at the bottom, `below` higher than they'd be alone. With `over`, they
+    /// stay in that part of the window's height, and only one shows when it has room for no more. When the
     /// window has no room for them all, the older ones wait until there is. With something below
     /// them, the newest waits too, so it never covers that. Call it last in the frame, so they're
     /// over everything else.
-    pub fn show(&mut self, ctx: &egui::Context, below: f32) {
+    pub fn show(&mut self, ctx: &egui::Context, below: f32, over: Option<egui::Rangef>) {
         let now = ctx.input(|i| i.time);
         self.shown
             .retain(|shown| shown.until.is_none_or(|until| until > now));
         let window = ctx.content_rect();
-        let bottom = ABOVE_BOTTOM + below;
+        let (bottom, most) = match over {
+            Some(over) => (
+                window.bottom() - over.max + BETWEEN,
+                window.bottom() - over.min,
+            ),
+            None => (ABOVE_BOTTOM + below, window.height()),
+        };
         let mut above = bottom;
         let mut full = false;
         let mut taken: Vec<_> = self.shown.iter().filter_map(|shown| shown.slot).collect();
@@ -111,7 +118,7 @@ impl Notice {
                 .slot
                 .and_then(|slot| egui::AreaState::load(ctx, slot_id(slot))?.size);
             let top = above + size.map_or(0.0, |size| size.y);
-            full |= (above > bottom || below > 0.0) && top > window.height();
+            full |= (above > bottom || below > 0.0) && top > most;
             if full {
                 shown.until = None;
                 continue;
@@ -224,7 +231,7 @@ mod tests {
                     look::apply(ui.ctx());
                     return;
                 }
-                notice.show(ui.ctx(), 0.0);
+                notice.show(ui.ctx(), 0.0, None);
             },
             Notice::default(),
         )
