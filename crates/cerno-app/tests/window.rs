@@ -1890,14 +1890,17 @@ fn move_to(folder: &str) -> Option<cerno_core::Mark> {
     Some(cerno_core::Mark::Move(folder.into()))
 }
 
-/// The current photo's picture, in the browser view or full view. The logo is an image too.
+/// The current photo's picture, in the browser view or full view.
 fn the_picture<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
     query_picture(harness).expect("a picture")
 }
 
+/// The logo and the focus point are images too (D-98), so the picture is found by its label.
 fn query_picture<'a>(harness: &'a Harness<'_, App>) -> Option<egui_kittest::Node<'a>> {
-    harness.query_by(|node| {
-        node.role() == egui::accesskit::Role::Image && node.label().as_deref() != Some("Cerno")
+    let starts = ["Picture of ", "Loading the picture of ", "Can't show "];
+    harness.query_by(move |node| {
+        let is_picture = |label: String| starts.iter().any(|start| label.starts_with(start));
+        node.role() == egui::accesskit::Role::Image && node.label().is_some_and(is_picture)
     })
 }
 
@@ -4982,6 +4985,8 @@ fn a_square_marks_the_focus_point_in_every_view() {
         wait_for_label(&mut harness, FOCUS);
         let at = fitted(&harness, "a", 600.0, 400.0).lerp_inside(egui::vec2(0.25, 0.25));
         assert!(focus_at(&harness, at), "{view}");
+        // The square isn't taken for the picture.
+        assert_eq!(pictured(&harness), "a", "{view}");
         // Smaller on the grid's narrow preview.
         let side = if view == "grid" { 16.0 } else { 28.0 };
         let width = harness.get_by_label(FOCUS).rect().width();
