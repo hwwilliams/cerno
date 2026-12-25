@@ -50,6 +50,16 @@ pub fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     file
 }
 
+/// A WebP of `width` × `height` pixels, all one colour.
+pub fn webp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let pixels = rgb.repeat(width as usize * height as usize);
+    let encoder = image_webp::WebPEncoder::new(&mut file);
+    (encoder.encode(&pixels, width, height, image_webp::ColorType::Rgb8))
+        .expect("the picture encodes");
+    file
+}
+
 /// A JPEG of `width` × `height` pixels, with the RGB `pixels` given row by row.
 pub fn picture_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     assert_eq!(
