@@ -49,11 +49,11 @@ impl Args {
     }
 }
 
-/// The full path, with `..` and links resolved, so the tree and the title show real names. A path
-/// that doesn't exist keeps its path. A window of this start's own then says it can't open it, and a
-/// Cerno that's already open refuses it (D-141).
+/// The full path, with `..` and links resolved as `real_path` does. One that doesn't exist stays as it
+/// is. A window of this start's own then says it can't open it, and a Cerno that's already open refuses
+/// it (D-141).
 fn full_path(given: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&given)
+    cerno_app::app::real_path(&given)
         .or_else(|_| std::path::absolute(&given))
         .unwrap_or(given)
 }
@@ -89,7 +89,7 @@ fn main() -> eframe::Result {
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
     let settings_read = saved(loaded.as_ref()).is_some();
-    // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
+    // A start that handed its path to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
     let finish = marker.clone();
@@ -124,7 +124,7 @@ fn main() -> eframe::Result {
             }
             // A folder the Mac sent with Cerno's start, as from the Dock, comes from the mailbox (D-160).
             if given.is_none() {
-                log::info!("No folder was given");
+                log::info!("No folder or photo was given");
             }
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());

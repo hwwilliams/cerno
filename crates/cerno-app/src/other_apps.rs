@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::app::display_name;
+use crate::app::{display_name, real_path};
 
 /// The name of the action that selects a file in the file manager (D-102).
 pub const SHOW_IN_FOLDER: &str = "Show in folder";
@@ -51,6 +52,9 @@ impl Action {
     }
 }
 
+/// How long the system may take to send back what Cerno gave it.
+const BACK_WITHIN: Duration = Duration::from_secs(10);
+
 type Run = dyn Fn(Action, &Path) -> io::Result<()> + Send + Sync;
 
 /// Hands files to other apps in the background.
@@ -58,6 +62,8 @@ pub struct OtherApps {
     run: Arc<Run>,
     send: mpsc::Sender<String>,
     failed: mpsc::Receiver<String>,
+    /// The file or folder last given to the system to open, and when.
+    given: Option<(PathBuf, Instant)>,
 }
 
 impl Default for OtherApps {
@@ -76,7 +82,17 @@ impl OtherApps {
             run: Arc::new(run),
             send,
             failed,
+            given: None,
         }
+    }
+
+    /// Whether `path`, which the system asks Cerno to open, is what Cerno gave the system a moment ago.
+    /// Cerno is the system's default app for it then (D-176).
+    pub fn gave(&mut self, path: &Path) -> bool {
+        let is_back = |(given, at): &mut (PathBuf, Instant)| {
+            at.elapsed() < BACK_WITHIN && real_path(given).ok() == real_path(path).ok()
+        };
+        self.given.take_if(is_back).is_some()
     }
 
     /// What didn't work since the last call, and why. Call it once a frame.
@@ -86,7 +102,13 @@ impl OtherApps {
 
     /// Starts `action` with `file`, and wakes the window when it fails. Nothing waits for it, so
     /// closing Cerno doesn't either.
-    pub fn start(&self, ctx: &egui::Context, action: Action, file: PathBuf) {
+    pub fn start(&mut self, ctx: &egui::Context, action: Action, file: PathBuf) {
+        let opened = match action {
+            Action::Open | Action::OpenFolder => file.clone(),
+            // Its folder opens where no file manager can select it.
+            Action::ShowInFolder => file.parent().unwrap_or(&file).to_path_buf(),
+        };
+        self.given = Some((opened, Instant::now()));
         let (run, send, ctx) = (self.run.clone(), self.send.clone(), ctx.clone());
         thread::Builder::new()
             .name("other app".into())
@@ -207,7 +229,7 @@ fn run(command: &mut Command, failed: &str) -> io::Result<()> {
 fn select(file: &Path) -> zbus::Result<()> {
     const NAME: &str = "org.freedesktop.FileManager1";
     /// D-Bus's own usual limit, which zbus doesn't set.
-    const LIMIT: std::time::Duration = std::time::Duration::from_secs(25);
+    const LIMIT: Duration = Duration::from_secs(25);
     let bus = zbus::blocking::connection::Builder::session()?
         .method_timeout(LIMIT)
         .build()?;
@@ -249,9 +271,9 @@ mod tests {
         ctx.set_request_repaint_callback(move |_| {
             let _ = send.send(());
         });
-        let apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
+        let mut apps = OtherApps::with_run(|_, _| Err(io::Error::other("why")));
         apps.start(&ctx, Action::Open, "/shoots/a.jpg".into());
-        let deadline = std::time::Duration::from_secs(10);
+        let deadline = Duration::from_secs(10);
         woken.recv_timeout(deadline).expect("the window wakes");
         let failures: Vec<_> = apps.poll().collect();
         assert_eq!(failures, ["Can't open a.jpg: why"]);

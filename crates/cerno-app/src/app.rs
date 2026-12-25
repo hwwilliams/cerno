@@ -2616,8 +2616,12 @@ impl App {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.asked_front = Some(now);
-            if let Request::Open(path) = request {
-                self.wait_to_open(path);
+            match request {
+                Request::Open(path) if self.other_apps.gave(&path) => {
+                    self.say_its_the_default(&path)
+                }
+                Request::Open(path) => self.wait_to_open(path),
+                Request::Front => {}
             }
         }
         self.ask_for_attention(ctx, now);
@@ -2650,6 +2654,21 @@ impl App {
         self.full_view = false;
         self.fit();
         self.open_at(folder, photo);
+    }
+
+    /// Says why `path`, which was to open in another app, came back to Cerno. The window stays as it is
+    /// (D-176).
+    fn say_its_the_default(&mut self, path: &Path) {
+        self.notice.warn(match path.is_dir() {
+            true => format!(
+                "Cerno is the default app for folders, so no file manager opened {}.",
+                path.display()
+            ),
+            false => format!(
+                "Cerno is the default app for {}, so no other app opened it.",
+                display_name(path)
+            ),
+        });
     }
 
     /// Makes `path` the folder to open once nothing keeps it waiting (D-142). A file stands for its
@@ -3531,11 +3550,22 @@ fn folder_of_file(path: &Path) -> Option<&Path> {
     path.parent().filter(|_| path.is_file())
 }
 
+/// `path` with its links resolved, so the tree and the title show real names. A link to a file keeps its
+/// own name, since the scan lists it in the folder that holds the link (D-75).
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) if path.is_symlink() && path.is_file() => {
+            // The parent of a bare name is "", which stands for the current folder.
+            Ok(folder.join(".").canonicalize()?.join(name))
+        }
+        _ => path.canonicalize(),
+    }
+}
+
 /// The folder that `path` opens, and the key of the photo shown in it, which only a photo gives
-/// (D-161). Links are resolved first, as for a folder given on the command line, so the tree and the
-/// title show real names. The key is the photo's JPEG when it has one, so a RAF's JPEG is looked for.
+/// (D-161). Links are resolved first, as for a path given on the command line. The key is the photo's JPEG when it has one, so a RAF's JPEG is looked for.
 fn folder_and_photo(path: PathBuf) -> (PathBuf, Option<PathBuf>) {
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let path = real_path(&path).unwrap_or(path);
     let Some(folder) = folder_of_file(&path).map(Path::to_path_buf) else {
         return (path, None);
     };
@@ -4487,6 +4517,10 @@ mod tests {
             assert_eq!(photo("today"), (here.join("day1"), None));
             let b = here.join("day1/b.jpg");
             assert_eq!(photo("today/b.jpg"), (here.join("day1"), Some(b)));
+            // A link to a photo is a photo of the folder that holds it (D-75).
+            let pick = here.join("pick.jpg");
+            std::os::unix::fs::symlink(here.join("day1/b.jpg"), &pick).unwrap();
+            assert_eq!(photo("pick.jpg"), (here.into(), Some(pick)));
         }
     }
 
@@ -6300,6 +6334,41 @@ mod tests {
         // The current photo stays as it was.
         assert_eq!(harness.state().current_row().unwrap().name, "a");
         assert!(asked.try_recv().is_err());
+    }
+
+    /// With Cerno as the default app, the system sends back what the menu gave it (D-176).
+    #[test]
+    fn a_photo_that_comes_back_from_the_system_leaves_the_window_as_it_is() {
+        let (tmp, mut harness, asked) = with_menu(&["day1/a.jpg"], true);
+        let mailbox = Mailbox::default();
+        harness.state_mut().requests = mailbox.clone();
+        let image = egui::accesskit::Role::Image;
+        harness.get_by_role(image).click_secondary();
+        harness.run_steps(2);
+        let entry = "Open with the default app: a.jpg";
+        harness.get_by_label(entry).click();
+        harness.step();
+        let photo = picked(&asked).1;
+        mailbox.put(Request::Open(fs::canonicalize(&photo).unwrap()));
+        harness.run_steps(3);
+        harness.get_by_label("Cerno is the default app for a.jpg, so no other app opened it.");
+        assert!(is_open_on(&harness, tmp.path()));
+        assert!(harness.state().full_view);
+        // The same photo opened from outside Cerno later on opens.
+        mailbox.put(Request::Open(photo.clone()));
+        step_until(&mut harness, |h| {
+            is_open_on(h, photo.parent().unwrap()) && shows(h, &photo)
+        });
+        // So does the log's folder come back, for a Cerno that opens folders.
+        let logs = tmp.path().to_path_buf();
+        harness.state_mut().settings.log_folder = Some(logs.clone());
+        harness.state_mut().settings.logs_asked = true;
+        harness.step();
+        assert_eq!(picked(&asked), (Action::OpenFolder, logs.clone()));
+        mailbox.put(Request::Open(logs));
+        harness.run_steps(3);
+        harness.get_by_label_contains("Cerno is the default app for folders");
+        assert!(is_open_on(&harness, photo.parent().unwrap()));
     }
 
     #[test]
