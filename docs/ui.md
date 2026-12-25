@@ -327,6 +327,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 - Unticking a group leaves the whole group out. Clicking a thumbnail leaves that one photo out (D-27).
 - When the filter is on, the plan covers only the photos shown (D-38). A line at the top says so and names the filter. The checkbox still adds every mark in other folders.
 - The Apply button counts the marks it will act on. It stays off until the scan has finished and every mark is read.
+- When another app changes a photo, Cerno may have to read its mark again. The photo then keeps its place in the plan, with a spinner on it, so the dialog and its buttons don't move. Its group says "reading…" in place of the counts. The plan changes only once the mark is read, and an old mark is never applied.
 - Enter presses Apply once the plan is ready. Holding Ctrl/Cmd+Enter doesn't.
 - While the marks are applied, the dialog stays open with a progress bar and a Stop button. Stop finishes the photo it's on, and the rest keep their marks.
 - A message then says how many photos went where. When some couldn't be moved or trashed, one message counts them and gives the reason for the first.
