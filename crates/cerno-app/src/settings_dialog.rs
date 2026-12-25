@@ -585,7 +585,8 @@ impl Open {
         let rest = middle.with_min_x((list.right() + 2.0 * gap).min(middle.right()));
         let mut clicked = None;
         ui.scope_builder(part(rest), |ui| {
-            ui.shrink_clip_rect(rest);
+            // The outline of a choice is drawn outside it.
+            ui.shrink_clip_rect(rest.with_min_x(rest.left() - gap / 2.0));
             egui::ScrollArea::vertical()
                 .id_salt(section.key())
                 .auto_shrink(false)
