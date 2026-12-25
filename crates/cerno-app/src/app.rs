@@ -350,7 +350,7 @@ pub struct App {
     restart: Restart,
     /// What later starts ask of this window (D-140).
     requests: Mailbox,
-    /// A folder from a later start or dropped on the window, which opens once nothing keeps it
+    /// A folder or a photo from a later start or dropped on the window, which opens once nothing keeps it
     /// waiting (D-142, D-161).
     waiting: Option<Waiting>,
     /// The window takes drops, which winit doesn't give on Wayland (D-161).
@@ -392,16 +392,17 @@ pub(crate) static PANIC_IN_WINDOW: std::sync::atomic::AtomicBool =
 /// A folder from a later start or dropped on the window, while something keeps it waiting.
 struct Waiting {
     folder: PathBuf,
-    /// The key of the photo shown once the folder opens, for a photo dropped on the window (D-161).
+    /// The key of the photo shown once the folder opens, when it was a photo that came (D-161, D-176).
     photo: Option<PathBuf>,
     /// The message that said what it waits for, as last shown.
     said: Option<String>,
 }
 
 impl App {
-    /// Opens the window on `folder`, keeping thumbnails in `cache`. Without one, thumbnails are
-    /// made each time they're shown. Settings can't be saved until `with_settings` says where.
-    pub fn new(ctx: &egui::Context, folder: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
+    /// Opens the window on the folder at `path`, or on the folder of the photo there, at that photo
+    /// (D-176). Thumbnails are kept in `cache`. Without one, they're made each time they're shown.
+    /// Settings can't be saved until `with_settings` says where.
+    pub fn new(ctx: &egui::Context, path: Option<PathBuf>, cache: Option<Arc<Cache>>) -> App {
         look::apply(ctx);
         let mut app = App {
             ctx: ctx.clone(),
@@ -490,8 +491,13 @@ impl App {
             memory.reset_areas();
             memory.data.remove_by_type::<egui::scroll_area::State>();
         });
-        if let Some(folder) = folder {
-            app.open(folder);
+        if let Some(path) = path {
+            // A folder opens by the path it was given.
+            let (folder, photo) = match path.is_file() {
+                true => folder_and_photo(path),
+                false => (path, None),
+            };
+            app.open_at(folder, photo);
         }
         app
     }
@@ -613,6 +619,20 @@ impl App {
     pub fn with_details(mut self, details: Latest) -> App {
         self.system = Some(details);
         self
+    }
+
+    /// Opens `folder`, at `photo` when that's given, which is the photo's key (D-161).
+    fn open_at(&mut self, folder: PathBuf, photo: Option<PathBuf>) {
+        match &photo {
+            Some(photo) => log::info!("Opening {} at {}", folder.display(), photo.display()),
+            None => log::info!("Opening {}", folder.display()),
+        }
+        self.open(folder);
+        if let Some(photo) = photo {
+            // Shown whatever its mark, until another filter is picked.
+            self.show.keep(&photo);
+            self.current.start_at(Some(photo));
+        }
     }
 
     /// Makes `folder` the top of the tree and starts scanning it. What other apps change in it later
@@ -2629,12 +2649,7 @@ impl App {
         self.close_dialogs();
         self.full_view = false;
         self.fit();
-        self.open(folder);
-        if let Some(photo) = photo {
-            // Shown whatever its mark, until another filter is picked.
-            self.show.keep(&photo);
-            self.current.start_at(Some(photo));
-        }
+        self.open_at(folder, photo);
     }
 
     /// Makes `path` the folder to open once nothing keeps it waiting (D-142). A file stands for its
@@ -4506,6 +4521,23 @@ mod tests {
         let a = first.path().join("a.jpg");
         mailbox.put(Request::Open(a.clone()));
         step_until(&mut harness, |h| shows(h, &a));
+    }
+
+    /// As when a photo is opened from the file manager while Cerno is closed (D-176).
+    #[test]
+    fn a_start_on_a_photo_opens_its_folder_at_that_photo_in_the_browser_view() {
+        let tmp = shoot(&["a.jpg", "Été #1 100%.jpg", "z.jpg", "z.raf"]);
+        let other = shoot(&["b.jpg"]);
+        // The last folder doesn't open in its place (D-77).
+        let storage = saved(other.path(), "0");
+        for (given, shown) in [("Été #1 100%.jpg", "Été #1 100%.jpg"), ("z.raf", "z.jpg")] {
+            let given = tmp.path().join(given);
+            let mut harness = started(&storage, &last_folder(true), Some(&given));
+            let shown = tmp.path().join(shown);
+            step_until(&mut harness, |h| shows(h, &shown));
+            assert!(is_open_on(&harness, tmp.path()));
+            assert!(!harness.state().full_view);
+        }
     }
 
     #[test]
@@ -6853,7 +6885,10 @@ mod tests {
             let before = storage.0.clone();
             app.save_last_folder(&mut storage);
             assert_eq!(storage.0, before);
-            // The same folder given by the user says why.
+            // The same folder given by the user says why, and a photo opens its folder (D-176).
+            if last.is_file() {
+                continue;
+            }
             let mut harness = started(&storage, &last_folder(true), Some(&last));
             step_until(&mut harness, |h| {
                 h.query_by_label_contains("Can't open").is_some()

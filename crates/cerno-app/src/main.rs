@@ -1,6 +1,7 @@
-//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder. Without one, it opens the last
-//! folder when Settings says so, or else a window with none (D-77). On Linux, a Cerno that's already
-//! open opens the folder instead, and `cerno --new-window [folder]` starts a window of its own (D-140).
+//! Cerno, a fast photo culling app. `cerno [folder or photo]` opens the folder, or the photo's folder at
+//! that photo (D-176). With neither, it opens the last folder when Settings says so, or else a window
+//! with none (D-77). On Linux, a Cerno that's already open opens it instead, and `--new-window` starts a
+//! window of its own (D-140).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -25,28 +26,30 @@ use log::LevelFilter;
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
-    folder: Option<PathBuf>,
+    /// The folder or the photo to open.
+    path: Option<PathBuf>,
     /// `--new-window`. The Mac has one Cerno.app at a time, so only Linux heeds it.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     new_window: bool,
 }
 
 impl Args {
-    /// Reads `--new-window` wherever it is, and takes the first other argument as the folder.
+    /// Reads `--new-window` wherever it is, and takes the first other argument as the path. A file
+    /// manager gives every photo that was opened together, and the first one shows (D-176).
     fn parse(args: impl IntoIterator<Item = OsString>) -> Args {
         let mut parsed = Args::default();
         for arg in args {
             if arg == "--new-window" {
                 parsed.new_window = true;
-            } else if parsed.folder.is_none() && !arg.is_empty() {
-                parsed.folder = Some(full_path(PathBuf::from(arg)));
+            } else if parsed.path.is_none() && !arg.is_empty() {
+                parsed.path = Some(full_path(PathBuf::from(arg)));
             }
         }
         parsed
     }
 }
 
-/// The full path, with `..` and links resolved, so the tree and the title show real names. A folder
+/// The full path, with `..` and links resolved, so the tree and the title show real names. A path
 /// that doesn't exist keeps its path. A window of this start's own then says it can't open it, and a
 /// Cerno that's already open refuses it (D-141).
 fn full_path(given: PathBuf) -> PathBuf {
@@ -92,7 +95,7 @@ fn main() -> eframe::Result {
     let finish = marker.clone();
     let opened = Arc::new(AtomicBool::new(false));
     let opens = opened.clone();
-    let given = args.folder;
+    let given = args.path;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
@@ -120,9 +123,8 @@ fn main() -> eframe::Result {
                 count_cache(&details, cache.clone());
             }
             // A folder the Mac sent with Cerno's start, as from the Dock, comes from the mailbox (D-160).
-            match &given {
-                Some(folder) => log::info!("Opening {}", folder.display()),
-                None => log::info!("No folder was given"),
+            if given.is_none() {
+                log::info!("No folder was given");
             }
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
@@ -231,7 +233,7 @@ fn starts_updated() -> bool {
     }
 }
 
-/// Hands this start's folder to a Cerno that's already open, or listens for later starts (D-140).
+/// Hands this start's folder or photo to a Cerno that's already open, or listens for later starts (D-140).
 #[cfg(target_os = "linux")]
 mod one_window {
     use std::path::PathBuf;
@@ -255,26 +257,23 @@ mod one_window {
         Quit(i32),
     }
 
-    /// Sends the folder in `args` to the Cerno that's open, using the lock and the socket in `runtime`.
+    /// Sends the path in `args` to the Cerno that's open, using the lock and the socket in `runtime`.
     /// Without `runtime`, or with `--new-window`, it opens a window of its own.
     pub fn begin(args: &Args, runtime: Option<PathBuf>) -> Begin {
         let Some(runtime) = runtime.filter(|_| !args.new_window) else {
             return Begin::Window(None);
         };
-        let request = match &args.folder {
-            Some(folder) => Request::Open(folder.clone()),
+        let request = match &args.path {
+            Some(path) => Request::Open(path.clone()),
             None => Request::Front,
         };
         match instance::start(&runtime, &request, WAIT) {
             Ok(Start::First(claimed)) => Begin::Window(Some(claimed)),
             Ok(Start::Sent(Ok(()))) => Begin::Quit(0),
             Ok(Start::Sent(Err(why))) => {
-                match &args.folder {
-                    Some(folder) => {
-                        eprintln!(
-                            "cerno: the open Cerno can't open {}: {why}",
-                            folder.display()
-                        );
+                match &args.path {
+                    Some(path) => {
+                        eprintln!("cerno: the open Cerno can't open {}: {why}", path.display());
                     }
                     None => eprintln!("cerno: the open Cerno refused to come to the front: {why}"),
                 }
@@ -484,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn new_window_counts_wherever_it_is_and_the_first_other_argument_is_the_folder() {
+    fn new_window_counts_wherever_it_is_and_the_first_other_argument_is_the_path() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_str().unwrap();
         assert_eq!(parse(&[]), Args::default());
@@ -492,11 +491,11 @@ mod tests {
         let args = parse(&["--new-window", folder, "other"]);
         // The Mac's temp folder is under /var, a link to /private/var, and links are resolved.
         let real = std::fs::canonicalize(tmp.path()).unwrap();
-        assert_eq!(args.folder, Some(real));
+        assert_eq!(args.path, Some(real));
         assert!(args.new_window);
         assert_eq!(parse(&[folder, "--new-window"]), args);
         // A folder that isn't there keeps its full path.
-        let gone = parse(&["gone"]).folder.unwrap();
+        let gone = parse(&["gone"]).path.unwrap();
         assert_eq!(gone, std::env::current_dir().unwrap().join("gone"));
     }
 
@@ -512,7 +511,7 @@ mod tests {
         }
 
         #[test]
-        fn the_first_start_listens_and_a_later_one_hands_over_its_folder_and_quits() {
+        fn the_first_start_listens_and_a_later_one_hands_over_its_path_and_quits() {
             let tmp = tempfile::tempdir().unwrap();
             let shoot = tmp.path().join("shoot");
             std::fs::create_dir(&shoot).unwrap();
@@ -520,20 +519,24 @@ mod tests {
                 panic!("the first start doesn't listen");
             };
             let open = OneWindow::serve(claimed);
-            let args = Args {
-                folder: Some(shoot.clone()),
-                new_window: false,
-            };
-            assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
-            assert_eq!(open.mailbox().take(), Some(Request::Open(shoot)));
+            let photo = shoot.join("Été #1.jpg");
+            std::fs::write(&photo, b"").unwrap();
+            for path in [shoot, photo] {
+                let args = Args {
+                    path: Some(path.clone()),
+                    new_window: false,
+                };
+                assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(0)));
+                assert_eq!(open.mailbox().take(), Some(Request::Open(path)));
+            }
             assert!(matches!(
                 begin(&Args::default(), runtime(&tmp)),
                 Begin::Quit(0)
             ));
             assert_eq!(open.mailbox().take(), Some(Request::Front));
-            // One that names no folder is refused.
+            // One that isn't there is refused.
             let args = Args {
-                folder: Some(tmp.path().join("gone")),
+                path: Some(tmp.path().join("gone")),
                 new_window: false,
             };
             assert!(matches!(begin(&args, runtime(&tmp)), Begin::Quit(1)));
@@ -543,7 +546,7 @@ mod tests {
         fn new_window_or_no_runtime_folder_opens_a_window_without_the_socket() {
             let tmp = tempfile::tempdir().unwrap();
             let args = Args {
-                folder: None,
+                path: None,
                 new_window: true,
             };
             assert!(matches!(begin(&args, runtime(&tmp)), Begin::Window(None)));
