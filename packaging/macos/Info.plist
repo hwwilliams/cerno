@@ -25,10 +25,25 @@
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <!-- Cerno opens folders, so the Dock icon takes one and the Finder's Open With lists Cerno.
-         Alternate keeps the Finder as the app that opens folders (D-160). -->
+    <!-- Cerno opens photos and folders, so the Dock icon takes one and the Finder's Open With lists
+         Cerno. Alternate keeps the apps that open them until the user picks Cerno (D-160, D-176).
+         An app that names com.fuji.raw-image becomes the default for RAF whatever its rank, so Cerno
+         names every camera's raw files, as Preview does. -->
     <key>CFBundleDocumentTypes</key>
     <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Photo</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.jpeg</string>
+                <string>public.camera-raw-image</string>
+            </array>
+        </dict>
         <dict>
             <key>CFBundleTypeName</key>
             <string>Folder</string>

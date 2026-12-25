@@ -23,7 +23,7 @@ const LOCK: &str = "lock";
 const SOCKET: &str = "socket";
 /// The longest path a request may hold, in bytes (D-141). Linux takes no longer path.
 const LONGEST_PATH: usize = 4096;
-/// What a request to open a folder starts with. The folder's path comes after it, as its bytes.
+/// What a request to open a folder or a photo starts with. Its path comes after it, as its bytes.
 const OPEN: &[u8] = b"cerno 1 open\n";
 /// The whole of a request to come to the front.
 const FRONT: &[u8] = b"cerno 1 front\n";
@@ -171,7 +171,7 @@ impl Request {
     fn to_bytes(&self) -> Vec<u8> {
         match self {
             Request::Front => FRONT.to_vec(),
-            Request::Open(folder) => [OPEN, folder.as_os_str().as_bytes()].concat(),
+            Request::Open(path) => [OPEN, path.as_os_str().as_bytes()].concat(),
         }
     }
 
@@ -194,8 +194,8 @@ impl Request {
         if !path.is_absolute() {
             return Err("the path isn't a full path".into());
         }
-        if !fs::metadata(path).is_ok_and(|found| found.is_dir()) {
-            return Err("the path doesn't name a folder".into());
+        if !fs::metadata(path).is_ok_and(|found| found.is_dir() || found.is_file()) {
+            return Err("the path doesn't name a folder or a file".into());
         }
         Ok(Request::Open(path.to_path_buf()))
     }
@@ -498,15 +498,19 @@ mod tests {
     }
 
     #[test]
-    fn a_later_start_hands_its_folder_to_the_cerno_that_runs() {
+    fn a_later_start_hands_its_folder_or_photo_to_the_cerno_that_runs() {
         let (tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
         let shoot = tmp.path().join("shoot");
         fs::create_dir(&shoot).unwrap();
-        let open = Request::Open(shoot);
-        assert_eq!(sent(&folder, &open), Ok(()));
-        assert_eq!(server.mailbox().take(), Some(open));
-        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        let photo = shoot.join("Été #1 100%.jpg");
+        fs::write(&photo, b"").unwrap();
+        for (path, times) in [(shoot, 1), (photo, 2)] {
+            let open = Request::Open(path);
+            assert_eq!(sent(&folder, &open), Ok(()));
+            assert_eq!(server.mailbox().take(), Some(open));
+            assert_eq!(woken.load(Ordering::Relaxed), times);
+        }
         assert_eq!(server.mailbox().take(), None);
 
         assert_eq!(sent(&folder, &Request::Front), Ok(()));
@@ -523,15 +527,15 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_isnt_there_or_isnt_a_full_path_is_refused() {
+    fn a_path_that_names_no_folder_or_file_or_isnt_a_full_path_is_refused() {
         let (tmp, folder) = runtime();
         let (server, woken) = serve(&folder);
-        let file = tmp.path().join("a.jpg");
-        fs::write(&file, b"").unwrap();
+        // Neither a folder nor a file.
+        let socket = folder.join(SOCKET);
         let gone = tmp.path().join("gone");
         let refused = [
-            (file, "the path doesn't name a folder"),
-            (gone, "the path doesn't name a folder"),
+            (socket, "the path doesn't name a folder or a file"),
+            (gone, "the path doesn't name a folder or a file"),
             ("shoot".into(), "the path isn't a full path"),
             ("".into(), "the path isn't a full path"),
         ];
@@ -581,7 +585,7 @@ mod tests {
         let bytes = open_bytes(shoot.as_os_str().as_bytes());
         assert_eq!(
             send_bytes(&folder, &bytes),
-            "no the path doesn't name a folder\n"
+            "no the path doesn't name a folder or a file\n"
         );
         fs::create_dir(&shoot).unwrap();
         assert_eq!(send_bytes(&folder, &bytes), "ok\n");

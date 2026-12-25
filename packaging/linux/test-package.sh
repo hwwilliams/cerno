@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Tests one of Cerno's packages on a fresh system (D-175). It installs an older package, upgrades
-# to the new one, starts Cerno on a virtual screen and uninstalls it. It changes the system it
-# runs on, so it runs only as root in a throwaway container, such as:
+# to the new one, opens photos in Cerno on a virtual screen as a file manager does, and uninstalls it.
+# It changes the system it runs on, so it runs only as root in a throwaway container, such as:
 #
 #   docker run --rm --volume "$PWD:/cerno:ro" ubuntu:22.04 /cerno/packaging/linux/test-package.sh \
 #       /cerno/target/older/Cerno-0.0.0-x86_64.deb /cerno/target/dist/Cerno-0.1.0-x86_64.deb
 #
 # Usage: packaging/linux/test-package.sh <older package> <package>
 set -euo pipefail
+
+# shellcheck source=packaging/test/open-photos.sh
+source "$(dirname "$0")/../test/open-photos.sh"
 
 older=$(realpath "$1")
 package=$(realpath "$2")
@@ -18,10 +21,6 @@ if [[ ! -e /.dockerenv && ! -e /run/.containerenv ]]; then
     exit 1
 fi
 
-fail() {
-    echo "FAILED: $*" >&2
-    exit 1
-}
 step() {
     echo "== $*"
 }
@@ -38,7 +37,10 @@ case $package in
         remove_package() { apt remove -y cerno; }
         list_files() { dpkg -L cerno; }
         installed_version() { dpkg-query -W -f '${Version}' cerno; }
-        install_tools() { apt-get install -y --no-install-recommends desktop-file-utils xvfb; }
+        install_tools() {
+            apt-get install -y --no-install-recommends desktop-file-utils libglib2.0-bin \
+                shared-mime-info xvfb
+        }
         ;;
     *.rpm)
         list_files() { rpm -ql cerno; }
@@ -47,7 +49,10 @@ case $package in
             install_alone() { dnf install -y --setopt=install_weak_deps=False "$1"; }
             install_package() { dnf install -y "$1"; }
             remove_package() { dnf remove -y cerno; }
-            install_tools() { dnf install -y desktop-file-utils findutils xorg-x11-server-Xvfb; }
+            install_tools() {
+                dnf install -y desktop-file-utils findutils glib2 shared-mime-info \
+                    xorg-x11-server-Xvfb
+            }
         else
             install_alone() {
                 zypper --non-interactive install --no-recommends --allow-unsigned-rpm "$1"
@@ -55,7 +60,8 @@ case $package in
             install_package() { zypper --non-interactive install --allow-unsigned-rpm "$1"; }
             remove_package() { zypper --non-interactive remove cerno; }
             install_tools() {
-                zypper --non-interactive install desktop-file-utils findutils xorg-x11-server-Xvfb
+                zypper --non-interactive install desktop-file-utils findutils glib2-tools \
+                    shared-mime-info xorg-x11-server-Xvfb
             }
         fi
         ;;
@@ -70,7 +76,9 @@ case $package in
         remove_package() { pacman -R --noconfirm cerno; }
         list_files() { pacman -Qlq cerno; }
         installed_version() { pacman -Q cerno | cut -d' ' -f2; }
-        install_tools() { pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb; }
+        install_tools() {
+            pacman -S --noconfirm --needed desktop-file-utils glib2 shared-mime-info xorg-server-xvfb
+        }
         ;;
     *) fail "not a package this can test: $package" ;;
 esac
@@ -91,14 +99,24 @@ for library in $libraries; do
 done
 if ldd /usr/bin/cerno | grep "not found"; then fail "a linked library is missing"; fi
 
+# The system's list of which app opens which files. Desktops come with the tools that keep it, and
+# those refresh it when a package is installed or removed.
+apps=/usr/share/applications/mimeinfo.cache
+types=(image/jpeg image/x-fuji-raf inode/directory)
+install_tools
+
 step "Upgrade"
+rm -f "$apps"
 install_package "$package"
 now=$(installed_version)
 [[ $now != "$was" ]] || fail "still $was after the upgrade"
 echo "From $was to $now"
 
+for type in "${types[@]}"; do
+    grep -qE "^$type=(.*;)?cerno\.desktop;" "$apps" || fail "Cerno isn't in the system's list for $type"
+done
+
 step "Check the files"
-install_tools
 desktop=/usr/share/applications/cerno.desktop
 desktop-file-validate "$desktop"
 icon=$(sed -n 's/^Icon=//p' "$desktop")
@@ -113,40 +131,50 @@ for doc in LICENSE notices.txt; do
 done
 if grep -vE '^/(usr(/.*)?|\.)?$' <<<"$files"; then fail "files outside /usr"; fi
 
-step "Start Cerno with the desktop entry's command"
-grep -qx "Exec=cerno %f" "$desktop" || fail "the desktop entry has another command"
+step "Open photos as a file manager does"
+# %F gives one start all the photos that were opened together. With %f, each would get its own.
+grep -qx "Exec=cerno %F" "$desktop" || fail "the desktop entry has another command"
 useradd --create-home tester
 state=/home/tester/.local/state/cerno
-mkdir /tmp/shoot
+logs=$state/logs
+install -d -o tester -m 700 /home/tester/run
+make_shoot /tmp/shoot
 Xvfb :99 -screen 0 1280x800x24 &
 for _ in {1..20}; do
     if [[ -S /tmp/.X11-unix/X99 ]]; then break; fi
     sleep 0.5
 done
 [[ -S /tmp/.X11-unix/X99 ]] || fail "the virtual screen didn't start"
-runuser -u tester -- env HOME=/home/tester DISPLAY=:99 cerno /tmp/shoot &
-cerno=$!
-# Cerno writes the file as its window opens, and logs what the window draws with.
-opened() {
-    [[ -s $state/newest-version ]] && grep -qE '^[0-9].* Graphics: .+, (Vulkan|Gl)$' "$state"/logs/*
+as_tester() {
+    runuser -u tester -- env HOME=/home/tester DISPLAY=:99 LANG=C.UTF-8 XDG_RUNTIME_DIR=/home/tester/run "$@"
 }
-for _ in {1..30}; do
-    if opened || ! kill -0 $cerno 2>/dev/null; then break; fi
-    sleep 1
+for type in "${types[@]}"; do
+    # Picks Cerno as the user's default.
+    as_tester gio mime "$type" cerno.desktop
 done
-sleep 2
-if ! opened || ! kill -0 $cerno 2>/dev/null; then
-    cat "$state"/logs/* || true
-    fail "Cerno didn't open its window, or didn't stay open"
+# One path goes to the user's default app for it, as a double-click does. `gio open` would start an app
+# for each of several.
+open_with_cerno() {
+    if [[ $# == 1 ]]; then as_tester gio open "$1"; else as_tester gio launch "$desktop" "$@"; fi
+}
+running() {
+    grep -lx cerno /proc/[0-9]*/comm 2>/dev/null | cut -d/ -f3 || true
+}
+open_photos /tmp/shoot
+# Cerno writes the file as its window opens, and logs what the window draws with.
+if [[ ! -s $state/newest-version ]] || ! grep -qE '^[0-9].* Graphics: .+, (Vulkan|Gl)$' "$logs"/*; then
+    cat "$logs"/* || true
+    fail "Cerno didn't open its window"
 fi
-kill $cerno
-log=$(cat "$state"/logs/*)
+kill "$(running)"
+log=$(cat "$logs"/*)
 echo "$log"
 grep -qx ' *Installed: package' <<<"$log" || fail "the log doesn't say that a package installed Cerno"
 
 step "Uninstall"
 remove_package
 [[ -s $state/newest-version ]] || fail "uninstalling took $state/newest-version, which is the user's"
+if grep -s cerno "$apps"; then fail "Cerno is still in the system's list of apps"; fi
 left=$(find / -xdev \( -path /proc -o -path /sys -o -path /cerno -o -path /home/tester -o -path /var/log \
     -o -path /var/cache -o -path /tmp \) -prune -o -iname '*cerno*' -print)
 [[ -z $left ]] || fail "left behind: $left"
