@@ -1508,13 +1508,8 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
 
 /// What the one node whose label starts with `start` says after that.
 fn text_after(harness: &Harness<'_, App>, start: &str) -> Option<String> {
-    let node = harness.query_by(|node| {
-        let text = node.value().or_else(|| node.label());
-        text.is_some_and(|text| text.starts_with(start))
-    })?;
-    let node = node.accesskit_node();
-    let text = node.value().or_else(|| node.label())?;
-    Some(text[start.len()..].to_owned())
+    let node = harness.query_by(|node| node.value().is_some_and(|text| text.starts_with(start)))?;
+    Some(node.accesskit_node().value()?[start.len()..].to_owned())
 }
 
 /// The current photo's place in the status bar, such as "3 of 12".
@@ -1594,11 +1589,14 @@ fn the_text_beside_the_place_stays_put_while_stepping() {
     harness.set_size(egui::vec2(1200.0, 500.0));
     harness.run();
     let first = seen(&harness);
-    for _ in 0..111 {
-        press(&mut harness, egui::Key::D);
+    // Past 9 to 10, and back past 100 to 99.
+    let forward = std::iter::repeat_n(egui::Key::D, 11);
+    let back = std::iter::repeat_n(egui::Key::A, 14);
+    for key in forward.chain([egui::Key::End]).chain(back) {
+        press(&mut harness, key);
         assert_eq!(seen(&harness), first, "at {:?}", place(&harness));
     }
-    assert_eq!(place(&harness).as_deref(), Some("112 of 112"));
+    assert_eq!(place(&harness).as_deref(), Some("98 of 112"));
 }
 
 #[test]

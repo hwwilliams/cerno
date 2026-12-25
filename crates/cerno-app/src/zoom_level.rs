@@ -19,19 +19,16 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) {
     let text = text(scale);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let painter = ui.painter().with_clip_rect(space);
-    let galley = painter.layout_no_wrap(text.clone(), font, ui.visuals().text_color());
+    let colour = ui.visuals().text_color();
+    let galley = painter.layout_no_wrap(text.clone(), font, colour);
     // As high as the button in the other corner.
     let spacing = ui.spacing();
     let height = (galley.size().y + 2.0 * spacing.button_padding.y).max(spacing.interact_size.y);
     let size = egui::vec2(galley.size().x + 2.0 * PADDING, height);
-    let corner = space.right_top() + egui::vec2(-MARGIN - size.x, MARGIN);
-    let rect = egui::Rect::from_min_size(corner, size);
+    let corner = space.right_top() + egui::vec2(-MARGIN, MARGIN);
+    let rect = egui::Align2::RIGHT_TOP.anchor_size(corner, size);
     painter.rect_filled(rect, ROUNDING, look::SHADE);
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        ui.visuals().text_color(),
-    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, colour);
     let id = ui.make_persistent_id("zoom level");
     let response = ui.interact(rect, id, egui::Sense::hover());
     let label = format!("Zoomed to {text}");

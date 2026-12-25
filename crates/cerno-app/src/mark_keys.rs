@@ -54,17 +54,6 @@ pub struct Room {
     pub lit_only: f32,
 }
 
-impl Room {
-    /// What's left of it beside something `width` wide.
-    fn beside(&self, width: f32) -> Room {
-        Room {
-            named: self.named - width,
-            short: self.short - width,
-            lit_only: self.lit_only - width,
-        }
-    }
-}
-
 /// How much of the keys shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Form {
@@ -214,8 +203,10 @@ fn keys(ui: &egui::Ui, targets: &[MoveTarget]) -> Vec<Key> {
         .collect()
 }
 
-/// The form that fits in `room`, and the width the keys take in it, whichever is lit.
-fn form(keys: &[Key], room: &Room) -> (Form, f32) {
+/// The form that fits in `room`, the width the keys take in it whichever is lit, and whether the photo's
+/// place, `place` wide, shows beside them. The place may take the names of the keys. It's left out where
+/// it would take a key, the lit one's name or the photo's name.
+fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32, bool) {
     let all = |named: bool| {
         let widths: f32 = keys.iter().map(|key| key.width(named)).sum();
         widths + KEY_GAP * (keys.len() - 1) as f32
@@ -224,30 +215,21 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     // All but X and 0.
     let targets = keys.len() - 2;
     let named = all(true);
-    if targets <= MOST_NAMED && named <= room.named {
-        return (Form::Named, named);
+    if targets <= MOST_NAMED && named + place <= room.named {
+        return (Form::Named, named, true);
     }
+    // The photo's name keeps its room.
+    let has_place = |width: f32| width + place <= room.short;
     let short = all(false) + widest(Key::name_width);
     if short <= room.short {
-        return (Form::Short, short);
+        return (Form::Short, short, has_place(short));
     }
     let lit_only = widest(|key| key.width(true));
     if lit_only <= room.lit_only {
-        return (Form::LitOnly, lit_only);
+        return (Form::LitOnly, lit_only, has_place(lit_only));
     }
-    (Form::LitCap, widest(|key| key.width(false)))
-}
-
-/// The form that fits in `room`, the width the keys take in it, and whether the photo's place, `place`
-/// wide, shows beside them. The place may take the names of the keys. It's left out where it would
-/// take a key, the lit one's name or the photo's name.
-fn form_beside(keys: &[Key], room: &Room, place: f32) -> (Form, f32, bool) {
-    let (beside, width) = form(keys, &room.beside(place));
-    if matches!(beside, Form::Named | Form::Short) {
-        return (beside, width, true);
-    }
-    let (alone, width) = form(keys, room);
-    (alone, width, width + place <= room.short)
+    let lit_cap = widest(|key| key.width(false));
+    (Form::LitCap, lit_cap, has_place(lit_cap))
 }
 
 /// The keys, laid out for the room they have.
@@ -264,7 +246,7 @@ impl MarkKeys {
     /// `place` of that room where it can.
     pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
         let keys = keys(ui, targets);
-        let (form, width, has_place) = form_beside(&keys, room, place);
+        let (form, width, has_place) = form(&keys, room, place);
         MarkKeys {
             keys,
             form,
@@ -392,7 +374,8 @@ mod tests {
                 short: width,
                 lit_only: width,
             };
-            form(keys, &room)
+            let (form, width, _) = form(keys, &room, 0.0);
+            (form, width)
         };
         let (all, named) = of(&five, f32::INFINITY);
         assert_eq!(all, Form::Named);
@@ -422,11 +405,12 @@ mod tests {
             lit_only: width,
         };
         const PLACE: f32 = 60.0;
-        let named = form(&keys, &room(f32::INFINITY)).1 + 280.0;
-        let short = form(&keys, &room(named - 1.0)).1 + 80.0;
-        let alone = form(&keys, &room(short - 1.0)).1 + 80.0;
+        let width_in = |width: f32| form(&keys, &room(width), 0.0).1;
+        let named = width_in(f32::INFINITY) + 280.0;
+        let short = width_in(named - 1.0) + 80.0;
+        let alone = width_in(short - 1.0) + 80.0;
         let of = |width: f32| {
-            let (form, _, has_place) = form_beside(&keys, &room(width), PLACE);
+            let (form, _, has_place) = form(&keys, &room(width), PLACE);
             (form, has_place)
         };
         assert_eq!(of(named + PLACE), (Form::Named, true));
