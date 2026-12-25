@@ -214,7 +214,8 @@ impl Doc {
         };
         let [left, top, right, bottom] = Field::EDGES.map(number);
         let edges = [left?, top?, right?, bottom?];
-        // An app that doesn't tilt crops may leave the angle out.
+        // An app that doesn't tilt crops may leave the angle out. The edges aren't compared before this,
+        // since they're two corners of a tilted crop, and a steep tilt can put either one on the left.
         if self.get(Field::CropAngle).is_some() && number(Field::CropAngle)? != 0.0 {
             return Some(SavedCrop::Tilted);
         }
@@ -1727,6 +1728,23 @@ mod tests {
             let new = crop([0.2, 0.3, 0.4, 0.5]);
             let again = cropped(&off, Some(new)).unwrap();
             assert_eq!(crop_of(&again), Some(SavedCrop::Straight(new)), "{to}");
+        }
+        // The same goes for a tilted crop, but its corners can be in either order.
+        let tilted = lightroom("40");
+        for (from, to, is) in [
+            (r#"crs:HasCrop="True""#, r#"crs:HasCrop="False""#, None),
+            (r#"crs:CropLeft="0.125""#, "", None),
+            (
+                r#"crs:CropLeft="0.125""#,
+                r#"crs:CropLeft="0.99""#,
+                Some(SavedCrop::Tilted),
+            ),
+        ] {
+            let changed = tilted.replacen(from, to, 1);
+            assert_ne!(changed, tilted);
+            assert_eq!(crop_of(&changed), is, "{to}");
+            let new = cropped(&changed, Some(crop([0.2, 0.3, 0.4, 0.5])));
+            assert_eq!(new.is_err(), is.is_some(), "{to}");
         }
     }
 

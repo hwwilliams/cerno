@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked or turned (D-86). A view-only file, such as a GIF, has none either (D-180).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 ## What it holds
 
@@ -56,7 +56,7 @@ A photo marked for target 1 with a crop:
 The edges are fractions of the photo's width and height, with up to six decimals. The left and top edges of the photo are 0, and the right and bottom edges are 1.
 
 - **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps are expected to measure them the same way, as darktable's import of Lightroom sidecars does. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
-- **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. When an edge is missing or no picture is left between two edges, Cerno shows no crop.
+- **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. A crop with a missing edge, or a straight one with no picture left between two edges, counts as no crop.
 - **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it. What Cerno should do with one is still open (O-20).
 
 ## When Cerno writes it
@@ -70,13 +70,13 @@ The edges are fractions of the photo's width and height, with up to six decimals
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
 - **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42).
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
-- **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark or turn `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
+- **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
-- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked or turned (D-92).
+- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked, turned or cropped (D-92).
 
 ## When Cerno reads it
 
-- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked or turned.
+- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped.
 - **When its photo comes into view.** Cerno reads the mark, the turn and the crop in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
