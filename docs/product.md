@@ -29,7 +29,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-09 | Speed target: a 3,000-frame shoot on a local SSD or NVMe drive. |
 | D-10 | Move targets are user-defined, not one fixed folder. |
 | D-11 | Card import is out of scope. Photos come off the card through Rapid Photo Downloader. It may be added later. |
-| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A file that is resized or turned leaves out the focus point and the face positions, since they're measured on the picture as the camera stored it. |
+| D-12 | Export removes GPS location by default, and a setting can keep it. Size presets, the default output folder and file names, and which other metadata to remove are set in Settings too. The camera writes a serial number inside the Fujifilm maker notes, which goes with the other serial numbers. A file that is resized, turned or cropped leaves out the focus point and the face positions, since they're measured on the picture as the camera stored it. |
 | D-13 | Both browser layouts are available: a thumbnail strip under the picture, and a FastStone-style grid. |
 | D-14 | Cerno has its own key map, not FastStone's. |
 | D-15 | macOS support is Apple Silicon only. |

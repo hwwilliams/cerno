@@ -6,18 +6,19 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::apply::{make_folder, missing_folder};
-use crate::crop::{Crop, SavedCrop};
+use crate::crop::{Cut, SavedCrop};
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
 use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
 use crate::mounts::missing_disk;
 use crate::pairing::{Photo, file_type};
 use crate::picture::{
-    RafSizes, Size, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture, upright,
+    MOST_EXPORT_PIXELS, RafSizes, invalid, is_bigger, raf_sizes, raw_size, size, srgb_picture,
+    upright,
 };
-use crate::preview::{Preview, exif_block, jpeg_header, raf_preview_header, whole_jpeg};
+use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
-use crate::sidecar::{sidecar_path, turn_and_crop};
+use crate::sidecar::{sidecar_path, turn_and_crop, turn_of};
 use crate::thumb::{Rgb, fit};
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
@@ -40,12 +41,6 @@ pub struct Export {
     pub crop: bool,
 }
 
-impl Export {
-    fn size(&self) -> Size {
-        Size::long_side(self.long.unwrap_or(u32::MAX))
-    }
-}
-
 /// Which picture an export starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -61,7 +56,8 @@ pub enum Source {
 /// JPEG, or from its RAF when `export.from_raf` says so (D-23). A RAF gives its preview when that
 /// is big enough for the size asked for, and its developed raw when it isn't (D-67). The picture is
 /// turned by the orientation in the sidecar, or else by the camera's (D-105). With `export.crop`, it's
-/// then cut to the sidecar's crop (D-04), and the size asked for is that of the cropped picture. So a
+/// then cut to the sidecar's crop (D-04), and a sidecar that can't be read is an error. It's cut out
+/// before the picture is shrunk, so nothing outside the crop shows at its edges, and the size asked for is that of the cropped picture. So a
 /// crop of a RAF can need the raw where the whole photo wouldn't.
 pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source)> {
     made_picture(photo, export).map(|made| (made.rgb, made.source))
@@ -73,7 +69,7 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
 /// that the sidecar's crop keeps. Only the files' headers and the sidecar are read.
 pub fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, u32)> {
     refuse_view_only(photo)?;
-    let (turned, saved) = turn_and_crop(photo);
+    let (turned, saved) = saved_for(photo, crop)?;
     let (header, raf) = match start_raf(photo, from_raf) {
         Some(raf) => (raf_preview_header(raf)?, Some(raf)),
         None => (
@@ -85,12 +81,22 @@ pub fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, 
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the JPEG gives no size"))?;
     let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
     let orientation = turned.or(header.orientation).unwrap_or(1);
-    let full = upright(bigger.unwrap_or(size), orientation);
-    let crop = saved.filter(|_| crop).and_then(SavedCrop::straight);
-    Ok(crop.map_or(full, |crop| {
-        let [_, _, width, height] = crop.upright(orientation).pixels(full);
+    let stored = bigger.unwrap_or(size);
+    let kept = saved.and_then(SavedCrop::straight).map(|crop| {
+        let [_, _, width, height] = crop.pixels(stored);
         (width, height)
-    }))
+    });
+    Ok(upright(kept.unwrap_or(stored), orientation))
+}
+
+/// The orientation to turn the photo's files by, and the crop in its sidecar when `crop` asks for it.
+/// Only a crop needs a sidecar that can be read, so that no photo is exported whole by mistake.
+fn saved_for(photo: &Photo, crop: bool) -> io::Result<(Option<u16>, Option<SavedCrop>)> {
+    if crop {
+        turn_and_crop(photo)
+    } else {
+        Ok((turn_of(photo), None))
+    }
 }
 
 /// An error for a view-only file, such as a GIF (D-180).
@@ -187,101 +193,36 @@ struct Made {
     tilted: bool,
 }
 
-/// How an export gets its picture from the whole photo.
-struct Cut {
-    /// The long side to make the whole photo at.
-    long: u32,
-    /// The part to keep of it, with the width and height that part should have.
-    keep: Option<(Crop, (u32, u32))>,
-}
-
-impl Cut {
-    /// The cut for a picture at most `long` px on its long side, of the part that `crop` keeps of an
-    /// upright photo `full` in size.
-    fn new(full: (u32, u32), crop: Option<Crop>, long: Size) -> Cut {
-        let Some(crop) = crop else {
-            return Cut {
-                long: long.long(full),
-                keep: None,
-            };
-        };
-        let [_, _, width, height] = crop.pixels(full);
-        let kept = fit(width, height, long.long((width, height)));
-        // As much bigger than the part it keeps as the photo is. That's never more than the photo's own
-        // size, since the part never grows.
-        let whole = u64::from(full.0.max(full.1)) * u64::from(kept.0.max(kept.1));
-        Cut {
-            long: whole.div_ceil(u64::from(width.max(height))) as u32,
-            keep: Some((crop, kept)),
-        }
-    }
-
-    /// The part to keep of `whole`, which was made at `long`.
-    fn of(&self, whole: Rgb) -> Rgb {
-        let Some((crop, (width, height))) = self.keep else {
-            return whole;
-        };
-        // The size was worked out from the photo's own size, so rounding can put the part a pixel
-        // past the edge of a smaller one.
-        let (width, height) = (width.min(whole.width), height.min(whole.height));
-        let [left, top, ..] = crop.pixels((whole.width, whole.height));
-        let left = left.min(whole.width - width) as usize * 3;
-        let top = top.min(whole.height - height) as usize;
-        // Moved within the picture, which can take over 100 MB.
-        let Rgb {
-            width: whole_width,
-            mut pixels,
-            ..
-        } = whole;
-        let (row, whole_row) = (width as usize * 3, whole_width as usize * 3);
-        for y in 0..height as usize {
-            let from = (top + y) * whole_row + left;
-            pixels.copy_within(from..from + row, y * row);
-        }
-        pixels.truncate(row * height as usize);
-        Rgb {
-            width,
-            height,
-            pixels,
-        }
-    }
-}
-
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     refuse_view_only(photo)?;
-    let (turned, saved) = turn_and_crop(photo);
-    let saved = saved.filter(|_| export.crop);
+    let (turned, saved) = saved_for(photo, export.crop)?;
     let crop = saved.and_then(SavedCrop::straight);
-    let cut_for = |full, jpeg: &Preview| {
-        let crop = crop.map(|crop| crop.upright(jpeg.orientation));
-        Cut::new(full, crop, export.size())
-    };
+    let cut_for = |stored| Cut::new(stored, crop, export.long.unwrap_or(u32::MAX));
     let raf = start_raf(photo, export.from_raf);
-    let (rgb, source, jpeg) = match (raf, photo.jpg()) {
+    let (rgb, source, jpeg, cropped) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?.turned_by(turned);
-            let full = upright(size(&jpeg).map_err(invalid)?, jpeg.orientation);
-            let cut = cut_for(full, &jpeg);
-            let whole = srgb_picture(&jpeg, Size::long_side(cut.long))?;
-            (cut.of(whole), Source::Jpeg, jpeg)
+            let cut = cut_for(size(&jpeg).map_err(invalid)?);
+            let rgb = srgb_picture(&jpeg, &cut, MOST_EXPORT_PIXELS)?;
+            (rgb, Source::Jpeg, jpeg, cut.crops())
         }
         (Some(raf), _) => {
             let RafSizes {
                 preview,
-                size: (w, h),
-                full,
+                size,
+                bigger,
                 ..
             } = raf_sizes(raf, turned)?;
-            let cut = cut_for(full, &preview);
-            let (whole, source) = if cut.long <= w.max(h) {
-                let whole = srgb_picture(&preview, Size::long_side(cut.long))?;
-                (whole, Source::RafPreview)
+            let cut = cut_for(bigger.unwrap_or(size));
+            let (rgb, source) = if cut.fits_in(size) {
+                let rgb = srgb_picture(&preview, &cut, MOST_EXPORT_PIXELS)?;
+                (rgb, Source::RafPreview)
             } else {
-                let whole = develop_raw(raf, &preview, (w, h), cut.long, export.sharpen)?;
-                (whole, Source::Raw)
+                let rgb = develop_raw(raf, &preview, size, &cut, export.sharpen)?;
+                (rgb, Source::Raw)
             };
-            (cut.of(whole), source, preview)
+            (rgb, source, preview, cut.crops())
         }
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
     };
@@ -289,7 +230,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
         rgb,
         source,
         exif: exif_block(&jpeg.jpeg),
-        moved: jpeg.orientation != 1 || crop.is_some(),
+        moved: jpeg.orientation != 1 || cropped,
         tilted: saved == Some(SavedCrop::Tilted),
     })
 }
@@ -499,11 +440,13 @@ mod tests {
     use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
     use crate::picture::picture;
+    use crate::preview::Preview;
     use crate::preview::tests::{
         camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
     use crate::sidecar::tests::names;
     use crate::thumb::Turn;
+    use crate::{Crop, Size};
     use cerno_test_files::sample_folder;
     use exif::{Tag, Value};
 
@@ -800,13 +743,8 @@ mod tests {
                 ] {
                     let (rgb, _) = export_picture(&p, &sized(long, from_raf)).unwrap();
                     assert_eq!((rgb.width, rgb.height), way(size), "{long:?}");
-                    // The colours run into each other at the crop's edge, so look a bit inside.
-                    let middle = (rgb.height / 2 * rgb.width + rgb.width / 2) as usize * 3;
-                    let green = &rgb.pixels[middle..middle + 3];
-                    assert!(
-                        long == Some(1) || green[1] > 180 && green[2] < 20,
-                        "{green:?}"
-                    );
+                    // Nothing outside the crop shows at its edges.
+                    assert!(all(&rgb, GREEN), "{long:?}");
                 }
                 let whole = Export {
                     crop: false,
@@ -816,6 +754,20 @@ mod tests {
                 assert_eq!((rgb.width, rgb.height), way((600, 400)));
                 crate::turn_photo(&p, Turn::Right).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_keeps_every_pixel_of_a_crop_between_two_of_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The crop's left edge is in the middle of a pixel.
+        let p = photo(tmp.path(), &[("a.jpg", corner(601, 400))]);
+        crop_to_corner(&p);
+        for size in [(300, 200), (200, 300), (300, 200), (200, 300)] {
+            assert_eq!(full_size(&p, false, true).unwrap(), size);
+            let (rgb, _) = export_picture(&p, &sized(None, false)).unwrap();
+            assert_eq!((rgb.width, rgb.height), size);
+            crate::turn_photo(&p, Turn::Right).unwrap();
         }
     }
 
@@ -835,6 +787,53 @@ mod tests {
         // This RAF has no raw data, so it's the develop that fails.
         let e = export_picture(&p, &sized(Some(151), true)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+    }
+
+    #[test]
+    fn a_sidecar_that_cant_be_read_is_an_error_only_when_a_crop_is_wanted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", corner(600, 400))]);
+        crop_to_corner(&p);
+        fs::write(tmp.path().join("a.xmp"), "<not a sidecar").unwrap();
+        let e = export_picture(&p, &sized(None, false)).unwrap_err();
+        assert!(e.to_string().contains("its crop isn't known"), "{e}");
+        assert!(full_size(&p, false, true).is_err());
+        let whole = Export {
+            crop: false,
+            ..sized(None, false)
+        };
+        assert!(export_picture(&p, &whole).is_ok());
+        assert_eq!(full_size(&p, false, false).unwrap(), (600, 400));
+    }
+
+    #[test]
+    fn a_small_crop_of_the_biggest_camera_jpeg_can_be_exported() {
+        // More than the window shows at 100%, in one colour channel so it's quick to make.
+        let side = 8200;
+        let grey = turbojpeg::Image {
+            pixels: vec![128; side * side],
+            width: side,
+            pitch: side,
+            height: side,
+            format: turbojpeg::PixelFormat::GRAY,
+        };
+        let jpeg = turbojpeg::compress(grey.as_deref(), 50, turbojpeg::Subsamp::Gray).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", jpeg.to_vec())]);
+        crate::write_crop(&p, Crop::new([0.4, 0.4, 0.6, 0.5])).unwrap();
+        let (rgb, _) = export_picture(&p, &sized(Some(1640), false)).unwrap();
+        assert_eq!((rgb.width, rgb.height), (1640, 820));
+    }
+
+    #[test]
+    fn a_crop_that_keeps_the_whole_photo_moves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", corner(600, 400))]);
+        for (edges, moved) in [([0.0, 0.0, 1.0, 1.0], false), ([0.0, 0.0, 1.0, 0.9], true)] {
+            crate::write_crop(&p, Crop::new(edges)).unwrap();
+            let made = made_picture(&p, &sized(None, false)).unwrap();
+            assert_eq!(made.moved, moved, "{edges:?}");
+        }
     }
 
     #[test]
@@ -864,7 +863,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&sidecar).unwrap(), tilted);
     }
 
-    /// Cropping a sample gives the same pixels as cutting them from the whole export at that scale.
+    /// A cropped export of a sample looks the same as that part of the whole export at that scale.
     #[test]
     #[ignore]
     fn sample_crops_are_cut_from_the_whole_photo() {
@@ -902,14 +901,21 @@ mod tests {
             let (left, top) = (quarter(whole.width), quarter(whole.height));
             assert!(cut.width.abs_diff(whole.width / 2) <= 1, "{name}");
             assert!(cut.height.abs_diff(whole.height / 2) <= 1, "{name}");
+            // The part of the whole export that the crop keeps.
             let row = cut.width as usize * 3;
-            for (y, cut) in cut.pixels.chunks(row).enumerate() {
-                let start = ((top as usize + y) * whole.width as usize + left as usize) * 3;
-                assert!(
-                    whole.pixels[start..start + row] == *cut,
-                    "{source:?}: row {y}"
-                );
-            }
+            let pixels = (0..cut.height as usize)
+                .flat_map(|y| {
+                    let start = ((top as usize + y) * whole.width as usize + left as usize) * 3;
+                    &whole.pixels[start..start + row]
+                })
+                .copied()
+                .collect();
+            let part = Rgb {
+                pixels,
+                ..cut.clone()
+            };
+            let off = difference(&part, &cut);
+            assert!(off < 1.0, "{source:?}: {off}");
         }
     }
 
