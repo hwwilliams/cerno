@@ -23,7 +23,7 @@ impl Locked {
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        // When this fails, closing the file still lets go of the lock.
+        // When this fails, the lock goes once the last copy of the file is closed.
         let _ = self.0.unlock();
     }
 }
