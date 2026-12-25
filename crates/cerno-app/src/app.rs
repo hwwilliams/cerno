@@ -4371,10 +4371,9 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_press_on_apply_doesnt_apply_a_plan_that_was_read_again_before_its_let_go() {
-        let (tmp, mut harness) = plan_open_with_others();
-        let at = plan_and_apply(&harness).1.center();
+    /// Presses the mouse at `at`, has the mark of `a.jpg` read again, and lets go. In between, the
+    /// dialog says that it's reading.
+    fn press_as_a_mark_is_read_again(tmp: &Path, harness: &mut Harness<'_, App>, at: egui::Pos2) {
         let mouse = |harness: &mut Harness<'_, App>, pressed| {
             harness.input_mut().events.push(egui::Event::PointerButton {
                 pos: at,
@@ -4386,17 +4385,24 @@ mod tests {
         };
         harness.hover_at(at);
         harness.step();
-        mouse(&mut harness, true);
-        let a = tmp.path().join("a.jpg");
+        mouse(harness, true);
+        let a = tmp.join("a.jpg");
         harness.state_mut().marks.forget([&a]);
         harness.step();
-        assert!(!is_apply_on(&harness, "Apply 2 marks"));
+        assert!(harness.query_by_label("Reading marks…").is_some());
         let app = harness.state_mut();
-        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path());
+        let rows = list::rows(app.scan.as_ref().unwrap().scanned(), tmp);
         let row = rows.iter().find(|row| row.key == a).unwrap();
         app.marks.read_now(row);
         // The button is on again, and the mouse is let go on it.
-        mouse(&mut harness, false);
+        mouse(harness, false);
+    }
+
+    #[test]
+    fn a_press_on_apply_doesnt_apply_a_plan_that_was_read_again_before_its_let_go() {
+        let (tmp, mut harness) = plan_open_with_others();
+        let at = plan_and_apply(&harness).1.center();
+        press_as_a_mark_is_read_again(tmp.path(), &mut harness, at);
         assert!(is_apply_on(&harness, "Apply 2 marks"));
         assert!(!harness.state().apply.is_running());
         // A click of its own applies the plan.
@@ -4417,6 +4423,107 @@ mod tests {
             click_with(&mut harness, outside, egui::PointerButton::Primary);
             harness.run_steps(4);
             assert_eq!(harness.state().apply.is_open(), left_out);
+        }
+    }
+
+    /// Whether the keyboard focus is on the button that says `label`.
+    fn has_keyboard(harness: &Harness<'_, App>, label: &str) -> bool {
+        harness.get_by_label(label).accesskit_node().is_focused()
+    }
+
+    #[test]
+    fn enter_leaves_the_plan_open_while_a_mark_is_read_again() {
+        // `a` is left out, or both are. Apply is off then, so Back has the keyboard from before.
+        for (left_out, apply) in [(&["a"][..], "Apply 1 mark"), (&["a", "b"], "Apply")] {
+            let (tmp, mut harness) = plan_open_with_others();
+            for name in left_out {
+                harness.get_by_label(name).click();
+                harness.run();
+            }
+            let on = left_out.len() == 1;
+            let has_it = if on { apply } else { "Back" };
+            assert!(has_keyboard(&harness, has_it));
+            // Enter comes in the frame that lets go of the mark, and again later.
+            harness
+                .state_mut()
+                .marks
+                .forget(&[tmp.path().join("a.jpg")]);
+            for _ in 0..2 {
+                let enter = [true, false].map(|pressed| key_event(egui::Key::Enter, pressed));
+                harness.input_mut().events.extend(enter);
+                harness.run_steps(4);
+                assert!(harness.state().apply.is_open());
+                assert!(!harness.state().apply.is_running());
+            }
+
+            read_afresh(&mut harness);
+            assert!(harness.state().apply.has_changes());
+            assert_eq!(is_apply_on(&harness, apply), on);
+            assert!(has_keyboard(&harness, has_it));
+            harness.key_press(egui::Key::Enter);
+            harness.step();
+            step_until(&mut harness, |harness| !harness.state().apply.is_open());
+            // What was left out stays.
+            assert!(tmp.path().join("a.jpg").exists());
+            assert_eq!(tmp.path().join("x/b.jpg").exists(), !on);
+        }
+    }
+
+    #[test]
+    fn enter_leaves_the_plan_open_while_an_unmarked_photo_is_read_again() {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["b"]);
+        let mut harness = plan_open(with_picks(tmp.path()), "Apply 1 mark");
+        step_until(&mut harness, |harness| is_apply_on(harness, "Apply 1 mark"));
+        let_go_of_a(tmp.path(), &mut harness);
+        assert!(!is_apply_on(&harness, "Apply 1 mark"));
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert!(harness.state().apply.is_open());
+        assert!(!harness.state().apply.is_running());
+    }
+
+    #[test]
+    fn back_keeps_the_keyboard_that_the_user_gave_it_as_a_mark_is_read_again() {
+        for meanwhile in [false, true] {
+            let (tmp, mut harness) = plan_open_with_others();
+            if !meanwhile {
+                harness.get_by_label("Back").focus();
+                harness.run();
+            }
+            let_go_of_a(tmp.path(), &mut harness);
+            if meanwhile {
+                harness.get_by_label("Back").focus();
+                harness.run_steps(4);
+            }
+            assert!(has_keyboard(&harness, "Back"));
+            read_afresh(&mut harness);
+            // On Apply, the Enter that was meant for Back would trash the photos.
+            assert!(is_apply_on(&harness, "Apply 2 marks"));
+            assert!(has_keyboard(&harness, "Back"));
+            let_go_of_a(tmp.path(), &mut harness);
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(4);
+            assert!(!harness.state().apply.is_open());
+        }
+    }
+
+    #[test]
+    fn back_and_esc_close_the_plan_while_a_mark_is_read_again() {
+        for esc in [false, true] {
+            let (tmp, mut harness) = plan_open_with_others();
+            harness.get_by_label("a").click();
+            harness.run();
+            let_go_of_a(tmp.path(), &mut harness);
+            if esc {
+                harness.key_press(egui::Key::Escape);
+            } else {
+                let back = harness.get_by_label("Back").rect().center();
+                click_with(&mut harness, back, egui::PointerButton::Primary);
+            }
+            harness.run_steps(4);
+            assert!(!harness.state().apply.is_open());
+            assert!(tmp.path().join("a.jpg").exists() && tmp.path().join("x/b.jpg").exists());
         }
     }
 
@@ -5043,6 +5150,157 @@ mod tests {
         let picks = Mark::Move("./picks".into());
         assert_eq!(app.marks.get(&day2.join("d.jpg")), Some(&picks));
         assert_eq!(app.marks.get(&day1.join("c.jpg")), Some(&Mark::Delete));
+    }
+
+    /// Waits until the marks set or cleared so far are in their sidecars.
+    fn wait_until_written(harness: &Harness<'_, App>) {
+        let written = harness.state().marks.when_written();
+        written.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    /// The window with the Clear marks dialog open on `a.jpg` and `b.jpg`, both marked for delete. With
+    /// `filter`, the dialog names it, which takes a second line.
+    fn clear_open_on_two(filter: bool) -> (tempfile::TempDir, Harness<'static, App>) {
+        let tmp = shoot(&["a.jpg", "b.jpg"]);
+        mark_deletes(tmp.path(), &["a", "b"]);
+        let mut app = with_picks(tmp.path());
+        if filter {
+            app.pick_filter(Filter::Delete);
+        }
+        read_marks(&mut app);
+        let what = if filter {
+            "2 marks on the photos shown (Delete)"
+        } else {
+            "2 marks"
+        };
+        let mut harness = clear_open(app, &clears(what));
+        harness.run();
+        (tmp, harness)
+    }
+
+    /// Where the Clear marks dialog and its two buttons are.
+    fn clear_and_buttons(harness: &Harness<'_, App>) -> [egui::Rect; 3] {
+        let id = egui::Id::unique("clear marks");
+        let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let cancel = harness.get_by_label("Cancel").rect();
+        [dialog, clear_button(harness).rect(), cancel]
+    }
+
+    fn is_clear_on(harness: &Harness<'_, App>) -> bool {
+        !clear_button(harness).accesskit_node().is_disabled()
+    }
+
+    #[test]
+    fn clear_marks_stays_in_its_place_while_a_mark_is_read_again() {
+        for filter in [false, true] {
+            let (tmp, mut harness) = clear_open_on_two(filter);
+            let sidecars = [tmp.path().join("a.xmp"), tmp.path().join("b.xmp")];
+            let before = clear_and_buttons(&harness);
+            let_go_of_a(tmp.path(), &mut harness);
+            assert!(harness.query_by_label("Reading marks…").is_some());
+            assert_eq!(clear_and_buttons(&harness), before);
+            // A click where Clear marks was does nothing.
+            let at = before[1].center();
+            click_with(&mut harness, at, egui::PointerButton::Primary);
+            harness.run_steps(4);
+            assert!(harness.state().clear.is_open() && !is_clear_on(&harness));
+            assert!(sidecars.iter().all(|sidecar| sidecar.exists()));
+
+            read_afresh(&mut harness);
+            assert_eq!(clear_and_buttons(&harness), before);
+            click_with(&mut harness, at, egui::PointerButton::Primary);
+            step_until(&mut harness, |harness| !harness.state().clear.is_open());
+            wait_until_written(&harness);
+            assert!(!sidecars.iter().any(|sidecar| sidecar.exists()));
+        }
+    }
+
+    #[test]
+    fn clear_marks_goes_by_the_mark_that_was_read_again() {
+        let picks = Mark::Move("./picks".into());
+        // The filter still shows the photo with its new mark, so that one goes too.
+        for (now, marks) in [(None, "1 mark"), (Some(picks), "2 marks")] {
+            let (tmp, mut harness) = clear_open_on_two(true);
+            let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+            let before = clear_and_buttons(&harness);
+            // Another app changes the mark.
+            cerno_core::write_mark(&a, now.as_ref()).unwrap();
+            let_go_of_a(tmp.path(), &mut harness);
+            read_afresh(&mut harness);
+            let what = clears(&format!("{marks} on the photos shown (Delete)"));
+            assert!(harness.query_by_label(&what).is_some());
+            assert_eq!(clear_and_buttons(&harness), before);
+            harness.key_press(egui::Key::Enter);
+            step_until(&mut harness, |harness| !harness.state().clear.is_open());
+            wait_until_written(&harness);
+            assert_eq!(cerno_core::read_mark(&a).unwrap(), None);
+            assert!(!tmp.path().join("b.xmp").exists());
+            // Undo brings back the mark that was read last, and never the one before it.
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+            step_until(&mut harness, |harness| {
+                harness.query_by_label("Cleared marks restored.").is_some()
+            });
+            wait_until_written(&harness);
+            assert_eq!(cerno_core::read_mark(&a).unwrap(), now);
+        }
+    }
+
+    #[test]
+    fn clear_marks_and_undo_keep_a_mark_that_cerno_hasnt_read_yet() {
+        let (tmp, mut harness) = clear_open_on_two(false);
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        let picks = Some(Mark::Move("./picks".into()));
+        // Another app writes it just before the click.
+        cerno_core::write_mark(&a, picks.as_ref()).unwrap();
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |harness| !harness.state().clear.is_open());
+        wait_until_written(&harness);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cleared marks restored.").is_some()
+        });
+        wait_until_written(&harness);
+        assert_eq!(cerno_core::read_mark(&a).unwrap(), picks);
+    }
+
+    #[test]
+    fn clear_marks_keeps_its_size_when_the_first_or_the_last_mark_is_read_again() {
+        let nothing = "Nothing is marked among the photos shown.";
+        for marked in [false, true] {
+            let (tmp, mut harness) = clear_open_on_two(true);
+            let what = clears("2 marks on the photos shown (Delete)");
+            let mark = |mark: Option<Mark>, harness: &mut Harness<'_, App>| {
+                for name in ["a.jpg", "b.jpg"] {
+                    let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
+                    cerno_core::write_mark(&photo, mark.as_ref()).unwrap();
+                    harness.state_mut().marks.forget([&tmp.path().join(name)]);
+                }
+                read_afresh(harness);
+            };
+            if !marked {
+                mark(None, &mut harness);
+            }
+            let texts = [nothing, &what];
+            assert!(harness.query_by_label(texts[usize::from(marked)]).is_some());
+            let before = clear_and_buttons(&harness);
+            mark((!marked).then_some(Mark::Delete), &mut harness);
+            let text = texts[usize::from(!marked)];
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+            assert_eq!(clear_and_buttons(&harness), before);
+            assert_eq!(is_clear_on(&harness), !marked);
+        }
+    }
+
+    #[test]
+    fn a_press_on_clear_marks_doesnt_clear_what_was_read_again_before_its_let_go() {
+        let (tmp, mut harness) = clear_open_on_two(false);
+        let at = clear_button(&harness).rect().center();
+        press_as_a_mark_is_read_again(tmp.path(), &mut harness, at);
+        assert!(is_clear_on(&harness));
+        assert!(harness.state().clear.is_open());
+        // A click of its own clears the marks.
+        click_with(&mut harness, at, egui::PointerButton::Primary);
+        assert!(!harness.state().clear.is_open());
     }
 
     #[test]

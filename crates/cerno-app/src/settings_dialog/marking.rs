@@ -393,6 +393,18 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_of_a_choice_isnt_cut_off_at_the_left() {
+        let _turn = crate::graphics_turn::wait();
+        let (_tmp, _file, mut harness) = open("");
+        let row = harness.get_by_label(name(DeleteMark::Cross)).rect();
+        let image = harness.render().unwrap();
+        // The circle's outline is outside the row.
+        let (left, middle) = (row.left().round() as u32, row.center().y as u32);
+        let [outline, behind] = [1, 4].map(|by| image.get_pixel(left - by, middle).0[0]);
+        assert!(outline > behind + 16, "{outline} on {behind}");
+    }
+
+    #[test]
     fn a_target_changed_by_hand_while_the_dialog_is_open_stays() {
         let (_tmp, file, mut harness) = open(THREE);
         let by_hand = THREE.replace("./picks", "./best").replace("Family", "Us");
