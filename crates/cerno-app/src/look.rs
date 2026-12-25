@@ -82,6 +82,9 @@ pub const ON_NOTICE: Color32 = ON_FINISH;
 /// Says that a mark was cleared, over the picture. What's drawn on it is `ON_CLEARED`.
 pub const CLEARED: Color32 = PANEL;
 pub const ON_CLEARED: Color32 = TEXT;
+/// How long egui's own animations take, in seconds (#348): a dialog, a menu, a tooltip or a bar that
+/// fades in, a folder in the tree that opens, and a scroll bar that comes or goes.
+const FADE: f32 = 0.1;
 /// Behind text selected with the mouse.
 const SELECTED_TEXT: Color32 = Color32::from_gray(0x60);
 
@@ -105,6 +108,7 @@ pub fn apply(ctx: &egui::Context) {
         }
         let heading = FontId::new(18.0, bold());
         style.text_styles.insert(TextStyle::Heading, heading);
+        style.animation_time = FADE;
     });
 }
 
