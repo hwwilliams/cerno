@@ -1,5 +1,5 @@
 //! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else a window with
-//! none (D-77). On Linux, a Cerno that's already open opens the folder instead, and
+//! none, or with the last folder when Settings says so (D-77). On Linux, a Cerno that's already open opens the folder instead, and
 //! `cerno --new-window [folder]` starts a window of its own (D-140).
 
 use std::ffi::OsString;
@@ -122,7 +122,7 @@ fn main() -> eframe::Result {
             // A folder the Mac sent with Cerno's start, as from the Dock, comes from the mailbox (D-160).
             match &given {
                 Some(folder) => log::info!("Opening {}", folder.display()),
-                None => log::info!("No folder to open"),
+                None => log::info!("No folder was given"),
             }
             let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
@@ -130,6 +130,7 @@ fn main() -> eframe::Result {
             let display = cc.display_handle();
             let app = app
                 .with_requests(requests)
+                .with_last_folder(cc.storage)
                 .with_drops(display.map_or(true, |display| takes_drops(&display.as_raw())));
             let mut app = app
                 .with_checker(update::github())

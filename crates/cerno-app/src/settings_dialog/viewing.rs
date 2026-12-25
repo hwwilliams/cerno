@@ -1,5 +1,6 @@
 //! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), whether
-//! developed raws are sharpened (D-108), and whether edited copies show as part of a burst (D-131).
+//! developed raws are sharpened (D-108), whether edited copies show as part of a burst (D-131), and
+//! whether Cerno starts on the last folder (D-77).
 
 use cerno_core::Detail;
 use eframe::egui;
@@ -12,6 +13,9 @@ const SHARPEN: &str = "Sharpen developed raws";
 
 /// The switch for edited copies.
 const COPIES: &str = "Show edited copies as part of a burst";
+
+/// The switch for starting on the last folder.
+const LAST: &str = "Open the last folder when Cerno starts";
 
 /// What the section calls `detail`.
 fn name(detail: Detail) -> &'static str {
@@ -56,6 +60,12 @@ impl Open {
         ui.weak("An edited copy has its photo's name and more, such as DSCF0002-edit.");
         ui.add_space(8.0);
         look::checkbox(ui, &mut self.draft.copies_in_bursts, COPIES);
+
+        ui.add_space(16.0);
+        ui.label(look::bold_text("Last folder"));
+        ui.weak("While this is off, Cerno starts with no folder open.");
+        ui.add_space(8.0);
+        look::checkbox(ui, &mut self.draft.open_last_folder, LAST);
     }
 }
 
@@ -112,6 +122,13 @@ mod tests {
     fn edited_copies_can_be_shown_as_part_of_a_burst() {
         switch_is_kept(Section::Viewing, COPIES, false, |settings| {
             settings.copies_in_bursts
+        });
+    }
+
+    #[test]
+    fn starting_on_the_last_folder_can_be_turned_on_and_off() {
+        switch_is_kept(Section::Viewing, LAST, false, |settings| {
+            settings.open_last_folder
         });
     }
 

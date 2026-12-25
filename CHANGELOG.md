@@ -6,7 +6,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 ### Added
 
-- Cerno starts with no folder open, and an Open folder button in the middle of the window. You can also drop a folder on the window, except on Wayland.
+- Cerno starts with no folder open, and an Open folder button in the middle of the window. You can also drop a folder on the window, except on Wayland. A switch in Settings opens the last folder instead.
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
 - Mark photos for delete, or to move to one of nine folders. Cerno shows the whole plan before it changes a file, and photos marked for delete go to the system trash.
