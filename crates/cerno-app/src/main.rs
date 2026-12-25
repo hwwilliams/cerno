@@ -101,7 +101,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cerno")
-            .with_app_id("cerno")
+            .with_app_id(window_fit::APP_ID)
             // The window's icon, where the system takes it from the window (D-96).
             .with_icon(window_icon())
             .with_inner_size([1200.0, 800.0])

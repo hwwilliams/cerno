@@ -67,7 +67,7 @@ fn ask() -> Result<Option<Vec2>, Box<dyn std::error::Error>> {
     }
     // What's known of the screens may come after the answer.
     queue.roundtrip(&mut asking)?;
-    Ok(asking.largest_screen().map(|size| size - vec2(0.0, BARS)))
+    Ok(asking.smallest_screen().map(|size| size - vec2(0.0, BARS)))
 }
 
 /// The room that the system suggests for what's inside the window. KWin has taken its title bar off
@@ -89,13 +89,14 @@ struct Asking {
 }
 
 impl Asking {
-    /// The size of the largest screen, in points.
-    fn largest_screen(&self) -> Option<Vec2> {
+    /// The least width and height of all the screens, in points. Nothing says which screen the window
+    /// will open on, so this fits on each of them.
+    fn smallest_screen(&self) -> Option<Vec2> {
         let sizes = self.outputs.outputs().filter_map(|output| {
             let (width, height) = self.outputs.info(&output)?.logical_size?;
             Some(vec2(width as f32, height as f32))
         });
-        sizes.reduce(Vec2::max)
+        sizes.reduce(Vec2::min)
     }
 }
 
