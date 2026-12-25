@@ -191,6 +191,8 @@ enum Act {
     Clipped,
     /// I: the shot details over the picture, or none.
     Details,
+    /// F: the square on the focus point, or none.
+    FocusPoint,
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -259,6 +261,9 @@ pub struct App {
     show_clipped: bool,
     /// The shot details show over the picture. It stays as photos change.
     show_details: bool,
+    /// The square on the focus point shows, as Settings says at the start and F changes since (D-98). It
+    /// stays as photos change.
+    show_focus: bool,
     /// When the mouse last moved, in egui's time, so full view can hide the pointer a while
     /// after.
     moved_at: f64,
@@ -419,6 +424,7 @@ impl App {
             zoom_key: false,
             show_clipped: false,
             show_details: true,
+            show_focus: Settings::default().show_focus_point,
             moved_at: 0.0,
             opened_at: f64::NEG_INFINITY,
             exit_hovered: false,
@@ -499,6 +505,7 @@ impl App {
         storage: Option<&dyn eframe::Storage>,
     ) -> App {
         self.settings.file = file;
+        self.show_focus = settings.show_focus_point;
         self.settings.in_use = settings;
         if let Some(key) = storage.and_then(|s| s.get_string(LAST_SECTION)) {
             self.settings.section = Section::from_key(&key);
@@ -1459,10 +1466,10 @@ impl App {
         self.zoom_key = false;
     }
 
-    /// A small square where the camera focused, on the current photo's picture, unless I has turned
-    /// the shot details off (D-98). The picture is drawn in `picture`, and shows in `space`.
+    /// A small square where the camera focused, on the current photo's picture, unless it's turned off
+    /// (D-98). The picture is drawn in `picture`, and shows in `space`.
     fn focus_square(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
-        if let Some(at) = self.focus_point().filter(|_| self.show_details) {
+        if let Some(at) = self.focus_point().filter(|_| self.show_focus) {
             focus::show(ui, space, picture.lerp_inside(at));
         }
     }
@@ -1986,6 +1993,7 @@ impl App {
                 egui::Key::Enter => once(Act::FullView),
                 egui::Key::H => once(Act::Clipped),
                 egui::Key::I => once(Act::Details),
+                egui::Key::F => once(Act::FocusPoint),
                 egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
                 egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
@@ -2020,6 +2028,7 @@ impl App {
                         | egui::Key::Enter
                         | egui::Key::H
                         | egui::Key::I
+                        | egui::Key::F
                         | egui::Key::OpenBracket
                         | egui::Key::CloseBracket
                 );
@@ -2040,11 +2049,16 @@ impl App {
     /// Does what one key does.
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H and I, which change only the picture, and Esc when
-        // it only selects no photo. U moves the view only when it finds a photo.
+        // leaves the view as it is, and so do H, I and F, which change only the picture, and Esc
+        // when it only selects no photo. U moves the view only when it finds a photo.
         self.reveal |= !matches!(
             act,
-            Act::Open(_) | Act::Clipped | Act::Details | Act::Deselect | Act::Unmarked { .. }
+            Act::Open(_)
+                | Act::Clipped
+                | Act::Details
+                | Act::FocusPoint
+                | Act::Deselect
+                | Act::Unmarked { .. }
         );
         match act {
             // With no folder there's nothing to show, apply or export.
@@ -2088,6 +2102,7 @@ impl App {
             Act::Deselect => self.selection.clear(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
+            Act::FocusPoint => self.show_focus = !self.show_focus,
             Act::Open(Dialog::Settings) => self.settings.open(),
             Act::Open(Dialog::KeyList) => self.key_list.open(),
             Act::Open(Dialog::Apply) => self.apply.open(),
@@ -2337,6 +2352,10 @@ impl App {
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         self.settings.update_line = self.updates.line().cloned();
         let emptied = self.settings.show(ctx);
+        // Any other save leaves what F did (D-98).
+        if let Some(shows) = self.settings.focus_saved.take() {
+            self.show_focus = shows;
+        }
         // Later crash reports and log files have the cache's new limit, and its size once emptied.
         let saved = std::mem::take(&mut self.settings.saved);
         self.settings_unread &= !saved;

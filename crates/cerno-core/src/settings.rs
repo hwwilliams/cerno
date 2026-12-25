@@ -16,6 +16,7 @@
 //! 1 = { name = "Picks", folder = "./picks" }
 //!
 //! [viewing]
+//! show_focus_point = true
 //! sharpen_raws = true
 //! copies_in_bursts = false
 //! open_last_folder = false
@@ -127,6 +128,8 @@ pub struct Settings {
     pub go_to_next: bool,
     /// How a thumbnail shows that its photo is marked for delete (D-111).
     pub delete_mark: DeleteMark,
+    /// Whether the square on the focus point shows when Cerno starts (D-98).
+    pub show_focus_point: bool,
     /// Whether a developed raw is sharpened, on screen and at export (D-108).
     pub sharpen_raws: bool,
     /// Whether an edited copy of a frame shows as part of the frame's burst (D-131).
@@ -168,6 +171,7 @@ impl Default for Settings {
             targets: Default::default(),
             go_to_next: true,
             delete_mark: DeleteMark::Dot,
+            show_focus_point: true,
             sharpen_raws: true,
             copies_in_bursts: false,
             open_last_folder: false,
@@ -266,6 +270,7 @@ impl Settings {
             targets,
             go_to_next,
             delete_mark,
+            show_focus_point,
             sharpen_raws,
             copies_in_bursts,
             open_last_folder,
@@ -289,6 +294,11 @@ impl Settings {
         }
         copy_change(go_to_next, &before.go_to_next, &mut now.go_to_next);
         copy_change(delete_mark, &before.delete_mark, &mut now.delete_mark);
+        copy_change(
+            show_focus_point,
+            &before.show_focus_point,
+            &mut now.show_focus_point,
+        );
         copy_change(sharpen_raws, &before.sharpen_raws, &mut now.sharpen_raws);
         copy_change(
             copies_in_bursts,
@@ -419,6 +429,7 @@ impl Settings {
         }
 
         let (viewing, viewing_inline) = section(doc.as_table_mut(), false, "viewing");
+        set(viewing, "show_focus_point", self.show_focus_point);
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
         set(viewing, "open_last_folder", self.open_last_folder);
@@ -578,6 +589,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
     }
     if let Some(viewing) = get(doc.as_table(), "viewing", "a table", Item::as_table_like)? {
+        if let Some(on) = switch(viewing, "viewing.show_focus_point")? {
+            settings.show_focus_point = on;
+        }
         if let Some(on) = switch(viewing, "viewing.sharpen_raws")? {
             settings.sharpen_raws = on;
         }
@@ -1380,6 +1394,7 @@ mod tests {
         assert!(settings.targets.iter().all(MoveTarget::is_empty));
         assert!(settings.go_to_next);
         assert_eq!(settings.delete_mark, DeleteMark::Dot);
+        assert!(settings.show_focus_point);
         assert!(settings.sharpen_raws);
         assert!(!settings.copies_in_bursts);
         assert!(!settings.open_last_folder);
@@ -1473,6 +1488,7 @@ mod tests {
         let mut settings = Settings {
             go_to_next: false,
             delete_mark: DeleteMark::Cross,
+            show_focus_point: false,
             sharpen_raws: false,
             copies_in_bursts: true,
             open_last_folder: true,
@@ -1550,6 +1566,7 @@ delete_mark = "dot"
 1 = { name = "Picks", folder = "./picks" }
 
 [viewing]
+show_focus_point = true
 sharpen_raws = true
 copies_in_bursts = false
 open_last_folder = false
@@ -1688,6 +1705,7 @@ crop_dim = 60
 sharpen_raws = false # softer than the JPEG
 # details
 overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
+show_focus_point = true
 copies_in_bursts = false
 open_last_folder = false
 
@@ -1791,6 +1809,7 @@ check_for_updates = true
             b"[marking.targets]\n01 = { name = \"a\" }",
             b"[marking.targets]\n10 = { name = \"a\" }",
             b"[marking.targets]\n1 = \"./picks\"",
+            b"[viewing]\nshow_focus_point = 1",
             b"[viewing]\nsharpen_raws = 1",
             b"[viewing]\ncopies_in_bursts = 1",
             b"[viewing]\nopen_last_folder = 1",
