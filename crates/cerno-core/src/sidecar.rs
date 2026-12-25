@@ -198,7 +198,7 @@ pub fn turn_photo(photo: &Photo, turn: Turn) -> io::Result<Option<u16>> {
 
 /// Writes `crop` to the photo's sidecar, or clears its crop when `crop` is `None` (D-04). The sidecar is
 /// made and deleted as `write_mark` does it. The crop is one of the photo as its files store it
-/// (`Crop::stored`). A tilted crop from another app is left as it is, which is an error (O-20). So is a
+/// (`Crop::stored`). A tilted crop from another app is left as it is, which is an error (D-184). So is a
 /// crop of a duplicate or a view-only file.
 pub fn write_crop(photo: &Photo, crop: Option<Crop>) -> io::Result<()> {
     write(photo, |old| xmp::with_crop(old, crop))

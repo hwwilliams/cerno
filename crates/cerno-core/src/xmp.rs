@@ -203,7 +203,7 @@ impl Doc {
         (1..=8).contains(&value).then_some(value)
     }
 
-    /// The crop. Cerno does what's settled for a tilted one by what this gives for it (O-20).
+    /// The crop. A tilted one comes back as `Tilted`, which Cerno leaves as it is and doesn't apply (D-184).
     fn crop(&self) -> Option<SavedCrop> {
         if !self.flag(Field::HasCrop) {
             return None;
@@ -636,7 +636,7 @@ pub fn with_orientation(xml: Option<&str>, orientation: Option<u16>) -> io::Resu
 }
 
 /// A sidecar's text with `crop` in place of its old one, or without one, as `with_mark` does for a
-/// mark. A tilted crop from another app stays as it is, so changing it is an error (O-20).
+/// mark. A tilted crop from another app stays as it is, so changing it is an error (D-184).
 pub fn with_crop(xml: Option<&str>, crop: Option<Crop>) -> io::Result<Option<String>> {
     with_change(xml, Change::Crop(crop))
 }

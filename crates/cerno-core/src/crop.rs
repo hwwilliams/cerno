@@ -133,7 +133,7 @@ impl Cut {
 pub enum SavedCrop {
     Straight(Crop),
     /// Another app turned the crop by an angle, which Cerno's crops can't be. Cerno leaves it as it is
-    /// and doesn't apply it (O-20).
+    /// and doesn't apply it (D-184).
     Tilted,
 }
 
