@@ -24,6 +24,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - The top bar shows Cerno's logo, and the path of the open folder with your home folder as `~`. Point at the path to see all of it.
 - Buttons in the top bar for the strip, the grid, full view, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
+- The window opens at the size it was closed at, and maximized if it was. When that size doesn't fit on the screen, it opens smaller. It also opens in the same place, except on Wayland, where the system places it.
 - Photos and marks that another app adds or changes show without opening the folder again.
 - Cerno looks for a newer version when it starts, at most once a day. It lists what changed since yours, and installs the new version when you ask. A switch in Settings turns the check off. After an update, What's new shows the changes once more.
 - A log and crash reports, which stay on your computer.

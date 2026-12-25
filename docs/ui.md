@@ -12,6 +12,20 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ## Views
 
+### Window size and place
+
+The window opens at 1200 × 800 the first time. After that, it opens as it was closed. What comes back depends on the system:
+
+| System | Size | Place | Maximized |
+|---|---|---|---|
+| Linux with Wayland | Yes | No. The system places the window, and an app can't choose or find out where. | Yes |
+| Linux with X11 | Yes | Yes | Yes |
+| macOS | Yes | Yes | Yes |
+
+A window that was closed maximized also keeps the size it had before that, and goes back to it when it's no longer maximized.
+
+A size that doesn't fit on the screen is made smaller, so the title bar and the bottom edge both show (D-181). This can happen at the first start on a small screen, or after a move to a smaller one.
+
 ### Top bar
 
 The top bar has Cerno's logo at its left end, and then the Open folder button. The path of the open folder comes after them. These buttons are at the right end (D-177):
@@ -340,6 +354,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 - The Apply button counts the marks it will act on. It stays off until the scan has finished and every mark is read.
 - When another app changes a photo, Cerno may have to read its mark again. The photo then keeps its place in the plan, with a spinner on it, so the dialog and its buttons don't move. Its group says "reading…" in place of the counts. The plan changes only once the mark is read, and an old mark is never applied.
 - Enter presses Apply once the plan is ready. Holding Ctrl/Cmd+Enter doesn't.
+- Back has the keyboard while Apply is off, so Enter presses Back then. While a mark is read again, Enter does nothing, because Back would throw away which photos were left out (#358). When you move the keyboard to Back yourself, it stays there and Enter presses it. Esc and a click on Back always work.
 - While the marks are applied, the dialog stays open with a progress bar and a Stop button. Stop finishes the photo it's on, and the rest keep their marks.
 - A message then says how many photos went where. When some couldn't be moved or trashed, one message counts them and gives the reason for the first.
 
@@ -373,6 +388,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
 - When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
 - Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
+- The dialog keeps its size and its buttons stay in place while a mark is read again, and whatever is read (#358). Undo brings back the mark that a sidecar held as it was cleared, even one that another app wrote a moment before.
 - Enter presses Clear marks once it's on. Esc, Cancel and a click outside close the dialog.
 - A message then says how many marks were cleared. When some couldn't be, one message counts them and gives the reason for the first.
 

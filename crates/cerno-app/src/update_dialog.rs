@@ -234,7 +234,7 @@ fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
         }
         match &finish {
             // Install is never off, so it never waits.
-            Some(finish) => dialog::focus_finish(ui, &mut false, true, (finish, &not_now)),
+            Some(finish) => dialog::focus_finish(ui, &mut None, true, (finish, &not_now)),
             None if nothing_focused => not_now.request_focus(),
             None => {}
         }
