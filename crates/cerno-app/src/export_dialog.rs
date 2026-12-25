@@ -226,7 +226,7 @@ impl Picked {
 struct Crops {
     /// How many photos have a crop that Cerno applies.
     applied: usize,
-    /// How many have a tilted one, which it doesn't (O-20).
+    /// How many have a tilted one, which it doesn't (D-184).
     tilted: usize,
     /// How many have a sidecar that can't be read, which keeps them from being exported.
     unreadable: usize,
