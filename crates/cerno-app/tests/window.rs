@@ -2331,12 +2331,34 @@ fn a_gif_shows_but_cant_be_marked_or_turned() {
         (egui::Key::CloseBracket, "0.gif can't be turned."),
     ] {
         press(&mut harness, key);
-        harness.get_by_label_contains(message);
+        harness.get_by_label(&format!(
+            "{message} Cerno only shows GIFs, and can't mark, turn or export them."
+        ));
         assert_eq!(pictured(&harness), "0");
     }
     enter_full_view(&mut harness);
     assert_eq!(pictured(&harness), "0");
     assert!(sidecars(tmp.path()).is_empty());
+}
+
+#[test]
+fn a_gifs_menu_has_its_file() {
+    let gif = cerno_test_files::gif(30, 20, &[BLUE]);
+    let tmp = in_order(&[("0.gif", gif)]);
+    let mut harness = open(tmp.path());
+    the_picture(&harness).click_secondary();
+    harness.run();
+    harness.get_by_label("Show in folder: 0.gif");
+}
+
+#[test]
+fn the_export_dialog_picks_no_photos_on_a_gif() {
+    let gif = cerno_test_files::gif(30, 20, &[BLUE]);
+    let tmp = in_order(&[("0.gif", gif), ("1.jpg", jpeg(30, 20, BLUE))]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, egui::Key::E);
+    harness.get_by_label("GIFs can't be exported.");
+    harness.get_by_label("No photos to export.");
 }
 
 #[test]

@@ -292,7 +292,11 @@ impl Open {
     /// hasn't been read for the first time.
     fn still_marked(&self, outcome: &Outcome, window: &Window) -> usize {
         let marks = &*window.marks;
-        let there: HashSet<PathBuf> = (window.all)().iter().map(|row| base(&row.key)).collect();
+        // A GIF can have the name of a photo that's gone.
+        let there: HashSet<PathBuf> = ((window.all)().iter())
+            .filter(|row| row.can_be_marked())
+            .map(|row| base(&row.key))
+            .collect();
         let stayed = (self.live.all.iter())
             .filter(|row| !outcome.gone.contains(&row.key) && there.contains(&base(&row.key)));
         let known = stayed.map(|row| {

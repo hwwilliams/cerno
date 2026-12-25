@@ -76,6 +76,11 @@ impl Window<'_> {
         (self.show.photos().iter()).filter(|row| row.photo.can_be_exported())
     }
 
+    /// Whether the current photo is one that can't be exported.
+    fn is_on_gif(&self) -> bool {
+        (self.current).is_some_and(|row| !row.photo.can_be_exported())
+    }
+
     /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
     /// no photos isn't offered.
     pub fn photo_choices(&self) -> Vec<(Which, String)> {
@@ -112,14 +117,17 @@ impl Window<'_> {
     }
 
     /// The choice the dialog starts with: the selection when there is one, then the group the filter
-    /// shows, then the first choice.
+    /// shows, then the first choice. None on a GIF, so that no photos are exported in its place.
     pub fn first_choice(&self, choices: &[(Which, String)]) -> Option<Which> {
         let offered = |which: &Which| offers(choices, which);
         let group = Which::Group(self.show.filter().clone());
         [Which::Selected, group]
             .into_iter()
             .find(offered)
-            .or_else(|| choices.first().map(|(which, _)| which.clone()))
+            .or_else(|| {
+                let first = choices.first().filter(|_| !self.is_on_gif());
+                first.map(|(which, _)| which.clone())
+            })
     }
 
     /// The photos that `which` takes, in the order of the view.
@@ -795,6 +803,9 @@ impl Open {
             })
             .response
             .labelled_by(title.id);
+        if picked.which.is_none() && window.is_on_gif() {
+            ui.weak("GIFs can't be exported.");
+        }
 
         ui.add_space(12.0);
         ui.label(look::bold_text("Size"));
@@ -1101,6 +1112,18 @@ mod tests {
         assert_eq!(shoot.names(&Which::All), "abc");
         assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ac");
         assert_eq!(shoot.names(&Which::This(gif)), "");
+
+        // So nothing is chosen, until a photo is selected or a filter is picked.
+        let first = |shoot: &Shoot| {
+            let window = shoot.window();
+            window.first_choice(&window.photo_choices())
+        };
+        assert_eq!(first(&shoot), None);
+        shoot.show.pick(Filter::Delete);
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        assert_eq!(first(&shoot), Some(Which::Group(Filter::Delete)));
+        shoot.selection.toggle(&shoot.rows[1].key);
+        assert_eq!(first(&shoot), Some(Which::Selected));
     }
 
     #[test]
