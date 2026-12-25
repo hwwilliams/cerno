@@ -45,12 +45,6 @@ impl Mailbox {
         true
     }
 
-    /// Whether a folder waits to open, so a window that opens now can leave out the last one it had
-    /// (D-160).
-    pub fn holds_folder(&self) -> bool {
-        matches!(self.held().request, Some(Request::Open(_)))
-    }
-
     pub fn take(&self) -> Option<Request> {
         self.held().request.take()
     }
@@ -80,11 +74,10 @@ mod tests {
         mailbox.put(Request::Front);
         mailbox.put(Request::Open("/b".into()));
         mailbox.put(Request::Front);
-        assert!(mailbox.holds_folder());
         assert_eq!(mailbox.take(), Some(Request::Open("/b".into())));
         assert_eq!(mailbox.take(), None);
         mailbox.put(Request::Front);
-        assert!(!mailbox.holds_folder());
+        assert_eq!(mailbox.take(), Some(Request::Front));
     }
 
     #[test]
