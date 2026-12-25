@@ -6,8 +6,8 @@ use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use cerno_core::export::{Export, Exported, IfTaken, OutputFolder, export_photo};
@@ -54,6 +54,9 @@ pub struct Order {
     pub if_exists: IfExists,
     /// The photos an export must never take a name from, from `protected`.
     pub protected: Protected,
+    /// Gives a word, or closes, once the turns and crops made so far are in their sidecars, which the
+    /// export reads (`Marks::when_written`).
+    pub written: mpsc::Receiver<()>,
 }
 
 /// The names of the photos in the open folder, outside its export folders, by their folders with links
@@ -303,6 +306,8 @@ fn carry_out(
         total: order.jobs.len(),
         ..Outcome::default()
     };
+    // An error means that the window has closed, once they're written.
+    let _ = order.written.recv();
     let mut folders = Folders::default();
     let jobs = std::mem::take(&mut order.jobs);
     let total = jobs.len();
@@ -525,7 +530,22 @@ mod tests {
             folder_text: folder_text(folder),
             if_exists: IfExists::Number,
             protected: Protected::new(scan.scanned(), root, &export_folder).unwrap(),
+            written: mpsc::channel().1,
         }
+    }
+
+    #[test]
+    fn an_export_waits_for_the_crops_to_be_written() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a"]);
+        let mut order = order(&mut scan, &shoot, &photos, "./export", "{name}");
+        let (tell, written) = mpsc::channel();
+        order.written = written;
+        let mut run = ExportRun::start(&egui::Context::default(), order);
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert!(run.poll().is_none());
+        assert!(!shoot.join("export").exists());
+        tell.send(()).unwrap();
+        assert_eq!(run.wait().unwrap().unwrap().exported, 1);
     }
 
     fn run(order: Order) -> Outcome {
