@@ -212,7 +212,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 │                                                  100% │ ← only while zoomed
 │              picture fills the window                 │
 │                                                       │
-│ DSCF1234  1/250  f/2.8  ISO 400     Delete   31 of 48 │ ← overlay, can be hidden
+│ DSCF1234  1/250 s  f/2.8  ISO 400   Delete   31 of 48 │ ← overlay, can be hidden
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -229,6 +229,7 @@ The status bar shows the current photo's file name, file kind, shutter, aperture
 The overlay is light text along the bottom of the picture, on a dark shade that fades out above it. It shows in the browser view and in full view.
 - It is on when Cerno starts, and I turns it off and on.
 - Settings picks its details (D-117). A detail the photo doesn't have is left out.
+- The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).
 - The photo's mark sits at the right end of the last line.
 - In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.
 - The mark and the place show even when Settings has no detail picked.
@@ -426,7 +427,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). How shutter speeds are written: "1/250 s" and "2.5 s", which is the default, "1/250 sec" and "2.5 sec", or `1/250` and `2.5"` (D-178). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |

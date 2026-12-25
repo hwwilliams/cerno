@@ -145,7 +145,7 @@ const NAME_SLOT_MAX: f32 = 220.0;
 
 /// What the slots of the shutter speed, the aperture and the ISO in the status bar fit: a fast
 /// electronic shutter and a six-digit ISO too. A wider one, such as f/0.95, gets its own.
-const EXPOSURE_SLOTS: [&str; 3] = ["1/180000", "f/5.6", "ISO 102400"];
+const EXPOSURE_SLOTS: [&str; 3] = ["1/180000 sec", "f/5.6", "ISO 102400"];
 
 /// The least width of the export's progress bar in the status bar.
 const EXPORT_BAR: f32 = 160.0;
@@ -1110,6 +1110,7 @@ impl App {
         });
         let counts = list::mark_counts(self.rows.iter().filter_map(|r| self.marks.get(&r.key)));
         let targets = &self.settings.in_use.targets;
+        let unit = self.settings.in_use.shutter_unit;
         let row = self.current_row();
         let mark = row.and_then(|row| self.marks.get(&row.key));
         // None until its sidecar has been read, so 0 never stands for a mark that isn't known.
@@ -1187,7 +1188,15 @@ impl App {
                         let burst = self.bursts.place(&row.key);
                         // The lit key says it for the others.
                         let unlit = mark.filter(|_| lit.is_none());
-                        let text = photo_status(ui, row, unlit, details, burst, &slots, &bold);
+                        let text = photo_status(
+                            ui,
+                            row,
+                            unlit,
+                            details.map(|details| list::exposure(details, unit)),
+                            burst,
+                            &slots,
+                            &bold,
+                        );
                         ui.add(egui::Label::new(text).truncate())
                     }
                     None => ui.weak("No photo selected"),
@@ -1560,7 +1569,8 @@ impl App {
             return;
         };
         let settings = &self.settings.in_use;
-        let texts = list::overlay(row, self.details.get(&row.key), &settings.overlay);
+        let details = self.details.get(&row.key);
+        let texts = list::overlay(row, details, &settings.overlay, settings.shutter_unit);
         let tag =
             self.marks
                 .get(&row.key)
@@ -3025,7 +3035,7 @@ fn photo_status(
     ui: &egui::Ui,
     row: &Row,
     mark: Option<&Mark>,
-    details: Option<&ShotDetails>,
+    exposure: Option<[Option<String>; 3]>,
     burst: Option<Place>,
     slots: &StatusSlots,
     bold: &egui::FontId,
@@ -3038,7 +3048,7 @@ fn photo_status(
     line.slot(&row.name, own_slot.max(slots.name), bold, text);
     line.text(DOT, &font, weak);
     line.slot(list::kind_label(row.kind), slots.kind, &font, weak);
-    let exposure = details.map(list::exposure).unwrap_or_default();
+    let exposure = exposure.unwrap_or_default();
     for (detail, slot) in exposure.iter().zip(slots.exposure) {
         match detail {
             Some(detail) => {
@@ -7220,6 +7230,11 @@ mod tests {
         harness.run_ok();
         assert!(!harness.state().picture.sharpens_raws());
         harness.key_press(egui::Key::Comma);
+        harness.run_ok();
+        // It's below the edge of this window until it's scrolled into view.
+        harness
+            .get_by_label("Sharpen developed raws")
+            .scroll_to_me();
         harness.run_ok();
         harness.get_by_label("Sharpen developed raws").click();
         harness.run_ok();

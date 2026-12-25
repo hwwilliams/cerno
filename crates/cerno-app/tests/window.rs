@@ -471,7 +471,7 @@ fn a_photo_that_changes_gets_a_new_thumbnail_and_new_details() {
     let tmp = tempfile::tempdir().unwrap();
     put(tmp.path(), "a.jpg", &exposed_jpeg((1, 11), 20, 100));
     let mut harness = open(tmp.path());
-    let details = |iso| format!("Shot details: a, 1/11, f/2, ISO {iso}");
+    let details = |iso| format!("Shot details: a, 1/11 s, f/2, ISO {iso}");
     wait_for_label(&mut harness, &details(100));
     let grey = thumbnail(&harness, "a  ·").center();
     wait_for_pixels(&mut harness, &[((grey.x, grey.y), [90; 3])], |_| true);
@@ -534,9 +534,9 @@ fn a_photo_changed_without_a_trace_shows_as_it_is_now_with_a_cache() {
     };
     put(100);
     let mut harness = open_cached(&root, &cache);
-    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 100");
+    wait_for_label(&mut harness, "Shot details: a, 1/11 s, f/2, ISO 100");
     put(800);
-    wait_for_label(&mut harness, "Shot details: a, 1/11, f/2, ISO 800");
+    wait_for_label(&mut harness, "Shot details: a, 1/11 s, f/2, ISO 800");
 }
 
 /// A RAF with this JPEG as its preview, and no raw data.
@@ -2879,9 +2879,9 @@ fn the_status_bar_has_the_exposure_and_stepping_leaves_the_text_after_it_where_i
         (
             "a",
             Some(((1, 32000), 56, 12800)),
-            " · 1/32000 · f/5.6 · ISO 12800",
+            " · 1/32000 s · f/5.6 · ISO 12800",
         ),
-        ("b", Some(((1, 11), 20, 100)), " · 1/11 · f/2 · ISO 100"),
+        ("b", Some(((1, 11), 20, 100)), " · 1/11 s · f/2 · ISO 100"),
         ("c", Some(((5, 2), 110, 1111)), " · 2.5 s · f/11 · ISO 1111"),
         // With no EXIF, there's its name and no error.
         ("d", None, ""),
@@ -4826,7 +4826,7 @@ fn exposed_then_plain() -> tempfile::TempDir {
 fn i_hides_and_shows_the_shot_details_in_every_view() {
     let tmp = exposed_then_plain();
     let mut harness = open(tmp.path());
-    let details = "a, 1/250, f/2.8, ISO 400";
+    let details = "a, 1/250 s, f/2.8, ISO 400";
     for view in ["strip", "grid", "full view"] {
         match view {
             "grid" => press(&mut harness, egui::Key::G),
@@ -4859,7 +4859,7 @@ fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
         app.with_settings(Some(file), settings, None)
     });
     // The photo has no lens, film simulation or capture time.
-    wait_for_overlay(&mut harness, "a, JPG only, 1/250, f/2.8, ISO 400, 23 mm");
+    wait_for_overlay(&mut harness, "a, JPG only, 1/250 s, f/2.8, ISO 400, 23 mm");
     press(&mut harness, egui::Key::Comma);
     harness.get_by_label("Viewing").click();
     harness.run();
@@ -4872,6 +4872,41 @@ fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
 }
 
 #[test]
+fn a_save_of_another_shutter_unit_changes_the_shot_details_in_every_view_at_once() {
+    let tmp = in_order(&[
+        ("a.jpg", exposed_jpeg((1, 5), 28, 400)),
+        ("b.jpg", exposed_jpeg((5, 2), 28, 400)),
+    ]);
+    let file = tmp.path().join("settings.toml");
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(Some(file), cerno_core::Settings::default(), None)
+    });
+    wait_for_overlay(&mut harness, "a, 1/5 s, f/2.8, ISO 400");
+    for (view, choice, fast, slow) in [
+        ("strip", "1/250 sec and 2.5 sec", "1/5 sec", "2.5 sec"),
+        ("grid", "1/250 and 2.5\"", "1/5", "2.5\""),
+        ("full view", "1/250 s and 2.5 s", "1/5 s", "2.5 s"),
+    ] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        press(&mut harness, egui::Key::Comma);
+        harness.get_by_label("Viewing").click();
+        harness.run();
+        harness.get_by_label(choice).click();
+        harness.run();
+        save_settings(&mut harness);
+        let shown = |shutter: &str| format!("{shutter}, f/2.8, ISO 400");
+        harness.get_by_label(&format!("Shot details: a, {}", shown(fast)));
+        press(&mut harness, egui::Key::D);
+        wait_for_overlay(&mut harness, &format!("b, {}", shown(slow)));
+        press(&mut harness, egui::Key::A);
+    }
+}
+
+#[test]
 fn with_no_detail_picked_only_the_place_in_full_view_covers_the_picture() {
     let tmp = exposed_then_plain();
     let settings = cerno_core::Settings {
@@ -4881,7 +4916,7 @@ fn with_no_detail_picked_only_the_place_in_full_view_covers_the_picture() {
     let mut harness = open_with(tmp.path(), move |app| {
         app.with_settings(None, settings, None)
     });
-    wait_for_label(&mut harness, "a · JPG only · 1/250 · f/2.8 · ISO 400");
+    wait_for_label(&mut harness, "a · JPG only · 1/250 s · f/2.8 · ISO 400");
     assert!(!overlay_shows(&harness));
     // Full view has no status bar, so the place shows there.
     enter_full_view(&mut harness);
@@ -4894,7 +4929,7 @@ fn the_mouse_acts_on_the_picture_under_the_overlay() {
     let tmp = exposed_then_plain();
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
+    wait_for_overlay(&mut harness, "a, 1/250 s, f/2.8, ISO 400");
     let text = harness.get_by_label_contains("Shot details: ").rect();
     // On the right quarter, where a click goes to the next photo.
     let at = egui::pos2(990.0, text.center().y);
@@ -4940,7 +4975,7 @@ fn a_folder_too_long_for_the_overlay_shows_its_end() {
     mark(&tmp.path().join("a.jpg"), cerno_core::Mark::Move(folder));
     let mut harness = open(tmp.path());
     press(&mut harness, egui::Key::G);
-    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400, …/picks");
+    wait_for_overlay(&mut harness, "a, 1/250 s, f/2.8, ISO 400, …/picks");
 }
 
 #[test]
@@ -4954,7 +4989,7 @@ fn the_overlay_shows_what_fits_on_a_small_picture() {
     let mut harness = open_with(tmp.path(), move |app| {
         app.with_settings(None, settings, None)
     });
-    let all = "a, JPG only, 1/250, f/2.8, ISO 400, 23 mm, Delete";
+    let all = "a, JPG only, 1/250 s, f/2.8, ISO 400, 23 mm, Delete";
     wait_for_overlay(&mut harness, all);
     // A picture too narrow for the word still has the mark's colour.
     harness.set_size(egui::vec2(270.0, 700.0));
@@ -5072,7 +5107,7 @@ fn a_square_marks_the_focus_point_in_every_view() {
         // A photo with no focus point has no square.
         press(&mut harness, egui::Key::D);
         wait_for_label(&mut harness, "Picture of c");
-        wait_for_overlay(&mut harness, "c, 1/250, f/2.8, ISO 400");
+        wait_for_overlay(&mut harness, "c, 1/250 s, f/2.8, ISO 400");
         assert!(harness.query_by_label(FOCUS).is_none(), "{view}");
         press(&mut harness, egui::Key::Home);
     }
@@ -5401,7 +5436,7 @@ fn g_after_shift_z_and_esc_in_one_frame_switches_the_layout_when_they_left_full_
     let_late_news_pass(&mut harness);
     wait_for_label(&mut harness, "Picture of a");
     // Its details have loaded, and they have no focus point.
-    wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
+    wait_for_overlay(&mut harness, "a, 1/250 s, f/2.8, ISO 400");
     press(&mut harness, egui::Key::Z);
     wait_until_up_to_date(&mut harness);
     let none = egui::Modifiers::NONE;
@@ -5571,7 +5606,7 @@ fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_poin
     let plain = exposed_jpeg((1, 250), 28, 400);
     for (photo, loaded, zooms) in [
         (photo, FOCUS, false),
-        (plain, "Shot details: photo, 1/250, f/2.8, ISO 400", true),
+        (plain, "Shot details: photo, 1/250 s, f/2.8, ISO 400", true),
     ] {
         let (_tmp, mut harness) = open_full_photo(photo);
         let_late_news_pass(&mut harness);
@@ -5724,7 +5759,11 @@ fn a_save_of_the_setting_puts_edited_copies_in_their_burst_and_takes_them_out() 
             press(&mut harness, egui::Key::Comma);
             harness.get_by_label("Viewing").click();
             harness.run();
-            (harness.get_by_label("Show edited copies as part of a burst")).click();
+            let copies = "Show edited copies as part of a burst";
+            // It's below the edge of the dialog until it's scrolled into view.
+            harness.get_by_label(copies).scroll_to_me();
+            harness.run();
+            harness.get_by_label(copies).click();
             harness.run();
             save_settings(&mut harness);
         }

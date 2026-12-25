@@ -138,6 +138,8 @@ pub struct Settings {
     pub open_last_folder: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
+    /// How every shutter speed is written (D-178).
+    pub shutter_unit: ShutterUnit,
     /// The size presets export offers, in the order they're listed (D-48).
     pub presets: Vec<Preset>,
     /// The folder export starts with, as written. One that starts with `./` is inside each
@@ -176,6 +178,7 @@ impl Default for Settings {
             copies_in_bursts: false,
             open_last_folder: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
+            shutter_unit: ShutterUnit::S,
             presets: Preset::defaults(),
             export_folder: "./export".to_owned(),
             name_pattern: "{name}_{preset}".to_owned(),
@@ -275,6 +278,7 @@ impl Settings {
             copies_in_bursts,
             open_last_folder,
             overlay,
+            shutter_unit,
             presets,
             export_folder,
             name_pattern,
@@ -311,6 +315,7 @@ impl Settings {
             &mut now.open_last_folder,
         );
         copy_set_changes(overlay, &before.overlay, &mut now.overlay);
+        copy_change(shutter_unit, &before.shutter_unit, &mut now.shutter_unit);
         // The list counts as one value, since its presets can be added, removed and moved.
         copy_change(presets, &before.presets, &mut now.presets);
         copy_change(export_folder, &before.export_folder, &mut now.export_folder);
@@ -433,6 +438,7 @@ impl Settings {
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
         set(viewing, "open_last_folder", self.open_last_folder);
+        set(viewing, "shutter_unit", self.shutter_unit.key());
         let (overlay, _) = section(viewing, viewing_inline, "overlay");
         write_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
 
@@ -600,6 +606,12 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
         if let Some(on) = switch(viewing, "viewing.open_last_folder")? {
             settings.open_last_folder = on;
+        }
+        let units = "\"s\", \"sec\" or \"quote\"";
+        if let Some(unit) = get(viewing, "viewing.shutter_unit", units, |item| {
+            ShutterUnit::from_key(item.as_str()?)
+        })? {
+            settings.shutter_unit = unit;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
             let (all, key) = (&Detail::ALL, Detail::key);
@@ -1282,6 +1294,35 @@ impl DeleteMark {
     }
 }
 
+/// The unit that shutter speeds are written with (D-178).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutterUnit {
+    /// "1/250 s" and "2.5 s".
+    S,
+    /// "1/250 sec" and "2.5 sec".
+    Sec,
+    /// `1/250` and `2.5"`, much as darktable writes them. It has a double prime, which Cerno's typeface
+    /// lacks.
+    Quote,
+}
+
+impl ShutterUnit {
+    pub const ALL: [ShutterUnit; 3] = [ShutterUnit::S, ShutterUnit::Sec, ShutterUnit::Quote];
+
+    /// Its name in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            ShutterUnit::S => "s",
+            ShutterUnit::Sec => "sec",
+            ShutterUnit::Quote => "quote",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<ShutterUnit> {
+        ShutterUnit::ALL.into_iter().find(|unit| unit.key() == key)
+    }
+}
+
 /// A shot detail the overlay can show, in the order they're listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Detail {
@@ -1400,6 +1441,7 @@ mod tests {
         assert!(!settings.open_last_folder);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
+        assert_eq!(settings.shutter_unit, ShutterUnit::S);
         let presets: Vec<_> = settings
             .presets
             .iter()
@@ -1472,6 +1514,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_no_shutter_unit_has_the_default() {
+        let (_tmp, path) = file("[viewing]\nsharpen_raws = false\n");
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.shutter_unit, ShutterUnit::S);
+        for unit in ShutterUnit::ALL {
+            let changed = Settings {
+                shutter_unit: unit,
+                ..settings.clone()
+            };
+            changed.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), changed);
+        }
+    }
+
+    #[test]
     fn a_file_from_before_export_has_the_export_defaults() {
         let (_tmp, path) = file("[marking]\ngo_to_next = false\n[cache]\nlimit_mb = 500\n");
         let settings = Settings::load(&path).unwrap();
@@ -1493,6 +1550,7 @@ mod tests {
             copies_in_bursts: true,
             open_last_folder: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
+            shutter_unit: ShutterUnit::Quote,
             presets: vec![
                 preset("Web \"small\"", 1200, 80, 0),
                 preset("Print", 0, 100, 25),
@@ -1570,6 +1628,7 @@ show_focus_point = true
 sharpen_raws = true
 copies_in_bursts = false
 open_last_folder = false
+shutter_unit = "s"
 
 [viewing.overlay]
 file_name = true
@@ -1708,6 +1767,7 @@ overlay = { sharpness = true, file_name = false , file_kind = false, exposure = 
 show_focus_point = true
 copies_in_bursts = false
 open_last_folder = false
+shutter_unit = "s"
 
 [cache]
 # the fast SSD
@@ -2376,6 +2436,10 @@ presets = [ # mine
             (
                 "[viewing]\nsharpen_raws = 1",
                 "viewing.sharpen_raws should be true or false",
+            ),
+            (
+                "[viewing]\nshutter_unit = \"min\"",
+                "viewing.shutter_unit should be \"s\", \"sec\" or \"quote\"",
             ),
             (
                 "[viewing.overlay]\nlens = 1",
