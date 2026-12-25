@@ -255,33 +255,37 @@ pub fn rect(ctx: &egui::Context, name: &str) -> egui::Rect {
     ctx.memory(|memory| memory.area_rect(id)).unwrap()
 }
 
-/// Presses Tab, or Shift+Tab to go `back`, until the focus is back where it started. Checks that all of
-/// each control on the way is in view, and gives how many there are.
+/// Makes the window as small as it gets (D-177), and presses Tab, and then Shift+Tab, until the focus is
+/// back where it started. Checks that all of each control on the way is in view, and that there are at
+/// least `least` of them.
 #[cfg(test)]
-pub fn tab_around<T>(harness: &mut egui_kittest::Harness<'_, T>, back: bool) -> usize {
-    let modifiers = match back {
-        true => egui::Modifiers::SHIFT,
-        false => egui::Modifiers::NONE,
-    };
-    let focused = |ctx: &egui::Context| ctx.memory(egui::Memory::focused);
-    let start = focused(&harness.ctx).unwrap();
-    for moves in 1..100 {
-        harness.key_press_modifiers(modifiers, egui::Key::Tab);
-        harness.run();
-        let id = focused(&harness.ctx).unwrap();
-        let control = harness.ctx.read_response(id).unwrap();
-        // What's scrolled out of view is cut off the part that takes the mouse.
-        let (all, seen) = (control.rect, control.interact_rect);
-        // How far a dialog scrolls is rounded to whole pixels.
-        assert!(
-            seen.expand(0.5).contains_rect(all),
-            "move {moves}, back: {back}: {all:?} shows only {seen:?}"
-        );
-        if id == start {
-            return moves;
+pub fn tab_shows_each_control<T>(harness: &mut egui_kittest::Harness<'_, T>, least: usize) {
+    harness.set_size(crate::app::MIN_SIZE.into());
+    harness.run();
+    let focused = |ctx: &egui::Context| ctx.memory(egui::Memory::focused).unwrap();
+    let start = focused(&harness.ctx);
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let mut moves = 0;
+        loop {
+            harness.key_press_modifiers(modifiers, egui::Key::Tab);
+            harness.run();
+            moves += 1;
+            let id = focused(&harness.ctx);
+            let control = harness.ctx.read_response(id).unwrap();
+            // What's scrolled out of view is cut off the part that takes the mouse.
+            let (all, seen) = (control.rect, control.interact_rect);
+            // How far a dialog scrolls is rounded to whole pixels.
+            assert!(
+                seen.expand(0.5).contains_rect(all),
+                "move {moves} with {modifiers:?}: {all:?} shows only {seen:?}"
+            );
+            if id == start {
+                break;
+            }
+            assert!(moves < 200, "the focus never came back");
         }
+        assert!(moves >= least, "{moves} with {modifiers:?}");
     }
-    panic!("the focus never came back");
 }
 
 #[cfg(test)]
@@ -316,10 +320,9 @@ mod tests {
             let labels = (0..10)
                 .map(|i| i.to_string())
                 .chain(["Top", "Done"].map(str::to_owned));
-            let focused = labels.into_iter().find(|label| {
-                let node = harness.get_by_label(label);
-                node.accesskit_node().is_focused()
-            });
+            let focused = labels
+                .into_iter()
+                .find(|label| harness.get_by_label(label).is_focused());
             let down = first - harness.get_by_label("0").rect().top();
             (down, focused.unwrap_or_default())
         };

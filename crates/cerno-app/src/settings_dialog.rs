@@ -1150,13 +1150,8 @@ mod tests {
         for section in Section::ALL {
             let (_tmp, _file, mut harness) = open_at(section, &text);
             settle(&mut harness);
-            harness.set_size(crate::app::MIN_SIZE.into());
-            harness.run();
-            for back in [false, true] {
-                let moves = crate::dialog::tab_around(&mut harness, back);
-                // The sections and the two buttons, and then what's in the section.
-                assert!(moves > Section::ALL.len() + 2, "{section:?}: {moves}");
-            }
+            // The sections and the two buttons, and then what's in the section.
+            crate::dialog::tab_shows_each_control(&mut harness, Section::ALL.len() + 3);
         }
     }
 

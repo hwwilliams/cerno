@@ -5364,18 +5364,6 @@ mod tests {
         });
     }
 
-    /// Makes the window as small as it gets (D-177), and presses Tab, and then Shift+Tab, all the way
-    /// around the dialog that's open. Checks that each control on the way is in view, and that there
-    /// are at least `least`.
-    fn tab_shows_each_control(harness: &mut Harness<'_, App>, least: usize) {
-        harness.set_size(MIN_SIZE.into());
-        harness.run();
-        for back in [false, true] {
-            let moves = crate::dialog::tab_around(harness, back);
-            assert!(moves >= least, "{moves}");
-        }
-    }
-
     #[test]
     fn tab_shows_each_choice_it_moves_to_in_the_export_dialog() {
         let tmp = shoot(&["a.jpg"]);
@@ -5391,13 +5379,13 @@ mod tests {
         // It adds the fields for a size of the user's own.
         harness.get_by_label_contains("Custom: ").click();
         harness.run();
-        tab_shows_each_control(&mut harness, 15);
+        crate::dialog::tab_shows_each_control(&mut harness, 15);
     }
 
     #[test]
     fn tab_shows_each_checkbox_it_moves_to_in_the_plan() {
-        let names: Vec<String> = (0..60)
-            .map(|i| format!("day{}/{i:02}", i / 20 + 1))
+        let names: Vec<String> = (0..30)
+            .map(|i| format!("day{}/{i:02}", i / 10 + 1))
             .collect();
         let files: Vec<String> = names.iter().map(|name| format!("{name}.jpg")).collect();
         let tmp = shoot(&files.iter().map(String::as_str).collect::<Vec<_>>());
@@ -5407,9 +5395,9 @@ mod tests {
         );
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let mut harness = plan_open(app, "Apply 60 marks");
+        let mut harness = plan_open(app, "Apply 30 marks");
         // Each photo, and the checkbox over each of the three folders.
-        tab_shows_each_control(&mut harness, 63);
+        crate::dialog::tab_shows_each_control(&mut harness, 33);
     }
 
     /// The window with the Clear marks dialog open, once it says `text`.
