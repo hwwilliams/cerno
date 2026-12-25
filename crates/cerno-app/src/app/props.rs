@@ -529,7 +529,12 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
     let want: BTreeMap<String, _> = (0..model.marks.len())
         .map(|p| {
             let turn = orientations[usize::from(model.turns[p])];
-            (NAMES[p].to_owned(), (model.marks[p].map(M::mark), turn))
+            let fields = cerno_core::Fields {
+                mark: model.marks[p].map(M::mark),
+                orientation: turn,
+                crop: None,
+            };
+            (NAMES[p].to_owned(), fields)
         })
         .collect();
     prop_assert_eq!(held, want, "the sidecars");
