@@ -126,9 +126,12 @@ pub(crate) enum FileType {
     Xmp,
 }
 
-/// Extensions match in any case, and `.jpeg`, `.jpe` and `.jfif` count as a JPEG (D-70). Names that
-/// start with a dot are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and
-/// are left out (D-73).
+/// The extensions of a JPEG, in lower case (D-70).
+pub(crate) const JPEGS: [&str; 4] = ["jpg", "jpeg", "jpe", "jfif"];
+
+/// Extensions match in any case, and a JPEG has one of several (D-70). Names that start with a dot
+/// are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and are left
+/// out (D-73).
 pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     if path.file_name()?.as_encoded_bytes().starts_with(b".") {
         return None;
@@ -136,7 +139,7 @@ pub(crate) fn file_type(path: &Path) -> Option<FileType> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "raf" => Some(FileType::Raf),
-        "jpg" | "jpeg" | "jpe" | "jfif" => Some(FileType::Jpg),
+        ext if JPEGS.contains(&ext) => Some(FileType::Jpg),
         "xmp" => Some(FileType::Xmp),
         ext => Format::of(ext).map(FileType::ViewOnly),
     }
