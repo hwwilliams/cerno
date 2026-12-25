@@ -23,8 +23,12 @@ pub struct ClearDialog {
 struct Open {
     /// The photos whose marks it clears. None are left out, so the plan's groups don't matter here.
     live: LivePlan,
-    /// Clear was off in the last frame, so Cancel may have the keyboard focus in its place.
-    waiting: bool,
+    /// Cancel has the keyboard focus in place of Clear, and the user didn't move it there.
+    on_cancel: bool,
+    /// The most height that what the dialog says has taken, and the dialog's width then. It keeps that
+    /// height, so its buttons stay where they are while a mark is read again.
+    text_height: f32,
+    text_width: f32,
 }
 
 enum Click {
@@ -83,18 +87,26 @@ impl ClearDialog {
 impl Open {
     /// Draws what's in the dialog, no wider than `room`. Gives the button clicked.
     fn contents(&mut self, ui: &mut egui::Ui, room: egui::Vec2, window: &Window) -> Option<Click> {
-        ui.set_width(room.x.min(WIDTH));
+        let width = room.x.min(WIDTH);
+        ui.set_width(width);
         ui.heading("Clear marks");
         let marks = self.live.plan.included().count();
         let waiting = self.live.is_waiting(window.looking);
-        if waiting {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak(window.looking.unwrap_or("Reading marks…"));
-            });
-        } else {
-            ui.label(self.summary(marks, window.filter.as_deref()));
+        if self.text_width != width {
+            (self.text_width, self.text_height) = (width, ui.spacing().interact_size.y);
         }
+        let text = ui.scope(|ui| {
+            ui.set_min_height(self.text_height);
+            if waiting {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak(window.looking.unwrap_or("Reading marks…"));
+                });
+            } else {
+                ui.label(self.summary(marks, window.filter.as_deref()));
+            }
+        });
+        self.text_height = text.response.rect.height();
         self.live.others_checkbox(ui, true);
         ui.separator();
         self.foot(ui, marks > 0 && !waiting)
@@ -139,7 +151,12 @@ impl Open {
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            let clear = ui.add_enabled(ready, look::finish_button("Clear marks"));
+            // With another id while it's off. A press from before a mark was read again would otherwise
+            // clear the marks read since, which nobody has seen.
+            let clear = ui.push_id(("clear", ready), |ui| {
+                ui.add_enabled(ready, look::finish_button("Clear marks"))
+            });
+            let clear = clear.inner;
             if clear.clicked() {
                 clicked = Some(Click::Clear);
             }
@@ -147,7 +164,7 @@ impl Open {
             if cancel.clicked() {
                 clicked = Some(Click::Cancel);
             }
-            dialog::focus_finish(ui, &mut self.waiting, ready, (&clear, &cancel));
+            dialog::focus_finish(ui, &mut self.on_cancel, ready, (&clear, &cancel));
         });
         clicked
     }
