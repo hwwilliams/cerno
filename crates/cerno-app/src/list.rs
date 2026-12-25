@@ -69,9 +69,6 @@ pub fn rows_leaving_out(scanned: &Scanned, folder: &Path, export: &ExportFolder)
         .collect()
 }
 
-/// Every kind, for the space that the widest of their labels takes.
-pub const KINDS: [Kind; 3] = [Kind::RafJpg, Kind::Raf, Kind::Jpg];
-
 pub fn kind_label(kind: Kind) -> &'static str {
     match kind {
         Kind::RafJpg => "RAF+JPG",
@@ -220,15 +217,6 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The shutter speed, the aperture and the ISO, such as "1/250 s", "f/2.8" and "ISO 400".
-fn exposure(details: &ShotDetails, unit: ShutterUnit) -> [Option<String>; 3] {
-    [
-        details.shutter_text(unit),
-        details.aperture_text(),
-        details.iso_text(),
-    ]
-}
-
 /// The texts the overlay shows for the details `picked` in Settings, in their order (D-117). A detail
 /// the photo doesn't have, or that hasn't loaded, is left out. The shutter speed is written with
 /// `unit`.
@@ -243,7 +231,11 @@ pub fn overlay(
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
-        Detail::Exposure => exposure(details, unit).to_vec(),
+        Detail::Exposure => vec![
+            details.shutter_text(unit),
+            details.aperture_text(),
+            details.iso_text(),
+        ],
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
@@ -478,7 +470,7 @@ mod tests {
 
     #[test]
     fn only_a_photo_with_one_file_has_a_kind_badge() {
-        let badges = KINDS.map(kind_badge);
+        let badges = [Kind::RafJpg, Kind::Raf, Kind::Jpg].map(kind_badge);
         assert_eq!(badges, [None, Some("RAF"), Some("JPG")]);
     }
 

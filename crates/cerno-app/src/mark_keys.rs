@@ -44,14 +44,12 @@ pub fn lit(mark: Option<&Mark>, targets: &[MoveTarget]) -> Option<MarkKey> {
     }
 }
 
-/// The width the keys and the photo's place may take together.
+/// The width the keys may take.
 pub struct Room {
     /// When every key has its name.
     pub named: f32,
     /// When they don't all have one.
     pub unnamed: f32,
-    /// When the filter's name gives way to the place.
-    pub without_filter: f32,
 }
 
 /// How much of the keys shows.
@@ -203,9 +201,8 @@ fn keys(ui: &egui::Ui, targets: &[MoveTarget]) -> Vec<Key> {
         .collect()
 }
 
-/// The form that fits beside a `place` this wide, and the width the keys take in it, whichever is lit.
-fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32) {
-    let unnamed = room.unnamed - place;
+/// The form that fits in `room`, and the width the keys take in it, whichever is lit.
+fn form(keys: &[Key], room: &Room) -> (Form, f32) {
     let all = |named: bool| {
         let widths: f32 = keys.iter().map(|key| key.width(named)).sum();
         widths + KEY_GAP * (keys.len() - 1) as f32
@@ -214,15 +211,15 @@ fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32) {
     // All but X and 0.
     let targets = keys.len() - 2;
     let named = all(true);
-    if targets <= MOST_NAMED && named <= room.named - place {
+    if targets <= MOST_NAMED && named <= room.named {
         return (Form::Named, named);
     }
     let short = all(false) + widest(Key::name_width);
-    if short <= unnamed {
+    if short <= room.unnamed {
         return (Form::Short, short);
     }
     let lit_only = widest(|key| key.width(true));
-    if lit_only <= unnamed {
+    if lit_only <= room.unnamed {
         return (Form::LitOnly, lit_only);
     }
     (Form::LitCap, widest(|key| key.width(false)))
@@ -232,24 +229,16 @@ fn form(keys: &[Key], room: &Room, place: f32) -> (Form, f32) {
 pub struct MarkKeys {
     keys: Vec<Key>,
     form: Form,
-    width: f32,
-    /// Whether the photo's place shows beside them.
-    pub has_place: bool,
+    /// The width they take, whichever is lit.
+    pub width: f32,
 }
 
 impl MarkKeys {
-    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place, `place`
-    /// wide, comes before the keys' names and before the keys that aren't lit. It's left out only where
-    /// it has no room beside the narrowest of the keys (D-179).
-    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
+    /// Lays out a key for each of `targets` in use, and X and 0, for `room`.
+    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room) -> MarkKeys {
         let keys = keys(ui, targets);
-        let (form, width) = form(&keys, room, place);
-        MarkKeys {
-            keys,
-            form,
-            width,
-            has_place: width + place <= room.without_filter,
-        }
+        let (form, width) = form(&keys, room);
+        MarkKeys { keys, form, width }
     }
 }
 
@@ -369,9 +358,8 @@ mod tests {
             let room = Room {
                 named: width,
                 unnamed: width,
-                without_filter: width,
             };
-            form(keys, &room, 0.0)
+            form(keys, &room)
         };
         let (all, named) = of(&five, f32::INFINITY);
         assert_eq!(all, Form::Named);
@@ -386,37 +374,6 @@ mod tests {
         assert_eq!(cap, Form::LitCap);
         assert!(narrowest < alone);
         assert_eq!(of(&six, f32::INFINITY).0, Form::Short);
-    }
-
-    #[test]
-    fn the_keys_give_way_to_the_photos_place_and_the_filters_name_does_too() {
-        let targets: Vec<_> = (1..=5)
-            .map(|i| target(&format!("Name {i}"), &format!("./{i}")))
-            .collect();
-        const PLACE: f32 = 60.0;
-        const FILTER: f32 = 20.0;
-        let mut seen = Vec::new();
-        in_a_window(|ui| {
-            for width in (50..1200).rev().step_by(5).map(|width| width as f32) {
-                let room = Room {
-                    named: width - 200.0,
-                    unnamed: width,
-                    without_filter: width + FILTER,
-                };
-                let keys = MarkKeys::new(ui, &targets, &room, PLACE);
-                assert_eq!(keys.has_place, keys.width + PLACE <= width + FILTER);
-                seen.push((keys.form, keys.has_place));
-            }
-        });
-        seen.dedup();
-        let expected = [
-            (Form::Named, true),
-            (Form::Short, true),
-            (Form::LitOnly, true),
-            (Form::LitCap, true),
-            (Form::LitCap, false),
-        ];
-        assert_eq!(seen, expected);
     }
 
     #[test]

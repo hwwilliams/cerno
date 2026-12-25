@@ -1,5 +1,5 @@
 //! A line of text whose parts stay put while the numbers in them change. The typeface's digits
-//! differ in width (D-110), so each such part gets a slot: a fixed width, or its own if it's wider.
+//! differ in width (D-110), so each such part gets a slot that fits it whatever its digits.
 
 use eframe::egui::{
     self, Color32, FontId,
@@ -29,8 +29,6 @@ fn width(ui: &egui::Ui, text: String, font: &FontId) -> f32 {
 pub struct Slots<'a> {
     ui: &'a egui::Ui,
     job: LayoutJob,
-    /// The space before the next part, which the last one left of its slot.
-    before: f32,
 }
 
 impl<'a> Slots<'a> {
@@ -38,32 +36,26 @@ impl<'a> Slots<'a> {
         Slots {
             ui,
             job: LayoutJob::default(),
-            before: 0.0,
         }
     }
 
     /// Adds `text` in its own width.
     pub fn text(&mut self, text: &str, font: &FontId, colour: Color32) {
-        let before = std::mem::take(&mut self.before);
         let format = TextFormat::simple(font.clone(), colour);
-        self.job.append(text, before, format);
+        self.job.append(text, 0.0, format);
     }
 
     /// Adds the number `n` at the right of a slot that fits any number with as many digits.
     pub fn number(&mut self, n: usize, font: &FontId, colour: Color32) {
         let text = n.to_string();
-        self.before += self.spare(&text, fit(self.ui, &text, font), font);
-        self.text(&text, font, colour);
+        let spare = fit(self.ui, &text, font) - width(self.ui, text.clone(), font);
+        let format = TextFormat::simple(font.clone(), colour);
+        self.job.append(&text, spare.max(0.0), format);
     }
 
     /// The line, to show as one label.
     pub fn finish(self) -> LayoutJob {
         self.job
-    }
-
-    /// What `text` leaves of a slot `slot` wide.
-    fn spare(&self, text: &str, slot: f32, font: &FontId) -> f32 {
-        (slot - width(self.ui, text.to_owned(), font)).max(0.0)
     }
 }
 
