@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
+    Before, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
     write_mark_keeping,
 };
 use eframe::egui;
@@ -733,6 +733,11 @@ impl Marks {
     /// yet, and when it can't be.
     pub fn crop(&self, key: &Path) -> Option<SavedCrop> {
         self.marks.get(key.as_os_str())?.crop
+    }
+
+    /// The crop that `crop` gives, when it's one that Cerno applies.
+    pub fn applied_crop(&self, key: &Path) -> Option<Crop> {
+        self.crop(key).and_then(SavedCrop::straight)
     }
 
     /// What the photo's sidecar holds, by its row's key: its mark, none, or that it can't be read.
