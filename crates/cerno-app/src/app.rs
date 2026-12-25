@@ -1082,7 +1082,7 @@ impl App {
         let parts = selected_room.unwrap_or(0.0) + filter_room.unwrap_or(0.0) + export_room;
         // As wide for every photo, and with a filter on. So the keys stay put.
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let place_slot = slots::fit(ui, &list::place(photos, photos), &font);
+        let place_slot = (photos > 0).then(|| slots::fit(ui, &list::place(photos, photos), &font));
         let place = (self.current.index()).map(|i| list::place(i + 1, self.rows.len()));
         let mut clicked = None;
         let mut stop_export = false;
@@ -1096,13 +1096,11 @@ impl App {
             }
             // For every photo in the folder, so a new count of those shown doesn't change the keys.
             let room = room_for_keys(ui, &slots, photos, parts);
-            let place_room = match photos {
-                0 => 0.0,
-                _ => place_slot + ui.spacing().item_spacing.x + AROUND_KEYS,
-            };
+            let gap = ui.spacing().item_spacing.x + AROUND_KEYS;
+            let place_room = place_slot.map_or(0.0, |slot| slot + gap);
             let keys = MarkKeys::new(ui, targets, &room, place_room);
-            if keys.has_place && photos > 0 {
-                show_place(ui, place.as_deref(), place_slot, font);
+            if let Some(slot) = place_slot.filter(|_| keys.has_place) {
+                show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);
             }
             clicked = mark_keys::show(ui, &keys, lit, row.is_some());
