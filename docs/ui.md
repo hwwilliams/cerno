@@ -16,7 +16,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno reopens the last top folder at start. Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno starts with no folder open, and an Open folder button then shows in the middle of the window too. The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
@@ -196,7 +196,7 @@ The overlay is light text along the bottom of the picture, on a dark shade that 
 ### Focus and highlights
 
 These work in the browser view and in full view.
-- **Focus point:** with shot details on (I), a small square marks where the camera focused (D-98). It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
+- **Focus point:** a small square marks where the camera focused (D-98). F shows or hides it, and Settings decides whether it shows when Cerno starts. It's smaller on a narrow picture, such as the preview in the grid layout. In full view, Shift+Z zooms to 100% centred on the point, from fit or from any zoom. Near the photo's edges the point sits off centre, since the view stops there (D-35). A photo with no focus point shows no square, and Shift+Z zooms like Z.
 - **Clipped highlights:** H paints every pixel whose red, green and blue are all at full brightness in solid red (D-100). It stays on while stepping, until H is pressed again.
 
 ### Turning a photo
@@ -346,6 +346,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |
 | Shift+Z | Zoom to 100% centred on the focus point (D-98). Without one, the same as Z |
+| F | Show or hide the focus point (D-98) |
 | H | Show or hide clipped highlights (D-100) |
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
@@ -382,7 +383,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). The language of Cerno's text, which is the system's by default (D-133). |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |
