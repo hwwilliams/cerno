@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, Scan, Scanned, Settings,
-    Size, Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan, Scanned,
+    Settings, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -20,6 +20,7 @@ use crate::bursts::{Bursts, Line, Place};
 use crate::clear_dialog::ClearDialog;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
+use crate::crop;
 use crate::details::Details;
 use crate::dialog;
 use crate::export_dialog::{self, ExportDialog};
@@ -1495,6 +1496,7 @@ impl App {
                 let ppp = ui.ctx().pixels_per_point();
                 let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
                 texture.paint(ui.painter(), fitted, self.show_clipped);
+                self.crop_outline(ui, rect, fitted);
                 self.focus_square(ui, rect, fitted);
             }
             Shown::Loading => {
@@ -1565,6 +1567,19 @@ impl App {
     fn focus_square(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
         if let Some(at) = self.focus_point().filter(|_| self.show_focus) {
             focus::show(ui, space, picture.lerp_inside(at));
+        }
+    }
+
+    /// The outline of the current photo's saved crop, while the shot details show. The picture is drawn in
+    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (O-20).
+    fn crop_outline(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
+        let Some(row) = self.current_row().filter(|_| self.show_details) else {
+            return;
+        };
+        let crop = self.marks.crop(&row.key).and_then(SavedCrop::straight);
+        // The way the picture on screen is turned, so the two match while a turn is on its way.
+        if let (Some(crop), Some(orientation)) = (crop, self.picture.orientation(&row.key)) {
+            crop::show(ui, space, picture, crop.upright(orientation));
         }
     }
 
@@ -1727,6 +1742,7 @@ impl App {
         match shown {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
+                self.crop_outline(ui, space, rect);
                 self.focus_square(ui, space, rect);
             }
             Shown::Loading => {
@@ -1893,6 +1909,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
+                    cropped: is_cropped(marks, row),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -1974,6 +1991,7 @@ impl App {
                 let photo = Cell {
                     row,
                     mark: marks.get(&row.key),
+                    cropped: is_cropped(marks, row),
                     burst: bursts.shown(rows, i),
                     on: current == Some(i),
                     selected: selection.contains(&row.key),
@@ -3139,6 +3157,8 @@ fn centred(start: f32, cell: f32, room: f32, whole: f32) -> f32 {
 struct Cell<'a> {
     row: &'a Row,
     mark: Option<&'a Mark>,
+    /// It has a crop that Cerno applies.
+    cropped: bool,
     /// Its place in its burst, and the line it shares with the frames beside it.
     burst: Option<(Place, Line)>,
     /// It's the current photo.
@@ -3160,6 +3180,7 @@ fn photo_cell(
     let Cell {
         row,
         mark,
+        cropped,
         burst,
         on,
         selected,
@@ -3178,7 +3199,7 @@ fn photo_cell(
     let line = line.with_min_y(line.bottom() - ui.text_style_height(&egui::TextStyle::Small));
     let frame = inside.with_max_y(line.top() - LINE_ABOVE);
     let tag = mark.and_then(|mark| list::tag_texts(mark, &settings.targets));
-    photo_line(ui, line, row, tag, on);
+    photo_line(ui, line, (row, cropped), tag, on);
     if let Some((_, shared)) = burst {
         burst_line(ui, rect, shared);
     }
@@ -3244,9 +3265,20 @@ fn photo_cell(
     response.on_hover_text(&row.name)
 }
 
-/// The line under a thumbnail (D-111): the end of the photo's name, its badge, and at the right the
-/// first of the `tag` texts that fits.
-fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'_>>, on: bool) {
+/// Whether the photo has a saved crop that Cerno applies.
+fn is_cropped(marks: &Marks, row: &Row) -> bool {
+    marks.crop(&row.key).and_then(SavedCrop::straight).is_some()
+}
+
+/// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind and of a crop,
+/// and at the right the first of the `tag` texts that fits.
+fn photo_line(
+    ui: &egui::Ui,
+    line: egui::Rect,
+    (row, cropped): (&Row, bool),
+    tag: Option<TagTexts<'_>>,
+    on: bool,
+) {
     // What a cell in a tiny window has no room for is cut off. A tag keeps room for its colour, which
     // shows the mark even with no text.
     let kept = tag.as_ref().map_or(0.0, |_| 2.0 * TAG_PADDING + LINE_GAP);
@@ -3262,6 +3294,10 @@ fn photo_line(ui: &egui::Ui, line: egui::Rect, row: &Row, tag: Option<TagTexts<'
     let mut left = write(line.left(), list::name_end(&row.name), number);
     if let Some(badge) = list::kind_badge(row.kind) {
         left = write(left, badge, weak);
+    }
+    if cropped {
+        crop::badge(&painter, line, left, weak);
+        left += crop::badge_width(line.height()) + LINE_GAP;
     }
     let Some(tag) = tag else {
         return;
@@ -3341,12 +3377,13 @@ fn delete_cross(ui: &egui::Ui, photo: egui::Rect) {
     }
 }
 
-/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's selected, as a
-/// screen reader says them.
+/// A photo's name, kind, subfolder, place in its burst and mark, and whether it's cropped and
+/// selected, as a screen reader says them.
 fn label(cell: Cell<'_>) -> String {
     let Cell {
         row,
         mark,
+        cropped,
         burst,
         selected,
         ..
@@ -3360,6 +3397,9 @@ fn label(cell: Cell<'_>) -> String {
     }
     if let Some(mark) = mark {
         text.push_str(&format!("  ·  {}", list::mark_label(mark)));
+    }
+    if cropped {
+        text.push_str("  ·  Cropped");
     }
     if selected {
         text.push_str("  ·  Selected");

@@ -21,6 +21,7 @@ struct Photo {
     name: &'static str,
     rgb: [u8; 3],
     mark: Option<cerno_core::Mark>,
+    cropped: bool,
 }
 
 const fn photo(name: &'static str, rgb: [u8; 3]) -> Photo {
@@ -28,13 +29,18 @@ const fn photo(name: &'static str, rgb: [u8; 3]) -> Photo {
         name,
         rgb,
         mark: None,
+        cropped: false,
     }
 }
 
-/// The photos the views show, in time order. Two have marks, so the marks' colours show.
+/// The photos the views show, in time order. Two have marks, so the marks' colours show, and two have
+/// a crop.
 fn photos() -> Vec<Photo> {
     vec![
-        photo("DSCF0001", [196, 92, 60]),
+        Photo {
+            cropped: true,
+            ..photo("DSCF0001", [196, 92, 60])
+        },
         Photo {
             mark: Some(cerno_core::Mark::Delete),
             ..photo("DSCF0002", [70, 130, 180])
@@ -42,6 +48,7 @@ fn photos() -> Vec<Photo> {
         photo("DSCF0003", [110, 160, 90]),
         Photo {
             mark: Some(cerno_core::Mark::Move("./picks".into())),
+            cropped: true,
             ..photo("DSCF0004", [200, 170, 70])
         },
         photo("DSCF0005", [140, 100, 170]),
@@ -78,9 +85,13 @@ fn shoot(view: &str, photos: &[Photo]) -> PathBuf {
         let when = std::time::UNIX_EPOCH + Duration::from_secs(60 * minute);
         let file = File::options().write(true).open(&path).unwrap();
         file.set_modified(when).unwrap();
+        let paired = cerno_core::pair([path]).remove(0);
         if let Some(mark) = &photo.mark {
-            let paired = cerno_core::pair([path]).remove(0);
             cerno_core::write_mark(&paired, Some(mark)).unwrap();
+        }
+        if photo.cropped {
+            let crop = cerno_core::Crop::new([0.1, 0.1, 0.7, 1.0]);
+            cerno_core::write_crop(&paired, crop).unwrap();
         }
     }
     folder

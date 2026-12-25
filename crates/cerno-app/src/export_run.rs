@@ -129,6 +129,8 @@ pub struct Outcome {
     skipped: usize,
     /// Those saved without a block of metadata Cerno couldn't read (D-137).
     left_out: usize,
+    /// Those saved whole, since Cerno doesn't apply a tilted crop (O-20).
+    tilted: usize,
     /// Each photo that wasn't exported, and why.
     failed: Vec<(String, io::Error)>,
     /// Every folder that got a file.
@@ -321,6 +323,7 @@ fn carry_out(
             Ok(Done::Exported(exported)) => {
                 outcome.exported += 1;
                 outcome.left_out += usize::from(!exported.left_out.is_empty());
+                outcome.tilted += usize::from(exported.tilted);
                 outcome.folders.insert(job.named.folder.clone());
             }
             Ok(Done::Skipped) => outcome.skipped += 1,
@@ -427,6 +430,15 @@ impl Outcome {
             1 => parts.push("1 was saved without metadata that Cerno couldn't read.".to_owned()),
             n => parts.push(format!(
                 "{n} were saved without metadata that Cerno couldn't read."
+            )),
+        }
+        match self.tilted {
+            0 => {}
+            1 => {
+                parts.push("1 was saved whole, since Cerno can't apply its tilted crop.".to_owned())
+            }
+            n => parts.push(format!(
+                "{n} were saved whole, since Cerno can't apply their tilted crops."
             )),
         }
         (!parts.is_empty()).then(|| parts.join(" "))
@@ -633,12 +645,13 @@ mod tests {
             };
         let outcome = carry_out(order, &Progress::default(), || (), export);
         let done = "Exported 1 photo to ./export. 1 was saved without metadata that Cerno \
-                    couldn't read.";
+                    couldn't read. 1 was saved whole, since Cerno can't apply its tilted crop.";
         assert_eq!(outcome.done().as_deref(), Some(done));
         let why = "Can't export 2 photos. The first is a: it won't read";
         assert_eq!(outcome.problems(), [why]);
     }
 
+    /// What an export says of a photo, with metadata left out and a tilted crop or with neither.
     fn exported(left_out: bool) -> Exported {
         Exported {
             width: 30,
@@ -650,7 +663,7 @@ mod tests {
                 true => vec![cerno_core::LeftOut::Exif],
                 false => Vec::new(),
             },
-            tilted: false,
+            tilted: left_out,
         }
     }
 

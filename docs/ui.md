@@ -306,7 +306,7 @@ In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pan
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
-- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on.
+- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on. A tilted crop from another app has no outline and no badge (O-20).
 
 ### Border
 
@@ -371,7 +371,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
-- **Apply crops** and **Add borders** are on by default.
+- **Apply crops** and **Add borders** are on by default. With Apply crops on, the sizes in the dialog are those of the cropped photo. A crop that another app tilted isn't applied, so that photo is exported whole (O-20). A photo whose sidecar can't be read isn't exported while Apply crops is on, because it might have a crop.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
@@ -381,7 +381,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - `{n}` counts the photos of the export in the order of the view, starting at `001`. It has as many digits as the number of photos in the export, and at least three. So an export of 1,200 photos starts at `0001`.
 - **If a file with that name exists:** add a number (`_2`, `_3`), skip that photo, or replace the file. Adding a number is the default. Replace never overwrites a photo's own files (D-45).
 
-A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137). Export stays off until a running export finishes.
+A line at the bottom sums up the export: how many photos, the size, how many are converted from RAF, how many are cropped, how many have a tilted crop, and the first file name. Files are saved as sRGB JPEGs (D-51). The export runs in the background with a progress bar in the footer, so culling can go on (D-47). A Stop button beside the bar finishes the photo it's on and keeps the files already saved. At the end, a message says how many photos were exported and where. When some weren't, it counts them and gives the reason for the first. It also counts the photos saved without a block of metadata that Cerno couldn't read (D-137), and those saved whole because their crop is tilted. Export stays off until a running export finishes.
 
 The dialog keeps its size while it's open, and its buttons stay in place, whatever is picked or typed (#347). So it opens with a little space over the summary, which the custom size's fields and longer text can take. When that isn't enough, the choices scroll.
 
