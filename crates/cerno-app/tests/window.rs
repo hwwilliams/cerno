@@ -4809,6 +4809,26 @@ fn settings_says_whether_the_square_shows_at_the_start_and_a_save_of_it_acts_at_
     assert!(save_with(SWITCH));
 }
 
+#[test]
+fn a_save_that_turns_the_square_on_shows_it_also_when_the_file_changed_since_the_start() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.toml");
+    let kept = file.clone();
+    let (_tmp, mut harness) = open_two_focused(move |app| {
+        app.with_settings(Some(kept), cerno_core::Settings::default(), None)
+    });
+    press(&mut harness, egui::Key::F);
+    assert!(!square_shows(&harness));
+    fs::write(&file, "[viewing]\nshow_focus_point = false\n").unwrap();
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Viewing").click();
+    harness.run();
+    harness.get_by_label("Show the focus point").click();
+    harness.run();
+    save_settings(&mut harness);
+    assert!(square_shows(&harness));
+}
+
 /// Waits until macOS has told of the photos written a moment before the folder opened, which then load
 /// again. It's for the tests that press Shift+Z in one frame with other keys, which `press_shift_z`
 /// can't do.
