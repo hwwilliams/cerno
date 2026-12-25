@@ -83,7 +83,7 @@ fn cant_replace(why: &str) -> Error {
 pub struct Restart(Arc<Mutex<Option<Option<PathBuf>>>>);
 
 impl Restart {
-    /// Asks for a restart on `folder`, or with no folder open when there's none.
+    /// Asks for a restart on `folder`, or without one when none is open.
     pub fn ask(&self, folder: Option<PathBuf>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
     }

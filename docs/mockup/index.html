@@ -420,6 +420,9 @@ body.full #thumbs,body.full #tree{display:none}
     <h3 class="sh">Bursts</h3>
     <p class="dim note">An edited copy has its photo's name and more, such as DSCF0002-edit.</p>
     <label class="opt" for="copies"><input type="checkbox" id="copies"> Show edited copies as part of a burst</label>
+    <h3 class="sh">Last folder</h3>
+    <p class="dim note">While this is off, Cerno starts with no folder open.</p>
+    <label class="opt" for="last"><input type="checkbox" id="last"> Open the last folder when Cerno starts</label>
    </section>
    <section data-s="export">
     <h3 class="sh">Size presets</h3>
@@ -590,7 +593,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,copies:false,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,copies:false,last:false,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 // The key list, in groups. Keys separated by two spaces show as separate key caps.
 const KEYG=[
  ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
@@ -1020,7 +1023,7 @@ function openSettings(){
  $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#cDir').value=S.cache.dir;$('#cMb').value=S.cache.mb;
  recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
- $('#auto').checked=S.auto;$('#copies').checked=S.copies;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
+ $('#auto').checked=S.auto;$('#copies').checked=S.copies;$('#last').checked=S.last;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
 const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['lens','Lens'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
 let recWork=[];
@@ -1034,7 +1037,7 @@ function drawRec(){
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.copies=$('#copies').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.copies=$('#copies').checked;S.last=$('#last').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};

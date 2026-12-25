@@ -94,7 +94,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-74 | Folders whose names start with a dot are hidden, and the folder tree skips them with everything inside. |
 | D-75 | The folder tree doesn't follow links to folders, so a link back up the tree can't make it loop. A link to a file still counts as that file. |
 | D-76 | A photo with no capture time in its EXIF sorts by the file's modified time instead (D-32). |
-| D-77 | An Open folder button picks the top folder of the tree with the system's folder picker. A folder given on the command line opens the same way. Cerno starts with no folder, and the button then shows in the middle of the window too (user, 2026-12-24). |
+| D-77 | An Open folder button picks the top folder of the tree with the system's folder picker. A folder given on the command line opens the same way. Cerno starts with no folder, and the button then shows in the middle of the window too. An "Open the last folder when Cerno starts" switch in Settings under Viewing changes that. It's off by default (user, 2026-12-24). While it's off, Cerno doesn't save which folder was open last. |
 | D-78 | Release builds come from GitHub Actions when a version tag such as `v0.1.0` is pushed. The workflow attaches them to a draft GitHub Release. The owner publishes it after trying the files. |
 | D-79 | The Linux builds are an AppImage and three packages (D-175), all for x86_64. |
 | D-80 | The macOS build is a `.dmg` holding `Cerno.app`, for Apple Silicon (D-15). It isn't signed or notarized, so macOS blocks the first launch. The user then clicks Open Anyway in System Settings › Privacy & Security. Since macOS 15, right-click, Open no longer gets past this block. |
