@@ -32,19 +32,19 @@ The top bar has the Open folder button at its left end. The path of the open fol
 
 ### No folder open
 
-Cerno starts with no folder open, unless it's given one or Settings says to open the last one (D-77). An Open folder button then shows in the middle of the window too, and it does what the one in the top bar does. Where the window takes drops, a line under the button says that a folder can also be dropped on it (D-161).
+Cerno starts with no folder open, unless it's given a folder or a photo, or Settings says to open the last one (D-77). An Open folder button then shows in the middle of the window too, and it does what the one in the top bar does. Where the window takes drops, a line under the button says that a folder can also be dropped on it (D-161).
 
 - The folder tree and the filter show once a folder opens.
 - Tab reaches each button, and Enter or Space presses it.
 - The keys that act on photos do nothing.
 
-With "Open the last folder when Cerno starts" on in Settings, Cerno saves which folder is open and starts on it. A folder given on the command line, by the file manager or by the Dock comes first. When the last folder is gone or can't be read, Cerno starts with no folder open. Turning the switch off removes the saved folder. It stays saved when the settings file can't be read, because Cerno doesn't know then whether the switch is on.
+With "Open the last folder when Cerno starts" on in Settings, Cerno saves which folder is open and starts on it. A folder or a photo given on the command line, by the file manager or by the Dock comes first. When the last folder is gone or can't be read, Cerno starts with no folder open. Turning the switch off removes the saved folder. It stays saved when the settings file can't be read, because Cerno doesn't know then whether the switch is on.
 
 ### Folder tree
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). The system can also open a photo in Cerno, which opens its folder at that photo in the browser view (D-176). Hidden folders and links to folders are left out (D-74, D-75).
 
 The tree of a folder starts at its top. The one exception is the last folder with the switch for it on (D-77). When Cerno starts on that folder again, its tree is scrolled to where it was left. That waits until enough folders are listed, and it's left out once the user does something in the tree.
 
