@@ -132,7 +132,10 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     wait(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(size("a_24-mp.jpg"), (24, 32));
 
-    // Turned off from the keyboard.
+    // Turned off from the keyboard. The first message goes first, so the next one is told from it.
+    wait(&mut harness, "the message's end", |h| {
+        h.query_by_label(done).is_none()
+    });
     harness.key_press(egui::Key::E);
     assert!(is_on(&mut harness, "Export 1 photo"));
     harness.get_by_label("Apply crops").focus();
@@ -142,9 +145,7 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
     harness.get_by_label("24 MP: 48 × 32 px (0.0 MP), quality 90");
     assert!(harness.query_by_label_contains(" 1 cropped.").is_none());
     harness.get_by_label("Export 1 photo").click();
-    wait(&mut harness, "the second file", |h| {
-        exported(tmp.path()).len() == 2 && h.query_by_label(done).is_some()
-    });
+    wait(&mut harness, done, |h| h.query_by_label(done).is_some());
     assert_eq!(size("a_24-mp_2.jpg"), (48, 32));
 
     // The tilted one is saved whole, and the message says so.
