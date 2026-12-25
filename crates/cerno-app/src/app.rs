@@ -1655,11 +1655,8 @@ impl App {
             Shown::Failed => format!("Can't show {name}"),
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-        // Also while the next photo loads, so it doesn't flicker while stepping.
-        let zoomed_to = self
-            .zoom
-            .scale()
-            .filter(|_| !matches!(shown, Shown::Failed));
+        // While the picture loads, the thumbnail shows at fit.
+        let zoomed_to = (self.zoom.scale()).filter(|_| matches!(shown, Shown::Ready(_)));
         let painter = ui.painter().with_clip_rect(space);
         match shown {
             Shown::Ready(texture) => {
