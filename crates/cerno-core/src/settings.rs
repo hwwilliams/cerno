@@ -18,6 +18,7 @@
 //! [viewing]
 //! sharpen_raws = true
 //! copies_in_bursts = false
+//! open_last_folder = false
 //!
 //! [viewing.overlay]
 //! file_name = true
@@ -130,6 +131,8 @@ pub struct Settings {
     pub sharpen_raws: bool,
     /// Whether an edited copy of a frame shows as part of the frame's burst (D-131).
     pub copies_in_bursts: bool,
+    /// Whether Cerno keeps which folder is open, and starts on it (D-77).
+    pub open_last_folder: bool,
     /// The shot details the overlay shows (D-117).
     pub overlay: BTreeSet<Detail>,
     /// The size presets export offers, in the order they're listed (D-48).
@@ -167,6 +170,7 @@ impl Default for Settings {
             delete_mark: DeleteMark::Dot,
             sharpen_raws: true,
             copies_in_bursts: false,
+            open_last_folder: false,
             overlay: BTreeSet::from([Detail::FileName, Detail::Exposure]),
             presets: Preset::defaults(),
             export_folder: "./export".to_owned(),
@@ -264,6 +268,7 @@ impl Settings {
             delete_mark,
             sharpen_raws,
             copies_in_bursts,
+            open_last_folder,
             overlay,
             presets,
             export_folder,
@@ -289,6 +294,11 @@ impl Settings {
             copies_in_bursts,
             &before.copies_in_bursts,
             &mut now.copies_in_bursts,
+        );
+        copy_change(
+            open_last_folder,
+            &before.open_last_folder,
+            &mut now.open_last_folder,
         );
         copy_set_changes(overlay, &before.overlay, &mut now.overlay);
         // The list counts as one value, since its presets can be added, removed and moved.
@@ -411,6 +421,7 @@ impl Settings {
         let (viewing, viewing_inline) = section(doc.as_table_mut(), false, "viewing");
         set(viewing, "sharpen_raws", self.sharpen_raws);
         set(viewing, "copies_in_bursts", self.copies_in_bursts);
+        set(viewing, "open_last_folder", self.open_last_folder);
         let (overlay, _) = section(viewing, viewing_inline, "overlay");
         write_switches(overlay, &Detail::ALL, Detail::key, &self.overlay);
 
@@ -572,6 +583,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
         }
         if let Some(on) = switch(viewing, "viewing.copies_in_bursts")? {
             settings.copies_in_bursts = on;
+        }
+        if let Some(on) = switch(viewing, "viewing.open_last_folder")? {
+            settings.open_last_folder = on;
         }
         if let Some(overlay) = get(viewing, "viewing.overlay", "a table", Item::as_table_like)? {
             let (all, key) = (&Detail::ALL, Detail::key);
@@ -1368,6 +1382,7 @@ mod tests {
         assert_eq!(settings.delete_mark, DeleteMark::Dot);
         assert!(settings.sharpen_raws);
         assert!(!settings.copies_in_bursts);
+        assert!(!settings.open_last_folder);
         let shown: Vec<Detail> = settings.overlay.iter().copied().collect();
         assert_eq!(shown, [Detail::FileName, Detail::Exposure]);
         let presets: Vec<_> = settings
@@ -1460,6 +1475,7 @@ mod tests {
             delete_mark: DeleteMark::Cross,
             sharpen_raws: false,
             copies_in_bursts: true,
+            open_last_folder: true,
             overlay: BTreeSet::from([Detail::Lens, Detail::CaptureTime]),
             presets: vec![
                 preset("Web \"small\"", 1200, 80, 0),
@@ -1536,6 +1552,7 @@ delete_mark = "dot"
 [viewing]
 sharpen_raws = true
 copies_in_bursts = false
+open_last_folder = false
 
 [viewing.overlay]
 file_name = true
@@ -1672,6 +1689,7 @@ sharpen_raws = false # softer than the JPEG
 # details
 overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
 copies_in_bursts = false
+open_last_folder = false
 
 [cache]
 # the fast SSD
@@ -1775,6 +1793,7 @@ check_for_updates = true
             b"[marking.targets]\n1 = \"./picks\"",
             b"[viewing]\nsharpen_raws = 1",
             b"[viewing]\ncopies_in_bursts = 1",
+            b"[viewing]\nopen_last_folder = 1",
             b"[viewing]\noverlay = \"lens\"",
             b"[viewing.overlay]\nlens = 1",
             b"[export]\nfolder = 1",

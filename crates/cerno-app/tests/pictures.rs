@@ -97,17 +97,24 @@ fn work_in_target() {
     });
 }
 
-/// The window on `folder` at `SIZE`, once its scan has ended.
-fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
-    let folder = folder.to_path_buf();
-    let mut harness = Harness::builder()
+/// The window at `SIZE`, on `folder` when there's one.
+fn window(
+    folder: Option<PathBuf>,
+    set_up: impl FnOnce(App) -> App + 'static,
+) -> Harness<'static, App> {
+    Harness::builder()
         .with_size(SIZE)
         .with_pixels_per_point(1.0)
         .with_max_steps(45)
         // A screen's rate, for the same reason as `FRAME` in `window.rs`: at the harness's own, full
         // view's button hides after eight frames.
         .with_step_dt(1.0 / 60.0)
-        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, Some(folder), None)));
+        .build_eframe(move |cc| set_up(App::new(&cc.egui_ctx, folder, None)))
+}
+
+/// The window on `folder`, once its scan has ended.
+fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
+    let mut harness = window(Some(folder.to_path_buf()), set_up);
     until(&mut harness, "the end of the scan", |h| {
         !h.state().is_scanning()
     });
@@ -243,6 +250,13 @@ fn open_shoot(view: &str, set_up: impl FnOnce(App) -> App + 'static) -> Harness<
     });
     settle(&mut harness, &photos);
     harness
+}
+
+#[test]
+fn no_folder() {
+    let mut harness = window(None, |app| app);
+    hold(&mut harness, "You can also drop a folder on this window.");
+    compare(&mut harness, "no-folder");
 }
 
 #[test]

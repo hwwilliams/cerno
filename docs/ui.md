@@ -25,16 +25,28 @@ The top bar has the Open folder button at its left end. The path of the open fol
 | Keys | Opens the key list | ? |
 
 - Each button does what its key does. Pointing at the button shows the key.
-- Export is off while no folder is open, because its key does nothing then.
+- Full view and Export are off while no folder is open, because their keys do nothing then.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
 - The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
+
+### No folder open
+
+Cerno starts with no folder open, unless it's given one or Settings says to open the last one (D-77). An Open folder button then shows in the middle of the window too, and it does what the one in the top bar does. Where the window takes drops, a line under the button says that a folder can also be dropped on it (D-161).
+
+- The folder tree and the filter show once a folder opens.
+- Tab reaches each button, and Enter or Space presses it.
+- The keys that act on photos do nothing.
+
+With "Open the last folder when Cerno starts" on in Settings, Cerno saves which folder is open and starts on it. A folder given on the command line, by the file manager or by the Dock comes first. When the last folder is gone or can't be read, Cerno starts with no folder open. Turning the switch off removes the saved folder. It stays saved when the settings file can't be read, because Cerno doesn't know then whether the switch is on.
 
 ### Folder tree
 
 Clicking a folder shows every photo in it and in all of its subfolders, sorted together (D-31). Clicking a subfolder narrows the view to that subfolder and the folders under it.
 
-The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). Cerno starts with no folder open, and an Open folder button then shows in the middle of the window too. The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
+The tree starts at a top folder picked with the Open folder button, given on the command line, or dropped on the window (D-77, D-161). On a Mac, a folder dropped on the Dock icon opens too (D-160). The system can also open a photo in Cerno, which opens its folder at that photo (D-176). Hidden folders and links to folders are left out (D-74, D-75).
+
+The tree of a folder starts at its top. The one exception is the last folder with the switch for it on (D-77). When Cerno starts on that folder again, its tree is scrolled to where it was left. That waits until enough folders are listed, and it's left out once the user does something in the tree.
 
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
@@ -401,7 +413,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). The language of Cerno's text, which is the system's by default (D-133). |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |

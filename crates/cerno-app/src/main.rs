@@ -1,6 +1,6 @@
-//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder, or else the folder open
-//! when Cerno last closed (D-77). On Linux, a Cerno that's already open opens the folder instead, and
-//! `cerno --new-window [folder]` starts a window of its own (D-140).
+//! Cerno, a fast photo culling app. `cerno [folder]` opens the folder. Without one, it opens the last
+//! folder when Settings says so, or else a window with none (D-77). On Linux, a Cerno that's already
+//! open opens the folder instead, and `cerno --new-window [folder]` starts a window of its own (D-140).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
+use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
 
-use cerno_app::app::{App, LAST_FOLDER};
+use cerno_app::app::App;
 use cerno_app::installing::{Offer, Restart};
 use cerno_app::list;
 use cerno_app::run::Places;
@@ -84,7 +85,7 @@ fn main() -> eframe::Result {
     let details = Latest::new(Details::gather(cerno_app::system_info::commit(), limit));
     let log_folder = start_log(settings.log_level, &details);
     report_settings(file.as_deref(), loaded.as_ref());
-    let check_at_start = saved(loaded.as_ref()).is_some();
+    let settings_read = saved(loaded.as_ref()).is_some();
     // A start that handed its folder to the open Cerno has quit by now, so it never reads or makes a
     // marker (D-156).
     let (ending, marker) = start_crash_reports(log_folder.clone(), details.clone());
@@ -114,31 +115,28 @@ fn main() -> eframe::Result {
             add_window(&details, cc);
             #[cfg(target_os = "macos")]
             cerno_app::menu::show();
-            let last = cc
-                .storage
-                .and_then(|s| s.get_string(LAST_FOLDER))
-                .map(PathBuf::from);
             let cache = open_cache(&settings).map(Arc::new);
             if let Some(cache) = &cache {
                 count_cache(&details, cache.clone());
             }
-            // A folder the Mac sent with Cerno's start, as from the Dock, opens in the last one's
-            // place, and the window takes it from the mailbox (D-160).
-            let last = last.filter(|_| !requests.holds_folder());
-            let folder = given.or(last);
-            match &folder {
+            // A folder the Mac sent with Cerno's start, as from the Dock, comes from the mailbox (D-160).
+            match &given {
                 Some(folder) => log::info!("Opening {}", folder.display()),
-                None => log::info!("No folder to open"),
+                None => log::info!("No folder was given"),
             }
-            let app = App::new(&cc.egui_ctx, folder, cache);
+            let app = App::new(&cc.egui_ctx, given, cache);
             let _ = waker.set(cc.egui_ctx.clone());
             let app = app.with_settings(file, settings, cc.storage);
-            let app = app.with_requests(requests);
+            let display = cc.display_handle();
+            let app = app
+                .with_requests(requests)
+                .with_last_folder(cc.storage)
+                .with_drops(display.map_or(true, |display| takes_drops(&display.as_raw())));
             let mut app = app
                 .with_checker(update::github())
                 .with_install(offer, asked);
-            if !check_at_start {
-                app = app.without_check_at_start();
+            if !settings_read {
+                app = app.with_unread_settings();
             }
             if starts_updated() {
                 app = app.after_update();
@@ -398,6 +396,11 @@ fn add_window(details: &Latest, cc: &eframe::CreationContext<'_>) {
     log::info!("{}\n{}", now.graphics_line(), now.screens_line());
 }
 
+/// Whether a window on `display` takes what's dropped on it. winit gives it no drops on Wayland (D-161).
+fn takes_drops(display: &RawDisplayHandle) -> bool {
+    !matches!(display, RawDisplayHandle::Wayland(_))
+}
+
 /// Counts what `cache` holds for `details`, on a thread of its own, since a big cache takes a
 /// moment (D-162).
 fn count_cache(details: &Latest, cache: Arc<Cache>) {
@@ -428,8 +431,8 @@ impl log::Log for Terminal {
 }
 
 /// The settings from the last time (D-114), or None when there's no file to keep them in or it
-/// can't be used. Cerno then runs with the defaults, and leaves out the check at start, since the
-/// switch for it is unknown (D-134).
+/// can't be used. Cerno then runs with the defaults. It leaves out the check at start and keeps the last
+/// folder saved, since the switches for them are unknown (D-134, D-77).
 fn saved(loaded: Option<&std::io::Result<Settings>>) -> Option<&Settings> {
     loaded?.as_ref().ok()
 }
@@ -549,6 +552,15 @@ mod tests {
             assert!(matches!(started, Begin::Window(None)));
             assert_eq!(OneWindow::serve(None).mailbox().take(), None);
         }
+    }
+
+    #[test]
+    fn a_window_takes_drops_except_on_wayland() {
+        use eframe::wgpu::rwh::{AppKitDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
+        let wayland = WaylandDisplayHandle::new(std::ptr::NonNull::dangling());
+        assert!(!takes_drops(&wayland.into()));
+        assert!(takes_drops(&XlibDisplayHandle::new(None, 0).into()));
+        assert!(takes_drops(&AppKitDisplayHandle::new().into()));
     }
 
     #[test]
