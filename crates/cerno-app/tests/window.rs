@@ -2,6 +2,7 @@
 //! No real window or display is needed.
 
 use std::fs::{self, File};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -4540,23 +4541,33 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
     }
 }
 
-/// Shift+Z, pressed with the mouse at `mouse`, once the photo is up to date. The key does nothing
-/// while the photo loads again, and news of its file can come at any time.
+/// Draws frames until the photo has loaded since it last turned or changed. Shift+Z does nothing
+/// before that.
+fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
+    until(harness, "the photo as it is now", |harness| {
+        !harness.state().is_outdated()
+    });
+}
+
+/// Shift+Z, pressed with the mouse at `mouse`, once the photo is up to date. News of its file can come
+/// at any time, so the key is pressed again when that came in the key's own frame.
 fn press_shift_z(harness: &mut Harness<'_, App>, mouse: egui::Pos2) {
     harness.event(egui::Event::PointerMoved(mouse));
     harness.step();
-    loop {
-        until(harness, "the photo as it is now", |harness| {
-            !harness.state().is_outdated()
-        });
+    for _ in 0..10 {
+        wait_until_up_to_date(harness);
         press_in_one_frame(harness, &[SHIFT_Z]);
+        // The frame gets one pass, since a second one could take in news after the key had worked.
+        let one = NonZeroUsize::MIN;
+        let passes = (harness.ctx).options_mut(|o| std::mem::replace(&mut o.max_passes, one));
         harness.step();
-        // Otherwise the news came in the key's own frame.
+        (harness.ctx).options_mut(|o| o.max_passes = passes);
         if !harness.state().is_outdated() {
-            break;
+            harness.run();
+            return;
         }
     }
-    harness.run();
+    panic!("news of the photo kept coming");
 }
 
 #[test]
@@ -4635,6 +4646,7 @@ fn zoom_keys_pressed_in_one_frame_act_in_order() {
     press(&mut harness, egui::Key::I);
     wait_for_label(&mut harness, FOCUS);
     let press_all = |harness: &mut Harness<'_, App>, keys: &[Pressed]| {
+        wait_until_up_to_date(harness);
         press_in_one_frame(harness, keys);
         harness.run();
     };
@@ -4717,10 +4729,12 @@ fn g_after_shift_z_and_esc_in_one_frame_switches_the_layout_when_they_left_full_
     wait_for_label(&mut harness, "Picture of a");
     let strip = harness.get_by_label("Picture of a").rect();
     enter_full_view(&mut harness);
+    let_late_news_pass(&mut harness);
     wait_for_label(&mut harness, "Picture of a");
     // Its details have loaded, and they have no focus point.
     wait_for_overlay(&mut harness, "a, 1/250, f/2.8, ISO 400");
     press(&mut harness, egui::Key::Z);
+    wait_until_up_to_date(&mut harness);
     let none = egui::Modifiers::NONE;
     harness.input_mut().events.extend([
         // Out to fit, as Z does, then out of full view, then to the grid.
@@ -4898,6 +4912,7 @@ fn shift_z_right_after_a_turn_waits_for_the_turned_picture_unless_theres_no_poin
         let_late_news_pass(&mut harness);
         press(&mut harness, egui::Key::I);
         wait_for_label(&mut harness, loaded);
+        wait_until_up_to_date(&mut harness);
         // Esc leaves full view when Shift+Z did nothing, and goes back to fit when it zoomed.
         press_in_one_frame(&mut harness, &[RIGHT, SHIFT_Z, esc]);
         harness.run();
