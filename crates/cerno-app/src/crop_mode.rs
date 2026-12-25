@@ -6,19 +6,15 @@ use std::path::{Path, PathBuf};
 use cerno_core::Crop;
 use eframe::egui;
 
-use crate::crop_box::{self, CropBox, End, Hold, Point};
+use crate::crop_box::{self, CropBox, Hold, Point};
 use crate::picture::Shape;
-use crate::{key_list, look, marks};
+use crate::{crop, key_list, look, marks, zoom_level};
 
 /// The space around the picture at fit, so the handles on its edges show whole.
 pub const AROUND: f32 = 12.0;
 
 /// How dark the picture is while there's no box, in percent.
 const NO_BOX: u8 = 35;
-
-/// The line around the box, and the dark one under it, which shows on a white photo.
-const LINE: f32 = 1.5;
-const SHADE: f32 = 3.5;
 
 /// A handle: the length and width of an edge's, and the side of a corner's.
 const EDGE_HANDLE: egui::Vec2 = egui::vec2(30.0, 4.0);
@@ -68,7 +64,7 @@ impl Kind {
 
 /// What a button of the crop bar does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pressed {
+pub enum BarButton {
     Kind(Kind),
     Save,
     Cancel,
@@ -250,8 +246,9 @@ impl CropMode {
             let stroke = egui::Stroke::new(width, colour);
             painter.rect_stroke(shown, 0.0, stroke, egui::StrokeKind::Middle);
         };
-        outline(SHADE, look::SHADE);
-        outline(LINE, egui::Color32::WHITE);
+        // The light line is on a dark one, so it shows on a white photo too.
+        outline(crop::SHADE_WIDTH, look::SHADE);
+        outline(crop::WIDTH, egui::Color32::WHITE);
         if self.kind == Kind::FREE {
             handles(&painter, shown);
         }
@@ -270,15 +267,15 @@ impl CropMode {
     /// How to go on, for the crop bar.
     fn hint(&self) -> &'static str {
         match (self.kind, self.area) {
-            (Kind::FREE, None) => HINTS[0],
-            (Kind::FREE, Some(_)) => HINTS[1],
-            _ => HINTS[2],
+            (Kind::FREE, None) => DRAW,
+            (Kind::FREE, Some(_)) => RESIZE,
+            _ => MOVE,
         }
     }
 
     /// Draws the crop bar in `ui`: how to go on and the zoom, then the ratios and the buttons. Remove crop
     /// is there when `has_saved` says that the photo has a saved crop. Gives the button pressed.
-    pub fn bar(&self, ui: &mut egui::Ui, has_saved: bool, zoom: Option<f32>) -> Option<Pressed> {
+    pub fn bar(&self, ui: &mut egui::Ui, has_saved: bool, zoom: Option<f32>) -> Option<BarButton> {
         let mut pressed = None;
         let lines = Lines::new(ui, ui.available_width());
         let (hint, _) = ui.allocate_exact_size(
@@ -288,7 +285,7 @@ impl CropMode {
         ui.scope_builder(egui::UiBuilder::new().max_rect(hint), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if let Some(scale) = zoom {
-                    let text = format!("{:.0}%", scale * 100.0);
+                    let text = zoom_level::text(scale);
                     let label = ui.weak(&text);
                     look::name_for_readers(&label, format!("Zoomed to {text}"));
                 }
@@ -298,7 +295,7 @@ impl CropMode {
             });
         });
         ui.spacing_mut().item_spacing.y = LINE_GAP;
-        let kinds = |ui: &mut egui::Ui, pressed: &mut Option<Pressed>| {
+        let kinds = |ui: &mut egui::Ui, pressed: &mut Option<BarButton>| {
             for (i, (name, _)) in KINDS.iter().enumerate() {
                 let is_lit = self.kind == Kind(i);
                 let button = egui::Button::selectable(is_lit, *name);
@@ -308,12 +305,12 @@ impl CropMode {
                     button
                 };
                 if ui.add(button).clicked() {
-                    *pressed = Some(Pressed::Kind(Kind(i)));
+                    *pressed = Some(BarButton::Kind(Kind(i)));
                 }
             }
         };
         // From right to left.
-        let actions = |ui: &mut egui::Ui, pressed: &mut Option<Pressed>| {
+        let actions = |ui: &mut egui::Ui, pressed: &mut Option<BarButton>| {
             let mut add = |ui: &mut egui::Ui, button: egui::Button<'_>, key: &str, does| {
                 let button = ui.add(button);
                 let button = button.on_hover_ui(|ui| key_list::show_cap(ui, key));
@@ -321,11 +318,11 @@ impl CropMode {
                     *pressed = Some(does);
                 }
             };
-            add(ui, look::finish_button(SAVE), "Enter", Pressed::Save);
-            add(ui, egui::Button::new(CANCEL), "Esc", Pressed::Cancel);
+            add(ui, look::finish_button(SAVE), "Enter", BarButton::Save);
+            add(ui, egui::Button::new(CANCEL), "Esc", BarButton::Cancel);
             if has_saved {
                 let button = egui::Button::new(REMOVE);
-                add(ui, button, "Backspace", Pressed::Remove);
+                add(ui, button, "Backspace", BarButton::Remove);
             }
         };
         let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -344,11 +341,9 @@ impl CropMode {
 }
 
 /// How to go on: with no box, with a free one, and with a ratio's.
-const HINTS: [&str; 3] = [
-    "Drag across the picture to draw a crop. C steps to a fixed ratio.",
-    "Drag an edge or a corner to resize the crop, or its inside to move it.",
-    "Drag to move the crop. C steps to the next ratio.",
-];
+const DRAW: &str = "Drag across the picture to draw a crop. C steps to a fixed ratio.";
+const RESIZE: &str = "Drag an edge or a corner to resize the crop, or its inside to move it.";
+const MOVE: &str = "Drag to move the crop. C steps to the next ratio.";
 
 /// The lines of the crop bar, for its width. They stay the same whatever the bar says, so the picture
 /// stays where it is.
@@ -368,7 +363,7 @@ impl Lines {
         // Beside the zoom at its widest.
         let zoom = look::text_width(ui, "800%", egui::TextStyle::Body) + gap;
         let room = (width - zoom).max(1.0);
-        let heights = HINTS.map(|hint| {
+        let heights = [DRAW, RESIZE, MOVE].map(|hint| {
             let colour = egui::Color32::WHITE;
             let text = ui
                 .painter()
@@ -388,11 +383,14 @@ impl Lines {
         let wrapped = |widths: &[f32]| {
             let (mut rows, mut used) = (1, 0.0);
             for button in widths {
-                if used > 0.0 && used + gap + button > width {
+                if used == 0.0 {
+                    used = *button;
+                } else if used + gap + button > width {
                     rows += 1;
-                    used = 0.0;
+                    used = *button;
+                } else {
+                    used += gap + button;
                 }
-                used += button + if used > 0.0 { gap } else { 0.0 };
             }
             rows
         };
@@ -423,26 +421,21 @@ pub fn split(ui: &egui::Ui, whole: egui::Rect) -> (egui::Rect, egui::Rect, egui:
 }
 
 /// The parts of `photo` outside `shown`: over it, under it, and at its two sides.
-fn around(photo: egui::Rect, shown: egui::Rect) -> impl Iterator<Item = egui::Rect> {
+fn around(photo: egui::Rect, shown: egui::Rect) -> Vec<egui::Rect> {
     let inner = shown.intersect(photo);
-    let sides = if inner.is_positive() {
-        let middle = photo.with_min_y(inner.top()).with_max_y(inner.bottom());
-        [
-            photo.with_max_y(inner.top()),
-            photo.with_min_y(inner.bottom()),
-            middle.with_max_x(inner.left()),
-            middle.with_min_x(inner.right()),
-        ]
-    } else {
+    if !inner.is_positive() {
         // The box is out of view.
-        [
-            photo,
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-        ]
-    };
-    sides.into_iter().filter(egui::Rect::is_positive)
+        return vec![photo];
+    }
+    let middle = photo.with_min_y(inner.top()).with_max_y(inner.bottom());
+    let mut sides = vec![
+        photo.with_max_y(inner.top()),
+        photo.with_min_y(inner.bottom()),
+        middle.with_max_x(inner.left()),
+        middle.with_min_x(inner.right()),
+    ];
+    sides.retain(egui::Rect::is_positive);
+    sides
 }
 
 /// A handle on each edge and corner of the box `shown`.
@@ -502,7 +495,7 @@ fn cursor(hold: Hold) -> egui::CursorIcon {
         Hold::Edges([Some(_), None]) => egui::CursorIcon::ResizeHorizontal,
         Hold::Edges([None, _]) => egui::CursorIcon::ResizeVertical,
         Hold::Edges([Some(across), Some(down)]) if across == down => egui::CursorIcon::ResizeNwSe,
-        Hold::Edges([Some(End::Low | End::High), Some(_)]) => egui::CursorIcon::ResizeNeSw,
+        Hold::Edges([Some(_), Some(_)]) => egui::CursorIcon::ResizeNeSw,
         Hold::Outside => egui::CursorIcon::Crosshair,
     }
 }
@@ -605,7 +598,7 @@ mod tests {
             // Out of view, in a zoomed photo.
             rect(200.0, 10.0, 260.0, 30.0),
         ] {
-            let sides: Vec<_> = around(photo, shown).collect();
+            let sides = around(photo, shown);
             let area: f32 = sides.iter().map(egui::Rect::area).sum();
             let inner = shown.intersect(photo);
             let inside = if inner.is_positive() {
