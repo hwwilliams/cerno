@@ -292,9 +292,14 @@ pub fn counts(deletes: usize, moves: usize) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
-/// The place of the photo that is number `n` of the `count` in view, for the status bar.
+/// The place of the photo that is number `n` of the `count` in view, for the status bar and full view.
 pub fn place(n: usize, count: usize) -> String {
     format!("{n} of {count}")
+}
+
+/// What a screen reader says for a photo's `place`.
+pub fn place_label(place: &str) -> String {
+    format!("Photo {place}")
 }
 
 /// How far the scan has got, for the status bar. Nothing once it has ended.
