@@ -388,7 +388,7 @@ The Clear all button in the Show section removes every mark from the photos in v
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
 - When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
 - Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
-- The dialog keeps its size and its buttons stay in place while a mark is read again (#358). An old mark is never cleared.
+- The dialog keeps its size and its buttons stay in place while a mark is read again, and whatever is read (#358). Undo brings back the mark that a sidecar held as it was cleared, even one that another app wrote a moment before.
 - Enter presses Clear marks once it's on. Esc, Cancel and a click outside close the dialog.
 - A message then says how many marks were cleared. When some couldn't be, one message counts them and gives the reason for the first.
 

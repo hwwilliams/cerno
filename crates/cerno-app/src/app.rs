@@ -4440,9 +4440,14 @@ mod tests {
             let on = left_out.len() == 1;
             let has_it = if on { apply } else { "Back" };
             assert!(has_keyboard(&harness, has_it));
-            let_go_of_a(tmp.path(), &mut harness);
+            // Enter comes in the frame that lets go of the mark, and again later.
+            harness
+                .state_mut()
+                .marks
+                .forget(&[tmp.path().join("a.jpg")]);
             for _ in 0..2 {
-                harness.key_press(egui::Key::Enter);
+                let enter = [true, false].map(|pressed| key_event(egui::Key::Enter, pressed));
+                harness.input_mut().events.extend(enter);
                 harness.run_steps(4);
                 assert!(harness.state().apply.is_open());
                 assert!(!harness.state().apply.is_running());
@@ -5238,23 +5243,49 @@ mod tests {
     }
 
     #[test]
-    fn clear_marks_doesnt_get_smaller_when_no_mark_is_left_after_reading_again() {
-        let (tmp, mut harness) = clear_open_on_two(true);
-        let before = clear_and_buttons(&harness);
-        for name in ["a", "b"] {
-            let photo = cerno_core::pair([tmp.path().join(name).with_extension("jpg")]).remove(0);
-            cerno_core::write_mark(&photo, None).unwrap();
-        }
-        harness
-            .state_mut()
-            .marks
-            .forget(&[tmp.path().join("b.jpg")]);
-        let_go_of_a(tmp.path(), &mut harness);
-        read_afresh(&mut harness);
+    fn clear_marks_and_undo_keep_a_mark_that_cerno_hasnt_read_yet() {
+        let (tmp, mut harness) = clear_open_on_two(false);
+        let a = cerno_core::pair([tmp.path().join("a.jpg")]).remove(0);
+        let picks = Some(Mark::Move("./picks".into()));
+        // Another app writes it just before the click.
+        cerno_core::write_mark(&a, picks.as_ref()).unwrap();
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |harness| !harness.state().clear.is_open());
+        wait_until_written(&harness);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        step_until(&mut harness, |harness| {
+            harness.query_by_label("Cleared marks restored.").is_some()
+        });
+        wait_until_written(&harness);
+        assert_eq!(cerno_core::read_mark(&a).unwrap(), picks);
+    }
+
+    #[test]
+    fn clear_marks_keeps_its_size_when_the_first_or_the_last_mark_is_read_again() {
         let nothing = "Nothing is marked among the photos shown.";
-        assert!(harness.query_by_label(nothing).is_some());
-        assert_eq!(clear_and_buttons(&harness), before);
-        assert!(!is_clear_on(&harness));
+        for marked in [false, true] {
+            let (tmp, mut harness) = clear_open_on_two(true);
+            let what = clears("2 marks on the photos shown (Delete)");
+            let mark = |mark: Option<Mark>, harness: &mut Harness<'_, App>| {
+                for name in ["a.jpg", "b.jpg"] {
+                    let photo = cerno_core::pair([tmp.path().join(name)]).remove(0);
+                    cerno_core::write_mark(&photo, mark.as_ref()).unwrap();
+                    harness.state_mut().marks.forget([&tmp.path().join(name)]);
+                }
+                read_afresh(harness);
+            };
+            if !marked {
+                mark(None, &mut harness);
+            }
+            let texts = [nothing, &what];
+            assert!(harness.query_by_label(texts[usize::from(marked)]).is_some());
+            let before = clear_and_buttons(&harness);
+            mark((!marked).then_some(Mark::Delete), &mut harness);
+            let text = texts[usize::from(!marked)];
+            assert!(harness.query_by_label(text).is_some(), "{text}");
+            assert_eq!(clear_and_buttons(&harness), before);
+            assert_eq!(is_clear_on(&harness), !marked);
+        }
     }
 
     #[test]
