@@ -293,6 +293,11 @@ pub fn counts(deletes: usize, moves: usize) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
+/// The place of the photo that is number `n` of the `count` in view, for the status bar.
+pub fn place(n: usize, count: usize) -> String {
+    format!("{n} of {count}")
+}
+
 /// How far the scan has got, for the status bar. Nothing once it has ended.
 pub fn progress(listed: bool, done: bool) -> Option<&'static str> {
     match (listed, done) {

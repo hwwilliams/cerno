@@ -1506,6 +1506,137 @@ fn the_text_beside_the_mark_keys_stays_put_whichever_is_lit() {
     }
 }
 
+/// What the one node whose label starts with `start` says after that.
+fn text_after(harness: &Harness<'_, App>, start: &str) -> Option<String> {
+    let node = harness.query_by(|node| {
+        let text = node.value().or_else(|| node.label());
+        text.is_some_and(|text| text.starts_with(start))
+    })?;
+    let node = node.accesskit_node();
+    let text = node.value().or_else(|| node.label())?;
+    Some(text[start.len()..].to_owned())
+}
+
+/// The current photo's place in the status bar, such as "3 of 12".
+fn place(harness: &Harness<'_, App>) -> Option<String> {
+    text_after(harness, "Photo ")
+}
+
+#[test]
+fn the_status_bar_gives_the_current_photos_place_in_the_view() {
+    let tmp = shoot(&[("a.jpg", 1), ("b.jpg", 2), ("x/c.jpg", 3), ("x/d.jpg", 4)]);
+    let root = tmp.path();
+    mark(&root.join("b.jpg"), cerno_core::Mark::Delete);
+    mark(&root.join("x/d.jpg"), cerno_core::Mark::Delete);
+    let mut harness = open(root);
+    wait_for_label(&mut harness, "2 to delete");
+    assert_eq!(place(&harness).as_deref(), Some("1 of 4"));
+    press(&mut harness, egui::Key::D);
+    assert_eq!(place(&harness).as_deref(), Some("2 of 4"));
+    press(&mut harness, egui::Key::End);
+    assert_eq!(place(&harness).as_deref(), Some("4 of 4"));
+    // The filter keeps the photo, and counts only those it shows.
+    pick_filter(&mut harness, "Show Delete, 2 photos");
+    assert_eq!(place(&harness).as_deref(), Some("2 of 2"));
+    pick_filter(&mut harness, "Show All, 4 photos");
+    assert_eq!(place(&harness).as_deref(), Some("4 of 4"));
+    harness.get_by_label("x").click();
+    harness.run();
+    assert_eq!(place(&harness).as_deref(), Some("1 of 2"));
+    // Another app adds a photo before it, and removes one after it.
+    put(&root.join("x"), "0.jpg", b"");
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1);
+    File::options()
+        .write(true)
+        .open(root.join("x/0.jpg"))
+        .and_then(|file| file.set_modified(old))
+        .unwrap();
+    until(&mut harness, "2 of 3", |h| {
+        place(h).as_deref() == Some("2 of 3")
+    });
+    fs::remove_file(root.join("x/d.jpg")).unwrap();
+    until(&mut harness, "2 of 2", |h| {
+        place(h).as_deref() == Some("2 of 2")
+    });
+}
+
+#[test]
+fn with_no_photo_in_view_the_status_bar_gives_no_place() {
+    let tmp = numbered(3);
+    let mut harness = open(tmp.path());
+    let keys = mark_keys(&harness);
+    assert_eq!(place(&harness).as_deref(), Some("1 of 3"));
+    pick_filter(&mut harness, "Show Delete, 0 photos");
+    assert_eq!(place(&harness), None);
+    let rects = |keys: &[MarkKey]| keys.iter().map(|key| key.rect).collect::<Vec<_>>();
+    assert_eq!(rects(&mark_keys(&harness)), rects(&keys), "the keys move");
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(place(&open(empty.path())), None);
+}
+
+#[test]
+fn the_text_beside_the_place_stays_put_while_stepping() {
+    let tmp = numbered(112);
+    let settings = with_targets(&["./a", "./b", "./c"]);
+    let mut harness = open_to_mark(tmp.path(), settings);
+    let seen = |harness: &Harness<'_, App>| {
+        let place = harness
+            .get_by_label(&format!("Photo {}", place(harness).unwrap()))
+            .rect();
+        (
+            place,
+            mark_keys(harness)
+                .iter()
+                .map(|key| key.rect)
+                .collect::<Vec<_>>(),
+        )
+    };
+    harness.set_size(egui::vec2(1200.0, 500.0));
+    harness.run();
+    let first = seen(&harness);
+    for _ in 0..111 {
+        press(&mut harness, egui::Key::D);
+        assert_eq!(seen(&harness), first, "at {:?}", place(&harness));
+    }
+    assert_eq!(place(&harness).as_deref(), Some("112 of 112"));
+}
+
+#[test]
+fn in_the_smallest_window_the_place_takes_no_key_and_not_the_photos_name() {
+    let folders = [
+        "./a", "./b", "./c", "./d", "./e", "./f", "./g", "./h", "./i",
+    ];
+    let tmp = numbered(48);
+    let [width, height] = cerno_app::app::MIN_SIZE;
+    for (targets, width, has_place) in [
+        (5, width, true),
+        (6, width, true),
+        // The keys leave it no room there, and have room for it in a wider window.
+        (9, width, false),
+        (9, 800.0, true),
+    ] {
+        let mut harness = open_to_mark(tmp.path(), with_targets(&folders[..targets]));
+        harness.set_size(egui::vec2(width, height));
+        harness.run();
+        let at = format!("{targets} targets at {width}");
+        let keys = mark_keys(&harness);
+        assert_eq!(keys.len(), targets + 2, "{at}");
+        let name = harness.get_by_label("p0000 · JPG only").rect();
+        assert!(name.width() > 40.0, "{at}: {name}");
+        assert!(name.right() <= keys[0].rect.left(), "{at}: {name}");
+        let last = keys.last().unwrap().rect.right();
+        assert!(last <= width, "{at}: {last}");
+        let place = harness.query_by_label("Photo 1 of 48");
+        assert_eq!(place.is_some(), has_place, "{at}");
+        if let Some(place) = place.map(|place| place.rect()) {
+            assert!(
+                place.left() >= last && place.right() <= width,
+                "{at}: {place}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_status_bar_counts_the_photos_selected_and_the_keys_stay_put_while_selecting() {
     let tmp = four_with_marks();
@@ -1628,7 +1759,10 @@ fn the_lit_marks_name_shows_after_the_last_key_when_the_names_dont_fit() {
             let keys = mark_keys(&harness);
             assert_eq!(keys.len(), targets + 2);
             let after = keys.last().unwrap().rect;
-            let after = after.with_min_x(after.right().ceil()).with_max_x(width);
+            // The narrow window has no room for the photo's place.
+            let place = harness.query_by_label_contains("Photo ");
+            let end = place.map_or(width, |place| place.rect().left());
+            let after = after.with_min_x(after.right().ceil()).with_max_x(end);
             let pixels = pixels(&mut harness, after);
             press(&mut harness, egui::Key::D);
             let across = after.width() as usize;
