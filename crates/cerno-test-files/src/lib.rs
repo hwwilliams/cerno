@@ -60,6 +60,19 @@ pub fn webp(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     file
 }
 
+/// A lossy WebP of `width` × `height` pixels, all one colour, with alpha.
+pub fn lossy_webp(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let pixels = rgba.repeat(width as usize * height as usize);
+    let mut encoder = image_webp::WebPEncoder::new(&mut file);
+    let mut params = image_webp::EncoderParams::default();
+    params.use_lossy = true;
+    encoder.set_params(params);
+    (encoder.encode(&pixels, width, height, image_webp::ColorType::Rgba8))
+        .expect("the picture encodes");
+    file
+}
+
 /// A JPEG of `width` × `height` pixels, with the RGB `pixels` given row by row.
 pub fn picture_jpeg(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     assert_eq!(
