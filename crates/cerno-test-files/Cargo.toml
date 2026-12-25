@@ -13,5 +13,6 @@ workspace = true
 # The files' EXIF and pictures, made as cerno-core's tests make theirs. The same versions as
 # cerno-core's.
 [dependencies]
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 kamadak-exif = "0.6.2"
 turbojpeg = { version = "1.6.0", default-features = false, features = ["cmake", "require-simd"] }
