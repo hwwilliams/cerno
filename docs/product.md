@@ -198,6 +198,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-181 | The window opens at a size that fits beside the taskbar, title bar included (#349). On Wayland, Cerno asks the system for the largest size a window can have. When the system doesn't say, the limit is 120 points less than the height of the lowest screen. macOS fits the window beside the Dock and the menu bar by itself. On X11, Cerno isn't told how much room there is. So a window that's larger than the screen opens 120 points lower than the screen is high, and in the middle of it. One that does fit on the screen opens as it was closed, even when the taskbar covers a part of it. |
 | D-182 | Cerno draws each SVG in a helper, which is Cerno started again without a window (user, 2026-12-25). A small SVG can take minutes to draw or fill the memory, and the library that draws it can't be stopped partway. The helper may use a core for 5 seconds, and 1 GB of memory, or 512 MB for a thumbnail, since each core makes one. Cerno stops waiting for it after 20 seconds, or when Cerno closes. The file then shows an error, and so does one that makes the helper crash. macOS doesn't hold a program to a memory limit, so there only the time counts. |
 | D-183 | The right-click menu's Copy image puts the picture of a file on the clipboard, and a pair has one entry for its RAF and one for its JPEG (user, 2026-12-25). A JPEG gives its full size. A RAF gives its built-in preview, which keeps the film simulation (user, 2026-12-25). A view-only file gives the still picture that Cerno shows (D-180), and an SVG is drawn at its size at 100%. The picture is turned the way Cerno shows it (D-105), and it's converted to sRGB. It carries no shot details and no location. On Linux, other apps get the picture from Cerno when they paste it, so it can be gone once Cerno closes, unless the desktop's clipboard manager keeps it. X11 passes a big picture on in small parts, so pasting a 40 MP one there takes about 3 seconds (measured on 2026-12-25). |
+| D-184 | Cerno's own crops are straight, but Lightroom can tilt one. Cerno leaves a tilted crop in the sidecar as it is and exports the whole photo, and the export says so (user, 2026-12-25). Cerno never writes over the tilted crop, so such a photo can't be cropped in Cerno. |
 
 ## Scope
 
@@ -256,7 +257,6 @@ A new question gets the next O-xx number, with a recommendation.
 | ID | Question | Recommendation |
 |---|---|---|
 | O-17 | The first language besides English (D-126) | German. The typeface (D-110) has all its letters, and its long words show early where the window lacks room for a translation. |
-| O-20 | What Cerno does with a crop that Lightroom tilted, since Cerno's own crops are straight (#314) | Leave the crop in the sidecar as it is, export the photo uncropped, and say so. |
 
 ## Findings from the sample files (X100VI)
 

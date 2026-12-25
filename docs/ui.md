@@ -306,7 +306,7 @@ In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pan
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
-- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on. A tilted crop from another app has no outline and no badge (O-20).
+- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on. A tilted crop from another app has no outline and no badge (D-184).
 
 ### Border
 
@@ -371,7 +371,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
-- **Apply crops** and **Add borders** are on by default. With Apply crops on, the sizes in the dialog are those of the cropped photo. A crop that another app tilted isn't applied, so that photo is exported whole (O-20). A photo whose sidecar can't be read isn't exported while Apply crops is on, because it might have a crop. The dialog counts these photos too.
+- **Apply crops** and **Add borders** are on by default. With Apply crops on, the sizes in the dialog are those of the cropped photo. A crop that another app tilted isn't applied, so that photo is exported whole (D-184). A photo whose sidecar can't be read isn't exported while Apply crops is on, because it might have a crop. The dialog counts these photos too.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
