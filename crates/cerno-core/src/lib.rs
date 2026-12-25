@@ -39,6 +39,7 @@ pub mod trash;
 pub mod view;
 mod view_only;
 pub mod watch;
+mod webp;
 pub mod xmp;
 mod zone;
 

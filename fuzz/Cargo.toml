@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "webp"
+path = "fuzz_targets/webp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "develop"
 path = "fuzz_targets/develop.rs"
 test = false

@@ -11,6 +11,9 @@ pub(crate) const MARGIN: i8 = 14;
 /// The least space between a dialog and the window's edges.
 const AROUND: f32 = 16.0;
 
+/// The height of a separator.
+pub const SEPARATOR: f32 = 6.0;
+
 /// The most space that what's in a dialog can have.
 pub fn room(ctx: &egui::Context) -> egui::Vec2 {
     let edges = egui::Vec2::splat(2.0 * (AROUND + f32::from(MARGIN)));
@@ -40,11 +43,70 @@ pub fn show<T>(
 /// The button that finishes a dialog about marks, on when `ready`. It has another id while it's off. A
 /// press from before a mark was read again would otherwise act on the marks read since, which nobody has
 /// seen.
-pub fn finish_button(ui: &mut egui::Ui, ready: bool, text: &str) -> egui::Response {
-    ui.push_id(("finish", ready), |ui| {
-        ui.add_enabled(ready, look::finish_button(text))
-    })
-    .inner
+fn finish_button(ui: &mut egui::Ui, ready: bool, button: egui::Button<'_>) -> egui::Response {
+    ui.push_id(("finish", ready), |ui| ui.add_enabled(ready, button))
+        .inner
+}
+
+/// The width of a finishing button that counts photos or marks, with room for any count up to `most`.
+/// So another count doesn't move the button beside it. `text` gives what the button says for a count.
+/// While `looking`, the scan may still find many more.
+pub fn count_width(
+    ui: &egui::Ui,
+    most: usize,
+    looking: bool,
+    text: impl FnOnce(&str) -> String,
+) -> f32 {
+    let digits = most.to_string().len().max(if looking { 4 } else { 1 });
+    // 0 is the widest digit.
+    let widest = text(&"0".repeat(digits));
+    look::button_width(ui, look::bold_text(&widest))
+}
+
+/// The height of `text` as a label that wraps at `width`.
+pub fn text_height(ui: &egui::Ui, text: String, width: f32) -> f32 {
+    let wrap = Some(egui::TextWrapMode::Wrap);
+    let text = egui::WidgetText::from(text);
+    let text = text.into_galley(ui, wrap, width, egui::TextStyle::Body);
+    text.size().y
+}
+
+/// Draws the two buttons of a dialog about marks, from the right: `finish`, on when `ready`, and the one
+/// that leaves the dialog, which says `back`. While the dialog is `waiting` for marks to be read, an
+/// Enter pressed too early does nothing, unless the user moved the focus to `back`. `on_back` is as in
+/// `focus_finish`.
+pub fn finish_and_back(
+    ui: &mut egui::Ui,
+    on_back: &mut Option<egui::Id>,
+    (ready, waiting): (bool, bool),
+    finish: egui::Button<'_>,
+    back: &str,
+) -> (egui::Response, egui::Response) {
+    if waiting {
+        focus_nothing(ui, on_back);
+    }
+    let finish = finish_button(ui, ready, finish);
+    let back = ui.button(back);
+    if !waiting {
+        focus_finish(ui, on_back, ready, (&finish, &back));
+    }
+    (finish, back)
+}
+
+/// Whether `button` was clicked, other than by the second click of a double click. That one was meant for
+/// the button that was in the same place before.
+pub fn is_single_click(button: &egui::Response) -> bool {
+    button.clicked() && !button.double_clicked() && !button.triple_clicked()
+}
+
+/// The button that stops what the finishing button started, in the same place. Gives whether it was
+/// clicked too. It has an id of its own, or it would take over the focus and a press from the other
+/// button.
+pub fn stop_button(ui: &mut egui::Ui, on: bool, text: &str) -> (egui::Response, bool) {
+    let stop = ui.push_id("stop", |ui| ui.add_enabled(on, egui::Button::new(text)));
+    let stop = stop.inner;
+    let clicked = is_single_click(&stop);
+    (stop, clicked)
 }
 
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
@@ -71,7 +133,7 @@ pub fn focus_finish(
 }
 
 /// Takes the keyboard focus off the button that `focus_finish` put it on in place of the one that
-/// finishes the dialog. Call it in place of that one while Enter shouldn't leave the dialog, and before
+/// finishes the dialog. Call it in place of `focus_finish` while Enter shouldn't leave the dialog, and before
 /// the buttons, since egui presses a button with the focus as it's drawn. Then no button has the focus,
 /// unless the user moves it.
 pub fn focus_nothing(ui: &egui::Ui, on_back: &mut Option<egui::Id>) {
@@ -99,7 +161,7 @@ pub fn only_new_presses(ctx: &egui::Context) {
 /// buttons. `room` is the dialog's. In a window too short for all of the list, it then scrolls and
 /// the buttons stay in view.
 pub fn list_height(ui: &egui::Ui, room: egui::Vec2, top: f32) -> f32 {
-    let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + 6.0;
+    let foot = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y + SEPARATOR;
     let above = ui.cursor().top() - top;
     (room.y - above - foot).max(0.0)
 }
@@ -135,6 +197,13 @@ pub fn scroll_with_keys(ui: &egui::Ui, arrows: bool) {
     if down != 0.0 {
         ui.scroll_with_delta(egui::vec2(0.0, -down));
     }
+}
+
+/// Where the dialog called `name` is.
+#[cfg(test)]
+pub fn rect(ctx: &egui::Context, name: &str) -> egui::Rect {
+    let id = egui::Id::unique(name);
+    ctx.memory(|memory| memory.area_rect(id)).unwrap()
 }
 
 #[cfg(test)]

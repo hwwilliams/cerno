@@ -355,7 +355,8 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 - The Apply button counts the marks it will act on. It stays off until the scan has finished and every mark is read.
 - When another app changes a photo, Cerno may have to read its mark again. The photo then keeps its place in the plan, with a spinner on it, so the dialog and its buttons don't move. Its group says "reading…" in place of the counts. The plan changes only once the mark is read, and an old mark is never applied.
 - Enter presses Apply once the plan is ready. Holding Ctrl/Cmd+Enter doesn't.
-- Back has the keyboard while Apply is off, so Enter presses Back then. While a mark is read again, Enter does nothing, because Back would throw away which photos were left out (#358). When you move the keyboard to Back yourself, it stays there and Enter presses it. Esc and a click on Back always work.
+- The dialog keeps its size once every mark is read, and its buttons stay in place, also when the box for the other folders is ticked (#365). So a short plan opens with a little space under it when other folders have marks. A plan that needs more room scrolls.
+- While marks are read, Enter does nothing, because Back would throw away which photos were left out (#358, #365). When Apply is off for another reason, Back has the keyboard and Enter presses it. When you move the keyboard to Back yourself, it stays there and Enter presses it. Esc and a click on Back always work.
 - While the marks are applied, the dialog stays open with a progress bar and a Stop button. Stop finishes the photo it's on, and the rest keep their marks.
 - A message then says how many photos went where. When some couldn't be moved or trashed, one message counts them and gives the reason for the first.
 
@@ -389,8 +390,8 @@ The Clear all button in the Show section removes every mark from the photos in v
 - The dialog says how many marks it clears. A checkbox adds the marks in other folders, with their count.
 - When the filter is on, it clears only the photos shown, and says so with the filter's name (D-38). The photos it clears stay in view until the filter or the folder changes.
 - Clear marks stays off until the scan has finished and every mark is read. Until then the dialog says it's reading.
-- The dialog keeps its size and its buttons stay in place while a mark is read again, and whatever is read (#358). Undo brings back the mark that a sidecar held as it was cleared, even one that another app wrote a moment before.
-- Enter presses Clear marks once it's on. Esc, Cancel and a click outside close the dialog.
+- The dialog keeps its size and its buttons stay in place while a mark is read again, whatever is read (#358), and when the box for the other folders is ticked (#365). Undo brings back the mark that a sidecar held as it was cleared, even one that another app wrote a moment before.
+- Enter presses Clear marks once it's on. While marks are read, it does nothing, unless you move the keyboard to Cancel (#365). Esc, Cancel and a click outside close the dialog.
 - A message then says how many marks were cleared. When some couldn't be, one message counts them and gives the reason for the first.
 
 ### Update (dialog)
@@ -400,6 +401,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 - The list has the changes of every version newer than the running one, with the newest first (D-173). Each version's changes are under its number, as in the [changelog](../CHANGELOG.md). A long list scrolls with the mouse, Page Up, Page Down, Home and End, and the buttons stay in view. The list starts at its top each time the dialog opens. When changes may be missing, a line above the list says so and links to the changelog on GitHub. A release that lists no change shows no list.
 - While the download runs, a bar shows how much has arrived, and Stop ends it. Esc and a click outside leave the dialog open, so a download never goes on unseen. Once the file is checked, Cerno puts it in place, which can't be stopped.
 - When the download fails, its signature doesn't match, the disk is full or Cerno can't write the file, the running version stays as it is. A warning says why.
+- The dialog keeps its size while the update downloads, goes in place or fails, and its buttons stay at the same height (#365). So it opens with room for two lines above the list of changes. A longer warning takes more room from the list, and scrolls when the list has none to give.
 - On Linux only an AppImage in a folder Cerno can write to can update itself. Any other Cerno on Linux, such as one from a package or built from source, has a button that opens the release page in place of Install (D-175).
 - On a Mac, Cerno can't replace itself while it runs from the `.dmg` or another place it can't write to. The dialog then asks you to move Cerno to Applications first.
 - A check at start that can't reach GitHub shows nothing.
