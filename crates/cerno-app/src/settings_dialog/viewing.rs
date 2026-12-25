@@ -1,7 +1,7 @@
-//! The Viewing section of the Settings dialog: which shot details the overlay shows (D-117), how
-//! shutter speeds are written (D-178), whether the focus point shows at the start (D-98), whether
-//! developed raws are sharpened (D-108), whether edited copies show as part of a burst (D-131), and
-//! whether Cerno starts on the last folder (D-77).
+//! The Viewing section of the Settings dialog: how dark the outside of a crop shows (D-40), which shot
+//! details the overlay shows (D-117), how shutter speeds are written (D-178), whether the focus point
+//! shows at the start (D-98), whether developed raws are sharpened (D-108), whether edited copies show
+//! as part of a burst (D-131), and whether Cerno starts on the last folder (D-77).
 
 use cerno_core::{Detail, ShutterUnit};
 use eframe::egui;
@@ -44,6 +44,18 @@ impl Open {
         if !can_save {
             ui.disable();
         }
+        ui.label(look::bold_text("Crop"));
+        let title = format!("Darkness outside the crop: {}%", self.draft.crop_darkness);
+        let title = ui.label(title);
+        let slider = egui::Slider::new(&mut self.draft.crop_darkness, 0..=100)
+            .step_by(5.0)
+            // Otherwise a value from the file that's between two steps would change by itself.
+            .clamping(egui::SliderClamping::Never)
+            .show_value(false);
+        ui.add(slider).labelled_by(title.id);
+        ui.weak("0% shows the whole photo. 100% shows only the crop.");
+
+        ui.add_space(16.0);
         ui.label(look::bold_text("Shot details"));
         ui.weak("What the overlay shows. I turns the overlay on and off.");
         ui.add_space(8.0);

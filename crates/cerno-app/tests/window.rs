@@ -137,10 +137,11 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
 }
 
 /// The buttons at the right end of the top bar, from left to right, each with the key it shows.
-const TOOLS: [(&str, &str); 6] = [
+const TOOLS: [(&str, &str); 7] = [
     ("Strip", "G"),
     ("Grid", "G"),
     ("Full view", "Enter"),
+    ("Crop", "C"),
     ("Export", "E"),
     ("Settings", ","),
     ("Keys", "?"),
@@ -311,14 +312,18 @@ fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mou
 }
 
 #[test]
-fn with_no_folder_full_view_and_export_are_off_in_the_top_bar() {
+fn with_no_folder_full_view_crop_and_export_are_off_in_the_top_bar() {
     let mut harness = Harness::builder()
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
         .build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
     for (name, _) in TOOLS {
         let is_off = tool(&harness, name).accesskit_node().is_disabled();
-        assert_eq!(is_off, ["Full view", "Export"].contains(&name), "{name}");
+        assert_eq!(
+            is_off,
+            ["Full view", "Crop", "Export"].contains(&name),
+            "{name}"
+        );
     }
     // It still shows its key.
     tool(&harness, "Export").hover();
@@ -336,11 +341,11 @@ fn a_double_click_on_the_full_view_button_only_opens_full_view() {
     let first = pictured(&harness);
     // The button is over full view's right quarter in the wide window, and over its middle in the
     // narrow one.
-    for width in [1200.0, 800.0] {
+    for width in [1400.0, 800.0] {
         harness.set_size(egui::vec2(width, 700.0));
         harness.run();
         let at = tool(&harness, "Full view").rect().center();
-        assert_eq!(at.x > 0.75 * width, width == 1200.0);
+        assert_eq!(at.x > 0.75 * width, width == 1400.0);
         harness.event(egui::Event::PointerMoved(at));
         harness.step();
         for _ in 0..2 {
@@ -2323,7 +2328,7 @@ fn a_duplicate_says_why_it_cant_be_marked() {
 }
 
 #[test]
-fn a_view_only_file_shows_but_cant_be_marked_or_turned() {
+fn a_view_only_file_shows_but_cant_be_marked_turned_or_cropped() {
     let gif = cerno_test_files::gif(300, 200, &[BLUE, [200, 0, 0]]);
     let png = cerno_test_files::png(300, 200, BLUE);
     let webp = cerno_test_files::webp(300, 200, BLUE);
@@ -2350,11 +2355,12 @@ fn a_view_only_file_shows_but_cant_be_marked_or_turned() {
         for (key, done) in [
             (egui::Key::X, "marked"),
             (egui::Key::CloseBracket, "turned"),
+            (egui::Key::C, "cropped"),
         ] {
             press(&mut harness, key);
             harness.get_by_label(&format!(
-                "0.{ext} can't be {done}. Cerno only shows {name} files, and can't mark, turn or \
-                 export them."
+                "0.{ext} can't be {done}. Cerno only shows {name} files, and can't mark, turn, \
+                 crop or export them."
             ));
             assert_eq!(pictured(&harness), "0");
         }
@@ -3719,7 +3725,7 @@ fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
     let top = harness.get_by_label(&name).rect();
     let arrow = egui::Rect::from_min_max(egui::pos2(4.0, top.top()), top.left_bottom());
     let (mut seen, mut photos) = (false, 0);
-    for _ in 0..8 {
+    for _ in 0..10 {
         harness.key_press(egui::Key::Tab);
         harness.run();
         seen |= count_pixels(&mut harness, arrow, rgb(look::HERE)) > 20;
@@ -5573,6 +5579,8 @@ fn settings_says_whether_the_square_shows_at_the_start_and_a_save_of_it_acts_at_
     harness.run();
     // A save of another switch leaves what F did.
     let mut save_with = |switch| {
+        harness.get_by_label(switch).scroll_to_me();
+        harness.run();
         harness.get_by_label(switch).click();
         harness.run();
         save_settings(&mut harness);

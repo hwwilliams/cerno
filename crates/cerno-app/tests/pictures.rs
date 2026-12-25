@@ -321,6 +321,14 @@ fn full_view_zoomed_in() {
 }
 
 #[test]
+fn crop_mode_on_a_saved_crop() {
+    let mut harness = open_shoot("crop", |app| app);
+    harness.key_press(egui::Key::C);
+    hold(&mut harness, "Crop, 180 × 180 pixels");
+    compare(&mut harness, "crop-mode");
+}
+
+#[test]
 fn the_apply_marks_dialog() {
     let mut harness = open_shoot("apply", |app| app);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
