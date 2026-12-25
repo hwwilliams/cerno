@@ -22,6 +22,7 @@ pub mod installing;
 pub mod key_list;
 pub mod last_photos;
 pub mod list;
+mod logo;
 pub mod look;
 pub mod mark_keys;
 pub mod marks;

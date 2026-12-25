@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use cerno_app::look;
+use cerno_core::log_file::Homes;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -235,7 +236,8 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
         for size in [[1200.0, 800.0], cerno_app::app::MIN_SIZE] {
             harness.set_size(size.into());
             harness.run();
-            let mut parts = vec![harness.get_by_label("Open folder").rect()];
+            let mut parts = vec![harness.get_by_label("Cerno").rect()];
+            parts.push(harness.get_by_label("Open folder").rect());
             let in_the_bar = |label| {
                 let nodes = harness.query_all_by_label_contains(label);
                 let mut rects = nodes.map(|node| node.rect());
@@ -254,6 +256,53 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
             }
             assert!(parts.iter().all(|part| part.width() > 5.0), "{at}");
             assert!(parts[parts.len() - 1].right() <= size[0], "{at}");
+        }
+    }
+}
+
+#[test]
+fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mouse() {
+    let tmp = shoot(&[("anna/Pictures/Iceland/a.jpg", 1), ("annabel/a.jpg", 1)]);
+    // How many tooltips say `text`: the labels under the top bar.
+    let tips = |harness: &Harness<'_, App>, text: &str| {
+        let nodes = harness.query_all_by_label(text);
+        nodes.filter(|node| node.rect().top() > 30.0).count()
+    };
+    let iceland = "anna/Pictures/Iceland";
+    for (folder, short, counts) in [
+        (iceland, Some("~/Pictures/Iceland"), "1 photo"),
+        ("anna", Some("~"), "1 photo, including 2 subfolders"),
+        ("annabel", None, "1 photo"),
+    ] {
+        let path = tmp.path().join(folder);
+        let whole = format!("{} · {counts}", path.display());
+        let in_bar = short.map_or(whole.clone(), |short| format!("{short} · {counts}"));
+        let homes = Homes::new(&[tmp.path().join("anna")]);
+        let mut harness = open_with(&path, |app| app.with_homes(homes));
+        // The path has room in the first window, and is cut short in the second.
+        for width in [1600.0, 720.0] {
+            harness.set_size(egui::vec2(width, 480.0));
+            harness.run();
+            assert_eq!(tips(&harness, &whole), 0, "{folder} at {width}");
+            if short.is_some() {
+                // A screen reader gets the whole path without the mouse.
+                let node = harness.get_by_label(&in_bar).accesskit_node();
+                assert_eq!(
+                    node.description().as_ref(),
+                    Some(&whole),
+                    "{folder} at {width}"
+                );
+            }
+            harness.get_by_label(&in_bar).hover();
+            let_pass(&mut harness, 1.0);
+            let has_tip = short.is_some() || width == 720.0;
+            let at = format!("{folder} at {width}");
+            assert_eq!(tips(&harness, &whole), usize::from(has_tip), "{at}");
+            if short.is_some() {
+                assert_eq!(tips(&harness, &in_bar), 0, "{at}");
+            }
+            harness.hover_at(egui::pos2(width / 2.0, 300.0));
+            let_pass(&mut harness, 1.0);
         }
     }
 }
@@ -586,7 +635,7 @@ fn the_last_of_3000_photos_scrolls_to_the_end_of_the_strip() {
     harness.run();
     scroll_to_the_end(&mut harness, "p0000  ·");
     let last = harness.get_by_label_contains("p2999  ·").rect();
-    let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let picture = the_picture(&harness).rect();
     // The last thumbnail ends at the right of the strip, under the picture's right edge: not
     // past it, nor before a gap, which would mean the cells aren't where the scroll area
     // expects them.
@@ -680,7 +729,7 @@ fn a_tiny_window_squeezes_the_picture_out() {
             cell.top() >= title.bottom(),
             "the strip is over the top bar"
         );
-        if let Some(picture) = harness.query_by_role(egui::accesskit::Role::Image) {
+        if let Some(picture) = query_picture(&harness) {
             let picture = picture.rect();
             assert!(
                 picture.top() >= title.bottom(),
@@ -970,14 +1019,14 @@ fn g_switches_to_the_grid_and_back_keeping_the_current_photo() {
     let mut harness = open(tmp.path());
     harness.key_press(egui::Key::End);
     let_pass(&mut harness, 1.0);
-    let strip_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let strip_picture = the_picture(&harness).rect();
     harness.key_press(egui::Key::G);
     let_pass(&mut harness, 1.0);
     // The grid scrolled to the current photo, and its picture moved under the tree.
     harness.get_by_label("p0039 · JPG only");
     harness.get_by_label_contains("p0039  ·");
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
-    let grid_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let grid_picture = the_picture(&harness).rect();
     let tree = harness
         .get_by_label(&tmp.path().file_name().unwrap().to_string_lossy())
         .rect();
@@ -1841,9 +1890,23 @@ fn move_to(folder: &str) -> Option<cerno_core::Mark> {
     Some(cerno_core::Mark::Move(folder.into()))
 }
 
+/// The current photo's picture, in the browser view or full view.
+fn the_picture<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
+    query_picture(harness).expect("a picture")
+}
+
+/// The logo and the focus point are images too (D-98), so the picture is found by its label.
+fn query_picture<'a>(harness: &'a Harness<'_, App>) -> Option<egui_kittest::Node<'a>> {
+    let starts = ["Picture of ", "Loading the picture of ", "Can't show "];
+    harness.query_by(move |node| {
+        let is_picture = |label: String| starts.iter().any(|start| label.starts_with(start));
+        node.role() == egui::accesskit::Role::Image && node.label().is_some_and(is_picture)
+    })
+}
+
 /// The name of the photo in the picture, in the browser view or full view.
 fn pictured(harness: &Harness<'_, App>) -> String {
-    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    let picture = the_picture(harness);
     let label = picture.accesskit_node().label().unwrap();
     label.split_whitespace().last().unwrap().to_owned()
 }
@@ -2165,7 +2228,7 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
             enter_full_view(&mut harness);
         }
         wait_for_label(&mut harness, "Picture of 0");
-        let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+        let picture = the_picture(&harness).rect();
         // Near the pill's left end, clear of the text in it.
         let left = |by: f32| (picture.center().x - by, picture.center().y);
         let middle = left(32.0);
@@ -2435,7 +2498,7 @@ fn undo_takes_back_the_last_marks_and_goes_back_to_their_photos() {
             if !full_view {
                 harness.get_by_label_contains(&format!("p000{i} · JPG only"));
             }
-            let picture = harness.get_by_role(egui::accesskit::Role::Image);
+            let picture = the_picture(&harness);
             let picture = picture.accesskit_node().label().unwrap();
             assert!(picture.ends_with(&format!("p000{i}")), "{picture}");
             wait_for_mark(&tmp.path().join(format!("p000{i}.jpg")), before);
@@ -2670,9 +2733,7 @@ fn the_mark_keys_do_nothing_while_a_dialog_is_open() {
 fn the_mark_keys_do_nothing_while_a_photos_menu_is_open() {
     let tmp = numbered(2);
     let mut harness = open_to_mark(tmp.path(), with_targets(&["./picks"]));
-    harness
-        .get_by_role(egui::accesskit::Role::Image)
-        .click_secondary();
+    the_picture(&harness).click_secondary();
     harness.run();
     for key in [egui::Key::X, egui::Key::Num1, egui::Key::Num2] {
         press(&mut harness, key);
@@ -3613,7 +3674,7 @@ fn enter_shows_the_photo_alone_and_esc_goes_back() {
     let folder = tmp.path().file_name().unwrap().to_string_lossy();
     assert!(harness.query_by_label(&folder).is_none());
     wait_for_label(&mut harness, "Picture of 01-red");
-    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    let picture = the_picture(&harness);
     assert_eq!(
         picture.rect(),
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))
@@ -4013,10 +4074,7 @@ fn a_double_click_in_the_middle_leaves_full_view() {
     let tmp = red_and_blue();
     let mut harness = open(tmp.path());
     enter_full_view(&mut harness);
-    let center = harness
-        .get_by_role(egui::accesskit::Role::Image)
-        .rect()
-        .center();
+    let center = the_picture(&harness).rect().center();
     harness.event(egui::Event::PointerMoved(center));
     harness.step();
     // The two releases must fall within egui's 0.3-second double-click window.
@@ -4069,7 +4127,7 @@ fn the_exit_button_hides_after_two_seconds_and_comes_back() {
 fn full_view_keys_step_and_ignore_g_and_up_down() {
     let tmp = numbered(40);
     let mut harness = open(tmp.path());
-    let browser_picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let browser_picture = the_picture(&harness).rect();
     assert!(harness.query_by_label_contains("p0039  ·").is_none());
     enter_full_view(&mut harness);
 
@@ -4087,7 +4145,7 @@ fn full_view_keys_step_and_ignore_g_and_up_down() {
     ] {
         harness.key_press(key);
         harness.run();
-        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        let picture = the_picture(&harness);
         let label = picture.accesskit_node().label().unwrap();
         assert_eq!(label.split_whitespace().last(), Some(name), "after {key:?}");
         assert!(harness.query_by_label("Open folder").is_none());
@@ -4098,10 +4156,7 @@ fn full_view_keys_step_and_ignore_g_and_up_down() {
     harness.get_by_label("p0039 · JPG only");
     harness.get_by_label_contains("p0039  ·");
     assert!(harness.query_by_label_contains("p0000  ·").is_none());
-    assert_eq!(
-        harness.get_by_role(egui::accesskit::Role::Image).rect(),
-        browser_picture
-    );
+    assert_eq!(the_picture(&harness).rect(), browser_picture);
 }
 
 /// A folder with these photos, in this order by time.
@@ -4171,7 +4226,7 @@ fn enter_with_a_folder_focused_opens_full_view_and_leaves_the_folder() {
     enter_full_view(&mut harness);
     assert!(harness.query_by_label("Open folder").is_none());
     // Still the whole folder's first photo, not x's. Its file isn't a real JPEG.
-    let picture = harness.get_by_role(egui::accesskit::Role::Image);
+    let picture = the_picture(&harness);
     assert_eq!(
         picture.accesskit_node().label().as_deref(),
         Some("Can't show a")
@@ -4278,7 +4333,7 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
         ] {
             press(&mut harness, key);
             harness.get_by_label("Go to the next photo");
-            let picture = harness.get_by_role(egui::accesskit::Role::Image);
+            let picture = the_picture(&harness);
             let label = picture.accesskit_node().label().unwrap();
             assert!(label.ends_with("p0000"), "after {key:?}: {label}");
         }
@@ -4287,7 +4342,7 @@ fn comma_opens_settings_and_the_photo_keys_wait_until_it_closes() {
         // Esc closed the dialog alone, so the view behind it is still the same one.
         assert_eq!(harness.query_by_label("Open folder").is_none(), full_view);
         press(&mut harness, egui::Key::ArrowRight);
-        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        let picture = the_picture(&harness);
         assert!(picture.accesskit_node().label().unwrap().ends_with("p0001"));
         press(&mut harness, egui::Key::ArrowLeft);
     }
@@ -4352,7 +4407,7 @@ fn a_click_outside_a_dialog_closes_it_and_doesnt_step_the_photo() {
             harness.run();
         }
         assert!(harness.query_by_label(label).is_none());
-        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        let picture = the_picture(&harness);
         assert!(picture.accesskit_node().label().unwrap().ends_with("p0000"));
     }
 }
@@ -4401,7 +4456,7 @@ fn a_question_mark_opens_the_key_list_and_the_photo_keys_wait_until_it_closes() 
     let tmp = numbered(40);
     let mut harness = open(tmp.path());
     let picture = |harness: &Harness<'_, App>| {
-        let picture = harness.get_by_role(egui::accesskit::Role::Image);
+        let picture = the_picture(harness);
         picture.accesskit_node().label().unwrap()
     };
     for full_view in [false, true] {
@@ -4930,6 +4985,8 @@ fn a_square_marks_the_focus_point_in_every_view() {
         wait_for_label(&mut harness, FOCUS);
         let at = fitted(&harness, "a", 600.0, 400.0).lerp_inside(egui::vec2(0.25, 0.25));
         assert!(focus_at(&harness, at), "{view}");
+        // The square isn't taken for the picture.
+        assert_eq!(pictured(&harness), "a", "{view}");
         // Smaller on the grid's narrow preview.
         let side = if view == "grid" { 16.0 } else { 28.0 };
         let width = harness.get_by_label(FOCUS).rect().width();
@@ -5315,7 +5372,7 @@ fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3
 /// Waits until the current photo, a `split_jpeg` of red and blue, shows turned right in the picture and
 /// in the thumbnail, whose cell has `label`.
 fn wait_for_both_upright(harness: &mut Harness<'_, App>, label: &str) {
-    let picture = harness.get_by_role(egui::accesskit::Role::Image).rect();
+    let picture = the_picture(harness).rect();
     let checks = [picture, thumbnail(harness, label)].map(|space| {
         let (at, by) = (space.center(), space.height() * 0.3);
         [((at.x, at.y - by), RED), ((at.x, at.y + by), BLUE)]

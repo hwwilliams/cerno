@@ -14,7 +14,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 
 ### Top bar
 
-The top bar has the Open folder button at its left end. The path of the open folder comes after it. These buttons are at the right end (D-177):
+The top bar has Cerno's logo at its left end, and then the Open folder button. The path of the open folder comes after them. These buttons are at the right end (D-177):
 
 | Button | What it does | Key |
 |---|---|---|
@@ -24,6 +24,8 @@ The top bar has the Open folder button at its left end. The path of the open fol
 | Settings | Opens Settings | , |
 | Keys | Opens the key list | ? |
 
+- The logo is the C and its blue dot, without the icon's square (D-96). The dot is part of the logo, so its blue doesn't show where you are. The logo is drawn at the screen's own pixel size, so it's sharp at any display scale. Screen readers call it "Cerno".
+- The home folder shows as `~` in the path, such as `~/Pictures/Iceland`. Pointing at such a path shows all of it, with the home folder written out.
 - Each button does what its key does. Pointing at the button shows the key.
 - Full view and Export are off while no folder is open, because their keys do nothing then.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.

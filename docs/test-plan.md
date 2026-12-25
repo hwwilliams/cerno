@@ -166,7 +166,7 @@ The window tests check labels, so a panel that moves or a color that changes sti
 Every picture has to come out the same on each run and on each computer:
 
 - The photos are made in code by `cerno-test-files`, so no picture holds anything from the sample photos (D-20).
-- The top bar shows the path of the open folder. So each test opens its shoot by a relative path, from a folder in cargo's temp folder for tests, and no picture names a temp folder or a user.
+- The top bar shows the path of the open folder. So each test opens its shoot by a relative path, from a folder in cargo's temp folder for tests, and no picture names a temp folder or a user. The folder that holds the shoot counts as the home folder in these tests, so the path shows as `~/shoot`.
 - The window is 800 × 520 at a scale of 1. This keeps each picture at 130 KB or less, which matters because the pictures stay in git.
 - A test takes its picture once every thumbnail and the current photo show, and the marks and shot details are read. A dialog also has to stay in one place for 20 frames, because it moves while its content changes. So no picture depends on how fast the computer is.
 

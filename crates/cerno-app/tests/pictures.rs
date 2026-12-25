@@ -242,10 +242,13 @@ fn open_shoot(view: &str, set_up: impl FnOnce(App) -> App + 'static) -> Harness<
         trash: Some(cerno_core::Trash::in_folder(Path::new(view).join("Trash"))),
         home: Some(Path::new(view).join("home")),
     };
+    // The shoot is in it, so the top bar shows `~/shoot`.
+    let home = cerno_core::log_file::Homes::new(&[view.into()]);
     let mut harness = open(&folder, move |app| {
         set_up(
             app.with_settings(Some(file), settings, None)
-                .with_places(places),
+                .with_places(places)
+                .with_homes(home),
         )
     });
     settle(&mut harness, &photos);
