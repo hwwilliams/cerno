@@ -1029,17 +1029,18 @@ impl App {
             return;
         };
         let export = &self.export_folder.1;
+        let counts = self.selected_folder().map(|folder| {
+            let subfolders = folder.subfolders_in_view(export);
+            (folder.photos_in_view(export), subfolders)
+        });
         let text = |path: String| {
-            let text = match self.selected_folder() {
-                Some(folder) => {
-                    let subfolders = folder.subfolders_in_view(export);
-                    list::title(&path, folder.photos_in_view(export), subfolders)
-                }
+            let text = match counts {
+                Some((photos, subfolders)) => list::title(&path, photos, subfolders),
                 None => path,
             };
             egui::RichText::new(text).weak()
         };
-        let whole = || text(path.display().to_string());
+        let whole = text(path.display().to_string());
         let short = self.homes.short(path).map(text);
         // The filter's name keeps its width, and the folder's text gets the rest. In a very narrow
         // window, the name is cut short too, and the count always shows.
@@ -1054,11 +1055,14 @@ impl App {
         let kept: f32 = filter.iter().map(|text| text.size().x + gap).sum();
         ui.scope(|ui| {
             ui.set_max_width((ui.available_width() - kept).max(CUT_MIN));
-            // egui's own tooltip for a text that's cut short would show the `~`.
-            let label = egui::Label::new(short.clone().unwrap_or_else(whole)).truncate();
-            let response = ui.add(label.show_tooltip_when_elided(short.is_none()));
-            if short.is_some() {
-                response.on_hover_ui(|ui| drop(ui.label(whole())));
+            match short {
+                Some(short) => {
+                    // egui's own tooltip for a text that's cut short would show the `~`.
+                    let label = egui::Label::new(short).truncate();
+                    ui.add(label.show_tooltip_when_elided(false))
+                        .on_hover_text(whole)
+                }
+                None => ui.add(egui::Label::new(whole).truncate()),
             }
         });
         for text in filter {

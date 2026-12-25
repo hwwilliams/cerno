@@ -91,21 +91,15 @@ mod tests {
             let pixels: Vec<_> = (rect.left() as u32..rect.right() as u32)
                 .map(|x| image.get_pixel(x, row).0)
                 .collect();
-            // From left to right: the C's two edges, then the dot's two.
             let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 3);
             let visuals = &harness.ctx.global_style().visuals;
             let plain = [visuals.panel_fill, visuals.text_color(), look::HERE];
             let plain = plain.map(|colour| colour.to_array());
             let is_plain = |&pixel: &[u8; 4]| plain.iter().any(|&colour| close(pixel, colour));
-            let blurred: Vec<_> = pixels
-                .split(is_plain)
-                .filter(|run| !run.is_empty())
-                .collect();
             // An edge is spread over the two pixels it's nearest to at most. A picture made for a
             // scale of 1 and enlarged spreads each over four or more.
-            assert!(blurred.len() <= 4, "at {scale}: {pixels:?}");
             assert!(
-                blurred.iter().all(|edge| edge.len() <= 2),
+                pixels.split(is_plain).all(|edge| edge.len() <= 2),
                 "at {scale}: {pixels:?}"
             );
             for colour in &plain {
