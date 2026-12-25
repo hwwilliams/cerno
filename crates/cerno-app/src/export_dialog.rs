@@ -9,7 +9,9 @@ use std::thread;
 use cerno_core::export::{Export, OutputFolder, exported_size, full_size};
 use cerno_core::names::{NameOf, Named, Names, Pattern, date_of, file_name, name_all, repeats};
 use cerno_core::settings::name_parts;
-use cerno_core::{ExportFolder, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings};
+use cerno_core::{
+    ExportFolder, Kind, MetadataChoices, NamePart, NameTag, Preset, Scanned, Settings,
+};
 
 use eframe::egui;
 
@@ -71,33 +73,40 @@ pub enum Which {
 }
 
 impl Window<'_> {
+    /// The photos in view that can be exported, which leaves out the GIFs (D-180).
+    fn in_view(&self) -> impl Iterator<Item = &Row> {
+        (self.show.photos().iter()).filter(|row| row.kind != Kind::Gif)
+    }
+
     /// The choices of photos, in order, each with what the dialog calls it. A group or a selection with
     /// no photos isn't offered.
     pub fn photo_choices(&self) -> Vec<(Which, String)> {
         let mut choices = Vec::new();
-        if let Some(row) = self.current {
+        if let Some(row) = self.current.filter(|row| row.kind != Kind::Gif) {
             let this = Which::This(row.key.clone());
             choices.push((this, format!("This photo ({})", row.name)));
         }
-        let in_view = self.show.photos().iter();
-        let selected = in_view
-            .filter(|row| self.selection.contains(&row.key))
-            .count();
+        let selected = self.photos(&Which::Selected).len();
         if selected > 0 {
             choices.push((Which::Selected, format!("Selected photos ({selected})")));
         }
         for choice in self.show.choices() {
+            let count = match &choice.filter {
+                // Only this one can have GIFs, since they can't be marked.
+                Filter::Unmarked => self.photos(&Which::Group(Filter::Unmarked)).len(),
+                _ => choice.count,
+            };
             let name = match &choice.filter {
-                _ if choice.count == 0 => continue,
+                _ if count == 0 => continue,
                 Filter::All => continue,
                 Filter::Unmarked => "Unmarked photos".to_owned(),
                 Filter::Delete => "Photos marked for delete".to_owned(),
                 Filter::Target(_) => format!("Photos marked for {}", choice.label()),
             };
-            let label = format!("{name} ({})", choice.count);
+            let label = format!("{name} ({count})");
             choices.push((Which::Group(choice.filter.clone()), label));
         }
-        let all = self.show.photos().len();
+        let all = self.in_view().count();
         if all > 0 {
             choices.push((Which::All, format!("All photos in view ({all})")));
         }
@@ -117,7 +126,7 @@ impl Window<'_> {
 
     /// The photos that `which` takes, in the order of the view.
     pub fn photos(&self, which: &Which) -> Vec<&Row> {
-        let in_view = self.show.photos().iter();
+        let in_view = self.in_view();
         match which {
             Which::This(key) => in_view.filter(|row| row.key == *key).collect(),
             Which::Selected => in_view
@@ -1061,6 +1070,39 @@ mod tests {
         assert_eq!(shoot.labels()[1], "Selected photos (2)");
         // In the order of the view.
         assert_eq!(shoot.names(&Which::Selected), "be");
+    }
+
+    #[test]
+    fn gifs_are_left_out_of_every_choice() {
+        let mut shoot = shoot(&[None, Some(Mark::Delete), None]);
+        let gif = shoot.root.join("0.gif");
+        fs::write(&gif, cerno_test_files::gif(6, 4, &[[0; 3]])).unwrap();
+        let photo = cerno_core::pair([gif.clone()]).remove(0);
+        let row = Row {
+            key: gif.clone(),
+            name: "0".to_owned(),
+            kind: photo.kind(),
+            subfolder: None,
+            duplicate: false,
+            photo,
+        };
+        shoot.marks.read_now(&row);
+        shoot.rows.insert(0, row);
+        shoot.show.set_photos(shoot.rows.clone());
+        shoot.show.update(&shoot.marks, &shoot.settings.targets);
+        shoot.selection.toggle(&gif);
+        // The GIF is the current photo and the only one selected.
+        assert_eq!(
+            shoot.labels(),
+            [
+                "Unmarked photos (2)",
+                "Photos marked for delete (1)",
+                "All photos in view (3)"
+            ]
+        );
+        assert_eq!(shoot.names(&Which::All), "abc");
+        assert_eq!(shoot.names(&Which::Group(Filter::Unmarked)), "ac");
+        assert_eq!(shoot.names(&Which::This(gif)), "");
     }
 
     #[test]

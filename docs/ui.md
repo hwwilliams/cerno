@@ -125,7 +125,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 └───────────────────────────────────────────────────────┘
 ```
 
-A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
+A line under each thumbnail holds the last four characters of the file name (D-111). It also holds a badge for a GIF and for a photo with only a RAF or only a JPEG, and one each for a crop and a border. A photo marked for a move shows the target's key and name there, such as "2 Family". When no target in Settings has the mark's folder, it shows that folder instead (D-121). A target's name too long for the line is cut at its end, after the key. A folder too long for the line shows only its end, such as "…/picks".
 
 A photo marked for delete shows dimmed, with a red dot in its corner that holds a ✕. The dot has a thin white ring. Settings can show a red cross over the whole photo instead (D-111). The cross has a thin dark edge, so it shows on a white photo too.
 
@@ -257,7 +257,7 @@ These work in the browser view and in full view.
 - In full view, a zoomed photo goes back to fit as it turns.
 - On a Mac, the keys also work with Option held, since many keyboards need it to type [ and ].
 - Undo takes back marks only. The other key turns the photo back.
-- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate can't be turned, and Cerno says so.
+- When the turn can't be written, Cerno says why, and the photo stays as it was. A duplicate or a GIF can't be turned, and Cerno says so (D-86, D-180).
 
 ### Side by side
 
@@ -344,7 +344,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 ### Export (dialog)
 
 E opens the export dialog. Nothing is written until Export is pressed.
-- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. The selection is chosen first when there is one, then the group the filter shows.
+- **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. GIFs are left out of the choices and their counts (D-180). The selection is chosen first when there is one, then the group the filter shows.
 - **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
   - The long side sets the resolution, which is how many pixels the photo has. A photo smaller than the chosen size keeps its own size.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
@@ -408,7 +408,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
 | 0 | Clear the mark |
-| U / Shift+U | Next / previous unmarked photo, passing over duplicates, which can't be marked (D-101) |
+| U / Shift+U | Next / previous unmarked photo, passing over duplicates and GIFs, which can't be marked (D-101) |
 | [ / ] | Turn the photo 90° left / right (D-105) |
 | Ctrl/Cmd+Z | Undo the last mark |
 | Ctrl/Cmd+Enter | Review and apply marks |

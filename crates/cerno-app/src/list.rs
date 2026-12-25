@@ -27,6 +27,13 @@ pub struct Row {
     pub photo: Photo,
 }
 
+impl Row {
+    /// Whether the photo can be marked and turned. A duplicate can't (D-86), and a GIF can't (D-180).
+    pub fn can_be_marked(&self) -> bool {
+        !self.duplicate && self.photo.can_be_marked()
+    }
+}
+
 /// What to say when not every change that other apps make can be seen.
 pub fn unwatched(why: &Unwatched) -> String {
     match why {
@@ -74,6 +81,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::RafJpg => "RAF+JPG",
         Kind::Raf => "RAF only",
         Kind::Jpg => "JPG only",
+        Kind::Gif => "GIF",
     }
 }
 
@@ -90,12 +98,13 @@ pub fn name_end(name: &str) -> &str {
     }
 }
 
-/// The badge for a photo with only a RAF or only a JPEG. A pair has none.
+/// The badge for a GIF, and for a photo with only a RAF or only a JPEG. A pair has none.
 pub fn kind_badge(kind: Kind) -> Option<&'static str> {
     match kind {
         Kind::RafJpg => None,
         Kind::Raf => Some("RAF"),
         Kind::Jpg => Some("JPG"),
+        Kind::Gif => Some("GIF"),
     }
 }
 

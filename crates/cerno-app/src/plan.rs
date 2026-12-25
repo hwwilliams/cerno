@@ -166,8 +166,8 @@ impl Plan {
             }
             let (place, action) = match mark {
                 Some(mark) => source.action(mark),
-                // It has the marked photo's name, but never a mark (D-86).
-                None if row.duplicate => continue,
+                // It has the marked photo's name, but never a mark (D-86, D-180).
+                None if !row.can_be_marked() => continue,
                 None => match before.get(base_text(&row.key)) {
                     Some(group) => (group.place.clone(), group.action.clone()),
                     None => continue,
