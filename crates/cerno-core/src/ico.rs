@@ -208,11 +208,20 @@ mod tests {
             assert!(read(&file[..end]).is_err(), "{end}");
         }
         assert!(read(&ico(&[])).is_err());
-        let mut huge = png(16, 16, RED);
-        huge[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
-        assert!(read(&ico(&[(16, 16, 32, huge)])).is_err());
+        let huge = {
+            let mut file = Vec::new();
+            ::png::Encoder::new(&mut file, 60_000, 60_000)
+                .write_header()
+                .unwrap();
+            file
+        };
+        let e = read(&ico(&[(0, 0, 32, huge)])).unwrap_err().to_string();
+        assert!(e.contains("too big"), "{e}");
         let mut huge = ico_bitmap(16, 16, RED);
-        huge[4..8].copy_from_slice(&60_000u32.to_le_bytes());
-        assert!(read(&ico(&[(16, 16, 24, huge)])).is_err());
+        for (at, side) in [(4, 30_000u32), (8, 2 * 30_000)] {
+            huge[at..at + 4].copy_from_slice(&side.to_le_bytes());
+        }
+        let e = read(&ico(&[(0, 0, 24, huge)])).unwrap_err().to_string();
+        assert!(e.contains("too big"), "{e}");
     }
 }
