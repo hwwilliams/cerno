@@ -729,6 +729,11 @@ impl Marks {
             .is_some_and(|held| held.mark.is_ok())
     }
 
+    /// The orientation in the photo's sidecar, by its row's key, as `crop` gives the crop.
+    pub fn orientation(&self, key: &Path) -> Option<u16> {
+        self.marks.get(key.as_os_str())?.orientation
+    }
+
     /// The crop in the photo's sidecar, by its row's key. None when it has none, when it hasn't been read
     /// yet, and when it can't be.
     pub fn crop(&self, key: &Path) -> Option<SavedCrop> {

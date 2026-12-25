@@ -3262,7 +3262,11 @@ fn photo_cell(
     if let Some(sign) = failed_sign {
         look::warning_sign(ui.painter(), sign);
     }
-    response.on_hover_text(&row.name)
+    if cropped {
+        response.on_hover_text(format!("{}  ·  Cropped", row.name))
+    } else {
+        response.on_hover_text(&row.name)
+    }
 }
 
 /// The line under a thumbnail (D-111): the end of the photo's name, the badges of its kind and of a crop,
