@@ -29,10 +29,12 @@ Requires: libxcb.so.1()(64bit)
 Requires: libxkbcommon-x11.so.0()(64bit)
 Requires: libxkbcommon.so.0()(64bit)
 Requires: hicolor-icon-theme
-# The folder dialog, opening a photo in another app, and the update check.
+# The folder dialog, opening a photo in another app, the update check, and the system's list of apps
+# that open photos (D-176).
 Recommends: xdg-desktop-portal
 Recommends: xdg-utils
 Recommends: ca-certificates
+Recommends: desktop-file-utils
 
 %description
 Cerno is a photo browser for large shoots of JPEG and Fujifilm RAF files. It
