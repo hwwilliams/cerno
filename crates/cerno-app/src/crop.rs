@@ -11,8 +11,8 @@ const DASH: f32 = 6.0;
 const GAP: f32 = 4.0;
 
 /// The width of the outline, and of the dark line under it.
-const WIDTH: f32 = 1.5;
-const SHADE_WIDTH: f32 = 3.5;
+pub const WIDTH: f32 = 1.5;
+pub const SHADE_WIDTH: f32 = 3.5;
 
 /// Draws the outline of `crop`, as the photo shows, over its `picture`, where that's in `space`. It's
 /// only painted, so the mouse still acts on the picture under it.

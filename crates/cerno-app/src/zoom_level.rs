@@ -35,7 +35,8 @@ pub fn show(ui: &egui::Ui, space: egui::Rect, scale: f32) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
-fn text(scale: f32) -> String {
+/// `scale` as a percentage.
+pub fn text(scale: f32) -> String {
     format!("{:.0}%", scale * 100.0)
 }
 
