@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests one of Cerno's packages on a fresh system (D-175). It installs an older package, upgrades
-# to the new one, opens photos in Cerno on a virtual screen as a file manager does, and uninstalls it. It changes the system it
-# runs on, so it runs only as root in a throwaway container, such as:
+# to the new one, opens photos in Cerno on a virtual screen as a file manager does, and uninstalls it.
+# It changes the system it runs on, so it runs only as root in a throwaway container, such as:
 #
 #   docker run --rm --volume "$PWD:/cerno:ro" ubuntu:22.04 /cerno/packaging/linux/test-package.sh \
 #       /cerno/target/older/Cerno-0.0.0-x86_64.deb /cerno/target/dist/Cerno-0.1.0-x86_64.deb
