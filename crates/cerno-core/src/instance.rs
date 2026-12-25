@@ -1,4 +1,5 @@
-//! Keeps to one Cerno for each user (D-140). A later start asks the Cerno that runs to open its folder.
+//! Keeps to one Cerno for each user (D-140). A later start asks the Cerno that runs to open its folder
+//! or photo.
 //! On Linux the request comes through a socket, and the window takes it from a mailbox.
 
 use std::path::PathBuf;
@@ -15,8 +16,8 @@ pub use socket::{Claimed, Server, Start, folder, start};
 pub enum Request {
     /// Come to the front.
     Front,
-    /// Open this folder, given as a full path, and come to the front. The Mac may send a file, which
-    /// stands for its folder (D-160, D-161).
+    /// Open this folder, given as a full path, and come to the front. A file stands for its folder, and
+    /// a photo shows once the folder opens (D-161, D-176).
     Open(PathBuf),
 }
 
@@ -45,7 +46,7 @@ impl Mailbox {
         true
     }
 
-    /// Whether a folder waits to open, so a window that opens now can leave out the last one it had
+    /// Whether a folder or a photo waits to open, so a window that opens now can leave out the last one it had
     /// (D-160).
     pub fn holds_folder(&self) -> bool {
         matches!(self.held().request, Some(Request::Open(_)))
