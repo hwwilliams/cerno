@@ -23,8 +23,8 @@ use crate::view_only::Format;
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
 /// The spellings of a photo's extensions.
-const IMAGES: [&str; 10] = [
-    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG", "webp",
+const IMAGES: [&str; 11] = [
+    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "GIF", "png", "PNG", "webp", "WEBP",
 ];
 /// The extensions of the view-only files among them, and their formats (D-180).
 const VIEW_ONLY: [(&str, Format); 3] = [
