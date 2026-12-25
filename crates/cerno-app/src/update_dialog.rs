@@ -15,6 +15,15 @@ use crate::update::{CHANGELOG_LINK, CHANGELOG_PAGE};
 /// The width of what's in the dialog, in a window with room for it.
 const WIDTH: f32 = 460.0;
 
+/// The lines of text that the dialog leaves room for, for how the install stands. Most failures take two.
+const STATUS_LINES: f32 = 2.0;
+
+/// The least height the list of changes keeps when a failure takes more lines. The failure then scrolls.
+const LEAST_LIST: f32 = 60.0;
+
+/// The height of a separator.
+const SEPARATOR: f32 = 6.0;
+
 /// The button that installs the newer version.
 pub const INSTALL: &str = "Install";
 
@@ -140,7 +149,7 @@ fn contents(
     }
     ui.add_space(8.0);
     match offer {
-        Offer::Install(_) => {}
+        Offer::Install(_) => return install_contents(ui, room, top, open, offer, state),
         Offer::MoveToApplications => {
             ui.label(
                 "Cerno can't update itself while it runs from the disk image, or from \
@@ -155,39 +164,83 @@ fn contents(
             );
         }
     }
-    match state {
-        State::Running { arrived, size, .. } => {
-            let share = arrived as f32 / size.max(1) as f32;
-            let text = match arrived {
-                // The signature comes first, and the connection may take a while.
-                0 => "Starting the download…".to_owned(),
-                _ => format!("Downloading {} of {}", megabytes(arrived), megabytes(size)),
-            };
-            ui.add(egui::ProgressBar::new(share.min(1.0)).text(text));
-        }
-        State::Replacing => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(INSTALLING);
-            });
-        }
+    list(ui, open, dialog::list_height(ui, room, top));
+    ui.separator();
+    foot(ui, offer, state)
+}
+
+/// Draws how the install stands, the changes and the buttons, for a copy that can replace itself.
+/// `top` is where the dialog starts. The room for how the install stands is always there. A longer
+/// failure takes the rest from the list, so neither the buttons nor the dialog's edges move (#365).
+fn install_contents(
+    ui: &mut egui::Ui,
+    room: egui::Vec2,
+    top: f32,
+    open: &mut Open,
+    offer: &Offer,
+    state: State<'_>,
+) -> Option<Click> {
+    let failure = match state {
         State::Failed(why) => {
             let text = format!(
                 "{}. Cerno {} stays as it is.",
                 look::sentence(why),
                 Version::current()
             );
-            look::Warning::new(ui, &text, ui.available_width()).show(ui);
+            Some(look::Warning::new(ui, &text, ui.available_width()))
         }
-        State::Idle | State::Done => {}
-    }
-    if !open.changes.is_empty() {
-        ui.separator();
-        let height = dialog::list_height(ui, room, top);
-        open.changes.show(ui, height);
-    }
+        _ => None,
+    };
+    let kept = STATUS_LINES * ui.text_style_height(&egui::TextStyle::Body);
+    let kept = kept.max(ui.spacing().interact_size.y);
+    // The separator over the list takes room too.
+    let left =
+        dialog::list_height(ui, room, top) - kept - SEPARATOR - 2.0 * ui.spacing().item_spacing.y;
+    let changes = open.changes.height(left.max(0.0));
+    let needs = failure.as_ref().map_or(0.0, |failure| failure.size().y);
+    let more = (needs - kept).clamp(0.0, (changes - LEAST_LIST).max(0.0));
+    ui.scope(|ui| {
+        ui.set_min_height(kept + more);
+        match state {
+            State::Running { arrived, size, .. } => {
+                let share = arrived as f32 / size.max(1) as f32;
+                let text = match arrived {
+                    // The signature comes first, and the connection may take a while.
+                    0 => "Starting the download…".to_owned(),
+                    _ => format!("Downloading {} of {}", megabytes(arrived), megabytes(size)),
+                };
+                ui.add(egui::ProgressBar::new(share.min(1.0)).text(text));
+            }
+            State::Replacing => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(INSTALLING);
+                });
+            }
+            State::Failed(_) | State::Idle | State::Done => {}
+        }
+        if let Some(failure) = failure {
+            let area = dialog::list_area(kept + more).id_salt("update failure");
+            area.show(ui, |ui| {
+                if open.changes.is_empty() {
+                    // Otherwise the keys scroll the list.
+                    dialog::scroll_with_keys(ui, false);
+                }
+                failure.show(ui)
+            });
+        }
+    });
+    list(ui, open, changes - more);
     ui.separator();
     foot(ui, offer, state)
+}
+
+/// The changes, up to `height` high, when there are any.
+fn list(ui: &mut egui::Ui, open: &mut Open, height: f32) {
+    if !open.changes.is_empty() {
+        ui.separator();
+        open.changes.show(ui, height);
+    }
 }
 
 /// The line at the foot of the dialog: Install or the release page, and Not now. While the
@@ -198,12 +251,19 @@ fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
     let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let from_right = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(line, from_right, |ui| {
+        // As high as a button, also while there's none.
+        let text = ui.text_style_height(&egui::TextStyle::Button);
+        ui.set_min_height(line.y.max(text + 2.0 * ui.spacing().button_padding.y));
         let nothing_focused = ui.ctx().memory(egui::Memory::focused).is_none();
         match state {
             State::Running { stopping, .. } => {
                 let text = if stopping { STOPPING } else { STOP };
-                let stop = ui.add_enabled(!stopping, egui::Button::new(text));
-                if stop.clicked() {
+                // With an id of its own, or a press on Stop as the download fails would press Install.
+                let stop = ui.push_id("stop", |ui| {
+                    ui.add_enabled(!stopping, egui::Button::new(text))
+                });
+                let stop = stop.inner;
+                if dialog::is_single_click(&stop) {
                     clicked = Some(Click::Stop);
                 }
                 // A focus the user moved elsewhere stays.
@@ -531,6 +591,83 @@ mod tests {
         );
         harness.get_by_label(&text);
         harness.get_by_label(INSTALL);
+    }
+
+    #[test]
+    fn neither_the_edges_nor_the_buttons_move_as_the_install_goes_on() {
+        let short = "- A change.\n- Another.";
+        let long = "- Another.\n".repeat(150);
+        let long_why = "can't reach GitHub: ".to_owned() + &"it timed out ".repeat(40);
+        let failed = |why: &str| Owned::Failed(why.to_owned());
+        for size in [[1000.0, 800.0], [720.0, 480.0]] {
+            for changes in ["", "- A change.", short, &long] {
+                let newer = Newer::from(release("99.0.0", changes));
+                let mut harness = shown_for(newer, install(), Owned::Idle);
+                harness.set_size(size.into());
+                harness.run_ok();
+                let places = |harness: &Harness<'_, Shown>, button: Option<&str>| {
+                    let id = egui::Id::unique("update");
+                    let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+                    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+                    assert!(window.contains_rect(dialog), "{dialog:?}");
+                    let button = button.map(|button| harness.get_by_label(button).rect().y_range());
+                    (dialog, button)
+                };
+                let (dialog, button) = places(&harness, Some(INSTALL));
+                for (state, label) in [
+                    (Owned::Running(0, 100, false), Some(STOP)),
+                    (Owned::Running(10, 100, true), Some(STOPPING)),
+                    (Owned::Replacing, None),
+                    (failed("the disk is full"), Some(INSTALL)),
+                    (
+                        failed("the download's signature doesn't match: bad"),
+                        Some(NOT_NOW),
+                    ),
+                    (failed(&long_why), Some(INSTALL)),
+                    (Owned::Idle, Some(NOT_NOW)),
+                ] {
+                    harness.state_mut().state = state;
+                    harness.run_ok();
+                    let now = places(&harness, label);
+                    let what = format!("{size:?}, {} long, {label:?}", changes.len());
+                    assert_eq!(now, (dialog, label.and(button)), "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dialog_opens_after_a_failure_as_big_as_before_it() {
+        let newer = || Newer::from(release("99.0.0", &"- A change.\n".repeat(9)));
+        let height = |state| {
+            let harness = shown_for(newer(), install(), state);
+            let id = egui::Id::unique("update");
+            harness.ctx.memory(|memory| memory.area_rect(id)).unwrap()
+        };
+        let failed = Owned::Failed("it timed out ".repeat(20));
+        assert_eq!(height(failed), height(Owned::Idle));
+    }
+
+    #[test]
+    fn a_double_click_on_install_doesnt_stop_the_download() {
+        let mut harness = shown(install(), Owned::Idle);
+        // Two frames of a test are half a second apart.
+        (harness.ctx).options_mut(|options| options.input_options.max_double_click_delay = 2.0);
+        // Stop comes in the same corner.
+        let at = harness.get_by_label(INSTALL).rect().right_center() - egui::vec2(8.0, 0.0);
+        let click = |harness: &mut Harness<'_, Shown>| {
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.step();
+        };
+        click(&mut harness);
+        assert_eq!(harness.state().asked, [Asked::Install]);
+        harness.state_mut().state = Owned::Running(0, 100, false);
+        harness.step();
+        assert!(harness.get_by_label(STOP).rect().contains(at));
+        click(&mut harness);
+        assert_eq!(harness.state().asked, [Asked::Install]);
     }
 
     #[test]
