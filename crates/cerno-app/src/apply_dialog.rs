@@ -249,11 +249,18 @@ impl ApplyDialog {
             filter: window.filter,
         };
         let room = dialog::room(ctx);
+        if menu.is_open() {
+            dialog::yield_to_menu(ctx, "apply marks");
+        }
         let modal = dialog::show(ctx, "apply marks", |ui| {
             open.contents(ui, room, &look, thumbs, menu)
         });
         if !open.live.plan.is_changed() {
             open.ask = false;
+        }
+        if menu.is_open() {
+            // Its keys and clicks aren't for the plan, also in the frame it opens in.
+            return None;
         }
         match modal.inner {
             Some(Click::Stop) => open.run.iter().for_each(Run::stop),

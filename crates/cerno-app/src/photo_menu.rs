@@ -45,6 +45,9 @@ pub struct PhotoMenu {
     /// Which of two popups it is to egui. It changes each time the menu opens, so the click that
     /// opens it on another photo doesn't close it too.
     second: bool,
+    /// Where the photo was drawn that had the keyboard when the menu opened on it. It gets the keyboard
+    /// back in the frame after the menu closes, since the menu's cover holds it until then.
+    focus: Option<egui::Id>,
 }
 
 struct Open {
@@ -61,6 +64,7 @@ impl PhotoMenu {
 
     pub fn close(&mut self) {
         self.open = None;
+        self.focus = None;
     }
 
     /// Opens it for `photo` when `response`, where the photo shows, was right-clicked.
@@ -74,6 +78,7 @@ impl PhotoMenu {
             behind: response.layer_id,
         });
         self.second = !self.second;
+        self.focus = response.has_focus().then_some(response.id);
     }
 
     /// Where `response` was right-clicked. An open menu takes the clicks on what's behind it, so
@@ -94,7 +99,12 @@ impl PhotoMenu {
 
     /// Draws it when it's open. Gives what was picked.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Picked> {
-        let Open { photo, at, behind } = self.open.as_ref()?;
+        let Some(Open { photo, at, behind }) = &self.open else {
+            if let Some(focus) = self.focus.take() {
+                ctx.memory_mut(|memory| memory.request_focus(focus));
+            }
+            return None;
+        };
         let mut open = true;
         let mut picked = None;
         let id = egui::Id::unique("photo menu").with(self.second);
@@ -128,6 +138,7 @@ impl PhotoMenu {
             });
         if !open || picked.is_some() {
             self.open = None;
+            ctx.request_repaint();
         }
         picked
     }

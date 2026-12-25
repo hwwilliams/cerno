@@ -4411,6 +4411,51 @@ mod tests {
     }
 
     #[test]
+    fn a_key_right_after_the_right_click_never_reaches_the_plan() {
+        for key in [egui::Key::Enter, egui::Key::Space, egui::Key::Escape] {
+            for (before, on_photo) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+                let (_tmp, mut harness) = plan_open_with_two();
+                if on_photo {
+                    harness.get_by_label("b").focus();
+                    harness.run();
+                    assert!(has_keyboard(&harness, "b"));
+                }
+                let at = harness.get_by_label("b").rect().center();
+                harness.event(egui::Event::PointerMoved(at));
+                harness.step();
+                // A frame for each, as with a real mouse. The press puts the plan above the menu's cover.
+                for pressed in [true, false] {
+                    harness.input_mut().events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    harness.step();
+                }
+                for _ in 0..before {
+                    harness.step();
+                }
+                harness.key_press(key);
+                harness.step();
+                harness.run();
+                let app = harness.state();
+                let case = format!("{key:?} after {before} more frames, {on_photo}");
+                assert!(app.apply.is_open() && !app.apply.is_running(), "{case}");
+                assert!(!app.apply.has_changes(), "{case}");
+                // Esc closes the menu, and the photo that had the keyboard gets it back.
+                assert_eq!(app.menu.is_open(), key != egui::Key::Escape, "{case}");
+                harness.key_press(egui::Key::Escape);
+                if key != egui::Key::Escape {
+                    harness.run();
+                    let focused = if on_photo { "b" } else { "Apply 2 marks" };
+                    assert!(has_keyboard(&harness, focused), "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_right_click_beside_the_plan_doesnt_move_its_menu_to_a_photo_behind() {
         let (_tmp, mut harness) = plan_open_with_two();
         let photo = harness.get_by_label("b").rect().center();
