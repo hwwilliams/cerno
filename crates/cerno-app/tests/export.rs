@@ -335,9 +335,67 @@ fn no_choice_and_no_problem_moves_the_buttons_or_the_dialogs_edges() {
         same(&harness, "two problems");
         type_in(&mut harness, "File names", "{name}");
         type_in(&mut harness, "Output folder", &format!("~/{long}/{long}"));
-        harness.get_by_label_contains("First file: a.jpg.");
-        same(&harness, "a long folder");
+        pick(&mut harness, all, "This photo (a)");
+        type_in(&mut harness, "File names", &format!("{long}_{{name}}"));
+        let first_file = format!("First file: {long}_a.jpg.");
+        // All of it shows, between the choices and the buttons.
+        let summary = harness.get_by_label_contains(&first_file).rect();
+        assert!(summary.top() > first[0].top() + 80.0, "{summary:?}");
+        assert!(summary.bottom() < first[1].top(), "{summary:?}");
+        same(&harness, "a long folder and a long file name");
         type_in(&mut harness, "Output folder", "./export");
         same(&harness, "a short folder");
     }
+}
+
+#[test]
+fn fewer_photos_with_wider_digits_move_no_button() {
+    // 1 is the narrowest digit, and 0 the widest.
+    let names: Vec<String> = (10..21).map(|n| format!("photo{n}")).collect();
+    let mut photos: Vec<_> = names.iter().map(|name| (name.as_str(), None)).collect();
+    photos[10].1 = Some(Mark::Delete);
+    let tmp = shoot(&photos);
+    let mut harness = open(tmp.path(), Settings::default());
+    let marked = "Show Unmarked, 10 photos";
+    wait(&mut harness, marked, |h| h.query_by_label(marked).is_some());
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    let first = places(&harness);
+    let all = "All photos in view (11)";
+    pick(&mut harness, "This photo (photo10)", all);
+    assert_eq!(places(&harness), first);
+    pick(&mut harness, all, "Unmarked photos (10)");
+    harness.get_by_label("Export 10 photos");
+    assert_eq!(places(&harness), first);
+}
+
+#[test]
+fn a_window_with_room_shows_every_choice_with_a_custom_size_and_many_photos() {
+    let tmp = shoot(&[("DSCF0001", None), ("DSCF0002", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    harness.set_size(egui::vec2(1000.0, 900.0));
+    harness.run();
+    harness.key_press(egui::Key::E);
+    harness.run();
+    harness.get_by_label_contains("Custom: ").click();
+    harness.run();
+    pick(
+        &mut harness,
+        "This photo (DSCF0001)",
+        "All photos in view (2)",
+    );
+    // The summary fills its two lines, so it leaves the choices no more room than they need.
+    let summary = harness.get_by_label_contains("First file: DSCF0001_custom.jpg.");
+    assert!(summary.rect().height() > 30.0);
+    let size = harness.get_by_label("Size").rect();
+    harness.hover_at(size.center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -50.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.get_by_label("Size").rect(), size);
 }

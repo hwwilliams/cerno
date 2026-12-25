@@ -583,6 +583,8 @@ struct Open {
     /// The height of the choices and the text under them. It's set when the dialog opens, so no choice
     /// moves the buttons or the dialog's edges (#347).
     middle: Option<f32>,
+    /// The width of Export, with room for any number of the photos. It's set as `middle` is.
+    export_width: Option<f32>,
 }
 
 /// The size of a photo's picture, for the sizes the dialog offers.
@@ -668,6 +670,7 @@ impl ExportDialog {
                 full: None,
                 names: NameCache::default(),
                 middle: None,
+                export_width: None,
             });
         }
         let running = self.is_running();
@@ -860,7 +863,9 @@ impl Open {
                 }
             });
         } else {
-            hidden += ui.spacing().interact_size.y + gap;
+            // A text box is a line of text with a margin of 2 over and under it.
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            hidden += (line + 4.0).max(ui.spacing().interact_size.y) + gap;
         }
         if let (Some(first), Some(_), 2..) = (first, full, plan.photos.len()) {
             ui.weak(format!(
@@ -938,18 +943,22 @@ impl Open {
         running: bool,
     ) -> Option<Click> {
         let mut clicked = None;
-        let export_text = |photos| match photos {
-            0 => "Export".to_owned(),
-            n => format!("Export {}", list::photos(n)),
-        };
         // One line high. By itself, it would take all the height that's left.
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            let text = export_text(plan.photos.len());
-            // As wide as for all the photos, so picking others moves neither button.
-            let all = export_text(window.show.photos().len());
-            let width = look::button_width(ui, look::bold_text(&all));
+            let text = match plan.photos.len() {
+                0 => "Export".to_owned(),
+                n => format!("Export {}", list::photos(n)),
+            };
+            let width = *self.export_width.get_or_insert_with(|| {
+                let digits = window.show.photos().len().to_string().len();
+                // While the scan goes on, there may be many more photos.
+                let digits = digits.max(if window.looking.is_some() { 4 } else { 1 });
+                // 0 is the widest digit.
+                let widest = format!("Export {} photos", "0".repeat(digits));
+                look::button_width(ui, look::bold_text(&widest))
+            });
             let ready = plan.is_ready() && !running;
             let export = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
             let export = ui.add_enabled(ready, export);
@@ -978,7 +987,7 @@ impl Open {
                 if self.ask {
                     let text = match ready {
                         true => "You changed the options. Export, or Cancel.",
-                        false => "You changed the options. Cancel leaves without exporting.",
+                        false => "You changed the options. Cancel drops them.",
                     };
                     look::Warning::new(ui, text, f32::INFINITY).show(ui);
                 } else if let Some(waiting) = plan.waiting {
