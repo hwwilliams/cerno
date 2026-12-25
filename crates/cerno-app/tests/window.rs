@@ -5269,7 +5269,7 @@ fn the_overlay_reads_on_a_white_photo_and_has_the_photos_mark() {
     wait_for_label(&mut harness, "Picture of a");
     harness.run();
     let block = harness.get_by_label_contains("Shot details: ").rect();
-    // The details' text has 4.5 to 1 on a grey up to 105, and the name's white up to 118 (D-120).
+    // The details' text has 4.5 to 1 on a grey up to 105 (D-120).
     let at = block.center().round();
     let behind = pixels(&mut harness, egui::Rect::from_min_size(at, egui::Vec2::ONE))[0];
     assert!(behind[..3].iter().all(|&c| c <= 105), "{behind:?}");
