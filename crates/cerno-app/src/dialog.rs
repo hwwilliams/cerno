@@ -218,7 +218,7 @@ pub fn scroll_with_keys(ui: &egui::Ui, arrows: bool) {
 }
 
 /// Draws `contents`, which `ui` scrolls. When Tab or Shift+Tab moves the focus to a control in there, it
-/// scrolls that control into view, since egui doesn't. A focus that a screen reader moves counts too.
+/// scrolls that control into view, since egui doesn't. A screen reader that asks for the focus counts too.
 /// One that comes with a click doesn't, so the view stays under the mouse.
 pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
     let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
@@ -239,9 +239,8 @@ pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -
         ctx.input(|input| input.has_accesskit_action_request(id, focus))
     };
     if is_inside
-        && (by_tab || by_reader())
         && let Some(control) = ctx.read_response(id)
-        && control.gained_focus()
+        && (by_tab && control.gained_focus() || by_reader())
     {
         control.scroll_to_me(None);
     }
@@ -332,19 +331,22 @@ mod tests {
             harness.run();
             state(harness)
         };
+        let wheel = |harness: &mut Harness<'_>| {
+            harness.hover_at(egui::pos2(40.0, 40.0));
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            harness.run();
+        };
         assert_eq!(tab(&mut harness), (0.0, "Top".to_owned()));
         assert_eq!(tab(&mut harness), (0.0, "0".to_owned()));
 
         // The wheel takes the row with the focus out of view, and it stays there.
-        harness.hover_at(egui::pos2(40.0, 40.0));
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -120.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-        });
-        harness.run();
+        wheel(&mut harness);
         assert_eq!(state(&harness), (120.0, "0".to_owned()));
         // The row that's cut off at the bottom takes a click where it is.
         let cut_off = harness.get_by_label("5").rect();
@@ -366,7 +368,13 @@ mod tests {
             assert_eq!(tab(&mut harness), (end, button.to_owned()));
         }
 
-        // A screen reader moves the focus with neither Tab nor a click.
+        // A screen reader moves the focus with neither Tab nor a click. It can also ask for the row that
+        // has the focus already.
+        harness.get_by_label("0").focus();
+        harness.run();
+        assert_eq!(state(&harness), (0.0, "0".to_owned()));
+        wheel(&mut harness);
+        assert_eq!(state(&harness), (120.0, "0".to_owned()));
         harness.get_by_label("0").focus();
         harness.run();
         assert_eq!(state(&harness), (0.0, "0".to_owned()));
