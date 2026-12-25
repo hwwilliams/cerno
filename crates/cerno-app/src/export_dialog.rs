@@ -530,6 +530,12 @@ const WIDTH: f32 = 560.0;
 /// The room the line at the foot of the dialog and the space above it take.
 const FOOT: f32 = 48.0;
 
+/// The lines of text under the choices that the dialog leaves room for. Most summaries take two.
+const TEXT_LINES: f32 = 2.0;
+
+/// The least height the choices keep when there's a lot of text under them. The text then scrolls.
+const LEAST_CHOICES: f32 = 80.0;
+
 /// The choices for a file that has the export's name, and what the dialog calls each (D-45).
 const IF_EXISTS: [(IfExists, &str); 3] = [
     (IfExists::Number, "Add a number: _2, _3…"),
@@ -574,6 +580,9 @@ struct Open {
     /// The size of the first photo's picture, once it's been read.
     full: Option<FullSize>,
     names: NameCache,
+    /// The height of the choices and the text under them. It's set when the dialog opens, so no choice
+    /// moves the buttons or the dialog's edges (#347).
+    middle: Option<f32>,
 }
 
 /// The size of a photo's picture, for the sizes the dialog offers.
@@ -658,6 +667,7 @@ impl ExportDialog {
                 field_now: false,
                 full: None,
                 names: NameCache::default(),
+                middle: None,
             });
         }
         let running = self.is_running();
@@ -739,35 +749,56 @@ impl Open {
             .iter()
             .map(look::Warning::size)
             .chain(summary.iter().map(|s| s.size()));
-        let under: f32 = heights.map(|size| size.y + gap).sum();
+        let text: f32 = heights.map(|size| size.y + gap).sum();
         let used = ui.min_rect().height();
+        let room = (room.y - used - FOOT).max(0.0);
+        let middle = self.middle.map_or(room, |middle| middle.min(room));
+        let text = text.min((middle - LEAST_CHOICES).max(0.0));
         let before = self.picked.clone();
         self.field_now = false;
-        egui::ScrollArea::vertical()
-            .max_height((room.y - used - under - FOOT).max(0.0))
+        let top = ui.cursor().top();
+        let choices = egui::ScrollArea::vertical()
+            .max_height(middle - text)
             .show(ui, |ui| self.choices(ui, window, choices, &plan));
         if self.picked != before {
             ui.ctx().request_repaint();
         }
-        ui.add_space(8.0);
-        for warning in &warnings {
-            warning.show(ui);
-        }
-        if let Some(summary) = summary {
-            ui.label(summary);
-        }
+        let drawn = ui.cursor().top() - top - gap;
+        let middle = *self.middle.get_or_insert_with(|| {
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            let least = TEXT_LINES * line + gap;
+            choices.content_size.y + choices.inner + text.max(least)
+        });
+        // Longer text takes the space left here first, and then the choices scroll.
+        let left = middle.min(room) - text - drawn;
+        ui.add_space(8.0 + left.max(0.0));
+        egui::ScrollArea::vertical()
+            .id_salt("export text")
+            .max_height((text - gap).max(0.0))
+            .min_scrolled_height(0.0)
+            .show(ui, |ui| {
+                for warning in &warnings {
+                    warning.show(ui);
+                }
+                if let Some(summary) = summary {
+                    ui.label(summary);
+                }
+            });
         ui.separator();
-        (self.foot(ui, &plan, running), plan)
+        (self.foot(ui, window, &plan, running), plan)
     }
 
-    /// The choices: the photos, the size, where the files go and what they're called.
+    /// The choices: the photos, the size, where the files go and what they're called. Gives the height
+    /// of the lines that don't show now but would with other choices.
     fn choices(
         &mut self,
         ui: &mut egui::Ui,
         window: &Window,
         choices: &[(Which, String)],
         plan: &Plan,
-    ) {
+    ) -> f32 {
+        let mut hidden = 0.0;
+        let gap = ui.spacing().item_spacing.y;
         let picked = &mut self.picked;
         let title = ui.label(look::bold_text("Photos"));
         let chosen = choices
@@ -830,12 +861,16 @@ impl Open {
                     self.field_now |= field.has_focus() || field.lost_focus();
                 }
             });
+        } else {
+            hidden += ui.spacing().interact_size.y + gap;
         }
         if let (Some(first), Some(_), 2..) = (first, full, plan.photos.len()) {
             ui.weak(format!(
                 "The sizes are those of {}, the first photo.",
                 first.name
             ));
+        } else if window.show.photos().len() > 1 {
+            hidden += ui.text_style_height(&egui::TextStyle::Body) + gap;
         }
 
         ui.add_space(12.0);
@@ -893,21 +928,33 @@ impl Open {
             })
             .response
             .labelled_by(title.id);
+        hidden
     }
 
     /// The line at the foot of the dialog: Export and Cancel, and what Export waits for.
-    fn foot(&mut self, ui: &mut egui::Ui, plan: &Plan, running: bool) -> Option<Click> {
+    fn foot(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: &Window,
+        plan: &Plan,
+        running: bool,
+    ) -> Option<Click> {
         let mut clicked = None;
+        let export_text = |photos| match photos {
+            0 => "Export".to_owned(),
+            n => format!("Export {}", list::photos(n)),
+        };
         // One line high. By itself, it would take all the height that's left.
         let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         let from_right = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(line, from_right, |ui| {
-            let text = match plan.photos.len() {
-                0 => "Export".to_owned(),
-                n => format!("Export {}", list::photos(n)),
-            };
+            let text = export_text(plan.photos.len());
+            // As wide as for all the photos, so picking others moves neither button.
+            let all = export_text(window.show.photos().len());
+            let width = look::button_width(ui, look::bold_text(&all));
             let ready = plan.is_ready() && !running;
-            let export = ui.add_enabled(ready, look::finish_button(&text));
+            let export = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
+            let export = ui.add_enabled(ready, export);
             if export.clicked() {
                 clicked = Some(Click::Export);
             }

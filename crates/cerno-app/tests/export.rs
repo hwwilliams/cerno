@@ -254,3 +254,90 @@ fn in_a_short_window_export_and_cancel_stay_in_view_with_every_problem() {
         );
     }
 }
+
+/// Where the dialog is, and its buttons.
+fn places(harness: &Harness<'_, App>) -> [egui::Rect; 3] {
+    let id = egui::Id::unique("export");
+    let dialog = harness.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+    let export = harness.get_by(|node| {
+        let label = node.label().unwrap_or_default();
+        label.starts_with("Export ") && label.contains(" photo")
+    });
+    let cancel = harness.get_by_label("Cancel");
+    [dialog, export.rect(), cancel.rect()]
+}
+
+/// Picks `choice` in the list that shows `now`.
+fn pick(harness: &mut Harness<'_, App>, now: &str, choice: &str) {
+    harness.get_by_value(now).scroll_to_me();
+    harness.run();
+    harness.get_by_value(now).click();
+    harness.run();
+    harness.get_by_label(choice).click();
+    harness.run();
+}
+
+#[test]
+fn no_choice_and_no_problem_moves_the_buttons_or_the_dialogs_edges() {
+    let long = "long".repeat(50);
+    let tmp = shoot(&[("a", None), (&long, None), ("c", Some(Mark::Delete))]);
+    for size in [[1000.0, 900.0], [720.0, 480.0]] {
+        let mut harness = open(tmp.path(), Settings::default());
+        harness.set_size(size.into());
+        harness.run();
+        harness.key_press(egui::Key::E);
+        assert!(is_on(&mut harness, "Export 1 photo"));
+        let first = places(&harness);
+        let window = harness.ctx.content_rect();
+        assert!(window.contains_rect(first[0]), "{first:?} in {window:?}");
+        let same = |harness: &Harness<'_, App>, after: &str| {
+            assert_eq!(places(harness), first, "after {after}, at {size:?}");
+        };
+
+        for preset in Settings::default().presets {
+            let label = format!("{}: ", preset.name);
+            harness.get_by_label_contains(&label).click();
+            harness.run();
+            same(&harness, &label);
+        }
+        harness.get_by_label_contains("Custom: ").click();
+        harness.run();
+        same(&harness, "Custom");
+        type_in(&mut harness, "Quality", "5");
+        harness.get_by_label("Type a quality from 50 to 100.");
+        same(&harness, "a wrong quality");
+        type_in(&mut harness, "Quality", "80");
+        same(&harness, "the right quality");
+
+        let all = "All photos in view (3)";
+        pick(&mut harness, "This photo (a)", all);
+        same(&harness, all);
+        if size[1] == 900.0 {
+            // Custom and a photo's name have both added a line, and the choices still show in full.
+            let last = harness.get_by_value("Add a number: _2, _3…").rect();
+            let summary = harness.get_by_label_contains("3 photos to ./export").rect();
+            assert!(last.bottom() < summary.top(), "{last:?}, {summary:?}");
+        }
+        harness.get_by_label("The RAF, converted").scroll_to_me();
+        harness.run();
+        harness.get_by_label("The RAF, converted").click();
+        harness.run();
+        same(&harness, "The RAF, converted");
+        pick(&mut harness, "Add a number: _2, _3…", "Skip that photo");
+        same(&harness, "Skip that photo");
+
+        type_in(&mut harness, "File names", "{preset}");
+        harness.get_by_label_contains("2 files repeat a name");
+        same(&harness, "names that repeat");
+        type_in(&mut harness, "Output folder", "export");
+        type_in(&mut harness, "File names", "{name");
+        harness.get_by_label("Start the folder with ./, ~/ or /.");
+        same(&harness, "two problems");
+        type_in(&mut harness, "File names", "{name}");
+        type_in(&mut harness, "Output folder", &format!("~/{long}/{long}"));
+        harness.get_by_label_contains("First file: a.jpg.");
+        same(&harness, "a long folder");
+        type_in(&mut harness, "Output folder", "./export");
+        same(&harness, "a short folder");
+    }
+}
