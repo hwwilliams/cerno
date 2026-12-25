@@ -318,9 +318,9 @@ The bar also says what a drag does, and how far the photo is zoomed in. When the
 - **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel. The same happens when another app tilts the photo's crop, and a warning says so.
 - **When another app changes the saved crop** while crop mode is open, the box changes with it, unless you have changed the box.
 - **Saving with no box** leaves the saved crop as it is. A box that holds the whole photo is the same as no crop, so saving it removes the saved crop. A message says so when there was none.
-- **A photo that can't be cropped** gets a message that says why, and crop mode doesn't open. This holds for a duplicate (D-86), a view-only file (D-180), a photo whose picture can't be shown and one whose sidecar can't be read. It also holds for a photo with a tilted crop from another app, because Cerno leaves that crop as it is (O-20).
+- **A photo that can't be cropped** gets a message that says why, and crop mode doesn't open. This holds for a duplicate (D-86), a view-only file (D-180), a photo whose picture can't be shown and one whose sidecar can't be read. It also holds for a photo with a tilted crop from another app, because Cerno leaves that crop as it is (D-184).
 
-Outside crop mode, a saved crop shows as a dashed outline when shot details are on. A tilted crop has no outline and no badge (O-20).
+Outside crop mode, a saved crop shows as a dashed outline when shot details are on. A tilted crop has no outline and no badge (D-184).
 
 ### Border
 
@@ -385,7 +385,7 @@ E opens the export dialog. Nothing is written until Export is pressed.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
 - **From a RAF+JPEG pair:** the camera JPEG, or the RAF converted (D-23). A photo with only a RAF exports from the RAF's built-in preview up to 4416 px, and from the developed raw above that (D-67). A photo with only a JPEG always uses the JPEG.
-- **Apply crops** and **Add borders** are on by default. With Apply crops on, the sizes in the dialog are those of the cropped photo. A crop that another app tilted isn't applied, so that photo is exported whole (O-20). A photo whose sidecar can't be read isn't exported while Apply crops is on, because it might have a crop. The dialog counts these photos too.
+- **Apply crops** and **Add borders** are on by default. With Apply crops on, the sizes in the dialog are those of the cropped photo. A crop that another app tilted isn't applied, so that photo is exported whole (D-184). A photo whose sidecar can't be read isn't exported while Apply crops is on, because it might have a crop. The dialog counts these photos too.
 - **Metadata:** a line lists what is removed and what is added. Both are chosen in Settings (D-12, D-52).
 - **Output folder:** a path that starts with `./` is inside each photo's own folder (D-45). Any other path is one folder for all photos.
 - **File names:** a pattern built from `{name}`, `{preset}`, `{date}` and `{n}` (D-46). When two photos would get the same name, a number is added to the end if Settings allow it. Otherwise the dialog says so and Export stays off.
