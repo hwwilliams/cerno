@@ -17,7 +17,7 @@ use crate::file::{
     remove_when, rename_new, rename_only,
 };
 use crate::mounts::missing_disk;
-use crate::pairing::{JPEGS, Photo};
+use crate::pairing::{JPEGS, Photo, pairs_first};
 use crate::settings::folder_problem;
 use crate::sidecar::{self, Sidecar};
 use crate::trash::{Trash, Trashed};
@@ -313,7 +313,7 @@ fn check(photo: &Photo, mark: &Mark) -> io::Result<(PathBuf, Sidecar)> {
     for (own, extensions) in [(photo.raf(), &["raf"][..]), (photo.jpg(), &JPEGS)] {
         for ext in extensions {
             if let Some(found) = sidecar::file_named(folder, photo.base(), ext)?
-                && own.is_none_or(|own| found.file_name() < own.file_name())
+                && own.is_none_or(|own| pairs_first(&found, own).is_lt())
             {
                 let why = format!("{} has come since the plan was made", name(&found));
                 return Err(io::Error::other(why));
@@ -1129,8 +1129,8 @@ mod tests {
             ("a.raf", "a.JPG"),
             ("a.jpg", "a.raf"),
             ("a.jpg", "a.jpeg"),
-            ("a.jpg", "a.jfif"),
-            ("a.jpg", "a.jpe"),
+            ("a.jfif", "a.jpg"),
+            ("a.jpe", "a.JFIF"),
         ] {
             let tmp = folder(&[(first, "")]);
             mark(tmp.path(), "./picks");

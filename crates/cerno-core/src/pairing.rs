@@ -2,6 +2,7 @@
 //! (D-01), and the XMP sidecar with that base name belongs to it (D-16). A view-only file, such
 //! as a GIF, is an item of its own (D-180).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -129,6 +130,18 @@ pub(crate) enum FileType {
 /// The extensions of a JPEG, in lower case (D-70).
 pub(crate) const JPEGS: [&str; 4] = ["jpg", "jpeg", "jpe", "jfif"];
 
+/// Orders the files of one kind that share a folder and a base name. The first one pairs (D-72). A
+/// `.jpe` or `.jfif` comes last, since it's most often a copy that a browser saved.
+pub(crate) fn pairs_first(a: &Path, b: &Path) -> Ordering {
+    let is_copy = |path: &Path| {
+        let ext = path.extension().unwrap_or_default();
+        ["jpe", "jfif"]
+            .iter()
+            .any(|copy| ext.eq_ignore_ascii_case(copy))
+    };
+    is_copy(a).cmp(&is_copy(b)).then_with(|| a.cmp(b))
+}
+
 /// Extensions match in any case, and a JPEG has one of several (D-70). Names that start with a dot
 /// are hidden files, such as the `._DSCF0001.JPG` files macOS writes on memory cards, and are left
 /// out (D-73).
@@ -166,7 +179,7 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
         .into_iter()
         .filter_map(|p| file_type(&p).map(|t| (t, p)))
         .collect();
-    files.sort_by(|a, b| a.1.cmp(&b.1));
+    files.sort_by(|a, b| pairs_first(&a.1, &b.1));
 
     let mut groups: BTreeMap<(PathBuf, OsString), Group> = BTreeMap::new();
     for (t, path) in files {
@@ -338,6 +351,18 @@ mod tests {
         );
         assert_eq!(photos[0].jpg(), Some(Path::new("/shoot/x.jpeg")));
         assert_eq!(photos[1].jpg(), Some(Path::new("/shoot/x.jpg")));
+    }
+
+    #[test]
+    fn a_jpg_or_jpeg_pairs_before_a_copy_with_a_rarer_ending() {
+        let photos = pair(paths(&[
+            "x.raf", "x.JFIF", "x.jpe", "x.jpg", "x.jpeg", "x.xmp",
+        ]));
+        assert_eq!(photos[0].sidecar(), Some(Path::new("/shoot/x.xmp")));
+        let jpgs: Vec<_> = photos.iter().map(|photo| photo.jpg().unwrap()).collect();
+        let expected =
+            ["x.jpeg", "x.jpg", "x.JFIF", "x.jpe"].map(|name| Path::new("/shoot").join(name));
+        assert_eq!(jpgs, expected);
     }
 
     #[test]
