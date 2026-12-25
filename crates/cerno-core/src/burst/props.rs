@@ -193,17 +193,17 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
         let (mut rafs, mut jpegs) = (of_kind(&["raf"]), of_kind(&["jpg", "jpeg"]));
         let (raf, jpeg) = (rafs.next(), jpegs.next());
         let kind = match (&raf, &jpeg) {
-            (Some(_), Some(_)) => Kind::RafJpg,
-            (Some(_), None) => Kind::Raf,
-            (None, Some(_)) => Kind::Jpg,
-            (None, None) => Kind::Gif,
+            (Some(_), Some(_)) => Some(Kind::RafJpg),
+            (Some(_), None) => Some(Kind::Raf),
+            (None, Some(_)) => Some(Kind::Jpg),
+            (None, None) => None,
         };
         let photo = |kind, duplicate, raf, jpeg, gif, sidecar| {
             let (folder, base) = (folder.clone(), base.to_owned());
             (folder, base, kind, duplicate, raf, jpeg, gif, sidecar)
         };
         // A sidecar with no photo is left out.
-        if kind != Kind::Gif {
+        if let Some(kind) = kind {
             let sidecar = of_kind(&["xmp"]).next();
             seen.push(photo(kind, false, raf, jpeg, None, sidecar));
         }

@@ -86,6 +86,11 @@ impl Photo {
         !self.duplicate && self.gif.is_none()
     }
 
+    /// Whether the photo can be exported. A GIF can't (D-180).
+    pub fn can_be_exported(&self) -> bool {
+        self.gif.is_none()
+    }
+
     pub fn kind(&self) -> Kind {
         match (&self.raf, &self.jpg) {
             (Some(_), Some(_)) => Kind::RafJpg,
@@ -174,24 +179,17 @@ pub fn pair(files: impl IntoIterator<Item = PathBuf>) -> Vec<Photo> {
                 duplicate: false,
             });
         }
-        let extra = |raf: Option<PathBuf>, jpg: Option<PathBuf>| Photo {
+        let alone = |raf, jpg, gif, duplicate| Photo {
             base: base.clone(),
             raf,
             jpg,
-            gif: None,
+            gif,
             sidecar: None,
-            duplicate: true,
+            duplicate,
         };
-        photos.extend(raf.map(|p| extra(Some(p), None)));
-        photos.extend(jpg.map(|p| extra(None, Some(p))));
-        photos.extend(g.gif.into_iter().map(|gif| Photo {
-            base: base.clone(),
-            raf: None,
-            jpg: None,
-            gif: Some(gif),
-            sidecar: None,
-            duplicate: false,
-        }));
+        photos.extend(raf.map(|p| alone(Some(p), None, None, true)));
+        photos.extend(jpg.map(|p| alone(None, Some(p), None, true)));
+        photos.extend((g.gif.into_iter()).map(|p| alone(None, None, Some(p), false)));
     }
     photos
 }

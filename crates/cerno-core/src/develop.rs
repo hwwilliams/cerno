@@ -10,8 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use exif::Reader;
-use fast_image_resize::images::Image as Pixels;
-use fast_image_resize::{PixelType, Resizer};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::matrix::{multiply, multiply_row1, normalize, pseudo_inverse, transform_1d};
@@ -28,7 +26,7 @@ use rayon::prelude::*;
 use crate::maker_notes::{maker_notes, number};
 use crate::preview::{Preview, exif_block};
 use crate::sharpen::sharpen;
-use crate::thumb::{Rgb, fit, orient};
+use crate::thumb::Rgb;
 use crate::tiff_sizes;
 
 /// The encoded value the S-curve leaves in place. Below it the curve darkens, and above it the
@@ -89,7 +87,7 @@ pub(crate) fn develop_raw(
     catch_unwind(AssertUnwindSafe(|| -> Result<Rgb, Error> {
         let light = linear_light(bytes)?;
         let picture = toned(light, size, &tone_table(stops), sharpened)?;
-        shrunk_and_turned(picture, long, preview.orientation)
+        picture.shrunk_and_turned(long, preview.orientation)
     }))
     .map_err(|_| invalid("the raw data is damaged".into()))?
     .map_err(invalid)
@@ -206,30 +204,6 @@ fn toned(light: RgbF32, preview: (u32, u32), table: &[u8], sharpened: bool) -> R
     if sharpened {
         sharpen(cw, &mut pixels);
     }
-    Ok(Rgb {
-        width,
-        height,
-        pixels,
-    })
-}
-
-/// The `picture` shrunk to `long` and turned by the EXIF `orientation`.
-fn shrunk_and_turned(picture: Rgb, long: u32, orientation: u16) -> Result<Rgb, Error> {
-    let Rgb {
-        width,
-        height,
-        pixels,
-    } = picture;
-    let (out_w, out_h) = fit(width, height, long.max(1));
-    let pixels = if (out_w, out_h) == (width, height) {
-        pixels
-    } else {
-        let whole = Pixels::from_vec_u8(width, height, pixels, PixelType::U8x3)?;
-        let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
-        Resizer::new().resize(&whole, &mut small, None)?;
-        small.into_vec()
-    };
-    let (width, height, pixels) = orient(out_w, out_h, pixels, orientation);
     Ok(Rgb {
         width,
         height,
@@ -543,7 +517,7 @@ pub(crate) mod tests {
     #[test]
     fn a_developed_raw_is_shrunk_and_turned() {
         let whole = toned(red_and_blue(60, 40), (60, 40), &tone_table(0), false).unwrap();
-        let done = shrunk_and_turned(whole, 30, 6).unwrap();
+        let done = whole.shrunk_and_turned(30, 6).unwrap();
         assert_eq!((done.width, done.height), (20, 30));
         // Turned a quarter to the right, its left side is on top.
         assert_eq!(done.pixels[..3], [255, 0, 0]);

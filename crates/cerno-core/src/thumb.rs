@@ -9,6 +9,7 @@ use turbojpeg::{Compressor, Decompressor, Image, PixelFormat, ScalingFactor, Sub
 
 use crate::gif::first_frame;
 use crate::pairing::Photo;
+use crate::picture::invalid;
 use crate::preview::{Preview, camera_orientation, preview, whole_jpeg};
 use crate::sidecar::shown_orientation;
 
@@ -53,7 +54,6 @@ impl Thumbnail {
     /// A JPEG that doesn't decode to the thumbnail's own size is an error, so a damaged one
     /// can't ask for a huge picture.
     pub fn rgb(&self, long: u32) -> io::Result<Rgb> {
-        let invalid = |e: Error| io::Error::new(io::ErrorKind::InvalidData, e);
         let (w, h) = (self.width, self.height);
         let mut d = decompressor().map_err(|e| invalid(e.into()))?;
         let header = d.read_header(&self.jpeg).map_err(|e| invalid(e.into()))?;
@@ -97,6 +97,17 @@ impl Rgb {
             pixels: small.into_vec(),
         })
     }
+
+    /// The picture `shrunk` to `long` px and turned by the EXIF `orientation`.
+    pub(crate) fn shrunk_and_turned(self, long: u32, orientation: u16) -> Result<Rgb, Error> {
+        let small = self.shrunk(long)?;
+        let (width, height, pixels) = orient(small.width, small.height, small.pixels, orientation);
+        Ok(Rgb {
+            width,
+            height,
+            pixels,
+        })
+    }
 }
 
 /// Makes the photo's thumbnail from the preview inside its files (D-02). The preview's black bars
@@ -122,18 +133,12 @@ pub(crate) fn make_turned(photo: &Photo, turned: Option<u16>) -> io::Result<Thum
         }
         (made, _) => made,
     };
-    made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    made.map_err(invalid)
 }
 
 fn gif_thumbnail(gif: &Path) -> io::Result<Thumbnail> {
-    let made = first_frame(gif)?.shrunk(THUMBNAIL_SIZE).and_then(|rgb| {
-        Ok(Thumbnail {
-            width: rgb.width,
-            height: rgb.height,
-            jpeg: encode(rgb.width, rgb.height, &rgb.pixels)?,
-        })
-    });
-    made.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    let small = first_frame(gif)?.shrunk(THUMBNAIL_SIZE).map_err(invalid)?;
+    encoded(small.width, small.height, &small.pixels).map_err(invalid)
 }
 
 fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
@@ -179,10 +184,14 @@ fn thumbnail(preview: &Preview) -> Result<Thumbnail, Error> {
     let mut small = Pixels::new(out_w, out_h, PixelType::U8x3);
     Resizer::new().resize(&photo, &mut small, None)?;
     let (width, height, pixels) = orient(out_w, out_h, small.into_vec(), preview.orientation);
+    encoded(width, height, &pixels)
+}
+
+fn encoded(width: u32, height: u32, pixels: &[u8]) -> Result<Thumbnail, Error> {
     Ok(Thumbnail {
         width,
         height,
-        jpeg: encode(width, height, &pixels)?,
+        jpeg: encode(width, height, pixels)?,
     })
 }
 

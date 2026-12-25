@@ -14,7 +14,7 @@ use crate::preview::{
     Preview, camera_orientation, jpeg_header, raf_preview, raf_raw_size, whole_jpeg,
 };
 use crate::sidecar::shown_orientation;
-use crate::thumb::{Rgb, decompressor, orient, scale_for};
+use crate::thumb::{Rgb, decompressor, scale_for};
 
 /// The most pixels a picture may decode to: a 7728 × 5152 camera JPEG at full size, with room
 /// to spare. More means a damaged file, or one made to use up memory.
@@ -309,21 +309,14 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
         height: u32::try_from(header.height)?,
         pixels,
     };
-    let small = decoded.shrunk(long)?;
-    let (width, height, pixels) =
-        orient(small.width, small.height, small.pixels, preview.orientation);
-    Ok(Rgb {
-        width,
-        height,
-        pixels,
-    })
+    decoded.shrunk_and_turned(long, preview.orientation)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::preview::tests::{camera_jpeg, jpeg, photo, raf_claiming, raf_with, solid_jpeg};
-    use crate::thumb::Turn;
+    use crate::thumb::{Turn, orient};
 
     fn px(long: u32) -> Size {
         Size::long_side(long)
