@@ -1747,6 +1747,10 @@ fn in_the_smallest_window_the_place_shows_with_nine_move_targets() {
         let mut harness = open_to_mark(tmp.path(), with_targets(&folders[..targets]));
         harness.set_size(egui::vec2(width, height));
         harness.run();
+        // No key is lit until the photo's mark is read, and the narrowest bar shows only that one.
+        until(&mut harness, "a lit key", |harness| {
+            !lit_keys(harness).is_empty()
+        });
         let at = |harness: &Harness<'_, App>, what: &str| {
             let what = format!("{targets} targets, {photos} photos, {what}");
             let label = format!("Photo {}", place(harness).expect(&what));
