@@ -7,7 +7,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
-- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind, each shot detail and the photo's place in the view have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -53,7 +53,7 @@ The tree of a folder starts at its top. The one exception is the last folder wit
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
 - The top bar gives the folder's path, the number of photos, and how many subfolders the view includes.
-- The status bar names the subfolder of a photo that isn't directly in the selected folder.
+- The status bar names the subfolder of a photo that isn't directly in the selected folder, such as "in day1".
 - Marking, applying and clearing all work on the photos in view.
 - Selecting a folder returns to the photo last viewed in it (D-104).
 - Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
@@ -135,18 +135,27 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 - Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
 - The keys sit near the right end of the bar, before the photo's place. They take the same width for every photo, so stepping doesn't move the text beside them (D-110).
 - In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
-- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- When no target has the mark's folder, no key is lit (D-121). The status bar then says where the photo moves to, after [its other notes](#notes-about-the-photo). A narrow window cuts that short or leaves it out, but the line under the thumbnail still shows the folder.
 - No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
 The current photo's place in the view comes after the keys, such as "31 of 48" (#313).
 - It counts the photos shown. With a filter on, those are only the photos that the filter shows. When no photo shows, there's no place.
 - It takes the same width for every photo in the folder, whatever the filter shows. So the keys stay where they are while stepping.
-- It takes its room from the photo's shot details, which are cut short in a narrow window. The keys show as much as they would without it.
-- It's left out where the photo's file name has no room beside it. That happens when many keys show in a narrow window, or when the filter's name, the count of selected photos or an export takes room too. When only the lit key shows, there can be room for the place again.
+- It gets its room before the names of the keys, and before the keys that aren't lit (D-179). In a narrow window, the filter's name gives way to it too. The top bar still has that name.
+- It's left out only where it has no room beside the lit key. That can happen when a narrow window also shows the count of selected photos and an export.
+
+#### Notes about the photo
+
+The left end of the status bar has what the [shot details](#shot-details) don't say about the current photo (D-179). Most photos have none of these notes, and the space is then empty.
+- The photo's subfolder comes first, such as "in day1".
+- Its place in its burst comes next, such as "Burst 2 of 5". A photo with a duplicate name has the warning "duplicate name, not paired" there instead (D-72).
+- A mark that no key is lit for comes last (D-121).
+- Each note starts at the same place for every photo in the folder. So a note that shows for two photos stays where it is while stepping between them.
+- The names of the mark keys leave room for the subfolder, the burst and the warning. In a narrow window, the last note is cut short first, and the subfolder next. Hovering over a note that is cut shows all of it.
 
 ### Bursts and brackets
 
-Frames from one burst or bracket share a line under their thumbnails, in both layouts (D-99). The status bar shows a grouped frame's place after the exposure, such as "Burst 2 of 5".
+Frames from one burst or bracket share a line under their thumbnails, in both layouts (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
 - The place counts the frames that are in the folder. When the second of three frames was deleted, the third is "Burst 2 of 2".
 - The filter doesn't change a group. The place still counts the hidden frames, and the line runs under the frames that show.
@@ -224,9 +233,7 @@ While an export runs, a slim bar along the bottom of full view shows its count a
 
 ### Shot details
 
-The status bar shows the current photo's file name, file kind, shutter, aperture and ISO. A detail the photo doesn't have leaves its slot empty.
-
-The overlay is light text along the bottom of the picture, on a dark shade that fades out above it. It shows in the browser view and in full view.
+The shot details are the one place that shows the current photo's file name and exposure (D-179). They're an overlay of light text along the bottom of the picture, on a dark shade that fades out above it. The overlay shows in the browser view and in full view.
 - It is on when Cerno starts, and I turns it off and on.
 - Settings picks its details (D-117). A detail the photo doesn't have is left out.
 - The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).

@@ -221,7 +221,7 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
 }
 
 /// The shutter speed, the aperture and the ISO, such as "1/250 s", "f/2.8" and "ISO 400".
-pub fn exposure(details: &ShotDetails, unit: ShutterUnit) -> [Option<String>; 3] {
+fn exposure(details: &ShotDetails, unit: ShutterUnit) -> [Option<String>; 3] {
     [
         details.shutter_text(unit),
         details.aperture_text(),
@@ -253,18 +253,13 @@ pub fn overlay(
     picked.iter().flat_map(known).collect()
 }
 
-/// What the status bar says about the current photo after its name, kind and exposure, which have
-/// slots for every photo, and before its mark.
-pub fn status_notes(row: &Row) -> Vec<String> {
-    let mut notes = Vec::new();
-    if let Some(sub) = &row.subfolder {
-        notes.push(format!("in {}", sub.display()));
-    }
-    if row.duplicate {
-        notes.push("duplicate name, not paired".to_string());
-    }
-    notes
+/// What the status bar says about a photo in `subfolder`, such as "in card2".
+pub fn subfolder_note(subfolder: &Path) -> String {
+    format!("in {}", subfolder.display())
 }
+
+/// What the status bar says about a duplicate.
+pub const DUPLICATE: &str = "duplicate name, not paired";
 
 /// A mark, in words.
 pub fn mark_label(mark: &Mark) -> String {
@@ -453,26 +448,6 @@ mod tests {
         assert_eq!(
             title(p, 2, 1),
             "/shoots/2026-12-20 · 2 photos, including 1 subfolder"
-        );
-    }
-
-    #[test]
-    fn the_status_names_the_subfolder_and_a_duplicate() {
-        let mut row = Row {
-            key: "/s/DSCF0001.JPG".into(),
-            name: "DSCF0001".into(),
-            kind: Kind::RafJpg,
-            subfolder: None,
-            duplicate: false,
-            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
-        };
-        assert!(status_notes(&row).is_empty());
-        row.subfolder = Some("card2/late".into());
-        row.kind = Kind::Jpg;
-        row.duplicate = true;
-        assert_eq!(
-            status_notes(&row),
-            ["in card2/late", "duplicate name, not paired"]
         );
     }
 

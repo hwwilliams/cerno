@@ -25,14 +25,12 @@ pub struct Place {
 impl Place {
     /// Such as "Burst 2 of 5".
     pub fn label(&self) -> String {
-        format!("Burst {} of {}", self.frame, self.frames)
+        label(self.frame, self.frames)
     }
+}
 
-    /// The label of the burst's last frame, which has the most digits.
-    pub fn longest_label(&self) -> String {
-        let frame = self.frames;
-        Place { frame, ..*self }.label()
-    }
+fn label(frame: usize, frames: usize) -> String {
+    format!("Burst {frame} of {frames}")
 }
 
 /// The line under a frame, which its burst shares.
@@ -48,6 +46,8 @@ pub struct Line {
 pub struct Bursts {
     /// By the photo's key. A whole folder is looked up at once, and whole strings hash faster than paths.
     places: HashMap<OsString, Place>,
+    /// The most frames that a burst with a place has.
+    most_frames: usize,
     /// The last number given to a burst, or to photos that may be one. No two have the same.
     count: u64,
 }
@@ -65,6 +65,7 @@ impl Bursts {
     ) -> Bursts {
         let mut bursts = Bursts {
             places: HashMap::new(),
+            most_frames: 0,
             count: before.count,
         };
         bursts.add(folder, frame_of, copies, before);
@@ -97,6 +98,7 @@ impl Bursts {
                 } else {
                     continue;
                 };
+                self.most_frames = self.most_frames.max(place.frames);
                 self.places.insert(key.into(), place);
             }
         }
@@ -109,6 +111,12 @@ impl Bursts {
     /// yet.
     pub fn place(&self, key: &Path) -> Option<Place> {
         self.places.get(key.as_os_str()).copied()
+    }
+
+    /// The label with the most digits that a frame here can have. None with no burst.
+    pub fn longest_label(&self) -> Option<String> {
+        let most = self.most_frames;
+        (most > 0).then(|| label(most, most))
     }
 
     /// The place of the photo at `index` of the `rows` shown, and the line under it. The line joins

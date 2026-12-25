@@ -32,6 +32,7 @@ pub mod notice;
 pub mod other_apps;
 pub mod overlay;
 pub mod photo_menu;
+mod photo_notes;
 pub mod picture;
 pub mod plan;
 pub mod run;
