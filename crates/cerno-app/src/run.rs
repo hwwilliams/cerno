@@ -314,6 +314,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
+    use crate::list::Row;
     use crate::marks::Marks;
     use crate::marks::tests::{move_to, rows};
     use crate::plan::Source;
@@ -329,15 +330,20 @@ mod tests {
             held.set(row, mark.clone());
         }
         let mut plan = Plan::default();
+        update(&mut plan, &rows, &held);
+        (tmp, held, plan)
+    }
+
+    /// Makes the plan again for these photos.
+    fn update(plan: &mut Plan, rows: &[Row], marks: &Marks) {
         plan.update(&Source {
-            shown: &rows,
-            in_view: &rows,
-            all: &rows,
-            marks: &held,
+            shown: rows,
+            in_view: rows,
+            all: rows,
+            marks,
             targets: &[],
             with_others: false,
         });
-        (tmp, held, plan)
     }
 
     fn places(tmp: &Path) -> Places {
@@ -403,14 +409,7 @@ mod tests {
         let (_tmp, mut marks, mut plan) = planned(&[delete.clone(), delete]);
         let rows: Vec<_> = plan.included().map(|photo| photo.row.clone()).collect();
         marks.forget([&rows[0].key]);
-        plan.update(&Source {
-            shown: &rows,
-            in_view: &rows,
-            all: &rows,
-            marks: &marks,
-            targets: &[],
-            with_others: false,
-        });
+        update(&mut plan, &rows, &marks);
         assert_eq!(plan.included().count(), 2);
         let jobs = jobs(&plan, None);
         let keys: Vec<_> = jobs.iter().map(|job| &job.key).collect();

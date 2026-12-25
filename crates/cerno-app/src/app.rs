@@ -4310,10 +4310,7 @@ mod tests {
         });
         app.select_folder(tmp.path().join("x"));
         let mut harness = plan_open(app, "Include marks in other folders (1)");
-        step_until(&mut harness, |harness| {
-            let apply = harness.query_by_label("Apply 1 mark");
-            apply.is_some_and(|button| !button.accesskit_node().is_disabled())
-        });
+        step_until(&mut harness, |harness| is_apply_on(harness, "Apply 1 mark"));
         (tmp, harness)
     }
 
@@ -4409,18 +4406,11 @@ mod tests {
 
     /// Has the marks let go of read again.
     fn read_afresh(harness: &mut Harness<'_, App>) {
-        harness.state_mut().stale = true;
+        rebuild_next(harness);
         step_until(harness, |harness| {
             harness.query_by_label("Reading marks…").is_none()
         });
         harness.run();
-    }
-
-    fn click_at(harness: &mut Harness<'_, App>, at: egui::Pos2) {
-        harness.hover_at(at);
-        harness.drag_at(at);
-        harness.drop_at(at);
-        harness.run_steps(4);
     }
 
     #[test]
@@ -4429,7 +4419,12 @@ mod tests {
         let before = plan_and_apply(&harness);
         let_go_of_a(tmp.path(), &mut harness);
         // A click where Apply was does nothing.
-        click_at(&mut harness, before.1.center());
+        click_with(
+            &mut harness,
+            before.1.center(),
+            egui::PointerButton::Primary,
+        );
+        harness.run_steps(4);
         assert!(harness.state().apply.is_open());
         assert!(!harness.state().apply.is_running());
         assert!(!is_apply_on(&harness, "Apply 2 marks"));
@@ -4438,7 +4433,11 @@ mod tests {
 
         read_afresh(&mut harness);
         assert_eq!(plan_and_apply(&harness), before);
-        click_at(&mut harness, before.1.center());
+        click_with(
+            &mut harness,
+            before.1.center(),
+            egui::PointerButton::Primary,
+        );
         step_until(&mut harness, |harness| {
             let done = harness.query_by_label("Done: 2 to the trash (2 files).");
             done.is_some()
@@ -4454,7 +4453,9 @@ mod tests {
                 harness.run();
             }
             let_go_of_a(tmp.path(), &mut harness);
-            click_at(&mut harness, egui::pos2(5.0, 300.0));
+            let outside = egui::pos2(5.0, 300.0);
+            click_with(&mut harness, outside, egui::PointerButton::Primary);
+            harness.run_steps(4);
             assert_eq!(harness.state().apply.is_open(), left_out);
         }
     }
