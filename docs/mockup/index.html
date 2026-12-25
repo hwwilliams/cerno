@@ -50,7 +50,10 @@ body.full header,body.full footer,body.full #tree,body.full #thumbs{display:none
 #none{display:none;margin:auto;color:var(--dim)}
 #viewer.empty #none{display:block}
 .lab .mc{font-size:12px}
-body.full.info #ov{display:flex}
+body.info #ov{display:flex}
+body:not(.full) #ov .pos{display:none}
+body.grid:not(.full) #ov{padding:18px 8px 6px;gap:2px 10px;font-size:12px}
+body.grid:not(.full) #ov b{font-size:12px}
 #viewer.bordering #ov,#viewer.bordering #crop{display:none}
 #ov b{font-size:16px}
 #ov .pos{margin-left:auto;color:var(--dim)}
@@ -235,10 +238,6 @@ body.grid .im{aspect-ratio:3/2}
 footer{display:flex;align-items:center;background:var(--panel);border-top:1px solid var(--line);white-space:nowrap;overflow-x:auto;padding:6px 14px;gap:16px}
 #st{display:flex;align-items:baseline;gap:0;flex:0 1 auto;overflow:hidden}
 #st>*{margin-right:14px;flex:none}
-.c1{min-width:58px}
-.c2{min-width:44px}
-.c3{min-width:32px}
-.c4{min-width:58px}
 #pos{min-width:72px;text-align:right;flex:none}
 .mk{display:flex;gap:2px;flex:none}
 .mk button{min-width:34px;display:flex;align-items:center;gap:6px;padding:3px 8px;flex:none}
@@ -278,7 +277,7 @@ input[type=radio]{accent-color:#cfcfcf}
 /* side by side: captions under each picture */
 #viewer:has(#paneB:not([hidden])){background:var(--view)}
 #viewer:has(#paneB:not([hidden])) .pane img{height:calc(100% - 38px)}
-body.full.info #viewer:has(#paneB:not([hidden])) #ov{display:none}
+body.info #viewer:has(#paneB:not([hidden])) #ov{display:none}
 .pane+.pane{border-left:1px solid var(--film)}
 .lab{position:absolute;display:flex;align-items:center;white-space:nowrap;top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--dim);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}
 .pane.act .lab{top:auto;bottom:0;left:0;right:0;transform:none;border-radius:0;background:var(--panel);color:var(--ink);height:38px;padding:0 14px;font-size:13px;gap:14px;justify-content:center}
@@ -417,6 +416,10 @@ body.full #thumbs,body.full #tree{display:none}
     <h3 class="sh">Shot details</h3>
     <p class="dim note">What the overlay shows. I turns the overlay on and off.</p>
     <div id="setOv"></div>
+    <h3 class="sh">Shutter speeds are written as</h3>
+    <label class="opt" for="ssS"><input type="radio" name="ssU" id="ssS" value="s"> 1/250 s and 2.5 s</label>
+    <label class="opt" for="ssSec"><input type="radio" name="ssU" id="ssSec" value="sec"> 1/250 sec and 2.5 sec</label>
+    <label class="opt" for="ssQuote"><input type="radio" name="ssU" id="ssQuote" value="quote"> 1/250 and 2.5"</label>
     <h3 class="sh">Bursts</h3>
     <p class="dim note">An edited copy has its photo's name and more, such as DSCF0002-edit.</p>
     <label class="opt" for="copies"><input type="checkbox" id="copies"> Show edited copies as part of a burst</label>
@@ -562,7 +565,7 @@ let REC=[{name:'LECIA X',r:{film:'Classic Chrome',...RCP['Classic Chrome']}}];
 const recipeName=f=>{const x=REC.find(q=>sameRcp(q.r,rcp(f)));return x?x.name:''};
 
 /* Sample shoots: bursts of similar frames, some soft, a few RAF-only or JPG-only */
-const SS=['1/30','1/60','1/125','1/250','1/500','1/1000','1/2000','1/4000'],AP=['f/2','f/2.8','f/4','f/5.6','f/8','f/11'],ISO=[125,160,200,400,800,1600,3200],FILM=['Classic Chrome','Provia','Classic Neg.','Acros','Velvia','Eterna'];
+const SS=['2.5','1/30','1/60','1/125','1/250','1/500','1/1000','1/2000','1/4000'],AP=['f/2','f/2.8','f/4','f/5.6','f/8','f/11'],ISO=[125,160,200,400,800,1600,3200],FILM=['Classic Chrome','Provia','Classic Neg.','Acros','Velvia','Eterna'];
 function shoot(date,n,seed){
  const r=rng(seed),out=[];let num=0,sc=seed*31;
  while(out.length<n){
@@ -593,7 +596,7 @@ const byId=id=>F.find(f=>f.id===id),kids=id=>F.filter(f=>f.parent===id);
 const fpath=f=>f.parent?fpath(byId(f.parent))+'/'+f.name:f.path;
 const T=[{name:'Picks',dir:'./picks'},{name:'Family',dir:'./family'},{name:'Portfolio',dir:'~/Pictures/Portfolio'}];
 while(T.length<9)T.push({name:'',dir:''});
-const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,copies:false,last:false,del:'dot',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
+const S={setTab:'mark',ov:{file:true,kind:false,exp:true,focal:false,lens:false,rname:false,film:false,date:false},cache:{dir:'~/.cache/cerno',mb:1000},exOut:'./export',exName:'{name}_{preset}',exNum:true,artist:'',copy:'',meta:{gps:true,serial:true,model:false,lens:false,exp:false,date:false,maker:false},dim:60,flt:'all',fid:'a',i:0,full:false,layout:'strip',info:true,cmp:null,sel:new Set(),skip:new Set(),auto:true,copies:false,last:false,del:'dot',ssu:'s',crop:null,z:{s:1,x:0,y:0},undo:[],mouse:null};
 // The key list, in groups. Keys separated by two spaces show as separate key caps.
 const KEYG=[
  ['Moving around',[['←  →','Previous / next photo'],['A  D','Same as ← →'],['↑  ↓','Previous / next row in the grid'],['Home  End','First / last photo'],['G','Strip or grid'],['Ctrl/⌘ click','Select photos']]],
@@ -658,6 +661,8 @@ function scrollToCur(){
  if(S.layout==='strip')thumbs.scrollLeft=el.offsetLeft-(thumbs.clientWidth-el.offsetWidth)/2;
  else{const t=el.offsetTop,b=t+el.offsetHeight;if(t<thumbs.scrollTop+8)thumbs.scrollTop=t-8;else if(b>thumbs.scrollTop+thumbs.clientHeight-8)thumbs.scrollTop=b-thumbs.clientHeight+8}
 }
+// A shutter speed with the unit picked in Settings.
+const ssT=f=>S.ssu==='quote'?f.ss+(f.ss.includes('/')?'':'"'):`${f.ss} ${S.ssu}`;
 function renderViewer(){
  const f=cur();viewer.classList.toggle('empty',!f);
  if(!f){box.hidden=true;$('#cropbar').hidden=true;$('#zl').hidden=true;renderTools();return}
@@ -665,18 +670,18 @@ function renderViewer(){
  imgA.src=url(L);imgA.style.filter=filt(L);
  paneB.hidden=!o;$('#labA').hidden=!o;
  // Side labels: name, mark, and the exposure. A value that differs from the other side is underlined.
- const lab=(x,y)=>{const ex=[x.ss,x.ap,'ISO '+x.iso],oe=[y.ss,y.ap,'ISO '+y.iso];
+ const lab=(x,y)=>{const ex=[ssT(x),x.ap,'ISO '+x.iso],oe=[ssT(y),y.ap,'ISO '+y.iso];
   return `<b>${esc(x.id)}</b>${x.mark?`<span class="mc ${x.mark==='x'?'x':'m'}">${esc(markLabel(x.mark))}</span>`:''}<span>${ex.map((v,i)=>v!==oe[i]?`<em>${v}</em>`:`<span class="same">${v}</span>`).join('')}</span>`};
  if(o){imgB.src=url(Rt);imgB.style.filter=filt(Rt);$('#labA').innerHTML=lab(L,Rt);$('#labB').innerHTML=lab(Rt,L)}
  paneA.classList.toggle('act',!!o&&S.cmp.side==='L');paneB.classList.toggle('act',!!o&&S.cmp.side==='R');
- const ovs=S.ov,ex=[...(ovs.exp?[f.ss,f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm',ovs.lens&&'23mm f/2'].filter(Boolean).join('</span><span>');
+ const ovs=S.ov,ex=[...(ovs.exp?[ssT(f),f.ap,'ISO '+f.iso]:[]),ovs.focal&&'23mm',ovs.lens&&'23mm f/2'].filter(Boolean).join('</span><span>');
  $('#ov').innerHTML=`${ovs.file?`<b>${f.id}</b>`:''}${ovs.kind?`<span>${kindLabel(f)}</span>`:''}${ex?`<span>${ex}</span>`:''}${ovs.rname&&recipeName(f)?`<span>${esc(recipeName(f))}</span>`:''}${ovs.film?`<span>${f.film}</span>`:''}${ovs.date?`<span>${f.id.slice(0,10)} 14:${String(+f.id.slice(11,15)%60).padStart(2,'0')}</span>`:''}${f.mark?`<span class="mc ${f.mark==='x'?'x':'m'}">${esc(markLabel(f.mark))}</span>`:''}<span class="pos">${S.i+1} / ${frames().length}</span>`;
  applyZoom();renderCrop();renderBorder();renderTools();
 }
 function renderStatus(){
  const f=cur(),fs=frames();renderFilter();
  const bb=f&&burst(f);
- $('#st').innerHTML=f?`<b>${f.id}</b><span class="c1 dim">${kindLabel(f)}</span><span class="c2">${f.ss}</span><span class="c3">${f.ap}</span><span class="c4">ISO ${f.iso}</span><span class="c5">23mm</span><span>${f.film}</span>${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}`:'<span class="dim">No photo selected</span>';
+ $('#st').innerHTML=f?`${f.fd!==S.fid?`<span class="dim">in ${esc(fpath(byId(f.fd)).slice(fpath(fo()).length+1))}</span>`:''}${bb?`<span class="dim">Burst ${bb.i+1} of ${bb.n}</span>`:''}`:'<span class="dim">No photo selected</span>';
  const mb=(m,l)=>`<button type="button" data-m="${m}" title="${m==='x'?'X':m} ${esc(l)}" class="${m==='x'?'x':m?'m':'z'}${f&&(f.mark||0)===m?' on':''}"><kbd>${m==='x'?'X':m}</kbd><span>${esc(l)}</span></button>`;
  $('#mk').innerHTML=mb('x','Delete')+T.map((t,i)=>t.dir?mb(i+1,tName(i+1)):'').join('')+mb(0,'No mark')+'<span class="lit"></span>';
  const on=$('#mk .on'),lit=$('#mk .lit');lit.textContent=on?on.querySelector('span').textContent:'';lit.title=on?on.title:'';
@@ -1023,7 +1028,7 @@ function openSettings(){
  $('#setOv').innerHTML=OV.map(([k,l])=>`<label class="opt" for="o_${k}"><input type="checkbox" id="o_${k}" ${S.ov[k]?'checked':''}> ${esc(l)}</label>`).join('');
  $('#cDir').value=S.cache.dir;$('#cMb').value=S.cache.mb;
  recWork=REC.map(x=>({name:x.name,r:{...x.r}}));drawRec();
- $('#auto').checked=S.auto;$('#copies').checked=S.copies;$('#last').checked=S.last;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
+ $('#auto').checked=S.auto;$('#copies').checked=S.copies;$('#last').checked=S.last;$(S.del==='cross'?'#delCross':'#delDot').checked=true;$(`[name=ssU][value=${S.ssu}]`).checked=true;$('#dim').value=S.dim;$('#dimV').textContent=S.dim+'%';drawAdd();setTab(S.setTab);$('#dSet').showModal();$('#dSet .snav .on').focus();
 }
 const OV=[['file','File name'],['kind','File kind (RAF+JPG, JPG, RAF)'],['exp','Shutter, aperture and ISO'],['focal','Focal length'],['lens','Lens'],['rname','Recipe name, when it matches a saved recipe'],['film','Film simulation'],['date','Capture date and time']];
 let recWork=[];
@@ -1037,7 +1042,7 @@ function drawRec(){
 function drawAdd(){$('#tAdd').hidden=!$('#setBody .trow[hidden]')}
 function setTab(t){S.setTab=t;document.querySelectorAll('#dSet [data-s]').forEach(e=>e.classList.toggle('on',e.dataset.s===t));
 }
-function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.copies=$('#copies').checked;S.last=$('#last').checked;S.del=$('#delCross').checked?'cross':'dot';S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
+function saveSettings(){T.forEach((t,i)=>{t.name=$('#tn'+(i+1)).value.trim();t.dir=$('#td'+(i+1)).value.trim()});P.forEach((p,i)=>{p.name=$('#pn'+i).value.trim()||p.name;p.edge=Math.max(0,+$('#pe'+i).value||0);p.q=clamp(+$('#pq'+i).value||p.q,50,100);p.mb=Math.max(0,+$('#pm'+i).value||0)});S.exOut=$('#defOut').value.trim()||'./export';S.exName=$('#defName').value.trim()||'{name}_{preset}';S.exNum=$('#defNum').checked;S.artist=$('#defArtist').value.trim();S.copy=$('#defCopy').value.trim();META.forEach(([k])=>S.meta[k]=$('#m_'+k).checked);OV.forEach(([k])=>S.ov[k]=$('#o_'+k).checked);REC=recWork.map((x,i)=>({name:($('#rn'+i)&&$('#rn'+i).value.trim())||x.name,r:x.r}));S.cache.dir=$('#cDir').value.trim()||S.cache.dir;S.cache.mb=Math.max(100,Math.round(+$('#cMb').value)||S.cache.mb);S.auto=$('#auto').checked;S.copies=$('#copies').checked;S.last=$('#last').checked;S.del=$('#delCross').checked?'cross':'dot';S.ssu=$('[name=ssU]:checked').value;S.dim=+$('#dim').value;applyDim();$('#dSet').close();renderThumbs();renderStatus();renderViewer();toast('Settings saved.')}
 const P=[{name:'24 MP',edge:6000,q:90,mb:0},{name:'Full size',edge:0,q:85,mb:0},{name:'Under 10 MB',edge:0,q:95,mb:10},{name:'4K',edge:3840,q:90,mb:0},{name:'Share',edge:2048,q:85,mb:0},{name:'Instagram',edge:1440,q:90,mb:0}];
 const META=[['gps','GPS location'],['serial','Serial numbers of the camera and lens'],['model','Camera make and model'],['lens','Lens'],['exp','Shutter, aperture and ISO'],['date','Capture date and time'],['maker','Fujifilm maker notes, which hold the film simulation']];
 const metaLine=()=>{const on=META.filter(([k])=>S.meta[k]).map(([,l])=>/^(GPS|Fujifilm)/.test(l)?l:l[0].toLowerCase()+l.slice(1));const add=[S.artist&&'artist',S.copy&&'copyright'].filter(Boolean);return `${on.length?'Removed: '+on.join(', ')+'.':'Nothing is removed.'}${S.meta.gps?'':' GPS location is kept.'}${add.length?' Adds '+add.join(' and ')+'.':''} Change this in Settings.`};

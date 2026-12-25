@@ -44,13 +44,13 @@ pub fn lit(mark: Option<&Mark>, targets: &[MoveTarget]) -> Option<MarkKey> {
     }
 }
 
-/// The width the keys may take, for each way they show.
+/// The width the keys may take.
 pub struct Room {
     /// When every key has its name.
     pub named: f32,
     /// When only the lit one's name shows, after the last key.
     pub short: f32,
-    /// When only the lit one shows. The photo's name gives way to it.
+    /// When only the lit one shows.
     pub lit_only: f32,
 }
 
@@ -231,24 +231,16 @@ fn form(keys: &[Key], room: &Room) -> (Form, f32) {
 pub struct MarkKeys {
     keys: Vec<Key>,
     form: Form,
-    width: f32,
-    /// Whether the photo's place shows beside them.
-    pub has_place: bool,
+    /// The width they take, whichever is lit.
+    pub width: f32,
 }
 
 impl MarkKeys {
-    /// Lays out a key for each of `targets` in use, and X and 0, for `room`. The photo's place, `place`
-    /// wide, takes its room from the photo's shot details. It's left out where it would take room from
-    /// the photo's name, so the keys are the same with it and without it.
-    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room, place: f32) -> MarkKeys {
+    /// Lays out a key for each of `targets` in use, and X and 0, for `room`.
+    pub fn new(ui: &egui::Ui, targets: &[MoveTarget], room: &Room) -> MarkKeys {
         let keys = keys(ui, targets);
         let (form, width) = form(&keys, room);
-        MarkKeys {
-            keys,
-            form,
-            width,
-            has_place: width + place <= room.short,
-        }
+        MarkKeys { keys, form, width }
     }
 }
 
@@ -385,40 +377,6 @@ mod tests {
         assert_eq!(cap, Form::LitCap);
         assert!(narrowest < alone);
         assert_eq!(of(&six, f32::INFINITY).0, Form::Short);
-    }
-
-    #[test]
-    fn the_keys_are_the_same_with_the_photos_place_and_it_leaves_the_name_its_room() {
-        let targets: Vec<_> = (1..=5)
-            .map(|i| target(&format!("Name {i}"), &format!("./{i}")))
-            .collect();
-        const PLACE: f32 = 60.0;
-        let mut seen = Vec::new();
-        in_a_window(|ui| {
-            for width in (50..1200).rev().step_by(5).map(|width| width as f32) {
-                // The photo's name takes 80, and its details 200.
-                let room = Room {
-                    named: width - 280.0,
-                    short: width - 80.0,
-                    lit_only: width,
-                };
-                let [without, with] =
-                    [0.0, PLACE].map(|place| MarkKeys::new(ui, &targets, &room, place));
-                assert_eq!((with.form, with.width), (without.form, without.width));
-                assert_eq!(with.has_place, with.width + PLACE + 80.0 <= width);
-                seen.push((with.form, with.has_place));
-            }
-        });
-        seen.dedup();
-        let expected = [
-            (Form::Named, true),
-            (Form::Short, true),
-            (Form::Short, false),
-            (Form::LitOnly, true),
-            (Form::LitOnly, false),
-            (Form::LitCap, false),
-        ];
-        assert_eq!(seen, expected);
     }
 
     #[test]

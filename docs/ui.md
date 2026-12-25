@@ -7,7 +7,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
 - **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
-- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the file name, the file kind, each shot detail and the photo's place in the view have a fixed slot. They stay put while stepping. The name's slot fits the widest name in view, up to a limit, and a longer name pushes the text after it along. A text too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
+- **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface.
 - **Nothing covers the photo while you edit or compare** (D-113). The crop bar and the border bar take the place of the strip. Side by side captions sit under the pictures.
 
 ## Views
@@ -53,7 +53,7 @@ The tree of a folder starts at its top. The one exception is the last folder wit
 - A folder's count in the tree includes its subfolders.
 - The export folder set in Settings is in the tree. The folders above it leave its photos out of their views and counts (D-31).
 - The top bar gives the folder's path, the number of photos, and how many subfolders the view includes.
-- The status bar names the subfolder of a photo that isn't directly in the selected folder.
+- The status bar names the subfolder of a photo that isn't directly in the selected folder, such as "in day1".
 - Marking, applying and clearing all work on the photos in view.
 - Selecting a folder returns to the photo last viewed in it (D-104).
 - Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
@@ -105,7 +105,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │ Show        │ [ ][ ][■][ ][✕][ ][ ][ ]  thumbnails    │
 │ [Apply]     │ 31 32 33 34 35 36 2 Family              │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
+│                    [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -121,7 +121,7 @@ A drag with the middle button pans whenever the photo is zoomed in, in every mod
 │   preview   │ 43  44  45  46  47  48                  │
 │  (selected) │                                         │
 ├─────────────┴─────────────────────────────────────────┤
-│ DSCF1234  RAF+JPG  [X] Delete [1] Picks [0]  31 of 48 │
+│                    [X] Delete [1] Picks [0]  31 of 48 │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -134,19 +134,29 @@ The status bar has a key for each mark: X Delete, one for each move target, and 
 - A click on a key does what the key does.
 - Hovering over a key without its name, or over a name that is cut, shows the key and its whole name.
 - The keys sit near the right end of the bar, before the photo's place. They take the same width for every photo, so stepping doesn't move the text beside them (D-110).
-- In a window too narrow for all the keys, only the lit one shows. In a narrower one still, it has no name.
-- When no target has the mark's folder, no key is lit (D-121). The photo's text then says where it moves to, after the shot details. A narrow window cuts that short, but the line under the thumbnail still shows the folder.
+- In a window too narrow for all the keys beside the photo's place and notes, only the lit one shows. In a narrower one still, it has no name.
+- When no target has the mark's folder, no key is lit (D-121). The status bar then says where the photo moves to, after [its other notes](#notes-about-the-photo). A narrow window cuts that short or leaves it out, but the line under the thumbnail still shows the folder.
 - No key is lit until Cerno has read the photo's mark, or when it can't be read.
 
 The current photo's place in the view comes after the keys, such as "31 of 48" (#313).
 - It counts the photos shown. With a filter on, those are only the photos that the filter shows. When no photo shows, there's no place.
 - It takes the same width for every photo in the folder, whatever the filter shows. So the keys stay where they are while stepping.
-- It takes its room from the photo's shot details, which are cut short in a narrow window. The keys show as much as they would without it.
-- It's left out where the photo's file name has no room beside it. That happens when many keys show in a narrow window, or when the filter's name, the count of selected photos or an export takes room too. When only the lit key shows, there can be room for the place again.
+- It gets its room before the names of the keys, and before the keys that aren't lit (D-179). In a narrow window, the filter's name gives way to it too. The top bar still has that name.
+- It's left out only where it has no room beside the lit key. That can happen when a narrow window also shows the count of selected photos and an export.
+
+#### Notes about the photo
+
+The left end of the status bar has what the [shot details](#shot-details) don't say about the current photo (D-179). Most photos have none of these notes, and the space is then empty.
+- The photo's subfolder comes first, such as "in day1".
+- Its place in its burst comes next, such as "Burst 2 of 5". A photo with a duplicate name has the warning "duplicate name, not paired" there instead, in orange and with a triangle (D-72, D-109).
+- A mark that no key is lit for comes last (D-121).
+- Each note starts at the same place for every photo in the folder. So a note that shows for two photos stays where it is while stepping between them.
+- The names of the mark keys leave room for the subfolder, the burst and the warning. The keys that aren't lit leave enough to show each of these cut short.
+- In a narrow window, the last note is cut short first, and the subfolder next. Hovering over a note that is cut shows all of it.
 
 ### Bursts and brackets
 
-Frames from one burst or bracket share a line under their thumbnails, in both layouts (D-99). The status bar shows a grouped frame's place after the exposure, such as "Burst 2 of 5".
+Frames from one burst or bracket share a line under their thumbnails, in both layouts (D-99). The status bar shows a grouped frame's place, such as "Burst 2 of 5".
 
 - The place counts the frames that are in the folder. When the second of three frames was deleted, the third is "Burst 2 of 2".
 - The filter doesn't change a group. The place still counts the hidden frames, and the line runs under the frames that show.
@@ -212,7 +222,7 @@ Each entry appears once for each file of the photo, so a pair lists its RAF and 
 │                                                  100% │ ← only while zoomed
 │              picture fills the window                 │
 │                                                       │
-│ DSCF1234  1/250  f/2.8  ISO 400     Delete   31 of 48 │ ← overlay, can be hidden
+│ DSCF1234  1/250 s  f/2.8  ISO 400   Delete   31 of 48 │ ← overlay, can be hidden
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -224,11 +234,10 @@ While an export runs, a slim bar along the bottom of full view shows its count a
 
 ### Shot details
 
-The status bar shows the current photo's file name, file kind, shutter, aperture and ISO. A detail the photo doesn't have leaves its slot empty.
-
-The overlay is light text along the bottom of the picture, on a dark shade that fades out above it. It shows in the browser view and in full view.
+The shot details are the one place that shows the current photo's file name and exposure (D-179). They're an overlay of light text along the bottom of the picture, on a dark shade that fades out above it. The overlay shows in the browser view and in full view.
 - It is on when Cerno starts, and I turns it off and on.
 - Settings picks its details (D-117). A detail the photo doesn't have is left out.
+- The shutter speed shows with its unit, such as "1/250 s" or "2.5 s". Settings can write it in two other ways (D-178).
 - The photo's mark sits at the right end of the last line.
 - In full view, the photo's place in the view comes after the mark, such as "31 of 48" (#339). Its text is dimmer than the details, as in the status bar. Full view has no status bar, so the overlay shows the place there. It counts the photos as [the status bar does](#browser-view-grid-layout-faststone-style). It stays where it is while stepping, whether the photo has a mark or not. It gets a line of its own when it has no room beside the details.
 - The mark and the place show even when Settings has no detail picked.
@@ -426,7 +435,7 @@ Settings opens on the section used last. A list on the left switches between sev
 | Section | What it holds |
 |---|---|
 | Marking | Move targets 1–9, each with a name and a folder (D-41). The folder is typed, or picked with a Browse button. Empty targets after the last one in use stay hidden until "Add a target". Whether to go to the next photo after marking. How a photo marked for delete shows: a red dot in its corner, which is the default, or a red cross over the photo (D-111). |
-| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
+| Viewing | Darkness outside the crop, from 0% to 100% (D-40). Which shot details the overlay shows: file name, file kind, shutter, aperture and ISO, focal length, lens, recipe name, film simulation, and capture date and time. The file name, shutter, aperture and ISO show by default (D-117). How shutter speeds are written: "1/250 s" and "2.5 s", which is the default, "1/250 sec" and "2.5 sec", or `1/250` and `2.5"` (D-178). Whether the focus point shows when Cerno starts, on by default (D-98). Whether to sharpen developed raws, on by default (D-108). Whether to show edited copies as part of a burst, off by default (D-131). Whether Cerno opens the last folder when it starts, off by default (D-77). The language of Cerno's text, which is the system's by default (D-133). |
 | Export | Size presets, each with a name, a long side in pixels, a JPEG quality and an optional maximum file size (D-48, D-49). The default output folder and file-name pattern, which the export dialog starts from. Whether to add a number to the end when file names repeat, on by default (D-46). |
 | Metadata | What to remove from exported files: GPS location and the serial numbers of the camera and lens (both on by default), camera make and model, lens, shutter, aperture and ISO, capture date and time, and the Fujifilm maker notes (D-12). An artist name and a copyright line to add (D-52). Export refuses either one when it's longer than 1,000 characters (D-139). |
 | Recipes | Named film recipes, each listed with its settings (D-58). The current photo's settings, with a button that saves them as a new recipe under a name you type. The button hides when the photo already matches a saved recipe. |

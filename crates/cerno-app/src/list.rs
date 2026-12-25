@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::{
-    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, Unwatched,
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, ShutterUnit,
+    Unwatched,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -67,9 +68,6 @@ pub fn rows_leaving_out(scanned: &Scanned, folder: &Path, export: &ExportFolder)
         })
         .collect()
 }
-
-/// Every kind, for the space that the widest of their labels takes.
-pub const KINDS: [Kind; 3] = [Kind::RafJpg, Kind::Raf, Kind::Jpg];
 
 pub fn kind_label(kind: Kind) -> &'static str {
     match kind {
@@ -219,28 +217,25 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The shutter speed, the aperture and the ISO, such as "1/250", "f/2.8" and "ISO 400".
-pub fn exposure(details: &ShotDetails) -> [Option<String>; 3] {
-    [
-        details.shutter_text(),
-        details.aperture_text(),
-        details.iso_text(),
-    ]
-}
-
 /// The texts the overlay shows for the details `picked` in Settings, in their order (D-117). A detail
-/// the photo doesn't have, or that hasn't loaded, is left out.
+/// the photo doesn't have, or that hasn't loaded, is left out. The shutter speed is written with
+/// `unit`.
 pub fn overlay(
     row: &Row,
     details: Option<&ShotDetails>,
     picked: &BTreeSet<Detail>,
+    unit: ShutterUnit,
 ) -> Vec<(Detail, String)> {
     let unknown = ShotDetails::default();
     let details = details.unwrap_or(&unknown);
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
-        Detail::Exposure => exposure(details).to_vec(),
+        Detail::Exposure => vec![
+            details.shutter_text(unit),
+            details.aperture_text(),
+            details.iso_text(),
+        ],
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
@@ -250,18 +245,13 @@ pub fn overlay(
     picked.iter().flat_map(known).collect()
 }
 
-/// What the status bar says about the current photo after its name, kind and exposure, which have
-/// slots for every photo, and before its mark.
-pub fn status_notes(row: &Row) -> Vec<String> {
-    let mut notes = Vec::new();
-    if let Some(sub) = &row.subfolder {
-        notes.push(format!("in {}", sub.display()));
-    }
-    if row.duplicate {
-        notes.push("duplicate name, not paired".to_string());
-    }
-    notes
+/// What the status bar says about a photo in `subfolder`, such as "in card2".
+pub fn subfolder_note(subfolder: &Path) -> String {
+    format!("in {}", subfolder.display())
 }
+
+/// What the status bar says about a duplicate.
+pub const DUPLICATE: &str = "duplicate name, not paired";
 
 /// A mark, in words.
 pub fn mark_label(mark: &Mark) -> String {
@@ -374,17 +364,22 @@ mod tests {
             ..Default::default()
         };
         let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
-            let texts = overlay(row, details, &picked.iter().copied().collect());
+            let texts = overlay(
+                row,
+                details,
+                &picked.iter().copied().collect(),
+                ShutterUnit::S,
+            );
             let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
             texts.join(", ")
         };
         assert_eq!(
             texts(Some(&details), &Detail::ALL),
-            "a, RAF+JPG, 1/250, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
+            "a, RAF+JPG, 1/250 s, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
         );
         details.aperture = None;
         let picked = [Detail::Lens, Detail::Exposure];
-        assert_eq!(texts(Some(&details), &picked), "1/250, ISO 400, XF23mmF2");
+        assert_eq!(texts(Some(&details), &picked), "1/250 s, ISO 400, XF23mmF2");
         // Not loaded yet.
         assert_eq!(texts(None, &Detail::ALL), "a, RAF+JPG");
         assert_eq!(texts(Some(&details), &[]), "");
@@ -449,26 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn the_status_names_the_subfolder_and_a_duplicate() {
-        let mut row = Row {
-            key: "/s/DSCF0001.JPG".into(),
-            name: "DSCF0001".into(),
-            kind: Kind::RafJpg,
-            subfolder: None,
-            duplicate: false,
-            photo: cerno_core::pair(["/s/DSCF0001.JPG".into()]).remove(0),
-        };
-        assert!(status_notes(&row).is_empty());
-        row.subfolder = Some("card2/late".into());
-        row.kind = Kind::Jpg;
-        row.duplicate = true;
-        assert_eq!(
-            status_notes(&row),
-            ["in card2/late", "duplicate name, not paired"]
-        );
-    }
-
-    #[test]
     fn a_names_end_is_its_last_four_characters() {
         assert_eq!(name_end("DSCF0031"), "0031");
         assert_eq!(name_end("0031"), "0031");
@@ -495,7 +470,7 @@ mod tests {
 
     #[test]
     fn only_a_photo_with_one_file_has_a_kind_badge() {
-        let badges = KINDS.map(kind_badge);
+        let badges = [Kind::RafJpg, Kind::Raf, Kind::Jpg].map(kind_badge);
         assert_eq!(badges, [None, Some("RAF"), Some("JPG")]);
     }
 
