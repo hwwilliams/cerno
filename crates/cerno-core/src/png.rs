@@ -9,16 +9,18 @@ use png::{ColorType, Decoder, Transformations};
 use crate::flat::{Channels, Decoded};
 use crate::picture::{invalid, pixel_count};
 use crate::thumb::Rgb;
+use crate::view_only::For;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The picture in the PNG at `path`, at its full size, and the orientation to turn it by. An animated PNG gives the picture that
-/// programs without animation show, which is most often its first frame.
-pub(crate) fn whole(path: &Path) -> io::Result<(Rgb, u16)> {
-    decode(File::open(path)?).map_err(invalid)
+/// The picture in the PNG at `path`, at its full size, and the orientation to turn it by. An
+/// animated PNG gives the picture that programs without animation show, which is most often its
+/// first frame.
+pub(crate) fn whole(path: &Path, whom: For) -> io::Result<(Rgb, u16)> {
+    decode(File::open(path)?, whom).map_err(invalid)
 }
 
-fn decode(file: File) -> Result<(Rgb, u16), Error> {
+fn decode(file: File, whom: For) -> Result<(Rgb, u16), Error> {
     // Its own limit of 64 MB covers what the decoder takes for itself, such as a colour profile.
     // The picture isn't part of that, so its size is checked here.
     let mut decoder = Decoder::new(BufReader::new(file));
@@ -27,7 +29,7 @@ fn decode(file: File) -> Result<(Rgb, u16), Error> {
     decoder.set_transformations(Transformations::normalize_to_color8());
     let header = decoder.read_header_info()?;
     let (width, height) = (header.width, header.height);
-    pixel_count(width as usize, height as usize)?;
+    let _turn = whom.turn(pixel_count(width as usize, height as usize)?);
     let mut reader = decoder.read_info()?;
     let size = reader
         .output_buffer_size()
@@ -45,7 +47,7 @@ fn decode(file: File) -> Result<(Rgb, u16), Error> {
         ColorType::GrayscaleAlpha => Channels::GrayAlpha,
         ColorType::Rgb => Channels::Rgb,
         ColorType::Rgba => Channels::Rgba,
-        ColorType::Indexed => return Err("the palette has no colours".into()),
+        ColorType::Indexed => return Err("the palette is still packed".into()),
     };
     let decoded = Decoded {
         width,
@@ -79,7 +81,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.png");
         std::fs::write(&path, bytes).unwrap();
-        Ok(view_only::picture(Format::Png, &path, Size::long_side(100))?.rgb)
+        Ok(view_only::picture(Format::Png, &path, Size::long_side(100), For::Picture)?.rgb)
     }
 
     /// A PNG whose header is `info`, holding `data`.
@@ -187,6 +189,17 @@ mod tests {
         assert_eq!((rgb.width, rgb.height), (1, 2));
         assert_eq!(rgb.pixels, [BLUE, RED].concat());
         assert_eq!(turned(99).pixels, [RED, BLUE].concat());
+
+        // The EXIF can come after the picture too.
+        let mut late = Vec::new();
+        let mut encoder = Encoder::new(&mut late, 2, 1);
+        encoder.set_color(ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[RED, BLUE].concat()).unwrap();
+        let exif = exif_block(&[(Tag::Orientation, Value::Short(vec![8]))]);
+        writer.write_chunk(::png::chunk::eXIf, &exif).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(read(&late).unwrap().pixels, [BLUE, RED].concat());
     }
 
     #[test]
