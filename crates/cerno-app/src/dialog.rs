@@ -39,20 +39,31 @@ pub fn show<T>(
 
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
 /// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
-/// behind it. A focus the user moved elsewhere stays. `waiting` holds whether `finish` was off in the
-/// last frame, so `back` may have the focus in its place.
+/// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. `on_back`
+/// holds whether `back` has the focus only because this put it there.
 pub fn focus_finish(
     ui: &egui::Ui,
-    waiting: &mut bool,
+    on_back: &mut bool,
     ready: bool,
     (finish, back): (&egui::Response, &egui::Response),
 ) {
     let focus = ui.ctx().memory(egui::Memory::focused);
-    let was_waiting = std::mem::replace(waiting, !ready);
-    if ready && (focus.is_none() || was_waiting && focus == Some(back.id)) {
+    *on_back &= focus == Some(back.id);
+    if ready && (focus.is_none() || *on_back) {
         finish.request_focus();
+        *on_back = false;
     } else if !ready && focus.is_none_or(|id| id == finish.id) {
         back.request_focus();
+        *on_back = true;
+    }
+}
+
+/// Takes the keyboard focus off `back` when `focus_finish` put it there. Call it in place of that one
+/// while Enter shouldn't leave the dialog. Then no button has the focus, unless the user moves it.
+pub fn focus_nothing(ui: &egui::Ui, on_back: &mut bool, back: &egui::Response) {
+    let focus = ui.ctx().memory(egui::Memory::focused);
+    if std::mem::take(on_back) && focus == Some(back.id) {
+        back.surrender_focus();
     }
 }
 

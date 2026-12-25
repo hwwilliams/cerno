@@ -584,8 +584,8 @@ struct Open {
     start: Picked,
     /// A click outside found changes, so the dialog asks to export or cancel (D-39).
     ask: bool,
-    /// Export was off in the last frame, so Cancel may have the keyboard focus in its place.
-    waiting: bool,
+    /// Cancel has the keyboard focus in place of Export, and the user didn't move it there.
+    on_cancel: bool,
     /// The photos were picked in the dialog. Until they are, they follow what the window offers first.
     chosen: bool,
     /// A text field had the keyboard focus last, and nothing else has had it since.
@@ -678,7 +678,7 @@ impl ExportDialog {
                 start: picked.clone(),
                 picked,
                 ask: false,
-                waiting: false,
+                on_cancel: false,
                 chosen: false,
                 in_field: false,
                 field_now: false,
@@ -996,9 +996,9 @@ impl Open {
                 self.in_field = false;
             }
             if ready || !self.in_field {
-                dialog::focus_finish(ui, &mut self.waiting, ready, (&export, &cancel));
+                dialog::focus_finish(ui, &mut self.on_cancel, ready, (&export, &cancel));
             } else {
-                self.waiting = true;
+                dialog::focus_nothing(ui, &mut self.on_cancel, &cancel);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());

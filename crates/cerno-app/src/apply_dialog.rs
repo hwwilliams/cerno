@@ -53,8 +53,10 @@ struct Open {
     marked_from: Option<(Option<Instant>, u64)>,
     /// A click outside found changes, so the dialog asks to apply or go back (D-39).
     ask: bool,
-    /// Apply was off in the last frame, so Back may have the keyboard focus in its place.
-    waiting: bool,
+    /// Every photo and mark was known at some time since the dialog opened.
+    was_known: bool,
+    /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
+    on_back: bool,
     run: Option<Run>,
 }
 
@@ -564,7 +566,14 @@ impl Open {
             if back.clicked() {
                 clicked = Some(Click::Back);
             }
-            dialog::focus_finish(ui, &mut self.waiting, ready, (&apply, &back));
+            // While a mark is read again, Enter on Back would throw away what was left out.
+            let again = self.was_known || self.live.plan.groups().iter().any(Group::is_reading);
+            if waiting && again {
+                dialog::focus_nothing(ui, &mut self.on_back, &back);
+            } else {
+                dialog::focus_finish(ui, &mut self.on_back, ready, (&apply, &back));
+            }
+            self.was_known |= !waiting;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.shrink_clip_rect(ui.max_rect());
                 if waiting {
