@@ -101,8 +101,9 @@ pub enum LeftOut {
 pub(crate) struct Shape {
     pub width: u32,
     pub height: u32,
-    /// Whether the export turned the picture from the way it was stored.
-    pub turned: bool,
+    /// Whether the export turned or cropped the picture, so a point on the stored photo is somewhere
+    /// else on it.
+    pub moved: bool,
 }
 
 /// The EXIF block for an exported file, from its TIFF header on, and what it left out. `camera` is
@@ -294,7 +295,7 @@ fn copied_fields(
 ) -> Vec<Field> {
     let side = |tag| exif.get_field(tag, In::PRIMARY)?.value.get_uint(0);
     let camera_size = side(Tag::PixelXDimension).zip(side(Tag::PixelYDimension));
-    let same_picture = !shape.turned && camera_size == Some((shape.width, shape.height));
+    let same_picture = !shape.moved && camera_size == Some((shape.width, shape.height));
     let wanted = |field: &Field| match group(field.tag) {
         Some(Group::Removable(kinds)) => !kinds.iter().any(|m| remove.contains(m)),
         Some(Group::Kept) => true,
@@ -476,7 +477,7 @@ mod tests {
     const SHRUNK: Shape = Shape {
         width: 300,
         height: 200,
-        turned: false,
+        moved: false,
     };
 
     fn removing(remove: &[Metadata]) -> MetadataChoices {
@@ -630,10 +631,10 @@ mod tests {
     #[test]
     fn positions_stay_only_on_the_cameras_own_picture() {
         let camera = camera_block();
-        let shape = |width, height, turned| Shape {
+        let shape = |width, height, moved| Shape {
             width,
             height,
-            turned,
+            moved,
         };
         for (shape, kept) in [
             (shape(600, 400, false), true),

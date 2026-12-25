@@ -8,6 +8,7 @@ use std::time::Instant;
 use turbojpeg::{Image, PixelFormat, ScalingFactor};
 
 use crate::colour::to_srgb;
+use crate::crop::Cut;
 use crate::develop::{cut_to_shape, develop_raw};
 use crate::pairing::Photo;
 use crate::preview::{
@@ -25,6 +26,10 @@ pub const MOST_PIXELS: usize = 8192 * 8192;
 /// 65,535 px a side, which even at 1/8 would fill `MOST_PIXELS`, so a small file made to use up
 /// memory is refused here instead. The biggest camera JPEGs, about 100 MP, fit with room to spare.
 const MOST_JPEG_PIXELS: usize = 16_384 * 16_384;
+
+/// The most pixels an export may decode a JPEG to. The biggest camera JPEGs fit whole, since a small
+/// crop of one needs the photo at nearly its own size.
+pub(crate) const MOST_EXPORT_PIXELS: usize = 16_384 * 8192;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -181,7 +186,13 @@ fn develop(photo: &Photo, wanted: Size, sharpened: bool) -> io::Result<Picture> 
         bigger,
         full,
     } = raf_sizes(raf, shown_orientation(photo))?;
-    let rgb = develop_raw(raf, &preview, (w, h), wanted.long(full), sharpened)?;
+    let rgb = develop_raw(
+        raf,
+        &preview,
+        (w, h),
+        &Cut::whole(wanted.long(full)),
+        sharpened,
+    )?;
     Ok(Picture {
         rgb,
         full,
@@ -233,22 +244,25 @@ fn whole(jpg: &Path, turned: Option<u16>, wanted: Size) -> io::Result<Picture> {
 /// The picture to copy from `file`, which is one of the photo's (D-183): the whole of it, in sRGB and
 /// turned the way the photo shows. A RAF gives its preview, which keeps the film simulation.
 pub fn picture_to_copy(photo: &Photo, file: &Path) -> io::Result<Rgb> {
-    let whole = Size::long_side(u32::MAX);
     if let Some((format, path)) = photo.view_only() {
-        return view_only::picture(format, path, whole, For::Picture).map(|picture| picture.rgb);
+        return view_only::picture(format, path, Size::long_side(u32::MAX), For::Picture)
+            .map(|picture| picture.rgb);
     }
     let jpeg = if photo.raf() == Some(file) {
         raf_preview(file)?
     } else {
         whole_jpeg(file)?
     };
-    srgb_picture(&jpeg.turned_by(turn_of(photo)), whole)
+    srgb_picture(
+        &jpeg.turned_by(turn_of(photo)),
+        &Cut::whole(u32::MAX),
+        MOST_PIXELS,
+    )
 }
 
-/// The JPEG's picture at the `wanted` size, upright and in sRGB.
-pub(crate) fn srgb_picture(jpeg: &Preview, wanted: Size) -> io::Result<Rgb> {
-    let full = upright(size(jpeg).map_err(invalid)?, jpeg.orientation);
-    let mut rgb = picture(jpeg, wanted.long(full)).map_err(invalid)?;
+/// The JPEG's picture as `cut` says, upright and in sRGB. It may decode to at most `most` pixels.
+pub(crate) fn srgb_picture(jpeg: &Preview, cut: &Cut, most: usize) -> io::Result<Rgb> {
+    let mut rgb = picture_within(jpeg, cut, most).map_err(invalid)?;
     to_srgb(&mut rgb, &jpeg.jpeg);
     Ok(rgb)
 }
@@ -256,8 +270,13 @@ pub(crate) fn srgb_picture(jpeg: &Preview, wanted: Size) -> io::Result<Rgb> {
 /// The number of pixels in a `width` × `height` picture. An error when it has none, or more than
 /// `MOST_PIXELS`.
 pub(crate) fn pixel_count(width: usize, height: usize) -> Result<usize, Error> {
+    pixel_count_within(width, height, MOST_PIXELS)
+}
+
+/// What `pixel_count` gives, with `most` in place of `MOST_PIXELS`.
+fn pixel_count_within(width: usize, height: usize, most: usize) -> Result<usize, Error> {
     (width.checked_mul(height))
-        .filter(|&n| n > 0 && n <= MOST_PIXELS)
+        .filter(|&n| n > 0 && n <= most)
         .ok_or_else(|| "the picture is empty, or too big to load whole".into())
 }
 
@@ -297,6 +316,12 @@ pub(crate) fn size(preview: &Preview) -> Result<(u32, u32), Error> {
 /// The JPEG's picture, `long` px on its long side or its own size when smaller, turned upright by
 /// its orientation.
 pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
+    picture_within(preview, &Cut::whole(long), MOST_PIXELS)
+}
+
+/// What `picture` gives, of the part that `cut` keeps, for a JPEG that may decode to at most `most`
+/// pixels.
+fn picture_within(preview: &Preview, cut: &Cut, most: usize) -> Result<Rgb, Error> {
     let mut d = decompressor()?;
     let header = d.read_header(&preview.jpeg)?;
     if header.width.saturating_mul(header.height) > MOST_JPEG_PIXELS {
@@ -306,10 +331,10 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
     let factor = if header.is_lossless {
         ScalingFactor::ONE
     } else {
-        scale_for(header.width.max(header.height), long)
+        scale_for(header.width.max(header.height), cut.long())
     };
     let header = header.scaled(factor);
-    let count = pixel_count(header.width, header.height)?;
+    let count = pixel_count_within(header.width, header.height, most)?;
     d.set_scaling_factor(factor)?;
     let mut pixels = vec![0u8; count * 3];
     d.decompress(
@@ -327,7 +352,7 @@ pub(crate) fn picture(preview: &Preview, long: u32) -> Result<Rgb, Error> {
         height: u32::try_from(header.height)?,
         pixels,
     };
-    decoded.shrunk_and_turned(long, preview.orientation)
+    decoded.cut_and_turned(cut, preview.orientation)
 }
 
 #[cfg(test)]

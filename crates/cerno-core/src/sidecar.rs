@@ -71,6 +71,17 @@ pub(crate) fn turn_of(photo: &Photo) -> Option<u16> {
     shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
+/// The orientation that `turn_of` gives, and the crop in the sidecar, which is read once for both. A
+/// sidecar that can't be read is an error here, since the photo might have a crop.
+pub(crate) fn turn_and_crop(photo: &Photo) -> io::Result<(Option<u16>, Option<SavedCrop>)> {
+    let saved = read_sidecar(photo).map_err(|e| {
+        let why = format!("its crop isn't known, since its sidecar can't be read: {e}");
+        io::Error::new(e.kind(), why)
+    })?;
+    let turn = (saved.orientation).or_else(|| camera_orientation(photo).ok());
+    Ok((turn, saved.crop))
+}
+
 /// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor
 /// has a view-only file (D-180).
 pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
@@ -660,7 +671,7 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "needs exiftool, and the owner's sample photos, which git doesn't hold"]
-    fn exiftool_reads_the_turn() {
+    fn exiftool_reads_the_turn_and_the_crop() {
         let samples = cerno_test_files::sample_folder();
         let tmp = folder(&[]);
         // A copy, since the samples are never written next to.
@@ -680,6 +691,25 @@ pub(crate) mod tests {
         turn_photo(&photo(tmp.path(), "a"), Turn::Right).unwrap();
         let sidecar = tmp.path().join("a.xmp");
         assert_eq!(exiftool("-XMP-tiff:Orientation", &sidecar), "6");
+        let crop = Crop::new([0.1, 0.25, 0.654_321, 1.0]);
+        write_crop(&photo(tmp.path(), "a"), crop).unwrap();
+        for (tag, value) in [
+            ("-XMP-crs:HasCrop", "1"),
+            ("-XMP-crs:CropLeft", "0.1"),
+            ("-XMP-crs:CropTop", "0.25"),
+            ("-XMP-crs:CropRight", "0.654321"),
+            ("-XMP-crs:CropBottom", "1"),
+            ("-XMP-crs:CropAngle", "0"),
+            ("-XMP-tiff:Orientation", "6"),
+        ] {
+            let read = exiftool(tag, &sidecar);
+            let read = read.replace("True", "1");
+            assert_eq!(
+                read.parse::<f64>().ok(),
+                value.parse().ok(),
+                "{tag}: {read}"
+            );
+        }
     }
 
     #[test]
