@@ -87,7 +87,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-67 | A photo with only a RAF exports from the RAF's 4416 px preview when the chosen size is no larger, which keeps the camera's look and film simulation. That covers every preset except Full size and 24 MP. Bigger exports, and zooming in past the preview, develop the raw with a tone curve and the DR brightness added (D-106). The developed raw has no film simulation. |
 | D-68 | The UI is built with egui (D-19). In the spike both egui and iced were smooth for the views as designed, and egui used about half the memory. It drops one frame when a 40 MP photo first shows at 100% zoom. The numbers are under [Findings](#findings-from-the-sample-files-x100vi). |
 | D-69 | Recipe matching (D-58) compares D-Range Priority along with the other recipe settings. It ignores Smooth Skin. |
-| D-70 | `.jpeg` counts as a JPEG extension, like `.jpg`. Extensions match in any case. |
+| D-70 | `.jpeg`, `.jpe` and `.jfif` count as JPEG extensions, like `.jpg`. Some browsers save a JPEG as `.jfif` (user, 2026-12-25). Extensions match in any case. |
 | D-71 | A RAF and a JPEG pair only when their base names match exactly, letter case included. `DSCF1234.RAF` and `dscf1234.jpg` are two photos. |
 | D-72 | When two RAFs or two JPEGs in one folder share a base name (`x.jpg` and `x.JPG`, or `x.jpg` and `x.jpeg`), the first in byte order pairs. Byte order puts capitals first. The other shows as a photo of its own with no sidecar, and the status bar warns about it. The others come right after the photo that paired, the RAFs first, each in byte order. |
 | D-73 | Files whose names start with a dot are hidden and never count as photos or sidecars. That leaves out the `._DSCF0001.JPG` files macOS writes on memory cards. |
@@ -224,7 +224,8 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Border, with shot details as text (D-56) |
 | Next | Open a photo in Cerno from the file manager (D-176) |
 | Next | GIF, PNG, WebP and SVG files as still pictures, to look at only (D-180) |
-| Next | BMP and ICO files, to look at only, and JPEGs whose names end in `.jfif` or `.jpe` |
+| Next | JPEGs whose names end in `.jfif` or `.jpe` (D-70) |
+| Next | BMP and ICO files, to look at only |
 | Later | Ratings and color labels |
 | Later | Collage: combine the selected photos into one image |
 | Later | Border text beside the photo, in a wide left or right border |

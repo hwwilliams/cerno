@@ -936,7 +936,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // A RAF with no JPEG or sidecar yet.
         let p = photo(tmp.path(), &[("a.raf", raf_with(&solid_jpeg(60, 40, RED)))]);
-        for name in ["a.jpg", "a.JPG", "a.jpeg", "a.xmp", "a.XMP", "a.RAF"] {
+        for name in [
+            "a.jpg", "a.JPG", "a.jpeg", "a.jfif", "a.xmp", "a.XMP", "a.RAF",
+        ] {
             for if_taken in [IfTaken::Keep, IfTaken::Replace] {
                 let to = tmp.path().join(name);
                 let e = export_to(&p, &sized(None, false), &to, if_taken).unwrap_err();
