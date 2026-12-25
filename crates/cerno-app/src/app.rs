@@ -2842,9 +2842,7 @@ impl App {
         self.apply.close();
         self.clear.close();
         self.export.close();
-        if !self.installing.state().is_running() {
-            self.update_dialog.close();
-        }
+        self.update_dialog.close(self.installing.state());
         self.updated.close_dialog();
         self.menu.close();
     }
@@ -7308,11 +7306,11 @@ mod tests {
 
     /// Asks the window for `path`, dropped on it or sent by a later start (D-140, D-161). A Mac sends
     /// what's dropped on the Dock icon the same way as a later start (D-160).
-    fn ask_for(harness: &mut Harness<'_, App>, mailbox: &Mailbox, path: &Path, dropped: bool) {
+    fn ask_for(harness: &mut Harness<'_, App>, path: &Path, dropped: bool) {
         if dropped {
             drop_on(harness, &[path]);
         } else {
-            mailbox.put(Request::Open(path.into()));
+            harness.state().requests.put(Request::Open(path.into()));
         }
     }
 
@@ -7333,8 +7331,6 @@ mod tests {
                     ))
                 });
                 let mut harness = offering_an_update(installer);
-                let mailbox = Mailbox::default();
-                harness.state_mut().requests = mailbox.clone();
                 if failed {
                     harness.get_by_label(crate::update_dialog::INSTALL).click();
                     step_until(&mut harness, |h| {
@@ -7342,7 +7338,7 @@ mod tests {
                     });
                 }
                 assert!(harness.state().update_dialog.is_open());
-                ask_for(&mut harness, &mailbox, path, dropped);
+                ask_for(&mut harness, path, dropped);
                 step_until(&mut harness, |h| is_open_on(h, tmp.path()));
                 let open = harness.state().update_dialog.is_open();
                 assert!(!open, "{path:?}, dropped: {dropped}, failed: {failed}");
@@ -7375,14 +7371,12 @@ mod tests {
                 Ok(())
             });
             let mut harness = offering_an_update(installer);
-            let mailbox = Mailbox::default();
-            harness.state_mut().requests = mailbox.clone();
             let restart = harness.state().restart.clone();
             harness.get_by_label(crate::update_dialog::INSTALL).click();
             step_until(&mut harness, |h| {
                 h.query_by_label(crate::update_dialog::STOP).is_some()
             });
-            ask_for(&mut harness, &mailbox, first.path(), dropped);
+            ask_for(&mut harness, first.path(), dropped);
             step_until(&mut harness, |h| is_open_on(h, first.path()));
             harness.step();
             harness.get_by_label(crate::update_dialog::STOP);
@@ -7391,7 +7385,7 @@ mod tests {
             step_until(&mut harness, |h| {
                 h.state().installing.state() == State::Replacing
             });
-            ask_for(&mut harness, &mailbox, second.path(), dropped);
+            ask_for(&mut harness, second.path(), dropped);
             step_until(&mut harness, |h| is_open_on(h, second.path()));
             harness.step();
             assert!(harness.state().update_dialog.is_open());
@@ -7401,9 +7395,8 @@ mod tests {
             assert!(!harness.state().update_dialog.is_open());
             harness.get_by_label(RESTART).click();
             step_until(&mut harness, |h| sent(h, &egui::ViewportCommand::Close));
-            let folder = harness.state().root.clone();
             assert!(is_open_on(&harness, second.path()));
-            assert_eq!(restart.take(), Some(folder));
+            assert_eq!(restart.take(), Some(harness.state().root.clone()));
         }
     }
 
