@@ -6,7 +6,8 @@ use std::sync::{Once, OnceLock};
 
 use cerno_core::{Photo, pair};
 use cerno_test_files::{
-    camera_jpeg, camera_raf, developable_raf, gif, png, private_jpeg, private_raf, raf, solid_jpeg,
+    camera_jpeg, camera_raf, developable_raf, gif, lossy_webp, png, private_jpeg, private_raf, raf,
+    solid_jpeg, webp,
 };
 
 pub mod export;
@@ -79,6 +80,8 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("gif", "still.gif", gif(24, 16, &[[180, 90, 40]])),
         ("gif", "animated.gif", gif(9, 7, &[[180, 90, 40], [0; 3]])),
         ("png", "plain.png", png(24, 16, [180, 90, 40])),
+        ("webp", "plain.webp", webp(24, 16, [180, 90, 40])),
+        ("webp", "lossy.webp", lossy_webp(24, 16, [180, 90, 40, 99])),
         ("develop", "x-t5.raf", developable_raf()),
     ];
     for (name, choices, file) in export::seeds() {
@@ -132,6 +135,7 @@ mod tests {
         let files = [
             ("x.gif", gif(24, 16, &[colour])),
             ("x.png", png(24, 16, colour)),
+            ("x.webp", webp(24, 16, colour)),
         ];
         for (name, file) in files {
             let photo = photo("seed-view-only", &[(name, &file)]);

@@ -23,6 +23,8 @@ pub struct List {
     parts: Vec<Part>,
     /// It has been drawn, so it stays where it's scrolled to.
     drawn: bool,
+    /// The height of all of it, once it has been drawn.
+    all: Option<f32>,
 }
 
 impl List {
@@ -32,11 +34,20 @@ impl List {
         List {
             parts: parts.collect(),
             drawn: false,
+            all: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
+    }
+
+    /// The height the list takes when it can be `height` high at most.
+    pub fn height(&self, height: f32) -> f32 {
+        match self.is_empty() {
+            true => 0.0,
+            false => self.all.unwrap_or(HEIGHT).min(HEIGHT).min(height),
+        }
     }
 
     /// Draws the list, up to `height` high. A longer one scrolls, also with Page Up, Page Down,
@@ -47,7 +58,7 @@ impl List {
         if !std::mem::replace(&mut self.drawn, true) {
             area = area.vertical_scroll_offset(0.0);
         }
-        area.show(ui, |ui| {
+        let drawn = area.show(ui, |ui| {
             dialog::scroll_with_keys(ui, false);
             for (i, part) in self.parts.iter().enumerate() {
                 if i > 0 {
@@ -56,6 +67,7 @@ impl List {
                 part.show(ui);
             }
         });
+        self.all = Some(drawn.content_size.y);
     }
 }
 

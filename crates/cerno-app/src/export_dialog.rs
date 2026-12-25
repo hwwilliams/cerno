@@ -975,12 +975,8 @@ impl Open {
                 n => format!("Export {}", list::photos(n)),
             };
             let width = *self.export_width.get_or_insert_with(|| {
-                let digits = window.show.photos().len().to_string().len();
-                // While the scan goes on, there may be many more photos.
-                let digits = digits.max(if window.looking.is_some() { 4 } else { 1 });
-                // 0 is the widest digit.
-                let widest = format!("Export {} photos", "0".repeat(digits));
-                look::button_width(ui, look::bold_text(&widest))
+                let (most, looking) = (window.show.photos().len(), window.looking.is_some());
+                dialog::count_width(ui, most, looking, |n| format!("Export {n} photos"))
             });
             let ready = plan.is_ready() && !running;
             let export = look::finish_button(&text).min_size(egui::vec2(width, 0.0));
