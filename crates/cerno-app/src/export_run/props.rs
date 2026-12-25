@@ -29,7 +29,7 @@ use crate::thumbs::tests::jpeg;
 /// starts with, and `001` is what `{n}` gives the first photo.
 const BASES: [&str; 6] = ["a", "A", "b", "a_2", "24-mp", "001"];
 /// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72).
-const IMAGES: [&str; 5] = ["raf", "RAF", "jpg", "JPG", "jpeg"];
+const IMAGES: [&str; 7] = ["raf", "RAF", "jpg", "JPG", "jpeg", "jpe", "jfif"];
 /// The folders the photos are in, under the temp folder.
 const SHOOTS: [&str; 2] = ["shoot", "shoot/sub"];
 /// The parts a name pattern is made of. Some text makes a photo's base name.

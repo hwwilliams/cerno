@@ -22,11 +22,11 @@ use crate::plan::Source;
 const BASES: [&str; 4] = ["a", "A", "b", "ab"];
 /// The extensions of a photo's files. Two of a kind make one of them a duplicate (D-72). A
 /// view-only file is an item of its own, which always stays (D-180).
-const IMAGES: [&str; 9] = [
-    "raf", "RAF", "jpg", "JPG", "jpeg", "gif", "png", "webp", "svg",
+const IMAGES: [&str; 11] = [
+    "raf", "RAF", "jpg", "JPG", "jpeg", "jpe", "jfif", "gif", "png", "webp", "svg",
 ];
 /// The extensions of the files already in a target folder.
-const FILLED_WITH: [&str; 6] = ["raf", "RAF", "jpg", "JPG", "jpeg", "xmp"];
+const FILLED_WITH: [&str; 8] = ["raf", "RAF", "jpg", "JPG", "jpeg", "jpe", "jfif", "xmp"];
 /// The folders the photos are in, under the temp folder.
 const SHOOTS: [&str; 2] = ["shoot", "shoot/sub"];
 /// What a mark moves a photo to. `./picks/` is `./picks` written another way, and `./sub` holds
