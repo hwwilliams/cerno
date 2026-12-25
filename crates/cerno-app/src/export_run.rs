@@ -132,7 +132,7 @@ pub struct Outcome {
     skipped: usize,
     /// Those saved without a block of metadata Cerno couldn't read (D-137).
     left_out: usize,
-    /// Those saved whole, since Cerno doesn't apply a tilted crop (O-20).
+    /// Those saved whole, since Cerno doesn't apply a tilted crop (D-184).
     tilted: usize,
     /// Each photo that wasn't exported, and why.
     failed: Vec<(String, io::Error)>,
