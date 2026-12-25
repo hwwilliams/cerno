@@ -278,6 +278,24 @@ mod tests {
         cache(harness).thumbnail(&photo).unwrap();
     }
 
+    /// A folder from a later start waits for that (D-142).
+    #[test]
+    fn an_error_from_emptying_the_cache_is_a_problem_until_settings_closes() {
+        let (_tmp, _file, mut harness) = open_at(Section::Cache, "");
+        assert!(!harness.state().shows_problem());
+        let why = "Can't empty the cache: the disk is read-only";
+        harness.state_mut().held.as_mut().unwrap().not_emptied = Some(why.to_owned());
+        harness.run();
+        harness.get_by_label(why);
+        assert!(harness.state().shows_problem());
+        harness.state_mut().close();
+        assert!(!harness.state().shows_problem());
+
+        // One that comes once Settings is closed has no dialog to wait for.
+        harness.state_mut().held.as_mut().unwrap().not_emptied = Some(why.to_owned());
+        assert!(!harness.state().shows_problem());
+    }
+
     #[test]
     fn a_smaller_limit_drops_thumbnails_without_a_restart() {
         let tmp = tempfile::tempdir().unwrap();

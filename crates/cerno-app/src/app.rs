@@ -2835,13 +2835,14 @@ impl App {
     }
 
     /// Closes every dialog and the photo's menu, for a folder that waited to open. None has unsaved
-    /// changes by then.
+    /// changes by then. The update dialog stays open while an update runs (D-142).
     fn close_dialogs(&mut self) {
         self.settings.close();
         self.key_list.close();
         self.apply.close();
         self.clear.close();
         self.export.close();
+        self.update_dialog.close(self.installing.state());
         self.updated.close_dialog();
         self.menu.close();
     }
@@ -3693,6 +3694,7 @@ mod tests {
 
     use cerno_core::system_info::{Details, Latest};
 
+    use crate::installing::State;
     use crate::other_apps::Action;
 
     fn shoot(files: &[&str]) -> tempfile::TempDir {
@@ -7299,6 +7301,102 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
+        }
+    }
+
+    /// Asks the window for `path`, dropped on it or sent by a later start (D-140, D-161). A Mac sends
+    /// what's dropped on the Dock icon the same way as a later start (D-160).
+    fn ask_for(harness: &mut Harness<'_, App>, path: &Path, dropped: bool) {
+        if dropped {
+            drop_on(harness, &[path]);
+        } else {
+            harness.state().requests.put(Request::Open(path.into()));
+        }
+    }
+
+    #[test]
+    fn a_folder_or_photo_from_outside_closes_the_update_dialog() {
+        let tmp = shoot(&["a.jpg"]);
+        let photo = tmp.path().join("a.jpg");
+        for failed in [false, true] {
+            for (path, dropped) in [
+                (tmp.path(), false),
+                (tmp.path(), true),
+                (&photo, false),
+                (&photo, true),
+            ] {
+                let installer: crate::installing::Installer = Arc::new(|_, _, _| {
+                    Err(cerno_update::Error::Signature(
+                        "made with another key".into(),
+                    ))
+                });
+                let mut harness = offering_an_update(installer);
+                if failed {
+                    harness.get_by_label(crate::update_dialog::INSTALL).click();
+                    step_until(&mut harness, |h| {
+                        matches!(h.state().installing.state(), State::Failed(_))
+                    });
+                }
+                assert!(harness.state().update_dialog.is_open());
+                ask_for(&mut harness, path, dropped);
+                step_until(&mut harness, |h| is_open_on(h, tmp.path()));
+                let open = harness.state().update_dialog.is_open();
+                assert!(!open, "{path:?}, dropped: {dropped}, failed: {failed}");
+                harness.get_by_label("Update to 99.0.0");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_from_outside_opens_under_a_running_update_which_restarts_on_it() {
+        use crate::installing::{Installer, Step};
+        for dropped in [false, true] {
+            let (first, second) = (shoot(&["a.jpg"]), shoot(&["b.jpg"]));
+            // The install takes its next step only when it's told to.
+            let (tell, told) = mpsc::channel::<()>();
+            let told = std::sync::Mutex::new(told);
+            let installer: Installer = Arc::new(move |_, stop, progress| {
+                let next = || {
+                    let told = told.lock().unwrap();
+                    told.recv_timeout(Duration::from_secs(10)).unwrap();
+                };
+                progress(Step::Arrived {
+                    arrived: 1,
+                    size: 10,
+                });
+                next();
+                assert!(!stop.load(std::sync::atomic::Ordering::Relaxed));
+                progress(Step::Replacing);
+                next();
+                Ok(())
+            });
+            let mut harness = offering_an_update(installer);
+            let restart = harness.state().restart.clone();
+            harness.get_by_label(crate::update_dialog::INSTALL).click();
+            step_until(&mut harness, |h| {
+                h.query_by_label(crate::update_dialog::STOP).is_some()
+            });
+            ask_for(&mut harness, first.path(), dropped);
+            step_until(&mut harness, |h| is_open_on(h, first.path()));
+            harness.step();
+            harness.get_by_label(crate::update_dialog::STOP);
+
+            tell.send(()).unwrap();
+            step_until(&mut harness, |h| {
+                h.state().installing.state() == State::Replacing
+            });
+            ask_for(&mut harness, second.path(), dropped);
+            step_until(&mut harness, |h| is_open_on(h, second.path()));
+            harness.step();
+            assert!(harness.state().update_dialog.is_open());
+
+            tell.send(()).unwrap();
+            step_until(&mut harness, |h| h.query_by_label(RESTART).is_some());
+            assert!(!harness.state().update_dialog.is_open());
+            harness.get_by_label(RESTART).click();
+            step_until(&mut harness, |h| sent(h, &egui::ViewportCommand::Close));
+            assert!(is_open_on(&harness, second.path()));
+            assert_eq!(restart.take(), Some(harness.state().root.clone()));
         }
     }
 
