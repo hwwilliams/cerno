@@ -18,6 +18,7 @@ use proptest::sample::{select, subsequence};
 use super::*;
 use crate::file::folder_of;
 use crate::pairing::{Kind, pair};
+use crate::view_only::Format;
 
 /// The base names, two of which differ only in letter case.
 const BASES: [&str; 3] = ["a", "A", "b"];
@@ -140,7 +141,7 @@ impl Shoot {
 }
 
 /// A photo as the window tells it apart: its folder, base name, kind, whether it's a duplicate, and
-/// the file names of its RAF, its JPEG, its GIF and its sidecar.
+/// the file names of its RAF, its JPEG, its view-only file and its sidecar.
 type Seen = (
     PathBuf,
     String,
@@ -162,7 +163,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
                 photo.is_duplicate(),
                 photo.raf().map(file_name),
                 photo.jpg().map(file_name),
-                photo.gif().map(file_name),
+                photo.view_only().map(|(_, path)| file_name(path)),
                 photo.sidecar().map(file_name),
             )
         })
@@ -173,7 +174,7 @@ fn seen(photos: &[Photo]) -> Vec<Seen> {
 /// name (D-01, D-70 to D-73). Extensions match in any case, and `.jpeg` is a JPEG. A RAF and a JPEG
 /// with one base name in one folder are one photo, with the sidecar of that name. Of two RAFs or two
 /// JPEGs, the first in byte order pairs. Each other one is a photo of its own, with no sidecar.
-/// So is each GIF, after the others (D-180).
+/// So is each view-only file, after the others (D-180).
 fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
     let mut seen = Vec::new();
     for &(folder, base) in shoot.names.keys() {
@@ -210,7 +211,16 @@ fn expected(shoot: &Shoot, files: &[PathBuf]) -> Vec<Seen> {
         seen.extend(rafs.map(|raf| photo(Kind::Raf, true, Some(raf), None, None, None)));
         seen.extend(jpegs.map(|jpeg| photo(Kind::Jpg, true, None, Some(jpeg), None, None)));
         let gifs = of_kind(&["gif"]);
-        seen.extend(gifs.map(|gif| photo(Kind::Gif, false, None, None, Some(gif), None)));
+        seen.extend(gifs.map(|gif| {
+            photo(
+                Kind::ViewOnly(Format::Gif),
+                false,
+                None,
+                None,
+                Some(gif),
+                None,
+            )
+        }));
     }
     seen
 }

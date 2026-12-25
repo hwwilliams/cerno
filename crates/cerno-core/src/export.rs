@@ -69,7 +69,7 @@ pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source
 /// That's its camera JPEG, or its RAF when `from_raf` says so or it has no JPEG. A RAF gives its raw's
 /// size, or its preview's when the header doesn't give the raw's. Only the files' headers are read.
 pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
-    refuse_gif(photo)?;
+    refuse_view_only(photo)?;
     let turned = turn_of(photo);
     let (header, raf) = match start_raf(photo, from_raf) {
         Some(raf) => (raf_preview_header(raf)?, Some(raf)),
@@ -85,10 +85,10 @@ pub fn full_size(photo: &Photo, from_raf: bool) -> io::Result<(u32, u32)> {
     Ok(upright(bigger.unwrap_or(size), orientation))
 }
 
-/// An error for a GIF, which can only be looked at (D-180).
-fn refuse_gif(photo: &Photo) -> io::Result<()> {
-    if !photo.can_be_exported() {
-        let why = "a GIF can't be exported";
+/// An error for a view-only file, such as a GIF (D-180).
+fn refuse_view_only(photo: &Photo) -> io::Result<()> {
+    if let Some((format, _)) = photo.view_only() {
+        let why = format!("{} files can't be exported", format.name());
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     Ok(())
@@ -185,7 +185,7 @@ struct Made {
 
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
-    refuse_gif(photo)?;
+    refuse_view_only(photo)?;
     let turned = turn_of(photo);
     let raf = start_raf(photo, export.from_raf);
     let (rgb, source, jpeg) = match (raf, photo.jpg()) {

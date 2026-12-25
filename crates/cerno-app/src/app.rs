@@ -2220,7 +2220,7 @@ impl App {
     /// the view stays, and a message says so (D-101). A mark that hasn't come in yet is read now, so
     /// no marked photo passes for an unmarked one, and the next key acts on the photo gone to. One
     /// that can't be read doesn't count as unmarked, as in the filter. A duplicate (D-86)
-    /// and a GIF (D-180) are passed over, since they can't be marked.
+    /// and a view-only file (D-180) are passed over, since they can't be marked.
     fn go_to_unmarked(&mut self, back: bool) {
         if self.rows.is_empty() {
             return;
@@ -2318,13 +2318,16 @@ impl App {
         self.current.pick(&self.rows, index);
     }
 
-    /// Says why the photo of the row at `index`, a duplicate or a GIF, can't be `done`.
+    /// Says why the photo of the row at `index`, a duplicate or a view-only file, can't be `done`.
     fn refuse(&mut self, index: usize, done: &str) {
         let row = &self.rows[index];
         let name = display_name(&row.key);
         let text = match row.kind {
-            Kind::Gif => "Cerno only shows GIFs, and can't mark, turn or export them.",
-            _ => "Another file here has the same name, and they would share a sidecar.",
+            Kind::ViewOnly(format) => format!(
+                "Cerno only shows {} files, and can't mark, turn or export them.",
+                format.name()
+            ),
+            _ => "Another file here has the same name, and they would share a sidecar.".to_owned(),
         };
         self.notice.warn(format!("{name} can't be {done}. {text}"));
     }
