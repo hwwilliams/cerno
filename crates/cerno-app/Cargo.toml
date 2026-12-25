@@ -12,9 +12,6 @@ name = "cerno"
 path = "src/main.rs"
 
 [dependencies]
-# Puts a photo's picture on the clipboard (D-182). egui copies images with the same version, but on
-# the window's thread, which a 40 MP picture would hold up for about a second.
-arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 cerno-core = { path = "../cerno-core" }
 # Checks for a newer version, and installs it (D-134, D-135).
 cerno-update = { path = "../cerno-update" }
@@ -34,10 +31,13 @@ zbus = { version = "5.19.0", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Without this, copying goes through X11 on Wayland too.
-arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # Asks a Wayland system how large the window can be. egui-winit's clipboard uses the same version.
 smithay-client-toolkit = { version = "0.20.0", default-features = false }
+# Put a photo's picture on the clipboard, on Wayland and on X11 (D-182). egui's arboard can't: on X11
+# it sends a picture in one piece, and a full-size one is over the most that X11 takes. arboard uses
+# the same version of the first.
+wl-clipboard-rs = { version = "0.9.5", default-features = false }
+x11-clipboard = "0.9.3"
 
 # eframe's default features turn on egui-wgpu's `macos-window-resize-jitter-fix`, and there is no
 # switch for that alone. With it, a window that grows by its green button stops for a second at a
@@ -58,6 +58,13 @@ eframe = { version = "0.38", default-features = false, features = [
 cerno-mac-open = { path = "../cerno-mac-open" }
 # The menu bar.
 muda = { version = "0.22.3", default-features = false }
+# Put a photo's picture on the clipboard (D-182). The same versions as in cerno-mac-open.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSData",
+    "NSString",
+    "std",
+] }
 # Gives eframe its Metal backend, so it has to be the version of wgpu that eframe uses.
 wgpu = { version = "30.0.2", default-features = false, features = [
     "metal",
