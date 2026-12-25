@@ -14,6 +14,8 @@ workspace = true
 fast_image_resize = "6.2.0"
 # Reads GIFs, in Rust (D-180). Without its default features, which are for writing them.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
+# Reads BMPs, and the bitmaps in ICOs, in Rust (D-180).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "ico"] }
 # Reads WebPs, in Rust (D-180). It's the decoder that the image crate uses.
 image-webp = "0.2.5"
 # Dates and times, which take the system's time zone and its database from the system's own files
