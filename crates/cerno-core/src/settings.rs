@@ -61,6 +61,23 @@
 //! capture_time = false
 //! maker_notes = false
 //!
+//! [[recipes]]
+//! name = "Kodachrome"
+//! film_simulation = "Classic Chrome"
+//! dynamic_range = 200
+//! highlight = -1.5
+//! shadow = 0
+//! color = 2
+//! sharpness = 1
+//! clarity = -2
+//! noise_reduction = -4
+//! grain = "weak_small"
+//! color_chrome = "strong"
+//! fx_blue = "off"
+//! white_balance = "daylight"
+//! white_balance_red = 2
+//! white_balance_blue = -4
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -82,6 +99,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::cache::{self, DEFAULT_LIMIT};
 use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
+use crate::recipe::{Recipe, RecipeSettings};
 use crate::xmp;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
@@ -159,6 +177,8 @@ pub struct Settings {
     pub artist: String,
     /// The copyright line export adds to its files. Empty for none (D-52).
     pub copyright: String,
+    /// The film recipes, in the order they're listed (D-58).
+    pub recipes: Vec<Recipe>,
     /// The folder the cache is in. None for the default one (D-115).
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
@@ -190,6 +210,7 @@ impl Default for Settings {
             remove_metadata: BTreeSet::from([Metadata::Gps, Metadata::SerialNumbers]),
             artist: String::new(),
             copyright: String::new(),
+            recipes: Vec::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
             check_for_updates: true,
@@ -262,6 +283,14 @@ impl Settings {
         name_parts(&self.name_pattern).err()
     }
 
+    /// The recipe that a photo with these settings was taken with: the first one in the list that has
+    /// a name and the same settings (D-58). A setting that only one of the two has makes them differ.
+    pub fn recipe_with(&self, settings: &RecipeSettings) -> Option<&Recipe> {
+        self.recipes
+            .iter()
+            .find(|recipe| recipe.has_name() && recipe.settings == *settings)
+    }
+
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
     /// other value stays as the file has it, even one changed by hand since `before` was loaded.
     /// When the file can't be used, those come from `before`. Gives the settings saved.
@@ -291,6 +320,7 @@ impl Settings {
             remove_metadata,
             artist,
             copyright,
+            recipes,
             cache_folder,
             cache_limit_mb,
             check_for_updates,
@@ -338,6 +368,8 @@ impl Settings {
         );
         copy_change(artist, &before.artist, &mut now.artist);
         copy_change(copyright, &before.copyright, &mut now.copyright);
+        // One value too, as the presets are.
+        copy_change(recipes, &before.recipes, &mut now.recipes);
         copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
         copy_change(
             cache_limit_mb,
@@ -454,13 +486,21 @@ impl Settings {
         set(export, "folder", self.export_folder.as_str());
         set(export, "name_pattern", self.name_pattern.as_str());
         set(export, "number_repeated_names", self.number_repeated_names);
-        write_presets(export, &self.presets, inline_export);
+        write_list(export, "presets", &self.presets, inline_export);
 
         let (metadata, metadata_inline) = section(doc.as_table_mut(), false, "metadata");
         set(metadata, "artist", self.artist.as_str());
         set(metadata, "copyright", self.copyright.as_str());
         let (remove, _) = section(metadata, metadata_inline, "remove");
         write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
+
+        // An empty list is left out. One written as `recipes = [...]` stays, since it may hold
+        // comments.
+        if !self.recipes.is_empty() || doc.get("recipes").is_some_and(Item::is_value) {
+            write_list(doc.as_table_mut(), "recipes", &self.recipes, false);
+        } else {
+            doc.remove("recipes");
+        }
 
         let (cache, _) = section(doc.as_table_mut(), false, "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -550,7 +590,35 @@ fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
         .parse()
         .map_err(|e: toml_edit::TomlError| invalid(one_line(text, &e)))?;
     let settings = settings_in(&doc).map_err(invalid)?;
-    Ok((doc, settings))
+    Ok((with_top(text, doc), settings))
+}
+
+/// `doc`, which `text` holds, with the comments at the top of the file as its own. As parsed, they
+/// belong to the first table, and would go when a save takes that table out.
+fn with_top(text: &str, doc: DocumentMut) -> DocumentMut {
+    let top = top_comments(text);
+    match text[top.len()..].parse::<DocumentMut>() {
+        Ok(mut rest) if !top.is_empty() => {
+            rest.decor_mut().set_prefix(top);
+            rest
+        }
+        _ => doc,
+    }
+}
+
+/// The comments that `text` starts with, up to the last blank line before anything else. Those under
+/// that line are about what follows them.
+fn top_comments(text: &str) -> &str {
+    let (mut top, mut read) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        match line.trim_start().chars().next() {
+            None => top = read,
+            Some('#') => {}
+            Some(_) => break,
+        }
+        read += line.len();
+    }
+    &text[..top]
 }
 
 /// What's wrong with `text`, and on which line. The error's own words quote the file too, over
@@ -642,7 +710,7 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             settings.number_repeated_names = on;
         }
         if let Some(presets) = export.get("presets") {
-            settings.presets = presets_in(presets)?;
+            settings.presets = list_in(presets, "export.presets")?;
         }
     }
     if let Some(metadata) = get(doc.as_table(), "metadata", "a table", Item::as_table_like)? {
@@ -663,6 +731,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
                 &mut settings.remove_metadata,
             )?;
         }
+    }
+    if let Some(recipes) = doc.get("recipes") {
+        settings.recipes = list_in(recipes, "recipes")?;
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
         let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
@@ -704,8 +775,22 @@ fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
     get(table, path, "true or false", Item::as_bool)
 }
 
-/// The presets in `item`, a list of tables. A value a preset leaves out is 0, or empty text.
-fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
+/// What a list of tables in the file holds, such as the size presets. Each has a name.
+pub(crate) trait Listed: Sized {
+    /// What `table` holds. `path` is the table's own, such as `export.presets[1]`.
+    fn read(table: &dyn TableLike, path: &str) -> Result<Self, String>;
+
+    /// Sets its values in `table`.
+    fn write(&self, table: &mut dyn TableLike);
+
+    fn name(&self) -> &str;
+
+    /// Whether every value but the name is the same.
+    fn has_values_of(&self, other: &Self) -> bool;
+}
+
+/// What the list of tables in `item` holds. `path` is the list's own.
+fn list_in<T: Listed>(item: &Item, path: &str) -> Result<Vec<T>, String> {
     let tables: Option<Vec<&dyn TableLike>> = match item.as_array_of_tables() {
         Some(tables) => Some(tables.iter().map(|t| t as _).collect()),
         None => item.as_array().and_then(|values| {
@@ -713,21 +798,11 @@ fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
             tables.map(|v| Some(v.as_inline_table()? as _)).collect()
         }),
     };
-    let tables = tables.ok_or("export.presets should be a list of tables")?;
-    let presets = tables.into_iter().enumerate();
-    presets.map(|(i, table)| preset_in(table, i)).collect()
-}
-
-/// The preset in `table`, the one at `i` in the list, counted from 0.
-fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
-    let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
-    let name = get(table, &path("name"), "text", Item::as_str)?;
-    Ok(Preset {
-        name: name.unwrap_or_default().to_owned(),
-        long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
-        quality: whole_number(table, &path("quality"), u32::MAX.into())?,
-        max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
-    })
+    let tables = tables.ok_or_else(|| format!("{path} should be a list of tables"))?;
+    (1..)
+        .zip(tables)
+        .map(|(n, table)| T::read(table, &format!("{path}[{n}]")))
+        .collect()
 }
 
 /// The whole number at `path`, as `get` reads it, or 0 when it isn't there. `most` is the
@@ -742,12 +817,12 @@ fn whole_number<T: TryFrom<i64> + Default>(
     get(table, path, &want, whole).map(Option::unwrap_or_default)
 }
 
-/// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
+/// Writes `list` as `key` in `parent`. `inline` says that `parent` is an inline table.
 ///
-/// Each preset takes an entry already there, as `match_presets` picks it, and keeps its
+/// Each item takes an entry already there, as `match_entries` picks it, and keeps its
 /// comments, also when it has moved.
-fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
-    let slot = export.entry("presets").or_insert(Item::None);
+fn write_list<T: Listed>(parent: &mut dyn TableLike, key: &str, list: &[T], inline: bool) {
+    let slot = parent.entry(key).or_insert(Item::None);
     let old = std::mem::take(slot);
     let was_tables = old.is_array_of_tables();
     let at_list = old.as_array().map_or_else(String::new, |values| {
@@ -761,8 +836,8 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
             Item::Value(Value::Array(values)) => values,
             _ => toml_edit::Array::new(),
         };
-        toml_edit::value(presets_on_one_line(values, presets))
-    } else if presets.is_empty() {
+        toml_edit::value(list_on_one_line(values, list))
+    } else if list.is_empty() {
         match old {
             // Kept, with any comments in it.
             Item::Value(Value::Array(values)) => toml_edit::value(values),
@@ -771,20 +846,20 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         }
     } else {
         let tables = old.into_array_of_tables().unwrap_or_default();
-        Item::ArrayOfTables(preset_tables(tables, presets))
+        Item::ArrayOfTables(list_of_tables(tables, list))
     };
     if was_tables == slot.is_array_of_tables() {
         return;
     }
     // The key keeps the space around it from what it was. `presets = []` needs that space, and
     // the header of a list of tables has none, so a key that changes kind loses it. The comments
-    // at an empty list go above the first preset.
-    let above = export
-        .key_mut("presets")
+    // at an empty list go above the first item.
+    let above = parent
+        .key_mut(key)
         .map(|mut key| std::mem::take(key.leaf_decor_mut()));
     let above = above.as_ref().and_then(|decor| decor.prefix()?.as_str());
     let comments = comment_lines(above) + &at_list;
-    if let Some(tables) = export.get_mut("presets")
+    if let Some(tables) = parent.get_mut(key)
         && let Some(first) = tables.as_array_of_tables_mut().and_then(|t| t.get_mut(0))
         && !comments.is_empty()
     {
@@ -799,16 +874,16 @@ fn comment_lines(space: Option<&str>) -> String {
     comments.map(|line| format!("{line}\n")).collect()
 }
 
-/// `presets` as a list on one line, from `values`, the one already there. The list may run
+/// `list` as a list on one line, from `values`, the one already there. The list may run
 /// over several lines in the file, with comments.
-fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml_edit::Array {
+fn list_on_one_line<T: Listed>(mut values: toml_edit::Array, list: &[T]) -> toml_edit::Array {
     // Cleared, so that the list keeps the space and comma at its end.
     let mut old: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
     values.clear();
     let tables = old
         .iter()
         .map(|v| Some(v.as_ref()?.as_inline_table()? as _));
-    let taken = match_presets(tables, presets);
+    let taken = match_entries(tables, list);
 
     // The space before each value starts with the end of the line before it, which may hold a
     // comment on the value before it, or on the list's `[`. The rest is the value's own.
@@ -828,7 +903,7 @@ fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml
     let places: Vec<String> = own.iter().map(|space| bare_space(space)).collect();
 
     let mut line_end = opening;
-    for (i, (preset, j)) in presets.iter().zip(taken).enumerate() {
+    for (i, (item, j)) in list.iter().zip(taken).enumerate() {
         let mut value = j.and_then(|j| old[j].take());
         let value_own = j.map_or("", |j| own[j].as_str());
         // Comments above a value move with it. Without them, the space stays in its place.
@@ -848,7 +923,7 @@ fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml
         let value = value.get_or_insert_with(|| Value::InlineTable(InlineTable::new()));
         value.decor_mut().set_prefix(format!("{line_end}{space}"));
         line_end = j.map(|j| std::mem::take(&mut ends[j])).unwrap_or_default();
-        preset.write(value.as_inline_table_mut().expect(CHECKED));
+        item.write(value.as_inline_table_mut().expect(CHECKED));
         // Pushed as it is, so that it keeps its comments.
         values.push_formatted(value.clone());
     }
@@ -873,10 +948,13 @@ fn split_line_end(space: Option<&str>) -> (String, String) {
     }
 }
 
-/// `presets` as a list of tables, from `tables`, the one already there.
-fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_edit::ArrayOfTables {
+/// `list` as a list of tables, from `tables`, the one already there.
+fn list_of_tables<T: Listed>(
+    tables: toml_edit::ArrayOfTables,
+    list: &[T],
+) -> toml_edit::ArrayOfTables {
     let old: Vec<Table> = tables.into_iter().collect();
-    let taken = match_presets(old.iter().map(|t| Some(t as _)), presets);
+    let taken = match_entries(old.iter().map(|t| Some(t as _)), list);
     let kept = take_entries(old, &taken);
     // The file lists tables by their place in it, so the tables kept swap places too. A new one
     // shares the place of the one before it, or of the first, and follows it in the list.
@@ -885,19 +963,32 @@ fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_e
     let mut place = places.first().copied();
     let mut places = places.into_iter();
     let mut tables = toml_edit::ArrayOfTables::new();
-    for (preset, kept) in presets.iter().zip(kept) {
+    for (item, kept) in list.iter().zip(kept) {
         let mut table = kept.unwrap_or_default();
         if table.position().is_some() {
             place = places.next();
         }
-        table.set_position(place);
-        preset.write(&mut table);
+        place_table(&mut table, place);
+        item.write(&mut table);
         tables.push(table);
     }
     tables
 }
 
-/// The entry of `old` that each preset takes, given where `match_presets` found it.
+/// Puts `table` at `place` in the file, with the tables in it right after it. Cerno writes none there,
+/// but the file may have some added by hand, and a header belongs to the last item above it.
+fn place_table(table: &mut Table, place: Option<isize>) {
+    table.set_position(place);
+    for (_, item) in table.iter_mut() {
+        if let Some(inner) = item.as_table_mut() {
+            place_table(inner, place);
+        } else if let Some(list) = item.as_array_of_tables_mut() {
+            list.iter_mut().for_each(|inner| place_table(inner, place));
+        }
+    }
+}
+
+/// The entry of `old` that each item takes, given where `match_entries` found it.
 fn take_entries<T>(old: Vec<T>, taken: &[Option<usize>]) -> Vec<Option<T>> {
     let mut old: Vec<Option<T>> = old.into_iter().map(Some).collect();
     taken
@@ -914,30 +1005,30 @@ fn bare_space(space: &str) -> String {
     }
 }
 
-/// Which of the entries already there each preset takes, by place. `old` has the entries, each
-/// read as a table. A preset takes the first entry left with its name. A renamed one then takes
-/// the first entry left with all its other values, and otherwise the first entry left.
-fn match_presets<'a>(
+/// Which of the entries already there each item of `list` takes, by place. `old` has the entries,
+/// each read as a table. An item takes the first entry left with its name and its other values, or
+/// else the first with its name. A renamed one then takes the first entry left with all its other
+/// values, and otherwise the first entry left.
+fn match_entries<'a, T: Listed>(
     old: impl Iterator<Item = Option<&'a dyn TableLike>>,
-    presets: &[Preset],
+    list: &[T],
 ) -> Vec<Option<usize>> {
-    let old: Vec<Option<Preset>> = old
-        .enumerate()
-        .map(|(i, table)| preset_in(table?, i).ok())
-        .collect();
+    // `list_in` reported any error already, so no one sees this path.
+    let old: Vec<Option<T>> = old.map(|table| T::read(table?, "").ok()).collect();
     let mut left = vec![true; old.len()];
-    let mut taken = vec![None; presets.len()];
-    let tests: [fn(&Preset, &Preset) -> bool; 3] = [
-        |a, b| a.name == b.name,
-        |a, b| (a.long_side, a.quality, a.max_mb) == (b.long_side, b.quality, b.max_mb),
+    let mut taken = vec![None; list.len()];
+    let tests: [fn(&T, &T) -> bool; 4] = [
+        |a, b| a.name() == b.name() && a.has_values_of(b),
+        |a, b| a.name() == b.name(),
+        |a, b| a.has_values_of(b),
         |_, _| true,
     ];
     for same in tests {
-        for (preset, taken) in presets.iter().zip(&mut taken) {
+        for (item, taken) in list.iter().zip(&mut taken) {
             if taken.is_some() {
                 continue;
             }
-            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, preset));
+            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, item));
             *taken = (0..old.len()).find(fits);
             if let Some(j) = *taken {
                 left[j] = false;
@@ -1233,14 +1324,36 @@ impl Preset {
     pub fn max_bytes(&self) -> Option<u64> {
         (self.max_mb > 0).then(|| self.max_mb.saturating_mul(MB))
     }
+}
 
-    /// Sets the preset's values in `table`.
+/// A value a preset leaves out is 0, or empty text.
+impl Listed for Preset {
+    fn read(table: &dyn TableLike, path: &str) -> Result<Preset, String> {
+        let path = |key: &str| format!("{path}.{key}");
+        let name = get(table, &path("name"), "text", Item::as_str)?;
+        Ok(Preset {
+            name: name.unwrap_or_default().to_owned(),
+            long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
+            quality: whole_number(table, &path("quality"), u32::MAX.into())?,
+            max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
+        })
+    }
+
     fn write(&self, table: &mut dyn TableLike) {
         let whole = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         set(table, "name", self.name.as_str());
         set(table, "long_side", i64::from(self.long_side));
         set(table, "quality", i64::from(self.quality));
         set(table, "max_mb", whole(self.max_mb));
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn has_values_of(&self, other: &Preset) -> bool {
+        (self.long_side, self.quality, self.max_mb)
+            == (other.long_side, other.quality, other.max_mb)
     }
 }
 
@@ -1481,6 +1594,7 @@ mod tests {
         assert_eq!(removed, [Metadata::Gps, Metadata::SerialNumbers]);
         assert_eq!(settings.artist, "");
         assert_eq!(settings.copyright, "");
+        assert_eq!(settings.recipes, []);
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
         assert!(settings.check_for_updates);
@@ -1575,6 +1689,10 @@ mod tests {
             remove_metadata: BTreeSet::from([Metadata::Lens, Metadata::MakerNotes]),
             artist: "Ana \"AL\" Lima".into(),
             copyright: "© 2026 Ana Lima".into(),
+            recipes: vec![
+                recipe("Kodachrome \"64\"", CLASSIC),
+                recipe("Été", "film_simulation = \"Velvia\""),
+            ],
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
             check_for_updates: false,
@@ -1596,6 +1714,23 @@ mod tests {
         Preset::new(name, long_side, quality, max_mb)
     }
 
+    const CLASSIC: &str = r#"film_simulation = "Classic Chrome"
+dynamic_range = 200
+highlight = -1.5
+grain = "weak_small"
+white_balance = "daylight"
+white_balance_red = 2
+white_balance_blue = -4
+"#;
+
+    /// The recipe with the settings in `text`, as the file has them.
+    fn recipe(name: &str, text: &str) -> Recipe {
+        Recipe {
+            name: name.into(),
+            settings: RecipeSettings::from_text(text).unwrap(),
+        }
+    }
+
     /// A temp folder, and the path of a settings file in it that holds `text`.
     fn file(text: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1614,6 +1749,7 @@ mod tests {
         cleared.targets[0] = MoveTarget::default();
         // No presets at all is a list of none, which differs from a file without them.
         cleared.presets.clear();
+        cleared.recipes.clear();
         for settings in [all_changed(), cleared, Settings::default()] {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path).unwrap(), settings);
@@ -1864,6 +2000,9 @@ check_for_updates = true
             "[export]\npresets = []\n",
             "export.presets = []\n",
             "[[export.presets]]\n[[export.presets]]\n[[export.presets]]\n",
+            "recipes = []\n",
+            "recipes = [{ name = \"Old\" }]\n[cache]\n",
+            "[[recipes]]\n[[recipes]]\n[[recipes]]\n",
         ] {
             let (_tmp, path) = file(text);
             all_changed().save(&path).unwrap();
@@ -2489,6 +2628,12 @@ presets = [ # mine
                 "[metadata.remove]\ngps = \"yes\"",
                 "metadata.remove.gps should be true or false",
             ),
+            ("recipes = 1", "recipes should be a list of tables"),
+            ("[[recipes]]\nname = 1", "recipes[1].name should be text"),
+            (
+                "[[recipes]]\n[[recipes]]\ncolor = \"high\"",
+                "recipes[2].color should be a whole number from -4 to 4",
+            ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
             (
                 "log_level = \"trace\"",
@@ -2649,5 +2794,143 @@ presets = [ # mine
         let text = "[export]\npresets = [{ name = \"A\", quality = 80 }]\n";
         let text = with_presets(text, |presets| presets.push(preset("B", 0, 90, 0)));
         assert!(text.contains(" }, { name = \"B\""), "{text}");
+    }
+
+    #[test]
+    fn recipes_keep_their_comments_when_added_removed_or_renamed() {
+        let text = format!(
+            r#"# For the street
+[[recipes]]
+name = "Street" # Ana's
+{CLASSIC}
+[[recipes]]
+name = "Old"
+film_simulation = "Provia"
+
+[cache]
+limit_mb = 500
+"#
+        );
+        let (_tmp, path) = file(&text);
+        let before = Settings::load(&path).unwrap();
+        assert_eq!(before.recipes[0], recipe("Street", CLASSIC));
+        let mut settings = before.clone();
+        settings.recipes.remove(1);
+        settings.recipes[0].name = "City".into();
+        let velvia = "film_simulation = \"Velvia\"\ncolor = 2\n";
+        settings.recipes.push(recipe("Hills", velvia));
+        settings.save_changes(&path, &before).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let saved = fs::read_to_string(&path).unwrap();
+        let expected = format!(
+            r#"# For the street
+[[recipes]]
+name = "City" # Ana's
+{CLASSIC}
+[[recipes]]
+name = "Hills"
+{velvia}
+[cache]
+limit_mb = 500
+"#
+        );
+        assert!(saved.starts_with(&expected), "{saved}");
+
+        // The last one takes the list with it.
+        let before = settings.clone();
+        settings.recipes.clear();
+        settings.save_changes(&path, &before).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("recipes"), "{saved}");
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_photo_has_the_first_recipe_with_all_its_settings() {
+        let settings = |text: &str| RecipeSettings::from_text(text).unwrap();
+        let saved = Settings {
+            recipes: vec![
+                recipe("Hills", "film_simulation = \"Velvia\""),
+                recipe(" ", CLASSIC),
+                recipe("Street", CLASSIC),
+                recipe("Street again", CLASSIC),
+            ],
+            ..Settings::default()
+        };
+        let name = |photo: &str| Some(saved.recipe_with(&settings(photo))?.name.as_str());
+        assert_eq!(name(CLASSIC), Some("Street"));
+        // One setting apart, and one that only the photo has.
+        assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
+        assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
+        assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
+    }
+
+    #[test]
+    fn two_recipes_with_one_name_keep_their_own_comments() {
+        let (_tmp, path) = file(
+            "# summer\n[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Velvia\"\n\n\
+             # winter\n[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Provia\"\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.recipes.remove(0);
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# winter\n[[recipes]]"), "{saved}");
+        assert!(!saved.contains("# summer"), "{saved}");
+    }
+
+    #[test]
+    fn a_table_added_to_a_recipe_by_hand_stays_with_it() {
+        let (_tmp, path) = file(
+            "[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Provia\"\n\n\
+             [recipes.notes]\nauthor = \"Ana\"\n\n[[recipes.notes.days]]\nday = 1\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        let hills = recipe("Hills", "film_simulation = \"Velvia\"");
+        settings.recipes.push(hills);
+        for _ in 0..2 {
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            let doc: DocumentMut = saved.parse().unwrap();
+            let recipes = doc["recipes"].as_array_of_tables().unwrap().iter();
+            let street = recipes
+                .filter(|recipe| recipe.contains_key("notes"))
+                .map(|recipe| recipe["name"].as_str());
+            assert_eq!(street.collect::<Vec<_>>(), [Some("Street")], "{saved}");
+            let days = saved.find("[[recipes.notes.days]]");
+            assert!(days > saved.find("[recipes.notes]"), "{saved}");
+            // The other way round for the second save.
+            settings.recipes.swap(0, 1);
+        }
+    }
+
+    #[test]
+    fn the_comment_at_the_top_stays_when_what_follows_it_goes() {
+        for (text, kept) in [
+            ("# Synced\n\n# mine\n", "# Synced\n\n[cache]"),
+            (
+                "# Synced\n\n# for\n# all\n\n",
+                "# Synced\n\n# for\n# all\n\n[cache]",
+            ),
+            // Right above the recipe, it's about the recipe.
+            ("# mine\n", "[cache]"),
+        ] {
+            let recipe = "[[recipes]]\nname = \"Street\"\n\n[cache]\nlimit_mb = 500\n";
+            let (_tmp, path) = file(&format!("{text}{recipe}"));
+            let mut settings = Settings::load(&path).unwrap();
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(saved.starts_with(&format!("{text}[[recipes]]")), "{saved}");
+            settings.recipes.clear();
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(saved.trim_start().starts_with(kept), "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_recipe_written_by_hand_without_a_name_loads() {
+        let (_tmp, path) = file("[[recipes]]\nfilm_simulation = \"Velvia\"\n");
+        assert!(!Settings::load(&path).unwrap().recipes[0].has_name());
     }
 }
