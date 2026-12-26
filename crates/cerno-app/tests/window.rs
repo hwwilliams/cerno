@@ -1394,10 +1394,9 @@ fn undo_goes_to_the_sidecar_that_another_app_put_first() {
     press(&mut harness, egui::Key::X);
     until(&mut harness, "the mark in a.xmp", |_| deletes("a.xmp"));
     put(root, "a.XMP", rated(-1).as_bytes());
-    // Long enough for Cerno to hear of it, since it shows nothing new.
-    let heard = Instant::now();
-    until(&mut harness, "a second", |_| {
-        heard.elapsed() > Duration::from_secs(1)
+    // The photo goes by a.XMP from now on, which shows nothing new.
+    until(&mut harness, "a.XMP as the photo's sidecar", |harness| {
+        harness.state().rows()[0].photo.sidecar() == Some(root.join("a.XMP").as_path())
     });
     press_undo(&mut harness);
     until(&mut harness, "no mark in a.XMP", |_| !deletes("a.XMP"));
@@ -1408,21 +1407,21 @@ fn undo_goes_to_the_sidecar_that_another_app_put_first() {
 fn a_zoomed_photo_stays_where_it_is_when_another_app_rates_it() {
     let (tmp, mut harness) = open_full_photo(split_jpeg(RED, BLUE));
     wait_for_split_photo_at_fit(&mut harness);
-    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 350.0)));
+    harness.event(egui::Event::PointerMoved(egui::pos2(600.0, 350.0)));
     press(&mut harness, egui::Key::Z);
-    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // The seam is 100 points left of the mouse at fit, and 400 at 100%.
+    let seam = [((194.0, 350.0), RED), ((206.0, 350.0), BLUE)];
+    wait_for_pixels(&mut harness, &seam, |_| true);
+    press(&mut harness, egui::Key::I);
     // Some apps write the camera's orientation along with the rating.
     let upright = r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1" xmp:Rating"#;
     let sidecar = rated(-1).replace("xmp:Rating", upright);
     put(tmp.path(), "photo.xmp", sidecar.as_bytes());
-    press(&mut harness, egui::Key::I);
     wait_for_text(&mut harness, "Delete");
-    // The picture loads again behind the one that shows.
-    for _ in 0..50 {
-        harness.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
+    // The picture loads again behind the one that shows, from the frame in which the mark comes.
+    assert!(harness.state().is_outdated(), "it didn't load again");
+    wait_until_up_to_date(&mut harness);
+    wait_for_pixels(&mut harness, &seam, |_| true);
 }
 
 /// A mark key in the status bar.
