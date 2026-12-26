@@ -263,13 +263,14 @@ pub fn follow_focus<T>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -
         ctx.memory(egui::Memory::focused_via),
         Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
     );
-    let by_reader = || {
-        let focus = egui::accesskit::Action::Focus;
-        ctx.input(|input| input.has_accesskit_action_request(id, focus))
-    };
+    let focus = egui::accesskit::Action::Focus;
+    let by_reader = ctx.input(|input| input.has_accesskit_action_request(id, focus));
+    // Read only for those two. After a click on another control, egui takes the focus away from one
+    // that's read, even when that click gave it the focus.
     if is_inside
+        && (by_tab || by_reader)
         && let Some(control) = ctx.read_response(id)
-        && (by_tab && control.gained_focus() || by_reader())
+        && (by_reader || control.gained_focus())
     {
         control.scroll_to_me(None);
     }

@@ -28,6 +28,7 @@
 //! exposure = true
 //! focal_length = false
 //! lens = false
+//! recipe_name = false
 //! film_simulation = false
 //! capture_time = false
 //!
@@ -283,12 +284,9 @@ impl Settings {
         name_parts(&self.name_pattern).err()
     }
 
-    /// The recipe that a photo with these settings was taken with: the first one in the list that has
-    /// a name and the same settings (D-58). A setting that only one of the two has makes them differ.
+    /// The recipe whose name a photo with these settings shows, as `Recipe::matching` picks it.
     pub fn recipe_with(&self, settings: &RecipeSettings) -> Option<&Recipe> {
-        self.recipes
-            .iter()
-            .find(|recipe| recipe.has_name() && recipe.settings == *settings)
+        Recipe::matching(self.recipes.iter(), settings).filter(|recipe| recipe.has_name())
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
@@ -1458,18 +1456,21 @@ pub enum Detail {
     Exposure,
     FocalLength,
     Lens,
+    /// The name of the saved film recipe that the photo matches (D-58).
+    RecipeName,
     FilmSimulation,
     /// Capture date and time.
     CaptureTime,
 }
 
 impl Detail {
-    pub const ALL: [Detail; 7] = [
+    pub const ALL: [Detail; 8] = [
         Detail::FileName,
         Detail::FileKind,
         Detail::Exposure,
         Detail::FocalLength,
         Detail::Lens,
+        Detail::RecipeName,
         Detail::FilmSimulation,
         Detail::CaptureTime,
     ];
@@ -1482,6 +1483,7 @@ impl Detail {
             Detail::Exposure => "exposure",
             Detail::FocalLength => "focal_length",
             Detail::Lens => "lens",
+            Detail::RecipeName => "recipe_name",
             Detail::FilmSimulation => "film_simulation",
             Detail::CaptureTime => "capture_time",
         }
@@ -1787,6 +1789,7 @@ file_kind = false
 exposure = true
 focal_length = false
 lens = false
+recipe_name = false
 film_simulation = false
 capture_time = false
 
@@ -1914,7 +1917,7 @@ folder = "/prints"
 crop_dim = 60
 sharpen_raws = false # softer than the JPEG
 # details
-overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
+overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, recipe_name = false, film_simulation = false, capture_time = false }
 crop_darkness = 60
 show_focus_point = true
 copies_in_bursts = false

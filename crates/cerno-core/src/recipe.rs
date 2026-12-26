@@ -37,6 +37,19 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// The one of `recipes` that a photo with these settings matches: the first that has a name and the
+    /// same settings (D-58), or else the first without a name. A setting that only one of the two has
+    /// makes them differ.
+    pub fn matching<'a>(
+        recipes: impl Iterator<Item = &'a Recipe>,
+        settings: &RecipeSettings,
+    ) -> Option<&'a Recipe> {
+        recipes
+            .filter(|recipe| recipe.settings == *settings)
+            // The first of those that come out the same.
+            .min_by_key(|recipe| !recipe.has_name())
+    }
+
     /// Whether it has a name to show. One that was written by hand may have none.
     pub fn has_name(&self) -> bool {
         !self.name.trim().is_empty()
@@ -411,11 +424,12 @@ impl RecipeSettings {
 /// The film simulation and the other settings on one line, with a dot between them.
 impl fmt::Display for RecipeSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.film())?;
-        for (label, value) in self.labelled() {
-            write!(f, " · {label} {value}")?;
-        }
-        Ok(())
+        let settings = self.labelled().into_iter();
+        let settings = settings.map(|(label, value)| format!("{label} {value}"));
+        let texts: Vec<_> = (self.film.map(str::to_owned).into_iter())
+            .chain(settings)
+            .collect();
+        f.write_str(&texts.join(" · "))
     }
 }
 
