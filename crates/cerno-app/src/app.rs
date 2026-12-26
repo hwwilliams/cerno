@@ -44,6 +44,7 @@ use crate::photo_notes::{self, DOT, Widths as NoteWidths};
 use crate::picture::{self, Picture, Shown, Wanted};
 use crate::run::{self, Places};
 use crate::selection::Selection;
+use crate::settings_dialog::recipes::{CurrentPhoto, PhotoRecipe};
 use crate::settings_dialog::{Section, SettingsDialog};
 use crate::show::{Choice, Filter, Show};
 use crate::slots::{self, Slots};
@@ -1603,6 +1604,23 @@ impl App {
         }
     }
 
+    /// The current photo and its recipe settings, for Settings to list. Details from before the photo
+    /// changed don't count.
+    fn photo_recipe(&self) -> Option<CurrentPhoto> {
+        let row = self.current_row()?;
+        let recipe = if !self.details.is_done(&row.key) {
+            PhotoRecipe::Loading
+        } else {
+            let details = self.details.get(&row.key);
+            let recipe = details.and_then(|details| details.recipe.clone());
+            recipe.map_or(PhotoRecipe::None, |recipe| PhotoRecipe::Read(recipe.into()))
+        };
+        Some(CurrentPhoto {
+            name: row.name.clone(),
+            recipe,
+        })
+    }
+
     /// The current photo's shot details and mark, over the bottom of its picture in `space`, unless I
     /// has turned them off. Full view has no status bar, so its place in the view is there too.
     fn overlay(&self, ui: &mut egui::Ui, space: egui::Rect) {
@@ -2752,6 +2770,8 @@ impl App {
     /// the folder's shot details, and has no last photos (D-104).
     fn show_dialogs(&mut self, ctx: &egui::Context) {
         self.settings.update_line = self.updates.line().cloned();
+        let photo = self.settings.is_open().then(|| self.photo_recipe());
+        self.settings.photo = photo.flatten();
         let emptied = self.settings.show(ctx);
         // Any other save leaves what F did (D-98).
         if let Some(shows) = self.settings.focus_saved.take() {
