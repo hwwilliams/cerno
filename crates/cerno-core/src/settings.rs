@@ -66,7 +66,14 @@
 //! film_simulation = "Classic Chrome"
 //! dynamic_range = 200
 //! highlight = -1.5
+//! shadow = 0
+//! color = 2
+//! sharpness = 1
+//! clarity = -2
+//! noise_reduction = -4
+//! grain = "weak_small"
 //! color_chrome = "strong"
+//! fx_blue = "off"
 //! white_balance = "daylight"
 //! white_balance_red = 2
 //! white_balance_blue = -4
@@ -277,11 +284,11 @@ impl Settings {
     }
 
     /// The recipe that a photo with these settings was taken with: the first one in the list that has
-    /// them all (D-58).
+    /// a name and the same settings (D-58). A setting that only one of the two has makes them differ.
     pub fn recipe_with(&self, settings: &RecipeSettings) -> Option<&Recipe> {
         self.recipes
             .iter()
-            .find(|recipe| recipe.settings == *settings)
+            .find(|recipe| recipe.has_name() && recipe.settings == *settings)
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
@@ -487,7 +494,8 @@ impl Settings {
         let (remove, _) = section(metadata, metadata_inline, "remove");
         write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
 
-        // An empty list is left out, except where the file has one, which may hold comments.
+        // An empty list is left out. One written as `recipes = [...]` stays, since it may hold
+        // comments.
         if !self.recipes.is_empty() || doc.get("recipes").is_some_and(Item::is_value) {
             write_list(doc.as_table_mut(), "recipes", &self.recipes, false);
         } else {
@@ -582,7 +590,35 @@ fn parse(bytes: &[u8]) -> io::Result<(DocumentMut, Settings)> {
         .parse()
         .map_err(|e: toml_edit::TomlError| invalid(one_line(text, &e)))?;
     let settings = settings_in(&doc).map_err(invalid)?;
-    Ok((doc, settings))
+    Ok((with_top(text, doc), settings))
+}
+
+/// `doc`, which `text` holds, with the comments at the top of the file as its own. As parsed, they
+/// belong to the first table, and would go when a save takes that table out.
+fn with_top(text: &str, doc: DocumentMut) -> DocumentMut {
+    let top = top_comments(text);
+    match text[top.len()..].parse::<DocumentMut>() {
+        Ok(mut rest) if !top.is_empty() => {
+            rest.decor_mut().set_prefix(top);
+            rest
+        }
+        _ => doc,
+    }
+}
+
+/// The comments that `text` starts with, up to the last blank line before anything else. Those under
+/// that line are about what follows them.
+fn top_comments(text: &str) -> &str {
+    let (mut top, mut read) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        match line.trim_start().chars().next() {
+            None => top = read,
+            Some('#') => {}
+            Some(_) => break,
+        }
+        read += line.len();
+    }
+    &text[..top]
 }
 
 /// What's wrong with `text`, and on which line. The error's own words quote the file too, over
@@ -932,11 +968,24 @@ fn list_of_tables<T: Listed>(
         if table.position().is_some() {
             place = places.next();
         }
-        table.set_position(place);
+        place_table(&mut table, place);
         item.write(&mut table);
         tables.push(table);
     }
     tables
+}
+
+/// Puts `table` at `place` in the file, with the tables in it right after it. Cerno writes none there,
+/// but the file may have some added by hand, and a header belongs to the last item above it.
+fn place_table(table: &mut Table, place: Option<isize>) {
+    table.set_position(place);
+    for (_, item) in table.iter_mut() {
+        if let Some(inner) = item.as_table_mut() {
+            place_table(inner, place);
+        } else if let Some(list) = item.as_array_of_tables_mut() {
+            list.iter_mut().for_each(|inner| place_table(inner, place));
+        }
+    }
 }
 
 /// The entry of `old` that each item takes, given where `match_entries` found it.
@@ -957,8 +1006,9 @@ fn bare_space(space: &str) -> String {
 }
 
 /// Which of the entries already there each item of `list` takes, by place. `old` has the entries,
-/// each read as a table. An item takes the first entry left with its name. A renamed one then
-/// takes the first entry left with all its other values, and otherwise the first entry left.
+/// each read as a table. An item takes the first entry left with its name and its other values, or
+/// else the first with its name. A renamed one then takes the first entry left with all its other
+/// values, and otherwise the first entry left.
 fn match_entries<'a, T: Listed>(
     old: impl Iterator<Item = Option<&'a dyn TableLike>>,
     list: &[T],
@@ -967,7 +1017,8 @@ fn match_entries<'a, T: Listed>(
     let old: Vec<Option<T>> = old.map(|table| T::read(table?, "").ok()).collect();
     let mut left = vec![true; old.len()];
     let mut taken = vec![None; list.len()];
-    let tests: [fn(&T, &T) -> bool; 3] = [
+    let tests: [fn(&T, &T) -> bool; 4] = [
+        |a, b| a.name() == b.name() && a.has_values_of(b),
         |a, b| a.name() == b.name(),
         |a, b| a.has_values_of(b),
         |_, _| true,
@@ -2800,6 +2851,7 @@ limit_mb = 500
         let saved = Settings {
             recipes: vec![
                 recipe("Hills", "film_simulation = \"Velvia\""),
+                recipe(" ", CLASSIC),
                 recipe("Street", CLASSIC),
                 recipe("Street again", CLASSIC),
             ],
@@ -2811,6 +2863,69 @@ limit_mb = 500
         assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
         assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
         assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
+    }
+
+    #[test]
+    fn two_recipes_with_one_name_keep_their_own_comments() {
+        let (_tmp, path) = file(
+            "# summer\n[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Velvia\"\n\n\
+             # winter\n[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Provia\"\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        settings.recipes.remove(0);
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# winter\n[[recipes]]"), "{saved}");
+        assert!(!saved.contains("# summer"), "{saved}");
+    }
+
+    #[test]
+    fn a_table_added_to_a_recipe_by_hand_stays_with_it() {
+        let (_tmp, path) = file(
+            "[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Provia\"\n\n\
+             [recipes.notes]\nauthor = \"Ana\"\n\n[[recipes.notes.days]]\nday = 1\n",
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        let hills = recipe("Hills", "film_simulation = \"Velvia\"");
+        settings.recipes.push(hills);
+        for _ in 0..2 {
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            let doc: DocumentMut = saved.parse().unwrap();
+            let recipes = doc["recipes"].as_array_of_tables().unwrap().iter();
+            let street = recipes
+                .filter(|recipe| recipe.contains_key("notes"))
+                .map(|recipe| recipe["name"].as_str());
+            assert_eq!(street.collect::<Vec<_>>(), [Some("Street")], "{saved}");
+            let days = saved.find("[[recipes.notes.days]]");
+            assert!(days > saved.find("[recipes.notes]"), "{saved}");
+            // The other way round for the second save.
+            settings.recipes.swap(0, 1);
+        }
+    }
+
+    #[test]
+    fn the_comment_at_the_top_stays_when_what_follows_it_goes() {
+        for (text, kept) in [
+            ("# Synced\n\n# mine\n", "# Synced\n\n[cache]"),
+            (
+                "# Synced\n\n# for\n# all\n\n",
+                "# Synced\n\n# for\n# all\n\n[cache]",
+            ),
+            // Right above the recipe, it's about the recipe.
+            ("# mine\n", "[cache]"),
+        ] {
+            let recipe = "[[recipes]]\nname = \"Street\"\n\n[cache]\nlimit_mb = 500\n";
+            let (_tmp, path) = file(&format!("{text}{recipe}"));
+            let mut settings = Settings::load(&path).unwrap();
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(saved.starts_with(&format!("{text}[[recipes]]")), "{saved}");
+            settings.recipes.clear();
+            settings.save(&path).unwrap();
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(saved.trim_start().starts_with(kept), "{saved}");
+        }
     }
 
     #[test]
