@@ -230,44 +230,62 @@ fn frame(note: &[u8]) -> Option<Frame> {
     })
 }
 
-/// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
-/// exiftool's tables.
+/// The color film simulations, by their numbers in the maker notes. The names are those the camera
+/// shows, and the numbers are from exiftool's tables.
+const FILMS: [(u32, &str); 12] = [
+    (0x000, "Provia"),
+    (0x120, "Astia"),
+    (0x200, "Velvia"),
+    (0x400, "Velvia"),
+    (0x500, "Pro Neg. Std"),
+    (0x501, "Pro Neg. Hi"),
+    (0x600, "Classic Chrome"),
+    (0x700, "Eterna"),
+    (0x800, "Classic Neg."),
+    (0x900, "Eterna Bleach Bypass"),
+    (0xa00, "Nostalgic Neg."),
+    (0xb00, "Reala Ace"),
+];
+
+/// The black and white film simulations, by the numbers that the color setting has for them.
+const BLACK_AND_WHITE_FILMS: [(i64, &str); 9] = [
+    (0x300, "Monochrome"),
+    (0x301, "Monochrome+R"),
+    (0x302, "Monochrome+Ye"),
+    (0x303, "Monochrome+G"),
+    (0x310, "Sepia"),
+    (0x500, "Acros"),
+    (0x501, "Acros+R"),
+    (0x502, "Acros+Ye"),
+    (0x503, "Acros+G"),
+];
+
+/// The film simulation in Fujifilm maker notes, by the name the camera shows.
 pub(crate) fn film_simulation(note: &[u8]) -> Option<&'static str> {
     let saturation = number(note, SATURATION);
     if let Some(film) = saturation.and_then(|n| black_and_white(n.into())) {
         return Some(film);
     }
-    Some(match number(note, FILM_MODE)? {
-        0x000 => "Provia",
-        0x120 => "Astia",
-        0x200 | 0x400 => "Velvia",
-        0x500 => "Pro Neg. Std",
-        0x501 => "Pro Neg. Hi",
-        0x600 => "Classic Chrome",
-        0x700 => "Eterna",
-        0x800 => "Classic Neg.",
-        0x900 => "Eterna Bleach Bypass",
-        0xa00 => "Nostalgic Neg.",
-        0xb00 => "Reala Ace",
-        _ => return None,
-    })
+    let film = number(note, FILM_MODE)?;
+    Some(FILMS.iter().find(|(number, _)| *number == film)?.1)
 }
 
 /// The black and white film simulation that the color setting stands for, or None when it's a color
 /// setting.
 pub(crate) fn black_and_white(saturation: i64) -> Option<&'static str> {
-    Some(match saturation {
-        0x300 => "Monochrome",
-        0x301 => "Monochrome+R",
-        0x302 => "Monochrome+Ye",
-        0x303 => "Monochrome+G",
-        0x310 => "Sepia",
-        0x500 => "Acros",
-        0x501 => "Acros+R",
-        0x502 => "Acros+Ye",
-        0x503 => "Acros+G",
-        _ => return None,
-    })
+    let mut films = BLACK_AND_WHITE_FILMS.iter();
+    Some(films.find(|(number, _)| *number == saturation)?.1)
+}
+
+/// The names that `film_simulation` can give, each once.
+pub(crate) fn film_names() -> Vec<&'static str> {
+    let color = FILMS.iter().map(|(_, name)| *name);
+    let mut names: Vec<_> = color
+        .chain(BLACK_AND_WHITE_FILMS.iter().map(|(_, name)| *name))
+        .collect();
+    // Velvia has two numbers, one after the other.
+    names.dedup();
+    names
 }
 
 #[cfg(test)]
