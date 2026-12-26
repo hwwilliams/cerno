@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cerno_core::{Cache, Settings};
+use cerno_core::{Cache, Recipe, Settings};
 use eframe::egui;
 
 use self::cache::Held;
@@ -157,7 +157,8 @@ fn title_row<'a>(ui: &mut egui::Ui, titles: impl IntoIterator<Item = (&'a str, f
     });
 }
 
-/// A field in a list, which readers know by `name`. Typing in it adds its `id` to `typed`.
+/// A field in a list, which readers know by `name`. Typing in it adds its `id` to `typed`. Gives how the
+/// field was used.
 fn list_field(
     ui: &mut egui::Ui,
     typed: &mut egui::IdSet,
@@ -166,7 +167,7 @@ fn list_field(
     hint: &str,
     width: f32,
     name: String,
-) {
+) -> egui::Response {
     let field = egui::TextEdit::singleline(text)
         .id(id)
         .hint_text(hint)
@@ -176,6 +177,7 @@ fn list_field(
     if field.changed() {
         typed.insert(id);
     }
+    field
 }
 
 /// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
@@ -549,7 +551,7 @@ impl Open {
             Section::Marking => marking::has_problem(&self.edited()),
             Section::Viewing | Section::Metadata | Section::About => false,
             Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
-            Section::Recipes => recipes::has_problem(&self.recipes()),
+            Section::Recipes => self.has_unnamed_recipe(),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -797,7 +799,7 @@ impl Save {
                        names can't be used, after they were changed by hand.";
             problems.push(why.to_owned());
         }
-        if recipes::has_problem(&now.recipes) {
+        if !now.recipes.iter().all(Recipe::has_name) {
             let why = "The settings are saved, but a film recipe has no name, after the recipes \
                        were changed by hand.";
             problems.push(why.to_owned());

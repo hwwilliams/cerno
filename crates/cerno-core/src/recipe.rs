@@ -37,6 +37,19 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// The one of `recipes` that a photo with these settings matches: the first that has a name and the
+    /// same settings (D-58), or else the first without a name. A setting that only one of the two has
+    /// makes them differ.
+    pub fn matching<'a>(
+        recipes: impl Iterator<Item = &'a Recipe>,
+        settings: &RecipeSettings,
+    ) -> Option<&'a Recipe> {
+        recipes
+            .filter(|recipe| recipe.settings == *settings)
+            // The first of those that come out the same.
+            .min_by_key(|recipe| !recipe.has_name())
+    }
+
     /// Whether it has a name to show. One that was written by hand may have none.
     pub fn has_name(&self) -> bool {
         !self.name.trim().is_empty()
