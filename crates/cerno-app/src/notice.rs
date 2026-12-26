@@ -224,7 +224,7 @@ mod tests {
 
     fn window(size: [f32; 2]) -> Harness<'static, Notice> {
         let mut looks = false;
-        Harness::builder().with_size(size).build_ui_state(
+        crate::one_device::builder().with_size(size).build_ui_state(
             move |ui, notice: &mut Notice| {
                 // The typeface is ready from the frame after.
                 if !std::mem::replace(&mut looks, true) {

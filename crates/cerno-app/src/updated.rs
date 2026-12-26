@@ -133,7 +133,7 @@ mod tests {
 
     fn window(size: [f32; 2], changelog: &str) -> Harness<'static, Updated> {
         let mut looks = false;
-        Harness::builder().with_size(size).build_ui_state(
+        crate::one_device::builder().with_size(size).build_ui_state(
             move |ui, updated: &mut Updated| {
                 // The typeface is ready from the frame after.
                 if !std::mem::replace(&mut looks, true) {

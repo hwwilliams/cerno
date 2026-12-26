@@ -27,6 +27,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
 use sample_pairs::sample_pairs;
 
+mod one_device;
 mod sample_pairs;
 
 const PHOTOS: usize = 3000;
@@ -337,7 +338,7 @@ fn stepping_through_3000_photos_keeps_up() {
     let folder = tmp.path().to_path_buf();
     let most_textures = Arc::new(AtomicUsize::new(0));
     let count = most_textures.clone();
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1920.0, 1080.0])
         .with_step_dt(1.0 / FPS as f32)
         .build_eframe(move |cc| {

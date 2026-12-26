@@ -15,6 +15,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use log::LevelFilter;
 
+mod one_device;
+
 fn jpeg() -> Vec<u8> {
     let pixels = [200, 120, 40].repeat(160 * 120);
     let image = turbojpeg::Image {
@@ -94,7 +96,7 @@ fn applying_marks_logs_each_photo_and_why_one_stayed_and_debug_adds_the_times() 
     settings.targets[0].folder = "./picks".into();
     let folder = shoot.clone();
     let cache = Arc::new(Cache::new(&home.join("cache"), DEFAULT_LIMIT));
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(30)
         .build_eframe(move |cc| {

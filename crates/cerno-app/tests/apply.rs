@@ -12,6 +12,8 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+mod one_device;
+
 const PLAN: &str = "Apply marks";
 
 /// A folder with a photo for each path, and its mark. They sort in this order. A name with no ending
@@ -120,7 +122,7 @@ impl Shoot {
         settings.targets[1].name = "Best".into();
         settings.targets[1].folder = self.tmp.path().join("best").to_str().unwrap().into();
         let folder = self.folder();
-        let mut harness = Harness::builder()
+        let mut harness = one_device::builder()
             .with_size([1000.0, 700.0])
             .with_max_steps(30)
             .build_eframe(move |cc| {
@@ -397,7 +399,7 @@ fn with_nothing_marked_the_plan_says_so() {
 
 #[test]
 fn with_no_folder_open_the_keys_go_on_working() {
-    let mut harness = Harness::builder().build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
+    let mut harness = one_device::builder().build_eframe(|cc| App::new(&cc.egui_ctx, None, None));
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     harness.run();
     assert!(!is_open(&harness));

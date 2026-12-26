@@ -834,7 +834,7 @@ mod tests {
     pub(super) fn shown(mut dialog: SettingsDialog) -> Harness<'static, SettingsDialog> {
         dialog.open();
         let mut looks = false;
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_ui_state(
