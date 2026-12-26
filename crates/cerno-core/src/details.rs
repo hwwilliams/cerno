@@ -10,6 +10,7 @@ use jiff::civil::DateTime;
 use crate::capture::{camera_time, jpeg_exif, raf_exif, text};
 use crate::maker_notes::{maker_notes, number, pair};
 use crate::pairing::Photo;
+use crate::recipe::RecipeSettings;
 use crate::settings::ShutterUnit;
 
 /// The Fujifilm maker notes' tag for a colour film simulation.
@@ -40,6 +41,8 @@ pub struct ShotDetails {
     pub lens: Option<String>,
     /// The Fujifilm film simulation's name.
     pub film_simulation: Option<String>,
+    /// The settings of the Fujifilm film recipe the photo was taken with.
+    pub recipe: Option<RecipeSettings>,
     /// When the photo was taken, by the camera's own clock.
     pub taken: Option<DateTime>,
     /// Where a Fujifilm camera focused, as parts of the width and height of the photo as it's stored:
@@ -114,6 +117,7 @@ impl ShotDetails {
             focal_length: ratio(exif, Tag::FocalLength),
             lens: text(exif, Tag::LensModel),
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
+            recipe: maker_notes(exif).and_then(RecipeSettings::from_notes),
             taken: camera_time(exif),
             focus: focus(exif),
             frame: maker_notes(exif).and_then(frame),
