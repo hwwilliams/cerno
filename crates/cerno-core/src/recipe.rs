@@ -117,8 +117,22 @@ const PRIORITIES: [(i64, Choice); 3] = [
 /// The number for a white balance given as a color temperature, which has a tag of its own.
 const KELVIN: i64 = 0xff0;
 
-/// The color temperatures the camera has.
-const KELVINS: std::ops::RangeInclusive<u16> = 2500..=10_000;
+/// The color temperature that `number` says, or None when the camera has no such one.
+fn kelvin_in(number: i64) -> Option<WhiteBalance> {
+    let kelvin = u16::try_from(number).ok()?;
+    (2500..=10_000)
+        .contains(&kelvin)
+        .then_some(WhiteBalance::Kelvin(kelvin))
+}
+
+/// The dynamic range that `number` says in percent, or None when the camera has no such one.
+fn percent_in(number: i64) -> Option<DynamicRange> {
+    let percent = u16::try_from(number).ok()?;
+    // HDR goes up to 800.
+    [100, 200, 230, 400, 800]
+        .contains(&percent)
+        .then_some(DynamicRange::Percent(percent))
+}
 
 /// The other white balances, by their numbers.
 const WHITE_BALANCES: [(i64, Choice); 18] = [
@@ -259,7 +273,6 @@ impl RecipeSettings {
             keys(&priorities)
         );
         let balances = WHITE_BALANCES.map(|(_, choice)| choice);
-        let whole = |item: &Item| u16::try_from(item.as_integer()?).ok();
         let shift = [steps("white_balance_red")?, steps("white_balance_blue")?];
         Ok(RecipeSettings {
             film: film.unwrap_or_default().to_owned(),
@@ -268,7 +281,7 @@ impl RecipeSettings {
                     return Some(DynamicRange::Auto);
                 }
                 let priority = with_key(&priorities, item).map(DynamicRange::Priority);
-                priority.or(whole(item).map(DynamicRange::Percent))
+                priority.or_else(|| percent_in(item.as_integer()?))
             })?,
             highlight: steps("highlight")?,
             shadow: steps("shadow")?,
@@ -285,7 +298,7 @@ impl RecipeSettings {
                 &format!("{} or a temperature such as 5200", keys(&balances)),
                 |item| {
                     let balance = with_key(&balances, item).map(WhiteBalance::Named);
-                    balance.or(whole(item).map(WhiteBalance::Kelvin))
+                    balance.or_else(|| kelvin_in(item.as_integer()?))
                 },
             )?,
             // Written by hand, one may stand alone.
@@ -427,19 +440,16 @@ fn dynamic_range(note: &[u8]) -> Result<Option<DynamicRange>, Unreadable> {
     if priority.is_some() {
         return Ok(priority.map(DynamicRange::Priority));
     }
-    read(note, DYNAMIC_RANGE, |n| {
-        Some(DynamicRange::Percent(match n {
-            0 => return Some(DynamicRange::Auto),
-            1 => match numbers(note, DEVELOPMENT_DYNAMIC_RANGE).ok()?? {
-                // HDR goes up to 800.
-                [percent @ (100 | 200 | 400 | 800)] => percent as u16,
-                _ => return None,
-            },
-            0x100 => 100,
-            0x200 => 230,
-            0x201 => 400,
-            _ => return None,
-        }))
+    read(note, DYNAMIC_RANGE, |n| match n {
+        0 => Some(DynamicRange::Auto),
+        1 => {
+            let [percent] = numbers(note, DEVELOPMENT_DYNAMIC_RANGE).ok()??;
+            percent_in(percent)
+        }
+        0x100 => Some(DynamicRange::Percent(100)),
+        0x200 => Some(DynamicRange::Percent(230)),
+        0x201 => Some(DynamicRange::Percent(400)),
+        _ => None,
     })
 }
 
@@ -477,10 +487,7 @@ fn white_balance(note: &[u8]) -> Result<Option<WhiteBalance>, Unreadable> {
             return find(&WHITE_BALANCES, n).map(WhiteBalance::Named);
         }
         let [kelvin] = numbers(note, COLOR_TEMPERATURE).ok()??;
-        let kelvin = u16::try_from(kelvin).ok()?;
-        KELVINS
-            .contains(&kelvin)
-            .then_some(WhiteBalance::Kelvin(kelvin))
+        kelvin_in(kelvin)
     })
 }
 
@@ -864,11 +871,8 @@ pub(crate) mod tests {
             // A setting the camera doesn't have goes, when the table had one.
             doc["clarity"] = toml_edit::value(3);
             settings.write(doc.as_table_mut());
-            let doc: DocumentMut = doc.to_string().parse().unwrap();
-            let read = RecipeSettings::from_table(doc.as_table(), "recipe");
-            assert_eq!(read.as_ref(), Ok(&settings), "{doc}");
-            let text = settings.to_text();
-            assert_eq!(RecipeSettings::from_text(&text), Some(settings), "{text}");
+            let read = RecipeSettings::from_text(&doc.to_string());
+            assert_eq!(read, Some(settings), "{doc}");
         }
         let mut doc = DocumentMut::new();
         settings(&halves, &[]).unwrap().write(doc.as_table_mut());
@@ -917,9 +921,13 @@ white_balance_blue = -2
                 "r.fx_blue should be \"off\", \"weak\", \"strong\"",
             ),
             (
-                "dynamic_range = -1",
+                "dynamic_range = 150",
                 "r.dynamic_range should be \"auto\", \"priority_auto\", \"priority_weak\", \
                  \"priority_strong\", \"priority_plus\" or a percentage such as 200",
+            ),
+            (
+                "white_balance = 100",
+                "r.white_balance should be \"auto\", \"auto_white\", \"auto_ambience\", \"daylight\", \"shade\", \"fluorescent_1\", \"fluorescent_2\", \"fluorescent_3\", \"fluorescent_4\", \"fluorescent_5\", \"incandescent\", \"flash\", \"underwater\", \"custom_1\", \"custom_2\", \"custom_3\", \"custom_4\", \"custom_5\" or a temperature such as 5200",
             ),
         ] {
             let doc: DocumentMut = text.parse().unwrap();
