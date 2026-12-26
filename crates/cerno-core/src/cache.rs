@@ -14,9 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::SignedDuration;
 use jiff::civil::DateTime;
-use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
-use toml_edit::{DocumentMut, TomlError};
 
 use crate::details::{Frame, ShotDetails, details_with};
 use crate::file::folder_of;
@@ -99,24 +97,9 @@ struct Inner {
     views: Vec<(Vec<u8>, i64)>,
     /// New thumbnails since the bytes were last counted.
     puts: u32,
-}
-
-/// A recipe's settings are kept as text, with the names they have in the settings file.
-impl ToSql for RecipeSettings {
-    fn to_sql(&self, to: Assign<'_>) -> rusqlite::Result<()> {
-        let mut doc = DocumentMut::new();
-        self.write(doc.as_table_mut());
-        doc.to_string().to_sql(to)
-    }
-}
-
-impl FromSql for RecipeSettings {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<RecipeSettings> {
-        let doc: DocumentMut =
-            (value.as_str()?.parse()).map_err(|e: TomlError| FromSqlError::Other(Box::new(e)))?;
-        RecipeSettings::from_table(doc.as_table(), "recipe")
-            .map_err(|e| FromSqlError::Other(e.into()))
-    }
+    /// The recipes read from the shot details, by the text they're kept as. The photos of a folder
+    /// share a few, and reading one takes longer than everything else in a photo's details.
+    recipes: HashMap<String, RecipeSettings>,
 }
 
 /// The file a thumbnail or shot details came from, as it was at the time.
@@ -608,6 +591,7 @@ impl Inner {
             last_view,
             views: Vec::new(),
             puts: 0,
+            recipes: HashMap::new(),
         };
         inner.total = inner.count()?;
         Ok(inner)
@@ -725,7 +709,7 @@ impl Inner {
     }
 
     fn details(&mut self, stamp: &Stamp) -> rusqlite::Result<Option<ShotDetails>> {
-        self.db
+        let found = (self.db)
             .prepare_cached(
                 "SELECT shutter, aperture, iso, focal_length, lens, film_simulation, taken,
                      focus_x, focus_y, frame, image_count, recipe
@@ -735,7 +719,7 @@ impl Inner {
                 let taken: Option<i64> = r.get(6)?;
                 let (x, y): (Option<f64>, Option<f64>) = (r.get(7)?, r.get(8)?);
                 let (number, image_count): (Option<u32>, _) = (r.get(9)?, r.get(10)?);
-                Ok(ShotDetails {
+                let details = ShotDetails {
                     shutter: r.get(0)?,
                     aperture: r.get(1)?,
                     iso: r.get(2)?,
@@ -752,10 +736,32 @@ impl Inner {
                         number,
                         image_count,
                     }),
-                    recipe: r.get(11)?,
-                })
+                    recipe: None,
+                };
+                Ok((details, r.get(11)?))
             })
-            .optional()
+            .optional()?;
+        let Some((mut details, recipe)) = found else {
+            return Ok(None);
+        };
+        if let Some(text) = recipe {
+            details.recipe = self.recipe(text);
+            // One that a later Cerno kept may have a value that this one doesn't know.
+            if details.recipe.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(details))
+    }
+
+    /// The recipe kept as `text`, or None when it won't read.
+    fn recipe(&mut self, text: String) -> Option<RecipeSettings> {
+        if let Some(recipe) = self.recipes.get(&text) {
+            return Some(recipe.clone());
+        }
+        let recipe = RecipeSettings::from_text(&text)?;
+        self.recipes.insert(text, recipe.clone());
+        Some(recipe)
     }
 
     /// Keeps the details of the file in `stamp`. `photo` is the path its photo's thumbnail has here.
@@ -790,7 +796,7 @@ impl Inner {
                 details.focus.map(|[_, y]| y),
                 details.frame.map(|frame| frame.number),
                 details.frame.and_then(|frame| frame.image_count),
-                details.recipe,
+                details.recipe.as_ref().map(RecipeSettings::to_text),
             ])?;
         Ok(())
     }
@@ -1395,7 +1401,7 @@ mod tests {
         // One that a later Cerno kept, with a value this one doesn't know, is read again.
         let other = "UPDATE details_5 SET recipe = 'grain = \"huge\"'";
         with(&cache, |i| i.db.execute(other, [])).unwrap();
-        assert!(with(&cache, |i| i.details(&stamp)).is_err());
+        assert_eq!(with(&cache, |i| i.details(&stamp)).unwrap(), None);
         assert_eq!(cache.details(&p).unwrap(), read);
     }
 
