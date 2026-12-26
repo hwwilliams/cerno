@@ -221,7 +221,7 @@ Right-clicking the picture or a thumbnail opens a menu (D-102). The thumbnails i
 - **Open with the default app** opens the file in the app the system uses for its type. When that app is Cerno, the window stays as it is and a message says so (D-176).
 - **Show in folder** opens the file manager at the photo's folder, with the file selected where the file manager supports it.
 
-Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG. The file's name stands over its entries.
+Each entry appears once for each file of the photo, so a pair lists its RAF and its JPEG. In a pair's menu, RAF or JPG stands over each file's entries. The menu of a photo with one file has only the entries.
 
 - The menu opens in full view too.
 - It belongs to the photo that was clicked. The current photo stays the same.
