@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use toml_edit::{Item, TableLike, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use crate::details::{SATURATION, black_and_white, film_simulation};
 use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
@@ -294,6 +294,19 @@ impl RecipeSettings {
         })
     }
 
+    /// The settings as text, for the cache to keep. `from_text` reads them back.
+    pub(crate) fn to_text(&self) -> String {
+        let mut doc = DocumentMut::new();
+        self.write(doc.as_table_mut());
+        doc.to_string()
+    }
+
+    /// The settings that `to_text` wrote, or None when the text holds a value that Cerno doesn't know.
+    pub(crate) fn from_text(text: &str) -> Option<RecipeSettings> {
+        let doc: DocumentMut = text.parse().ok()?;
+        RecipeSettings::from_table(doc.as_table(), "recipe").ok()
+    }
+
     /// Sets the settings in `table`, and takes out those the camera doesn't have.
     pub(crate) fn write(&self, table: &mut dyn TableLike) {
         let steps = |steps: Option<Steps>| steps.map(Steps::value);
@@ -512,8 +525,6 @@ fn keys(choices: &[Choice]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use toml_edit::DocumentMut;
-
     use super::*;
     use crate::details::FILM_MODE;
     use crate::details::tests::samples;
@@ -855,7 +866,9 @@ pub(crate) mod tests {
             settings.write(doc.as_table_mut());
             let doc: DocumentMut = doc.to_string().parse().unwrap();
             let read = RecipeSettings::from_table(doc.as_table(), "recipe");
-            assert_eq!(read, Ok(settings), "{doc}");
+            assert_eq!(read.as_ref(), Ok(&settings), "{doc}");
+            let text = settings.to_text();
+            assert_eq!(RecipeSettings::from_text(&text), Some(settings), "{text}");
         }
         let mut doc = DocumentMut::new();
         settings(&halves, &[]).unwrap().write(doc.as_table_mut());
