@@ -75,6 +75,7 @@ The tree of a folder starts at its top. The one exception is the last folder wit
 - Cerno watches the folders in view (D-103). Photos that another app adds or removes join or leave the view, and the counts follow. When another app changes a sidecar, Cerno reads it again.
   - A new photo joins once its file is whole. That is when the app copying it closes the file, or when the file hasn't changed for a second.
   - When the current photo goes, the next one takes its place.
+  - Cerno tries a folder that can't be read again by itself, until it can be read or is gone. The first try comes after a second. Each wait after that is twice as long as the one before, up to 30 seconds. It's longer when the try itself took long, as on a network drive that doesn't answer. When the folder you open can't be read at the start, Cerno says why and doesn't try it again.
   - When another app changes a photo's file, its picture, thumbnail and shot details load again. A photo that is zoomed in goes back to fit when its size changed.
   - On a network drive, the system tells Cerno only what this computer changes. A message then says that changes from other computers may not show until the folder is opened again. A message also says when the system won't let Cerno watch a folder, and why.
 
