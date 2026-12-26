@@ -904,23 +904,28 @@ const fn rgb(colour: egui::Color32) -> [u8; 3] {
 }
 
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the
-/// image. When that takes time on the window's clock, call `let_pass` first: this draws the whole
-/// window for each frame, and a slow computer may not get there in time.
+/// image. It gives up after 10 seconds, but only once 2 seconds have passed on the window's clock
+/// too, since a slow computer may draw only a few frames in 10 seconds.
 fn wait_for_pixels(
     harness: &mut Harness<'_, App>,
     checks: &[((f32, f32), [u8; 3])],
     also: impl Fn(&dyn Fn((f32, f32), [u8; 3]) -> bool) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut on_the_clock = 0.0;
     loop {
         harness.step();
+        on_the_clock += FRAME;
         let image = harness.render().unwrap();
         let near =
             |(x, y): (f32, f32), rgb| is_near(&image.get_pixel(x as u32, y as u32).0, rgb, 30);
         if checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near) {
             return;
         }
-        assert!(Instant::now() < deadline, "the pixels never showed");
+        assert!(
+            Instant::now() < deadline || on_the_clock < 2.0,
+            "the pixels never showed"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -4181,7 +4186,6 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         wait_for_split_photo_at_fit(&mut harness);
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
-        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_4_times_fit(&mut harness);
         harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
         let_pass(&mut harness, 1.0);
@@ -4208,7 +4212,6 @@ fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
             source,
             modifiers: egui::Modifiers::COMMAND,
         });
-        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_4_times_fit(&mut harness);
     }
 }
