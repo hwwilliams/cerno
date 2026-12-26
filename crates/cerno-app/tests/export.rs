@@ -315,6 +315,33 @@ fn in_a_short_window_export_and_cancel_stay_in_view_with_every_problem() {
     }
 }
 
+#[test]
+fn a_click_in_the_dialog_leaves_the_keyboard_on_cancel() {
+    let tmp = shoot(&[("a", None)]);
+    let mut harness = open(tmp.path(), Settings::default());
+    for right in [false, true] {
+        harness.key_press(egui::Key::E);
+        assert!(is_on(&mut harness, "Export 1 photo"));
+        let has_keyboard = |harness: &Harness<'_, App>, label: &str| {
+            harness.get_by_label(label).accesskit_node().is_focused()
+        };
+        assert!(has_keyboard(&harness, "Export 1 photo"));
+        harness.get_by_label("Cancel").focus();
+        harness.run();
+        let crops = harness.get_by_label("Apply crops");
+        match right {
+            true => crops.click_secondary(),
+            false => crops.click(),
+        }
+        harness.run();
+        assert!(has_keyboard(&harness, "Cancel"), "right: {right}");
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(!is_open(&harness));
+        assert!(exported(tmp.path()).is_empty());
+    }
+}
+
 /// Where the dialog is, and its buttons.
 fn places(harness: &Harness<'_, App>) -> [egui::Rect; 3] {
     let id = egui::Id::unique("export");
