@@ -88,8 +88,9 @@ pub enum Pressed {
 }
 
 /// Draws the buttons that open the plan and the Clear marks dialog (D-112), side by side in `ui`.
-/// `marked` photos are in the plan, and with `on` they can be clicked. Gives the one that was.
-pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool) -> Option<Pressed> {
+/// `marked` photos are in the plan. With `on` they can be clicked, and Clear all only with `can_clear`
+/// too. Gives the one that was.
+pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool, can_clear: bool) -> Option<Pressed> {
     let text = match marked {
         0 => "Apply marks".to_owned(),
         n => format!("Apply {}", count(n, "mark")),
@@ -111,6 +112,9 @@ pub fn buttons(ui: &mut egui::Ui, marked: usize, on: bool) -> Option<Pressed> {
     let (apply, clear) = ui
         .add_enabled_ui(on, |ui| {
             let apply = ui.put(apply_line, look::finish_button(&short).truncate());
+            if !can_clear {
+                ui.disable();
+            }
             (apply, ui.put(clear_line, egui::Button::new(CLEAR)))
         })
         .inner;

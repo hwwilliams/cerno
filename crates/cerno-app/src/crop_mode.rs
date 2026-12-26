@@ -97,6 +97,8 @@ pub struct CropMode {
     /// The crop's box. None until it's drawn, and until the picture has loaded.
     area: Option<CropBox>,
     drag: Option<Drag>,
+    /// Where the crop bar is in the window's height, for a message to show over it. None until it's drawn.
+    pub bar_at: Option<egui::Rangef>,
 }
 
 /// A drag with the left button.
@@ -136,6 +138,7 @@ impl CropMode {
             saved: None,
             area: None,
             drag: None,
+            bar_at: None,
         }
     }
 

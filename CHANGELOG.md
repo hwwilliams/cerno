@@ -8,7 +8,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 
 - Cerno starts with no folder open, and an Open folder button in the middle of the window. You can also drop a folder on the window, except on Wayland. A switch in Settings opens the last folder instead.
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo. A JPEG can also end in `.jpeg`, `.jpe` or `.jfif`.
-- GIF, PNG, WebP, SVG, BMP and ICO files show too, as still pictures. You can't mark, turn or export them, so Cerno never moves or deletes one.
+- GIF, PNG, WebP, SVG, BMP and ICO files show too, as still pictures. You can't mark, turn, crop or export them, so Cerno never moves or deletes one.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
 - Open a photo in Cerno from your file manager, or pick Cerno as the app that opens JPEG and Fujifilm RAF files. On Linux, this needs one of the packages, because the system doesn't know about an AppImage.
 - Shutter speeds show with their unit, such as 1/250 s and 2.5 s. Settings has two other ways to write them.
@@ -22,9 +22,10 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Show only the photos with one mark, or go straight to the next unmarked photo.
 - Photos taken in a burst or a bracket show as a group.
 - Turn a photo by 90°.
+- Crop a photo with C or the Crop button. Draw the crop by hand, or pick 3:2, 1:1, 4:5, 3:4 or 16:9 and move it into place. The photo's own files never change, and the crop is applied when you export. A setting decides how dark the outside of the crop shows.
 - A crop saved in a photo's XMP sidecar, such as one from Lightroom, shows as a dashed outline over the picture and as a badge under the thumbnail. Export applies it, unless you turn off Apply crops. A tilted crop isn't applied.
 - The top bar shows Cerno's logo, and the path of the open folder with your home folder as `~`. Point at the path to see all of it.
-- Buttons in the top bar for the strip, the grid, full view, export, Settings and the key list. Point at one to see its key.
+- Buttons in the top bar for the strip, the grid, full view, cropping, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - The window opens at the size it was closed at, and maximized if it was. When that size doesn't fit on the screen, it opens smaller. It also opens in the same place, except on Wayland, where the system places it.
 - Photos and marks that another app adds or changes show without opening the folder again.
