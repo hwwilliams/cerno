@@ -33,6 +33,13 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// The longest that changes are gathered.
 const GATHER_MOST: Duration = Duration::from_secs(2);
 
+/// How long until the folders that can't be read are tried again. It doubles with each try, up to
+/// `RETRY_MOST`, so one that stays locked costs next to nothing.
+const RETRY: Duration = Duration::from_secs(1);
+
+/// The longest until the folders that can't be read are tried again.
+const RETRY_MOST: Duration = Duration::from_secs(30);
+
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
 const CLOCK_SLACK: Duration = Duration::from_secs(2);
 
@@ -338,6 +345,50 @@ impl Files {
     }
 }
 
+/// The folders that can't be read. Nothing may be heard when they can be read again, so they're tried
+/// again after a while, all at once.
+struct Unread {
+    /// Why each can't be read, as sent.
+    folders: HashMap<PathBuf, String>,
+    /// When they're next tried.
+    at: Instant,
+    /// How long the wait for that is.
+    wait: Duration,
+}
+
+impl Unread {
+    fn new() -> Unread {
+        Unread {
+            folders: HashMap::new(),
+            at: Instant::now(),
+            wait: RETRY,
+        }
+    }
+
+    /// Takes in how reading `folder` went. One that's gone isn't tried again.
+    fn note(&mut self, folder: &Folder) {
+        let error = folder.error();
+        let Some(e) = error.filter(|e| e.kind() != io::ErrorKind::NotFound) else {
+            self.folders.remove(folder.path());
+            return;
+        };
+        let before = (self.folders).insert(folder.path().to_path_buf(), e.to_string());
+        if before.is_none() {
+            self.wait_for(RETRY);
+        }
+    }
+
+    /// When to try again. None when every folder can be read.
+    fn due(&self) -> Option<Instant> {
+        (!self.folders.is_empty()).then_some(self.at)
+    }
+
+    fn wait_for(&mut self, wait: Duration) {
+        self.wait = wait;
+        self.at = Instant::now() + wait;
+    }
+}
+
 /// Keeps the window's tree true to the disk.
 struct Follower<'a> {
     root: &'a Path,
@@ -355,6 +406,7 @@ struct Follower<'a> {
     again: HashSet<PathBuf>,
     /// The folders to read again.
     dirty: BTreeSet<PathBuf>,
+    unread: Unread,
     files: Files,
     /// The photos whose sort times have been sent, by their keys.
     timed: HashSet<PathBuf>,
@@ -374,6 +426,7 @@ impl<'a> Follower<'a> {
             began: SystemTime::now() - CLOCK_SLACK,
             again: HashSet::new(),
             dirty: BTreeSet::new(),
+            unread: Unread::new(),
             files: Files::default(),
             timed: HashSet::new(),
             said: false,
@@ -385,6 +438,7 @@ impl<'a> Follower<'a> {
     fn scan(&mut self) -> bool {
         let out = self.out;
         let (watching, folders, held) = (&mut self.watching, &mut self.folders, &mut self.files);
+        let unread = &mut self.unread;
         let walked = walk_files(
             self.root,
             |folder| watching.list(folder),
@@ -394,6 +448,7 @@ impl<'a> Follower<'a> {
                 }
                 let folder = Folder::read(path, files.map(pair));
                 folders.insert(folder.path().to_path_buf(), folder.photos().to_vec());
+                unread.note(&folder);
                 // The unsettled files before the photos, so none is taken for damaged.
                 match held.send(out) && out.send(Update::Folder(folder)) {
                     true => ControlFlow::Continue(()),
@@ -415,11 +470,16 @@ impl<'a> Follower<'a> {
     fn follow(&mut self, heard: &Receiver<Message>) {
         let mut gather = GATHER;
         loop {
-            // With no file to look at again, nothing needs doing until something happens.
-            if self.files.held.is_empty()
-                && !next(heard, &mut gather).is_some_and(|message| self.hear(message))
-            {
-                return;
+            // With no file to look at again, nothing needs doing until something happens, or until
+            // it's time to try the folders that can't be read.
+            if self.files.held.is_empty() {
+                let going_on = match next(heard, self.unread.due(), &mut gather) {
+                    Ok(message) => self.hear(message),
+                    Err(e) => e == RecvTimeoutError::Timeout,
+                };
+                if !going_on {
+                    return;
+                }
             }
             let until = Instant::now() + gather;
             // What Cerno asks for is done at once.
@@ -470,7 +530,15 @@ impl<'a> Follower<'a> {
         for path in whole.settled.keys().chain(&whole.folders) {
             self.dirty.extend(self.known(path));
         }
+        let retry = self.unread.due().is_some_and(|at| at <= Instant::now());
+        if retry {
+            self.dirty.extend(self.unread.folders.keys().cloned());
+        }
         let read = self.read_dirty(&whole);
+        if retry {
+            // From here, since a network drive can take long to say no.
+            self.unread.wait_for((2 * self.unread.wait).min(RETRY_MOST));
+        }
 
         // Those gone first. One that was renamed is still the same folder to the system, and
         // watching it by its old name would go on under the new one.
@@ -570,6 +638,8 @@ impl<'a> Follower<'a> {
                     read.gone.insert(folder);
                     continue;
                 }
+                // The window says so already.
+                Err(e) if self.unread.folders.get(&folder) == Some(&e.to_string()) => continue,
                 Err(e) => {
                     read.gone.extend(known);
                     Err(e)
@@ -610,6 +680,7 @@ impl<'a> Follower<'a> {
         let under: Vec<_> = self.under(folder).cloned().collect();
         for path in under {
             self.watching.remove(&path);
+            self.unread.folders.remove(&path);
             // Another folder may come by this name, with photos taken at other times.
             for photo in self.folders.remove(&path).into_iter().flatten() {
                 photo.key().map(|key| self.timed.remove(key));
@@ -643,6 +714,7 @@ impl<'a> Follower<'a> {
     /// Keeps what a folder holds now, and adds the photos that are new or have other files to
     /// `changes`. All of them are new when it's another folder than before.
     fn keep(&mut self, folder: &Folder, other: bool, changes: &mut BTreeMap<PathBuf, Change>) {
+        self.unread.note(folder);
         let now = folder.photos();
         let old = (self.folders).insert(folder.path().to_path_buf(), now.to_vec());
         let old = old.unwrap_or_default();
@@ -718,14 +790,22 @@ impl<'a> Follower<'a> {
     }
 }
 
-/// Waits for the next message. None when no more can come. `gather` starts over when nothing was said
-/// during the last read. Otherwise a copy is still going on, and it stays as long as that read made it.
-fn next(heard: &Receiver<Message>, gather: &mut Duration) -> Option<Message> {
+/// Waits for the next message, up to `until` when that's given. `gather` starts over when nothing was
+/// said during the last read. Otherwise a copy is still going on, and it stays as long as that read
+/// made it.
+fn next(
+    heard: &Receiver<Message>,
+    until: Option<Instant>,
+    gather: &mut Duration,
+) -> Result<Message, RecvTimeoutError> {
     if let Ok(message) = heard.try_recv() {
-        return Some(message);
+        return Ok(message);
     }
     *gather = GATHER;
-    heard.recv().ok()
+    match until {
+        Some(until) => heard.recv_timeout(until.saturating_duration_since(Instant::now())),
+        None => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    }
 }
 
 /// The photos with this base name. `photos` are in the order `pair` gives them.
@@ -762,6 +842,7 @@ fn taken_in(
 mod tests {
     use std::fs::{self, File};
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
@@ -769,6 +850,7 @@ mod tests {
 
     use super::*;
     use crate::pairing::Kind;
+    use crate::sidecar::tests::is_root;
     use crate::stream::{Scan, Scanned};
 
     /// A folder holding these files, saved long enough ago to count as whole.
@@ -1151,11 +1233,14 @@ mod tests {
         let (send, heard) = mpsc::channel();
         let mut gather = GATHER_MOST;
         send.send(Message::Lost).unwrap();
-        assert!(next(&heard, &mut gather).is_some());
+        assert!(next(&heard, None, &mut gather).is_ok());
         assert_eq!(gather, GATHER_MOST);
-        drop(send);
-        assert!(next(&heard, &mut gather).is_none());
+        let no_more = next(&heard, Some(Instant::now()), &mut gather);
+        assert_eq!(no_more.unwrap_err(), RecvTimeoutError::Timeout);
         assert_eq!(gather, GATHER);
+        drop(send);
+        let ended = next(&heard, None, &mut gather);
+        assert_eq!(ended.unwrap_err(), RecvTimeoutError::Disconnected);
     }
 
     #[test]
@@ -1302,6 +1387,94 @@ mod tests {
         assert_eq!(failure(&io(io::ErrorKind::PermissionDenied)), None);
         assert!(failure(&error(notify::ErrorKind::MaxFilesWatch)).is_some());
         assert!(failure(&io(io::ErrorKind::Other)).is_some());
+    }
+
+    /// Takes the right to list `folder` away, or gives it back. The files in it can be looked at all
+    /// the while.
+    fn lock(folder: &Path, locked: bool) {
+        let mode = if locked { 0o300 } else { 0o700 };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_couldnt_be_read_as_a_photo_came_is_read_again_by_itself() {
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["a.jpg", "sub/b.jpg", "sub/x/c.jpg"]);
+        let root = tmp.path();
+        let sub = root.join("sub");
+        let mut scan = watch(root);
+        let_late_news_pass(&mut scan);
+        let error = |s: &Scanned| s.tree().unwrap().find(&sub).unwrap().error().is_some();
+        lock(&sub, true);
+        fs::write(sub.join("new.jpg"), b"whole").unwrap();
+        until(&mut scan, error);
+        assert_eq!(photos(scan.scanned(), root), ["a Jpg"]);
+        lock(&sub, false);
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
+        assert!(!error(scan.scanned()));
+    }
+
+    #[test]
+    fn a_folder_locked_as_its_scanned_or_as_it_comes_shows_once_it_can_be_read() {
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["a.jpg", "sub/b.jpg", ".new/c.jpg"]);
+        let root = tmp.path();
+        lock(&root.join("sub"), true);
+        lock(&root.join(".new"), true);
+        let mut scan = watch(root);
+        fs::rename(root.join(".new"), root.join("new")).unwrap();
+        until(&mut scan, |s| {
+            let folders = s.tree().unwrap().children();
+            folders.len() == 2 && folders.iter().all(|f| f.error().is_some())
+        });
+        lock(&root.join("sub"), false);
+        lock(&root.join("new"), false);
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+    }
+
+    #[test]
+    fn a_folder_that_stays_locked_is_tried_ever_less_often_and_sent_once() {
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let sub = root.join("sub");
+        lock(&sub, true);
+        unwatched(root, |follower, sent| {
+            sent.try_iter().for_each(drop);
+            let mut waits = Vec::new();
+            for _ in 0..7 {
+                waits.push(follower.unread.wait.as_secs());
+                follower.unread.at = Instant::now();
+                assert!(follower.pass());
+                assert!(follower.unread.due().unwrap() > Instant::now());
+            }
+            assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+            assert_eq!(sent.try_iter().count(), 0, "the window knows");
+            lock(&sub, false);
+            assert!(follower.pass());
+            assert!(follower.folders[&sub].is_empty(), "it isn't time yet");
+            follower.unread.at = Instant::now();
+            assert!(follower.pass());
+            assert_eq!(follower.folders[&sub].len(), 1);
+            assert_eq!(follower.unread.due(), None);
+            // One that's locked later starts from the shortest wait.
+            lock(&sub, true);
+            follower.hear(Message::ReadAgain(vec![sub.clone()]));
+            assert!(follower.pass());
+            assert_eq!(follower.unread.wait, RETRY);
+            // One that goes isn't tried again.
+            fs::rename(&sub, root.join(".sub")).unwrap();
+            follower.hear(Message::ReadAgain(vec![root.to_path_buf()]));
+            assert!(follower.pass());
+            assert_eq!(follower.unread.due(), None);
+            lock(&root.join(".sub"), false);
+        });
     }
 
     #[test]

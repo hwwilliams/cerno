@@ -850,11 +850,13 @@ fn an_unreadable_subfolder_says_why() {
         return;
     }
     let mut harness = open(tmp.path());
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     harness.get_by_label("can't read");
     harness.get_by_label("locked").click();
     harness.run();
     harness.get_by_label_contains("Can't read");
+    // It's read again by itself.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    wait_for_text(&mut harness, "b  ·");
 }
 
 /// Renders the window to `target/ui-shots/window.png`, to look at by eye. Run with
