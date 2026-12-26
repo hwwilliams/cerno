@@ -44,23 +44,6 @@ fn field_id(key: u64) -> egui::Id {
     egui::Id::unique("recipe").with(key)
 }
 
-/// Whether a recipe has no name, which Settings asks for before a save.
-pub(super) fn has_problem(recipes: &[Recipe]) -> bool {
-    !recipes.iter().all(Recipe::has_name)
-}
-
-/// What to say of `photo` when it matches one of `recipes`, or None when it matches none.
-fn match_text(photo: &RecipeSettings, recipes: &[Recipe]) -> Option<String> {
-    let mut matches = recipes.iter().filter(|recipe| recipe.settings == *photo);
-    let first = matches.clone().next()?;
-    // The one whose name the photo shows.
-    let shown = matches.find(|recipe| recipe.has_name()).unwrap_or(first);
-    Some(match shown.name.trim() {
-        "" => "This matches a recipe that has no name yet.".to_owned(),
-        name => format!("This matches {name}."),
-    })
-}
-
 impl Open {
     /// Rows for `recipes`, in place of those the dialog has.
     pub(super) fn show_recipes(&mut self, recipes: &[Recipe]) {
@@ -83,6 +66,11 @@ impl Open {
             recipe
         };
         self.recipe_rows.iter().map(recipe).collect()
+    }
+
+    /// Whether a recipe has no name, so the settings can't be saved yet.
+    pub(super) fn has_unnamed_recipe(&self) -> bool {
+        self.recipe_rows.iter().any(|row| !row.recipe.has_name())
     }
 
     pub(super) fn recipes_section(
@@ -119,14 +107,18 @@ impl Open {
                 ));
             }
             PhotoRecipe::Read(settings) => {
-                let matched = match_text(settings, &self.recipes());
-                let matched_text = matched.as_ref().map(|text| format!(" {text}"));
-                let matched_text = matched_text.unwrap_or_default();
-                ui.weak(format!("{name}: {settings}.{matched_text}"));
-                if matched.is_none() {
+                let recipes = self.recipe_rows.iter().map(|row| &row.recipe);
+                let Some(matched) = Recipe::matching(recipes, settings) else {
+                    ui.weak(format!("{name}: {settings}."));
                     ui.add_space(8.0);
                     self.new_recipe(ui, settings);
-                }
+                    return;
+                };
+                let matched = match matched.name.trim() {
+                    "" => "a recipe that has no name yet",
+                    name => name,
+                };
+                ui.weak(format!("{name}: {settings}. This matches {matched}."));
             }
         }
     }
@@ -175,12 +167,9 @@ impl Open {
         let id = egui::Id::unique("new recipe");
         let save = ui.horizontal(|ui| {
             let width = beside(ui, SAVE);
-            let field = egui::TextEdit::singleline(&mut self.new_recipe)
-                .id(id)
-                .hint_text("Recipe name")
-                .desired_width(width);
-            let field = look::text_box(ui, field);
-            look::name_for_readers(&field, NEW_NAME.to_owned());
+            let (typed, text) = (&mut self.typed, &mut self.new_recipe);
+            let name = NEW_NAME.to_owned();
+            let field = super::list_field(ui, typed, id, text, "Recipe name", width, name);
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.button(SAVE).clicked() || entered
         });

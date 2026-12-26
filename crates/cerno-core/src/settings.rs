@@ -284,12 +284,9 @@ impl Settings {
         name_parts(&self.name_pattern).err()
     }
 
-    /// The recipe that a photo with these settings was taken with: the first one in the list that has
-    /// a name and the same settings (D-58). A setting that only one of the two has makes them differ.
+    /// The recipe whose name a photo with these settings shows, as `Recipe::matching` picks it.
     pub fn recipe_with(&self, settings: &RecipeSettings) -> Option<&Recipe> {
-        self.recipes
-            .iter()
-            .find(|recipe| recipe.has_name() && recipe.settings == *settings)
+        Recipe::matching(self.recipes.iter(), settings).filter(|recipe| recipe.has_name())
     }
 
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
