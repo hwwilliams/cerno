@@ -466,6 +466,8 @@ In full view at fit, a click on the left or right quarter of the picture goes to
 
 When Tab or Shift+Tab moves the keyboard focus to a control that is scrolled out of view, Cerno scrolls to it (#363, #373). This holds in the dialogs, the folder tree and the filters. A click or the mouse wheel never makes the view jump back to the focus.
 
+A dialog that asks before it acts has one button that finishes it, such as Apply, and one that leaves it, such as Back. When you move the keyboard to the button that leaves, it stays there until you move it elsewhere, with Tab or with a click in a text field. Any other click in the dialog leaves it there (#388). This holds in the Apply marks, Export, Clear marks and Update dialogs.
+
 Holding a step key steps again and again. In the strip and in full view each step waits until the current photo's picture shows (D-107).
 
 When ratings arrive (later tier), they use Alt+1–5, because 1–9 are taken by move targets.

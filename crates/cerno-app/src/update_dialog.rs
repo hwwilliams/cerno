@@ -64,6 +64,7 @@ struct Open {
     changes: List,
     /// Whether those are all the changes, as far as Cerno knows.
     whole: bool,
+    on_not_now: dialog::OnBack,
 }
 
 impl UpdateDialog {
@@ -79,6 +80,7 @@ impl UpdateDialog {
         self.open = Some(Open {
             changes: List::new(parts),
             whole: newer.whole,
+            on_not_now: dialog::OnBack::No,
             release: newer.release,
         });
     }
@@ -163,7 +165,7 @@ fn contents(
     }
     list(ui, open, dialog::list_height(ui, room, top));
     ui.separator();
-    foot(ui, offer, state)
+    foot(ui, &mut open.on_not_now, offer, state)
 }
 
 /// Draws how the install stands, the changes and the buttons, for a copy that can replace itself.
@@ -229,7 +231,7 @@ fn install_contents(
     });
     list(ui, open, changes - more);
     ui.separator();
-    foot(ui, offer, state)
+    foot(ui, &mut open.on_not_now, offer, state)
 }
 
 /// The changes, up to `height` high, when there are any.
@@ -242,8 +244,17 @@ fn list(ui: &mut egui::Ui, open: &mut Open, height: f32) {
 
 /// The line at the foot of the dialog: Install or the release page, and Not now. While the
 /// download runs, Stop.
-fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
+fn foot(
+    ui: &mut egui::Ui,
+    on_not_now: &mut dialog::OnBack,
+    offer: &Offer,
+    state: State<'_>,
+) -> Option<Click> {
     let mut clicked = None;
+    if state.is_running() {
+        // Not now is gone, so Install gets the keyboard after a failure.
+        *on_not_now = dialog::OnBack::No;
+    }
     // One line high. By itself, it would take all the height that's left.
     let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let from_right = egui::Layout::right_to_left(egui::Align::Center);
@@ -287,7 +298,7 @@ fn foot(ui: &mut egui::Ui, offer: &Offer, state: State<'_>) -> Option<Click> {
         }
         match &finish {
             // Install is never off, so it never waits.
-            Some(finish) => dialog::focus_finish(ui, &mut None, true, (finish, &not_now)),
+            Some(finish) => dialog::focus_finish(ui, on_not_now, true, (finish, &not_now)),
             None if nothing_focused => not_now.request_focus(),
             None => {}
         }
@@ -572,6 +583,46 @@ mod tests {
                 .accesskit_node()
                 .is_focused()
         );
+    }
+
+    #[test]
+    fn a_click_in_the_dialog_leaves_the_keyboard_on_not_now() {
+        let focused = |harness: &Harness<'_, Shown>, label: &str| {
+            harness.get_by_label(label).accesskit_node().is_focused()
+        };
+        for offer in [install, || Offer::ReleasePage] {
+            for right in [false, true] {
+                let mut harness = shown(offer(), Owned::Idle);
+                harness.get_by_label(NOT_NOW).focus();
+                harness.run_ok();
+                let heading = harness.get_by_label("Cerno 99.0.0 is out");
+                match right {
+                    true => heading.click_secondary(),
+                    false => heading.click(),
+                }
+                harness.run_ok();
+                assert!(focused(&harness, NOT_NOW), "right: {right}");
+                harness.key_press(egui::Key::Enter);
+                harness.run_ok();
+                assert!(!harness.state().dialog.is_open());
+                assert!(harness.state().asked.is_empty() && harness.state().opened.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn install_has_the_keyboard_after_a_failure_when_not_now_had_it_before() {
+        let mut harness = shown(install(), Owned::Idle);
+        harness.get_by_label(NOT_NOW).focus();
+        harness.run_ok();
+        for (state, label) in [
+            (Owned::Running(10, 100, false), STOP),
+            (Owned::Failed("the disk is full".into()), INSTALL),
+        ] {
+            harness.state_mut().state = state;
+            harness.run_ok();
+            assert!(harness.get_by_label(label).accesskit_node().is_focused());
+        }
     }
 
     #[test]
