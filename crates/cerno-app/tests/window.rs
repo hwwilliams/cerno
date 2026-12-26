@@ -904,7 +904,8 @@ const fn rgb(colour: egui::Color32) -> [u8; 3] {
 }
 
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the
-/// image, then gives the image.
+/// image. When that takes time on the window's clock, call `let_pass` first: this draws the whole
+/// window for each frame, and a slow computer may not get there in time.
 fn wait_for_pixels(
     harness: &mut Harness<'_, App>,
     checks: &[((f32, f32), [u8; 3])],
@@ -2447,6 +2448,7 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
             let image = harness.render().unwrap();
             let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
+            let_pass(&mut harness, 1.0);
             wait_for_pixels(&mut harness, &[(at, BLUE)], |_| true);
         }
         // The mark goes from the picture as it's taken back.
@@ -4179,6 +4181,7 @@ fn scrolling_zooms_in_and_out_no_further_than_fit() {
         wait_for_split_photo_at_fit(&mut harness);
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 350.0)));
         harness.event(scroll(source, egui::vec2(0.0, 400.0)));
+        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_4_times_fit(&mut harness);
         harness.event(scroll(source, egui::vec2(0.0, -1600.0)));
         let_pass(&mut harness, 1.0);
@@ -4205,6 +4208,7 @@ fn scrolling_with_cmd_held_zooms_even_on_a_trackpad() {
             source,
             modifiers: egui::Modifiers::COMMAND,
         });
+        let_pass(&mut harness, 1.0);
         wait_for_split_photo_at_4_times_fit(&mut harness);
     }
 }
