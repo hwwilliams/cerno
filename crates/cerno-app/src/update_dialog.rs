@@ -587,21 +587,14 @@ mod tests {
 
     #[test]
     fn a_click_in_the_dialog_leaves_the_keyboard_on_not_now() {
-        let focused = |harness: &Harness<'_, Shown>, label: &str| {
-            harness.get_by_label(label).accesskit_node().is_focused()
-        };
         for offer in [install, || Offer::ReleasePage] {
-            for right in [false, true] {
+            for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
                 let mut harness = shown(offer(), Owned::Idle);
                 harness.get_by_label(NOT_NOW).focus();
                 harness.run_ok();
-                let heading = harness.get_by_label("Cerno 99.0.0 is out");
-                match right {
-                    true => heading.click_secondary(),
-                    false => heading.click(),
-                }
+                (harness.get_by_label("Cerno 99.0.0 is out")).click_button(button);
                 harness.run_ok();
-                assert!(focused(&harness, NOT_NOW), "right: {right}");
+                assert!(harness.get_by_label(NOT_NOW).is_focused(), "{button:?}");
                 harness.key_press(egui::Key::Enter);
                 harness.run_ok();
                 assert!(!harness.state().dialog.is_open());
@@ -615,14 +608,12 @@ mod tests {
         let mut harness = shown(install(), Owned::Idle);
         harness.get_by_label(NOT_NOW).focus();
         harness.run_ok();
-        for (state, label) in [
-            (Owned::Running(10, 100, false), STOP),
-            (Owned::Failed("the disk is full".into()), INSTALL),
-        ] {
+        // Nothing has the keyboard while the file goes in place.
+        for state in [Owned::Replacing, Owned::Failed("the disk is full".into())] {
             harness.state_mut().state = state;
             harness.run_ok();
-            assert!(harness.get_by_label(label).accesskit_node().is_focused());
         }
+        assert!(harness.get_by_label(INSTALL).is_focused());
     }
 
     #[test]

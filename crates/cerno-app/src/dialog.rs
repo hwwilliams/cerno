@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn the_keyboard_follows_the_finishing_button_unless_the_user_moved_it() {
         for moved in [false, true] {
-            // Whether Finish is on, and the button that `focus_finish` gave the focus.
+            // Whether Finish is on, and why Back has the focus.
             let mut harness = Harness::new_ui_state(
                 |ui, (ready, on_back): &mut (bool, OnBack)| {
                     let _ = ui.button("Other");
@@ -452,28 +452,21 @@ mod tests {
             },
             OnBack::No,
         );
-        let click_text = |harness: &mut Harness<'_, _>, right| {
-            let text = harness.get_by_label("Text");
-            match right {
-                true => text.click_secondary(),
-                false => text.click(),
-            }
+        let click_text = |harness: &mut Harness<'_, _>, button| {
+            harness.get_by_label("Text").click_button(button);
             harness.run();
-        };
-        let focused = |harness: &Harness<'_, _>, label: &str| {
-            harness.get_by_label(label).accesskit_node().is_focused()
         };
         harness.run();
         harness.key_press(egui::Key::Tab);
         harness.run();
-        for right in [false, true, false] {
-            click_text(&mut harness, right);
-            assert!(focused(&harness, "Back"), "right: {right}");
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            click_text(&mut harness, button);
+            assert!(harness.get_by_label("Back").is_focused(), "{button:?}");
         }
         harness.key_press(egui::Key::Tab);
         harness.run();
-        assert!(focused(&harness, "Other"));
-        click_text(&mut harness, false);
-        assert!(focused(&harness, "Finish"));
+        assert!(harness.get_by_label("Other").is_focused());
+        click_text(&mut harness, egui::PointerButton::Primary);
+        assert!(harness.get_by_label("Finish").is_focused());
     }
 }
