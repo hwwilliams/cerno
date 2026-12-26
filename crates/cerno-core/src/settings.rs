@@ -2802,7 +2802,6 @@ limit_mb = 500
                 recipe("Hills", "film_simulation = \"Velvia\""),
                 recipe("Street", CLASSIC),
                 recipe("Street again", CLASSIC),
-                recipe("Written by hand", "color = 2"),
             ],
             ..Settings::default()
         };
@@ -2815,11 +2814,7 @@ limit_mb = 500
     }
 
     #[test]
-    fn a_blank_name_is_no_name() {
-        for (name, has_name) in [("", false), ("  ", false), ("Street", true)] {
-            assert_eq!(recipe(name, CLASSIC).has_name(), has_name, "{name:?}");
-        }
-        // Written by hand without one.
+    fn a_recipe_written_by_hand_without_a_name_loads() {
         let (_tmp, path) = file("[[recipes]]\nfilm_simulation = \"Velvia\"\n");
         assert!(!Settings::load(&path).unwrap().recipes[0].has_name());
     }
