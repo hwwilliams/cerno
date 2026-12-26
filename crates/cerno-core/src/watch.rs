@@ -34,10 +34,11 @@ const SETTLE: Duration = Duration::from_secs(1);
 const GATHER_MOST: Duration = Duration::from_secs(2);
 
 /// How long until the folders that can't be read are tried again. It doubles with each try, up to
-/// `RETRY_MOST`, so one that stays locked costs next to nothing.
+/// `RETRY_MOST`, so one that stays locked costs next to nothing. After a try that took long, as on a
+/// network drive that stopped answering, it's longer, so other changes still get their turn.
 const RETRY: Duration = Duration::from_secs(1);
 
-/// The longest until the folders that can't be read are tried again.
+/// The longest until the folders that can't be read are tried again, unless a try takes long.
 const RETRY_MOST: Duration = Duration::from_secs(30);
 
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
@@ -372,10 +373,18 @@ impl Unread {
             self.folders.remove(folder.path());
             return;
         };
+        let others = self.due();
         let before = (self.folders).insert(folder.path().to_path_buf(), e.to_string());
         if before.is_none() {
             self.wait_for(RETRY);
+            // The others don't wait longer because of this one.
+            self.at = others.map_or(self.at, |at| at.min(self.at));
         }
+    }
+
+    /// Waits longer than the last time, after a try that took this long.
+    fn back_off(&mut self, took: Duration) {
+        self.wait_for((2 * self.wait).min(RETRY_MOST).max(4 * took));
     }
 
     /// When to try again. None when every folder can be read.
@@ -536,10 +545,10 @@ impl<'a> Follower<'a> {
         if retry {
             self.dirty.extend(self.unread.folders.keys().cloned());
         }
+        let began = Instant::now();
         let read = self.read_dirty(&whole);
         if retry {
-            // The wait starts after the reads, since a network drive can take long to say no.
-            self.unread.wait_for((2 * self.unread.wait).min(RETRY_MOST));
+            self.unread.back_off(began.elapsed());
         }
 
         // Those gone first. One that was renamed is still the same folder to the system, and
@@ -619,6 +628,18 @@ impl<'a> Follower<'a> {
             if self.out.cancelled() {
                 break;
             }
+            // A file or a link may have taken its place, and the news of that may never come.
+            let is_other = |meta: std::fs::Metadata| !meta.is_dir();
+            if folder != self.root && std::fs::symlink_metadata(&folder).is_ok_and(is_other) {
+                read.gone.insert(folder);
+                continue;
+            }
+            // Tried before it's watched. One unlocked between the two would never be watched.
+            if let Some(why) = self.unread.folders.get(&folder)
+                && list(&folder).is_err_and(|e| e.to_string() == *why)
+            {
+                continue;
+            }
             let known = self.subfolders(&folder);
             let other = self.watching.add(&folder);
             let photos = match list(&folder) {
@@ -639,8 +660,6 @@ impl<'a> Follower<'a> {
                     read.gone.insert(folder);
                     continue;
                 }
-                // The window says so already.
-                Err(e) if self.unread.folders.get(&folder) == Some(&e.to_string()) => continue,
                 Err(e) => {
                     read.gone.extend(known);
                     Err(e)
@@ -1390,11 +1409,21 @@ mod tests {
         assert!(failure(&io(io::ErrorKind::Other)).is_some());
     }
 
-    /// Takes the right to list `folder` away, or gives it back. The files in it can be looked at all
-    /// the while.
-    fn lock(folder: &Path, locked: bool) {
-        let mode = if locked { 0o300 } else { 0o700 };
-        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    /// A folder that can't be listed until this is dropped. The files in it can be looked at all the
+    /// while.
+    struct Locked(PathBuf);
+
+    impl Locked {
+        fn new(folder: PathBuf) -> Locked {
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+            Locked(folder)
+        }
+    }
+
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
     }
 
     #[test]
@@ -1408,11 +1437,11 @@ mod tests {
         let mut scan = watch(root);
         let_late_news_pass(&mut scan);
         let error = |s: &Scanned| s.tree().unwrap().find(&sub).unwrap().error().is_some();
-        lock(&sub, true);
+        let locked = Locked::new(sub.clone());
         fs::write(sub.join("new.jpg"), b"whole").unwrap();
         until(&mut scan, error);
         assert_eq!(photos(scan.scanned(), root), ["a Jpg"]);
-        lock(&sub, false);
+        drop(locked);
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
         assert!(!error(scan.scanned()));
     }
@@ -1424,17 +1453,21 @@ mod tests {
         }
         let tmp = shoot(&["a.jpg", "sub/b.jpg", ".new/c.jpg"]);
         let root = tmp.path();
-        lock(&root.join("sub"), true);
-        lock(&root.join(".new"), true);
+        let sub = Locked::new(root.join("sub"));
+        let mut new = Locked::new(root.join(".new"));
         let mut scan = watch(root);
         fs::rename(root.join(".new"), root.join("new")).unwrap();
+        new.0 = root.join("new");
         until(&mut scan, |s| {
             let folders = s.tree().unwrap().children();
             folders.len() == 2 && folders.iter().all(|f| f.error().is_some())
         });
-        lock(&root.join("sub"), false);
-        lock(&root.join("new"), false);
+        drop((sub, new));
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+        // They're watched from then on.
+        add(root, "sub/d.jpg");
+        add(root, "new/e.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 5);
     }
 
     #[test]
@@ -1445,7 +1478,7 @@ mod tests {
         let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
         let root = tmp.path();
         let sub = root.join("sub");
-        lock(&sub, true);
+        let locked = Locked::new(sub.clone());
         unwatched(root, |follower, sent| {
             sent.try_iter().for_each(drop);
             let mut waits = Vec::new();
@@ -1457,25 +1490,78 @@ mod tests {
             }
             assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
             assert_eq!(sent.try_iter().count(), 0, "the window knows");
-            lock(&sub, false);
+            drop(locked);
             assert!(follower.pass());
             assert!(follower.folders[&sub].is_empty(), "it isn't time yet");
             follower.unread.at = Instant::now();
             assert!(follower.pass());
             assert_eq!(follower.folders[&sub].len(), 1);
             assert_eq!(follower.unread.due(), None);
-            // One that's locked later starts from the shortest wait.
-            lock(&sub, true);
-            follower.hear(Message::ReadAgain(vec![sub.clone()]));
-            assert!(follower.pass());
-            assert_eq!(follower.unread.wait, RETRY);
-            // One that goes isn't tried again.
-            fs::rename(&sub, root.join(".sub")).unwrap();
-            follower.hear(Message::ReadAgain(vec![root.to_path_buf()]));
-            assert!(follower.pass());
-            assert_eq!(follower.unread.due(), None);
-            lock(&root.join(".sub"), false);
         });
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_read_and_goes_isnt_tried_again() {
+        if is_root() {
+            return;
+        }
+        let tmp = shoot(&["a.jpg", "sub/b.jpg", ".other/c.jpg"]);
+        let root = tmp.path();
+        let (sub, gone) = (root.join("sub"), root.join(".sub"));
+        type Replace = fn(&Path);
+        let replacements: [(Replace, bool); 3] = [
+            (|sub| fs::write(sub, b"a file").unwrap(), false),
+            (
+                |sub| std::os::unix::fs::symlink(".other", sub).unwrap(),
+                false,
+            ),
+            // The folder over it says so.
+            (|_| {}, true),
+        ];
+        for (replace, is_heard) in replacements {
+            let mut locked = Locked::new(sub.clone());
+            unwatched(root, |follower, _| {
+                assert!(follower.folders.contains_key(&sub));
+                fs::rename(&sub, &gone).unwrap();
+                locked.0 = gone.clone();
+                replace(&sub);
+                match is_heard {
+                    true => _ = follower.hear(Message::ReadAgain(vec![root.to_path_buf()])),
+                    false => follower.unread.at = Instant::now(),
+                }
+                assert!(follower.pass());
+                assert!(!follower.folders.contains_key(&sub));
+                assert_eq!(follower.unread.due(), None);
+            });
+            drop(locked);
+            let _ = fs::remove_file(&sub);
+            fs::rename(&gone, &sub).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_read_doesnt_keep_the_others_waiting() {
+        let failed = |path: &str| {
+            let error = io::Error::from(io::ErrorKind::PermissionDenied);
+            Folder::read(PathBuf::from(path), Err(error))
+        };
+        let mut unread = Unread::new();
+        unread.note(&failed("a"));
+        let first = unread.due();
+        unread.note(&failed("b"));
+        assert_eq!(unread.due(), first);
+        // The new one is tried soon, however long the others waited.
+        unread.back_off(Duration::ZERO);
+        unread.back_off(Duration::ZERO);
+        let late = unread.due();
+        unread.note(&failed("c"));
+        assert!(unread.due() < late);
+        assert_eq!(unread.wait, RETRY);
+        // A drive that takes a minute to say no gets a longer wait.
+        unread.back_off(Duration::from_secs(60));
+        assert_eq!(unread.wait, Duration::from_secs(240));
+        unread.back_off(Duration::ZERO);
+        assert_eq!(unread.wait, RETRY_MOST);
     }
 
     #[test]

@@ -842,11 +842,18 @@ fn a_folder_picked_again_opens_at_the_start() {
 fn an_unreadable_subfolder_says_why() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = shoot(&[("a.jpg", 1), ("locked/b.jpg", 2)]);
-    let locked = tmp.path().join("locked");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let folder = tmp.path().join("locked");
+    // Unlocks the folder also when the test fails, so it can be deleted.
+    struct Locked<'a>(&'a Path);
+    impl Drop for Locked<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = Locked(&folder);
     // Root reads anything, so the folder isn't unreadable there.
-    if fs::read_dir(&locked).is_ok() {
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    if fs::read_dir(&folder).is_ok() {
         return;
     }
     let mut harness = open(tmp.path());
@@ -855,7 +862,7 @@ fn an_unreadable_subfolder_says_why() {
     harness.run();
     harness.get_by_label_contains("Can't read");
     // It's read again by itself.
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(locked);
     wait_for_text(&mut harness, "b  ·");
 }
 
