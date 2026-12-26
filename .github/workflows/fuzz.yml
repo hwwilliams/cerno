@@ -80,6 +80,16 @@ jobs:
             options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
           - test: raf
             options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: gif
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: png
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: webp
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: bmp
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
+          - test: ico
+            options: -rss_limit_mb=2048 -timeout=20 -max_len=16384
           # A develop takes far longer and more memory.
           - test: develop
             options: -rss_limit_mb=3072 -timeout=60 -max_len=65536
