@@ -684,7 +684,7 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
 /// The value at `path`, such as `cache.folder`, read by `read`, or None when it isn't there.
 /// `table` is the one that holds its last key. A value that `read` can't take is an error, which
 /// says that it should be `want`.
-fn get<'a, T>(
+pub(crate) fn get<'a, T>(
     table: &'a dyn TableLike,
     path: &str,
     want: &str,
@@ -1003,7 +1003,7 @@ fn section<'a>(
 }
 
 /// Sets `key` to `value`, and keeps the comment and the spacing around the old one.
-fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
+pub(crate) fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
     let mut value = value.into();
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(old) => {
