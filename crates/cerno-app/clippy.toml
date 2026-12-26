@@ -1,5 +1,4 @@
-# Every test's harness comes from `one_device::builder`, so that all of them draw with one graphics
-# device. With a device for each test, the tests crashed now and then (#402).
+# Every test's harness comes from `one_device::builder`. `tests/one_device/mod.rs` says why (#402).
 disallowed-methods = [
     { path = "egui_kittest::Harness::builder", reason = "use `one_device::builder()`" },
     { path = "egui_kittest::Harness::new_ui", reason = "use `one_device::builder().build_ui()`" },
