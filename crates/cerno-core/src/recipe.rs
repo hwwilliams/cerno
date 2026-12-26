@@ -6,8 +6,11 @@
 
 use std::fmt;
 
+use toml_edit::{Item, TableLike, Value};
+
 use crate::details::{SATURATION, black_and_white, film_simulation};
 use crate::maker_notes::{Unreadable, numbers};
+use crate::settings::{get, set};
 
 /// The Fujifilm maker notes' tags for the settings of a recipe. The film simulation and the color
 /// setting have theirs in `details`.
@@ -152,7 +155,7 @@ impl RecipeSettings {
     /// The settings in Fujifilm maker notes. None for the notes of another camera and for damaged
     /// ones. It's None too when a setting has a value that Cerno doesn't know, since the photo could
     /// then match a recipe it wasn't made with.
-    pub fn from_notes(note: &[u8]) -> Option<RecipeSettings> {
+    pub(crate) fn from_notes(note: &[u8]) -> Option<RecipeSettings> {
         RecipeSettings::read(note).ok()
     }
 
@@ -225,6 +228,107 @@ impl RecipeSettings {
         .filter_map(|(label, value)| Some((label, value?)))
         .collect()
     }
+
+    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None, and the
+    /// film simulation is then empty text, which matches no photo. The error says which value is
+    /// wrong, by its place after `path`.
+    pub(crate) fn from_table(table: &dyn TableLike, path: &str) -> Result<RecipeSettings, String> {
+        let at = |key: &str| format!("{path}.{key}");
+        let steps = |key: &str| {
+            get(table, &at(key), "a number such as -1 or 0.5", |item| {
+                let half_steps = number(item)? * 2.0;
+                let fits = half_steps.fract() == 0.0 && half_steps.abs() <= f64::from(i8::MAX);
+                fits.then_some(Steps(half_steps as i8))
+            })
+        };
+        let named = |key: &str, choices: &[Choice]| {
+            get(table, &at(key), &keys(choices), |item| {
+                with_key(choices, item)
+            })
+        };
+        let film = get(table, &at("film_simulation"), "text", Item::as_str)?;
+        let strengths = STRENGTHS.map(|(_, choice)| choice);
+        let [weak, strong, plus] = PRIORITIES.map(|(_, choice)| choice);
+        let priorities = [AUTO_PRIORITY, weak, strong, plus];
+        let ranges = format!(
+            "\"auto\", {} or a percentage such as 200",
+            keys(&priorities)
+        );
+        let balances = WHITE_BALANCES.map(|(_, choice)| choice);
+        let whole = |item: &Item| u16::try_from(item.as_integer()?).ok();
+        let shift = [steps("white_balance_red")?, steps("white_balance_blue")?];
+        Ok(RecipeSettings {
+            film: film.unwrap_or_default().to_owned(),
+            dynamic_range: get(table, &at("dynamic_range"), &ranges, |item| {
+                if item.as_str() == Some("auto") {
+                    return Some(DynamicRange::Auto);
+                }
+                let priority = with_key(&priorities, item).map(DynamicRange::Priority);
+                priority.or(whole(item).map(DynamicRange::Percent))
+            })?,
+            highlight: steps("highlight")?,
+            shadow: steps("shadow")?,
+            color: steps("color")?,
+            sharpness: steps("sharpness")?,
+            clarity: steps("clarity")?,
+            noise_reduction: steps("noise_reduction")?,
+            grain: named("grain", &GRAINS)?,
+            color_chrome: named("color_chrome", &strengths)?,
+            fx_blue: named("fx_blue", &strengths)?,
+            white_balance: get(
+                table,
+                &at("white_balance"),
+                &format!("{} or a temperature such as 5200", keys(&balances)),
+                |item| {
+                    let balance = with_key(&balances, item).map(WhiteBalance::Named);
+                    balance.or(whole(item).map(WhiteBalance::Kelvin))
+                },
+            )?,
+            // Written by hand, one may stand alone.
+            white_balance_shift: (shift != [None; 2])
+                .then(|| shift.map(|steps| steps.unwrap_or(Steps(0)))),
+        })
+    }
+
+    /// Sets the settings in `table`, and takes out those the camera doesn't have.
+    pub(crate) fn write(&self, table: &mut dyn TableLike) {
+        let steps = |steps: Option<Steps>| steps.map(Steps::value);
+        let named = |choice: Option<Choice>| choice.map(|choice| Value::from(choice.key));
+        let whole = |number: u16| Value::from(i64::from(number));
+        let range = self.dynamic_range.map(|range| match range {
+            DynamicRange::Auto => Value::from("auto"),
+            DynamicRange::Percent(percent) => whole(percent),
+            DynamicRange::Priority(choice) => Value::from(choice.key),
+        });
+        let balance = self.white_balance.map(|balance| match balance {
+            WhiteBalance::Named(choice) => Value::from(choice.key),
+            WhiteBalance::Kelvin(kelvin) => whole(kelvin),
+        });
+        let shift = self.white_balance_shift;
+        for (key, value) in [
+            ("film_simulation", Some(Value::from(self.film.as_str()))),
+            ("dynamic_range", range),
+            ("highlight", steps(self.highlight)),
+            ("shadow", steps(self.shadow)),
+            ("color", steps(self.color)),
+            ("sharpness", steps(self.sharpness)),
+            ("clarity", steps(self.clarity)),
+            ("noise_reduction", steps(self.noise_reduction)),
+            ("grain", named(self.grain)),
+            ("color_chrome", named(self.color_chrome)),
+            ("fx_blue", named(self.fx_blue)),
+            ("white_balance", balance),
+            ("white_balance_red", steps(shift.map(|[red, _]| red))),
+            ("white_balance_blue", steps(shift.map(|[_, blue]| blue))),
+        ] {
+            match value {
+                Some(value) => set(table, key, value),
+                None => {
+                    table.remove(key);
+                }
+            }
+        }
+    }
 }
 
 /// The film simulation and the other settings on one line, with a dot between them.
@@ -250,6 +354,14 @@ impl Steps {
         let half_steps = number * 2;
         let steps = Steps(i8::try_from(half_steps / size).ok()?);
         (half_steps % size == 0).then_some(steps)
+    }
+
+    /// The steps as the settings file has them: a whole number, or one with a half.
+    fn value(self) -> Value {
+        match self.0 % 2 {
+            0 => Value::from(i64::from(self.0 / 2)),
+            _ => Value::from(f64::from(self.0) / 2.0),
+        }
     }
 }
 
@@ -373,10 +485,33 @@ fn white_balance_shift(note: &[u8]) -> Result<Option<[Steps; 2]>, Unreadable> {
     Ok(Some([steps(red)?, steps(blue)?]))
 }
 
+/// The number in `item`, with a fraction or without.
+fn number(item: &Item) -> Option<f64> {
+    let whole = item.as_integer().and_then(|n| i32::try_from(n).ok());
+    whole.map(f64::from).or(item.as_float())
+}
+
+/// The one of `choices` whose key `item` holds.
+fn with_key(choices: &[Choice], item: &Item) -> Option<Choice> {
+    let key = item.as_str()?;
+    choices.iter().copied().find(|choice| choice.key == key)
+}
+
+/// The keys of `choices`, to say what a value should be.
+fn keys(choices: &[Choice]) -> String {
+    let keys: Vec<String> = (choices.iter())
+        .map(|choice| format!("\"{}\"", choice.key))
+        .collect();
+    keys.join(", ")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    use toml_edit::DocumentMut;
+
     use super::*;
     use crate::details::FILM_MODE;
+    use crate::details::tests::samples;
     use crate::maker_notes::tests::notes_with;
 
     /// One tag of the maker notes: its number, its type and its values.
@@ -651,5 +786,188 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn settings_come_back_from_the_text_they_are_kept_as() {
+        let priority = [(PRIORITY, 3, &[1][..]), (PRIORITY_FIXED, 3, &[1])];
+        let kelvin = [
+            (WHITE_BALANCE, 3, &[0xff0][..]),
+            (COLOR_TEMPERATURE, 3, &[5200]),
+        ];
+        let halves = [(HIGHLIGHT, 9, &[24][..]), (SHADOW, 9, &[-8])];
+        let range = [
+            (DYNAMIC_RANGE, 3, &[1][..]),
+            (PICKED_DYNAMIC_RANGE, 3, &[200]),
+        ];
+        let grain = [(GRAIN, 9, &[64][..]), (GRAIN_SIZE, 3, &[32])];
+        for (changed, left_out) in [
+            (&[][..], &[][..]),
+            (&[], &[CLARITY, WHITE_BALANCE_SHIFT]),
+            (&priority, &[DYNAMIC_RANGE]),
+            (&kelvin, &[]),
+            (&halves, &[]),
+            (&range, &[]),
+            (&grain, &[]),
+        ] {
+            let settings = settings(changed, left_out).unwrap();
+            let mut doc = DocumentMut::new();
+            // A setting the camera doesn't have goes, when the table had one.
+            doc["clarity"] = toml_edit::value(3);
+            settings.write(doc.as_table_mut());
+            let doc: DocumentMut = doc.to_string().parse().unwrap();
+            let read = RecipeSettings::from_table(doc.as_table(), "recipe");
+            assert_eq!(read, Ok(settings), "{doc}");
+        }
+        let mut doc = DocumentMut::new();
+        settings(&halves, &[]).unwrap().write(doc.as_table_mut());
+        assert_eq!(
+            doc.to_string(),
+            r#"film_simulation = "Classic Chrome"
+dynamic_range = "auto"
+highlight = -1.5
+shadow = 0.5
+color = 4
+sharpness = 0
+clarity = 0
+noise_reduction = 4
+grain = "off"
+color_chrome = "strong"
+fx_blue = "strong"
+white_balance = "auto"
+white_balance_red = 1
+white_balance_blue = -2
+"#
+        );
+    }
+
+    #[test]
+    fn a_wrong_value_in_the_text_says_what_it_should_be() {
+        for (text, expected) in [
+            ("film_simulation = 3", "r.film_simulation should be text"),
+            (
+                "highlight = 0.25",
+                "r.highlight should be a number such as -1 or 0.5",
+            ),
+            (
+                "shadow = nan",
+                "r.shadow should be a number such as -1 or 0.5",
+            ),
+            (
+                "color = \"high\"",
+                "r.color should be a number such as -1 or 0.5",
+            ),
+            (
+                "clarity = 1000",
+                "r.clarity should be a number such as -1 or 0.5",
+            ),
+            (
+                "fx_blue = \"on\"",
+                "r.fx_blue should be \"off\", \"weak\", \"strong\"",
+            ),
+            (
+                "dynamic_range = -1",
+                "r.dynamic_range should be \"auto\", \"priority_auto\", \"priority_weak\", \
+                 \"priority_strong\", \"priority_plus\" or a percentage such as 200",
+            ),
+        ] {
+            let doc: DocumentMut = text.parse().unwrap();
+            let read = RecipeSettings::from_table(doc.as_table(), "r");
+            assert_eq!(read, Err(expected.to_owned()), "{text}");
+        }
+    }
+
+    /// Compares the settings with exiftool's, on the sample files. Run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_sample_recipes_match_exiftool() {
+        for photo in samples() {
+            // Each file on its own, so the RAF's maker notes are compared too.
+            for file in photo.jpg().into_iter().chain(photo.raf()) {
+                let name = file.display();
+                let photo = &crate::pair([file.to_path_buf()])[0];
+                let ours = crate::shot_details(photo).unwrap().recipe;
+                let ours = ours.unwrap_or_else(|| panic!("{name} has no recipe"));
+                let ours: Vec<_> = (ours.labelled().into_iter())
+                    .map(|(label, value)| (label, value.replace('−', "-")))
+                    .collect();
+                assert_eq!(ours, exiftools(file), "{name}");
+            }
+        }
+    }
+
+    /// The settings of the photo at `file` after its film simulation, as exiftool reads them. The
+    /// film simulation is compared with the other shot details, in `details`.
+    fn exiftools(file: &std::path::Path) -> Vec<(&'static str, String)> {
+        let output = std::process::Command::new("exiftool")
+            // With -a, since the EXIF has a Sharpness of its own that would hide this one.
+            .args(["-a", "-s2", "-FujiFilm:all"])
+            .arg(file)
+            .output()
+            .expect("exiftool is installed");
+        let output = String::from_utf8(output.stdout).unwrap();
+        // The first line for a tag, and None for one the camera didn't write.
+        let tag = |tag: &str| {
+            let mut lines = output.lines().filter_map(|line| line.split_once(": "));
+            lines.find(|(name, _)| *name == tag).map(|(_, value)| value)
+        };
+        // Such as "-1 (medium soft)".
+        let steps = |name| tag(name).map(|value| value.split(' ').next().unwrap().to_owned());
+        let named = |name| tag(name).map(str::to_owned);
+        let color = steps("Saturation").filter(|steps| steps.parse::<i8>().is_ok());
+        let range = match (tag("DRangePriority"), tag("DynamicRangeSetting")) {
+            (Some("Auto"), _) => ("D-Range Priority", named("DRangePriority")),
+            (Some(_), _) => {
+                let fixed = named("DRangePriorityFixed");
+                ("D-Range Priority", fixed.or(named("DRangePriorityAuto")))
+            }
+            (None, Some("Manual")) => ("DR", named("DevelopmentDynamicRange")),
+            (None, _) => ("DR", named("DynamicRangeSetting")),
+        };
+        let grain = named("GrainEffectRoughness").map(|roughness| {
+            match named("GrainEffectSize").filter(|size| size != "Off") {
+                Some(size) => format!("{roughness}, {}", size.to_lowercase()),
+                None => roughness,
+            }
+        });
+        let balance = tag("WhiteBalance").map(|balance| {
+            let balance = match balance {
+                "Auto (white priority)" => "Auto white priority".to_owned(),
+                "Auto (ambiance priority)" => "Auto ambience priority".to_owned(),
+                "Cloudy" => "Shade".to_owned(),
+                "Kelvin" => format!("{} K", tag("ColorTemperature").unwrap()),
+                other => other.to_owned(),
+            };
+            // Such as "Red +20, Blue -40".
+            let shift = tag("WhiteBalanceFineTune").unwrap();
+            let shift = shift
+                .split([' ', ','])
+                .filter_map(|n| n.parse::<i32>().ok());
+            let shift: Vec<i32> = shift.map(|by| by / 20).collect();
+            let sign = |by: i32| {
+                if by == 0 {
+                    "0".to_owned()
+                } else {
+                    format!("{by:+}")
+                }
+            };
+            format!("{balance} R{} B{}", sign(shift[0]), sign(shift[1]))
+        });
+        [
+            range,
+            ("Highlight", steps("HighlightTone")),
+            ("Shadow", steps("ShadowTone")),
+            ("Color", color),
+            ("Sharpness", steps("Sharpness")),
+            ("Clarity", steps("Clarity")),
+            ("NR", steps("NoiseReduction")),
+            ("Grain", grain),
+            ("Color chrome", named("ColorChromeEffect")),
+            ("FX blue", named("ColorChromeFXBlue")),
+            ("WB", balance),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| Some((label, value?)))
+        .collect()
     }
 }
