@@ -4,6 +4,10 @@ disallowed-methods = [
     { path = "egui_kittest::Harness::new_ui", reason = "use `one_device::builder().build_ui()`" },
     { path = "egui_kittest::Harness::new_ui_state", reason = "use `one_device::builder().build_ui_state()`" },
     { path = "egui_kittest::Harness::new_eframe", reason = "use `one_device::builder().build_eframe()`" },
+    { path = "egui_kittest::HarnessBuilder::renderer", reason = "it can start another graphics device" },
     { path = "egui_kittest::HarnessBuilder::wgpu", reason = "it starts another graphics device" },
     { path = "egui_kittest::HarnessBuilder::wgpu_setup", reason = "it starts another graphics device" },
+]
+disallowed-types = [
+    { path = "egui_kittest::HarnessBuilder", reason = "use `one_device::builder()`" },
 ]
