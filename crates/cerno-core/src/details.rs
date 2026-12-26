@@ -13,10 +13,10 @@ use crate::pairing::Photo;
 use crate::settings::ShutterUnit;
 
 /// The Fujifilm maker notes' tag for a colour film simulation.
-const FILM_MODE: u16 = 0x1401;
+pub(crate) const FILM_MODE: u16 = 0x1401;
 
 /// Their tag for the colour setting. A black and white film simulation is kept here instead.
-const SATURATION: u16 = 0x1003;
+pub(crate) const SATURATION: u16 = 0x1003;
 
 /// Their tag for where the camera focused: `FocusPixel`, as exiftool calls it.
 const FOCUS_PIXEL: u16 = 0x1023;
@@ -228,31 +228,41 @@ fn frame(note: &[u8]) -> Option<Frame> {
 
 /// The film simulation in Fujifilm maker notes, by the name the camera shows. The numbers are from
 /// exiftool's tables.
-fn film_simulation(note: &[u8]) -> Option<&'static str> {
-    Some(match number(note, SATURATION) {
-        Some(0x300) => "Monochrome",
-        Some(0x301) => "Monochrome+R",
-        Some(0x302) => "Monochrome+Ye",
-        Some(0x303) => "Monochrome+G",
-        Some(0x310) => "Sepia",
-        Some(0x500) => "Acros",
-        Some(0x501) => "Acros+R",
-        Some(0x502) => "Acros+Ye",
-        Some(0x503) => "Acros+G",
-        _ => match number(note, FILM_MODE)? {
-            0x000 => "Provia",
-            0x120 => "Astia",
-            0x200 | 0x400 => "Velvia",
-            0x500 => "Pro Neg. Std",
-            0x501 => "Pro Neg. Hi",
-            0x600 => "Classic Chrome",
-            0x700 => "Eterna",
-            0x800 => "Classic Neg.",
-            0x900 => "Eterna Bleach Bypass",
-            0xa00 => "Nostalgic Neg.",
-            0xb00 => "Reala Ace",
-            _ => return None,
-        },
+pub(crate) fn film_simulation(note: &[u8]) -> Option<&'static str> {
+    let saturation = number(note, SATURATION);
+    if let Some(film) = saturation.and_then(|n| black_and_white(n.into())) {
+        return Some(film);
+    }
+    Some(match number(note, FILM_MODE)? {
+        0x000 => "Provia",
+        0x120 => "Astia",
+        0x200 | 0x400 => "Velvia",
+        0x500 => "Pro Neg. Std",
+        0x501 => "Pro Neg. Hi",
+        0x600 => "Classic Chrome",
+        0x700 => "Eterna",
+        0x800 => "Classic Neg.",
+        0x900 => "Eterna Bleach Bypass",
+        0xa00 => "Nostalgic Neg.",
+        0xb00 => "Reala Ace",
+        _ => return None,
+    })
+}
+
+/// The black and white film simulation that the color setting stands for, or None when it's a color
+/// setting.
+pub(crate) fn black_and_white(saturation: i64) -> Option<&'static str> {
+    Some(match saturation {
+        0x300 => "Monochrome",
+        0x301 => "Monochrome+R",
+        0x302 => "Monochrome+Ye",
+        0x303 => "Monochrome+G",
+        0x310 => "Sepia",
+        0x500 => "Acros",
+        0x501 => "Acros+R",
+        0x502 => "Acros+Ye",
+        0x503 => "Acros+G",
+        _ => return None,
     })
 }
 
