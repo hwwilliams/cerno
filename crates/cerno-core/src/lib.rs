@@ -30,6 +30,7 @@ pub mod pairing;
 pub mod picture;
 mod png;
 mod preview;
+pub mod recipe;
 pub mod scan;
 pub mod settings;
 mod sharpen;
@@ -59,6 +60,7 @@ pub use metadata::{LeftOut, MetadataChoices};
 pub use pairing::{Kind, Photo, pair};
 pub use picture::{MOST_PIXELS, Picture, Size, develop_picture, load_picture, picture_to_copy};
 pub use png::to_png;
+pub use recipe::RecipeSettings;
 pub use scan::{Folder, scan_folder, scan_tree, walk};
 pub use settings::{
     DeleteMark, Detail, FolderProblem, Metadata, MoveTarget, NamePart, NameTag, PatternProblem,
