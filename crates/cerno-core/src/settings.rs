@@ -454,7 +454,7 @@ impl Settings {
         set(export, "folder", self.export_folder.as_str());
         set(export, "name_pattern", self.name_pattern.as_str());
         set(export, "number_repeated_names", self.number_repeated_names);
-        write_presets(export, &self.presets, inline_export);
+        write_list(export, "presets", &self.presets, inline_export);
 
         let (metadata, metadata_inline) = section(doc.as_table_mut(), false, "metadata");
         set(metadata, "artist", self.artist.as_str());
@@ -642,7 +642,7 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
             settings.number_repeated_names = on;
         }
         if let Some(presets) = export.get("presets") {
-            settings.presets = presets_in(presets)?;
+            settings.presets = list_in(presets, "export.presets")?;
         }
     }
     if let Some(metadata) = get(doc.as_table(), "metadata", "a table", Item::as_table_like)? {
@@ -704,8 +704,22 @@ fn switch(table: &dyn TableLike, path: &str) -> Result<Option<bool>, String> {
     get(table, path, "true or false", Item::as_bool)
 }
 
-/// The presets in `item`, a list of tables. A value a preset leaves out is 0, or empty text.
-fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
+/// What a list of tables in the file holds, such as the size presets. Each has a name.
+pub(crate) trait Listed: Sized {
+    /// What `table` holds. `path` is the table's own, such as `export.presets[1]`.
+    fn read(table: &dyn TableLike, path: &str) -> Result<Self, String>;
+
+    /// Sets its values in `table`.
+    fn write(&self, table: &mut dyn TableLike);
+
+    fn name(&self) -> &str;
+
+    /// Whether every value but the name is the same.
+    fn has_values_of(&self, other: &Self) -> bool;
+}
+
+/// What the list of tables in `item` holds. `path` is the list's own.
+fn list_in<T: Listed>(item: &Item, path: &str) -> Result<Vec<T>, String> {
     let tables: Option<Vec<&dyn TableLike>> = match item.as_array_of_tables() {
         Some(tables) => Some(tables.iter().map(|t| t as _).collect()),
         None => item.as_array().and_then(|values| {
@@ -713,21 +727,11 @@ fn presets_in(item: &Item) -> Result<Vec<Preset>, String> {
             tables.map(|v| Some(v.as_inline_table()? as _)).collect()
         }),
     };
-    let tables = tables.ok_or("export.presets should be a list of tables")?;
-    let presets = tables.into_iter().enumerate();
-    presets.map(|(i, table)| preset_in(table, i)).collect()
-}
-
-/// The preset in `table`, the one at `i` in the list, counted from 0.
-fn preset_in(table: &dyn TableLike, i: usize) -> Result<Preset, String> {
-    let path = |key: &str| format!("export.presets[{}].{key}", i + 1);
-    let name = get(table, &path("name"), "text", Item::as_str)?;
-    Ok(Preset {
-        name: name.unwrap_or_default().to_owned(),
-        long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
-        quality: whole_number(table, &path("quality"), u32::MAX.into())?,
-        max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
-    })
+    let tables = tables.ok_or_else(|| format!("{path} should be a list of tables"))?;
+    (1..)
+        .zip(tables)
+        .map(|(n, table)| T::read(table, &format!("{path}[{n}]")))
+        .collect()
 }
 
 /// The whole number at `path`, as `get` reads it, or 0 when it isn't there. `most` is the
@@ -742,12 +746,12 @@ fn whole_number<T: TryFrom<i64> + Default>(
     get(table, path, &want, whole).map(Option::unwrap_or_default)
 }
 
-/// Writes `presets` as `export.presets`. `inline` says that `export` is an inline table.
+/// Writes `list` as `key` in `parent`. `inline` says that `parent` is an inline table.
 ///
-/// Each preset takes an entry already there, as `match_presets` picks it, and keeps its
+/// Each item takes an entry already there, as `match_entries` picks it, and keeps its
 /// comments, also when it has moved.
-fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
-    let slot = export.entry("presets").or_insert(Item::None);
+fn write_list<T: Listed>(parent: &mut dyn TableLike, key: &str, list: &[T], inline: bool) {
+    let slot = parent.entry(key).or_insert(Item::None);
     let old = std::mem::take(slot);
     let was_tables = old.is_array_of_tables();
     let at_list = old.as_array().map_or_else(String::new, |values| {
@@ -761,8 +765,8 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
             Item::Value(Value::Array(values)) => values,
             _ => toml_edit::Array::new(),
         };
-        toml_edit::value(presets_on_one_line(values, presets))
-    } else if presets.is_empty() {
+        toml_edit::value(list_on_one_line(values, list))
+    } else if list.is_empty() {
         match old {
             // Kept, with any comments in it.
             Item::Value(Value::Array(values)) => toml_edit::value(values),
@@ -771,20 +775,20 @@ fn write_presets(export: &mut dyn TableLike, presets: &[Preset], inline: bool) {
         }
     } else {
         let tables = old.into_array_of_tables().unwrap_or_default();
-        Item::ArrayOfTables(preset_tables(tables, presets))
+        Item::ArrayOfTables(list_of_tables(tables, list))
     };
     if was_tables == slot.is_array_of_tables() {
         return;
     }
     // The key keeps the space around it from what it was. `presets = []` needs that space, and
     // the header of a list of tables has none, so a key that changes kind loses it. The comments
-    // at an empty list go above the first preset.
-    let above = export
-        .key_mut("presets")
+    // at an empty list go above the first item.
+    let above = parent
+        .key_mut(key)
         .map(|mut key| std::mem::take(key.leaf_decor_mut()));
     let above = above.as_ref().and_then(|decor| decor.prefix()?.as_str());
     let comments = comment_lines(above) + &at_list;
-    if let Some(tables) = export.get_mut("presets")
+    if let Some(tables) = parent.get_mut(key)
         && let Some(first) = tables.as_array_of_tables_mut().and_then(|t| t.get_mut(0))
         && !comments.is_empty()
     {
@@ -799,16 +803,16 @@ fn comment_lines(space: Option<&str>) -> String {
     comments.map(|line| format!("{line}\n")).collect()
 }
 
-/// `presets` as a list on one line, from `values`, the one already there. The list may run
+/// `list` as a list on one line, from `values`, the one already there. The list may run
 /// over several lines in the file, with comments.
-fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml_edit::Array {
+fn list_on_one_line<T: Listed>(mut values: toml_edit::Array, list: &[T]) -> toml_edit::Array {
     // Cleared, so that the list keeps the space and comma at its end.
     let mut old: Vec<Option<Value>> = values.iter().cloned().map(Some).collect();
     values.clear();
     let tables = old
         .iter()
         .map(|v| Some(v.as_ref()?.as_inline_table()? as _));
-    let taken = match_presets(tables, presets);
+    let taken = match_entries(tables, list);
 
     // The space before each value starts with the end of the line before it, which may hold a
     // comment on the value before it, or on the list's `[`. The rest is the value's own.
@@ -828,7 +832,7 @@ fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml
     let places: Vec<String> = own.iter().map(|space| bare_space(space)).collect();
 
     let mut line_end = opening;
-    for (i, (preset, j)) in presets.iter().zip(taken).enumerate() {
+    for (i, (item, j)) in list.iter().zip(taken).enumerate() {
         let mut value = j.and_then(|j| old[j].take());
         let value_own = j.map_or("", |j| own[j].as_str());
         // Comments above a value move with it. Without them, the space stays in its place.
@@ -848,7 +852,7 @@ fn presets_on_one_line(mut values: toml_edit::Array, presets: &[Preset]) -> toml
         let value = value.get_or_insert_with(|| Value::InlineTable(InlineTable::new()));
         value.decor_mut().set_prefix(format!("{line_end}{space}"));
         line_end = j.map(|j| std::mem::take(&mut ends[j])).unwrap_or_default();
-        preset.write(value.as_inline_table_mut().expect(CHECKED));
+        item.write(value.as_inline_table_mut().expect(CHECKED));
         // Pushed as it is, so that it keeps its comments.
         values.push_formatted(value.clone());
     }
@@ -873,10 +877,13 @@ fn split_line_end(space: Option<&str>) -> (String, String) {
     }
 }
 
-/// `presets` as a list of tables, from `tables`, the one already there.
-fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_edit::ArrayOfTables {
+/// `list` as a list of tables, from `tables`, the one already there.
+fn list_of_tables<T: Listed>(
+    tables: toml_edit::ArrayOfTables,
+    list: &[T],
+) -> toml_edit::ArrayOfTables {
     let old: Vec<Table> = tables.into_iter().collect();
-    let taken = match_presets(old.iter().map(|t| Some(t as _)), presets);
+    let taken = match_entries(old.iter().map(|t| Some(t as _)), list);
     let kept = take_entries(old, &taken);
     // The file lists tables by their place in it, so the tables kept swap places too. A new one
     // shares the place of the one before it, or of the first, and follows it in the list.
@@ -885,19 +892,19 @@ fn preset_tables(tables: toml_edit::ArrayOfTables, presets: &[Preset]) -> toml_e
     let mut place = places.first().copied();
     let mut places = places.into_iter();
     let mut tables = toml_edit::ArrayOfTables::new();
-    for (preset, kept) in presets.iter().zip(kept) {
+    for (item, kept) in list.iter().zip(kept) {
         let mut table = kept.unwrap_or_default();
         if table.position().is_some() {
             place = places.next();
         }
         table.set_position(place);
-        preset.write(&mut table);
+        item.write(&mut table);
         tables.push(table);
     }
     tables
 }
 
-/// The entry of `old` that each preset takes, given where `match_presets` found it.
+/// The entry of `old` that each item takes, given where `match_entries` found it.
 fn take_entries<T>(old: Vec<T>, taken: &[Option<usize>]) -> Vec<Option<T>> {
     let mut old: Vec<Option<T>> = old.into_iter().map(Some).collect();
     taken
@@ -914,30 +921,28 @@ fn bare_space(space: &str) -> String {
     }
 }
 
-/// Which of the entries already there each preset takes, by place. `old` has the entries, each
-/// read as a table. A preset takes the first entry left with its name. A renamed one then takes
-/// the first entry left with all its other values, and otherwise the first entry left.
-fn match_presets<'a>(
+/// Which of the entries already there each item of `list` takes, by place. `old` has the entries,
+/// each read as a table. An item takes the first entry left with its name. A renamed one then
+/// takes the first entry left with all its other values, and otherwise the first entry left.
+fn match_entries<'a, T: Listed>(
     old: impl Iterator<Item = Option<&'a dyn TableLike>>,
-    presets: &[Preset],
+    list: &[T],
 ) -> Vec<Option<usize>> {
-    let old: Vec<Option<Preset>> = old
-        .enumerate()
-        .map(|(i, table)| preset_in(table?, i).ok())
-        .collect();
+    // `list_in` reported any error already, so no one sees this path.
+    let old: Vec<Option<T>> = old.map(|table| T::read(table?, "").ok()).collect();
     let mut left = vec![true; old.len()];
-    let mut taken = vec![None; presets.len()];
-    let tests: [fn(&Preset, &Preset) -> bool; 3] = [
-        |a, b| a.name == b.name,
-        |a, b| (a.long_side, a.quality, a.max_mb) == (b.long_side, b.quality, b.max_mb),
+    let mut taken = vec![None; list.len()];
+    let tests: [fn(&T, &T) -> bool; 3] = [
+        |a, b| a.name() == b.name(),
+        |a, b| a.has_values_of(b),
         |_, _| true,
     ];
     for same in tests {
-        for (preset, taken) in presets.iter().zip(&mut taken) {
+        for (item, taken) in list.iter().zip(&mut taken) {
             if taken.is_some() {
                 continue;
             }
-            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, preset));
+            let fits = |j: &usize| left[*j] && old[*j].as_ref().is_some_and(|o| same(o, item));
             *taken = (0..old.len()).find(fits);
             if let Some(j) = *taken {
                 left[j] = false;
@@ -1233,14 +1238,36 @@ impl Preset {
     pub fn max_bytes(&self) -> Option<u64> {
         (self.max_mb > 0).then(|| self.max_mb.saturating_mul(MB))
     }
+}
 
-    /// Sets the preset's values in `table`.
+/// A value a preset leaves out is 0, or empty text.
+impl Listed for Preset {
+    fn read(table: &dyn TableLike, path: &str) -> Result<Preset, String> {
+        let path = |key: &str| format!("{path}.{key}");
+        let name = get(table, &path("name"), "text", Item::as_str)?;
+        Ok(Preset {
+            name: name.unwrap_or_default().to_owned(),
+            long_side: whole_number(table, &path("long_side"), u32::MAX.into())?,
+            quality: whole_number(table, &path("quality"), u32::MAX.into())?,
+            max_mb: whole_number(table, &path("max_mb"), i64::MAX.unsigned_abs())?,
+        })
+    }
+
     fn write(&self, table: &mut dyn TableLike) {
         let whole = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         set(table, "name", self.name.as_str());
         set(table, "long_side", i64::from(self.long_side));
         set(table, "quality", i64::from(self.quality));
         set(table, "max_mb", whole(self.max_mb));
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn has_values_of(&self, other: &Preset) -> bool {
+        (self.long_side, self.quality, self.max_mb)
+            == (other.long_side, other.quality, other.max_mb)
     }
 }
 
