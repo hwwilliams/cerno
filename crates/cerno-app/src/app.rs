@@ -4820,6 +4820,8 @@ mod tests {
     /// Has the marks let go of read again.
     fn read_afresh(harness: &mut Harness<'_, App>) {
         rebuild_next(harness);
+        // "Reading marks…" shows from the next frame on.
+        harness.step();
         step_until(harness, |harness| {
             harness.query_by_label("Reading marks…").is_none()
         });
