@@ -424,11 +424,12 @@ impl RecipeSettings {
 /// The film simulation and the other settings on one line, with a dot between them.
 impl fmt::Display for RecipeSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.film())?;
-        for (label, value) in self.labelled() {
-            write!(f, " · {label} {value}")?;
-        }
-        Ok(())
+        let settings = self.labelled().into_iter();
+        let settings = settings.map(|(label, value)| format!("{label} {value}"));
+        let texts: Vec<_> = (self.film.map(str::to_owned).into_iter())
+            .chain(settings)
+            .collect();
+        f.write_str(&texts.join(" · "))
     }
 }
 

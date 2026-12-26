@@ -1608,7 +1608,7 @@ impl App {
     /// changed don't count.
     fn photo_recipe(&self) -> Option<CurrentPhoto> {
         let row = self.current_row()?;
-        let recipe = if !self.details.is_done(&row.key) {
+        let recipe = if self.changed.contains(&row.key) || !self.details.is_done(&row.key) {
             PhotoRecipe::Loading
         } else {
             let details = self.details.get(&row.key);
@@ -6710,6 +6710,31 @@ mod tests {
         app.zoom.centre_on(egui::pos2(0.5, 0.5));
         shift_z(&mut harness);
         assert!(harness.state().zoomed());
+    }
+
+    #[test]
+    fn the_recipe_of_a_photo_that_changed_is_read_again() {
+        let (_tmp, app) = open_jpegs(1);
+        let mut harness = crate::one_device::builder()
+            .with_size([600.0, 400.0])
+            .build_eframe(|cc| styled(cc, app));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !harness.state().has_all_details() {
+            assert!(Instant::now() < deadline, "the details never came");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let app = harness.state_mut();
+        let recipe = |app: &App| app.photo_recipe().unwrap().recipe;
+        // These photos have no maker notes.
+        assert_eq!(recipe(app), PhotoRecipe::None);
+        // The change was seen, and nothing has been asked for again yet.
+        let key = app.rows[0].key.clone();
+        app.changed.insert(key.clone());
+        assert_eq!(recipe(app), PhotoRecipe::Loading);
+        app.changed.clear();
+        app.details.renew(&key);
+        assert_eq!(recipe(app), PhotoRecipe::Loading);
     }
 
     #[test]
