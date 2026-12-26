@@ -951,6 +951,15 @@ white_balance_blue = -2
     }
 
     #[test]
+    fn a_blank_name_is_no_name() {
+        for (name, has_name) in [("", false), ("  ", false), ("Street", true)] {
+            let settings = settings(&[], &[]).unwrap();
+            let name = name.to_owned();
+            assert_eq!(Recipe { name, settings }.has_name(), has_name);
+        }
+    }
+
+    #[test]
     fn a_wrong_value_in_the_text_says_what_it_should_be() {
         for (text, expected) in [
             ("film_simulation = 3", "r.film_simulation should be text"),
