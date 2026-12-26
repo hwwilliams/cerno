@@ -36,9 +36,7 @@ const PRIORITY_FIXED: u16 = 0x1445;
 pub struct RecipeSettings {
     /// The film simulation, by the name `ShotDetails::film_simulation` gives it.
     film: String,
-    /// The dynamic range, as a percentage or automatic, or else D-Range Priority. The camera has one
-    /// or the other.
-    dynamic_range: Option<Pick>,
+    dynamic_range: Option<DynamicRange>,
     highlight: Option<Steps>,
     shadow: Option<Steps>,
     /// None with a black and white film simulation.
@@ -49,10 +47,9 @@ pub struct RecipeSettings {
     grain: Option<Choice>,
     color_chrome: Option<Choice>,
     fx_blue: Option<Choice>,
-    /// One of the camera's own, or a color temperature in kelvin.
-    white_balance: Option<Pick>,
-    white_balance_red: Option<Steps>,
-    white_balance_blue: Option<Steps>,
+    white_balance: Option<WhiteBalance>,
+    /// How far the white balance is shifted towards red and blue.
+    white_balance_shift: Option<[Steps; 2]>,
 }
 
 /// A value the camera lists by name.
@@ -68,11 +65,21 @@ const fn choice(key: &'static str, text: &'static str) -> Choice {
     Choice { key, text }
 }
 
-/// A value from a list, or a number.
+/// The camera has either a dynamic range or D-Range Priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pick {
-    Choice(Choice),
-    Number(u16),
+enum DynamicRange {
+    /// The camera picks one for each photo.
+    Auto,
+    Percent(u16),
+    /// D-Range Priority, with this strength.
+    Priority(Choice),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhiteBalance {
+    /// One of the camera's own.
+    Named(Choice),
+    Kelvin(u16),
 }
 
 /// A setting that goes up and down from 0, in half steps: −3 is −1.5 on the camera.
@@ -96,9 +103,6 @@ const GRAINS: [Choice; 7] = [
     choice("strong_small", "Strong, small"),
     choice("strong_large", "Strong, large"),
 ];
-
-/// The dynamic range that the camera picks for each photo.
-const AUTO_RANGE: Choice = choice("auto", "Auto");
 
 /// D-Range Priority with a strength that the camera picks for each photo.
 const AUTO_PRIORITY: Choice = choice("priority_auto", "Auto");
@@ -135,43 +139,13 @@ const WHITE_BALANCES: [(i64, Choice); 18] = [
     (0xf04, choice("custom_5", "Custom 5")),
 ];
 
-/// The numbers for the color setting, and their steps.
-const COLORS: [(i64, i8); 9] = [
-    (0x4e0, -4),
-    (0x4c0, -3),
-    (0x400, -2),
-    (0x180, -1),
-    (0x000, 0),
-    (0x080, 1),
-    (0x100, 2),
-    (0x0c0, 3),
-    (0x0e0, 4),
+/// The numbers for the settings that go from −4 to +4, in that order.
+const COLORS: [i64; 9] = [
+    0x4e0, 0x4c0, 0x400, 0x180, 0x000, 0x080, 0x100, 0x0c0, 0x0e0,
 ];
-
-/// The numbers for sharpness, and their steps.
-const SHARPNESSES: [(i64, i8); 9] = [
-    (0x00, -4),
-    (0x01, -3),
-    (0x02, -2),
-    (0x82, -1),
-    (0x03, 0),
-    (0x84, 1),
-    (0x04, 2),
-    (0x05, 3),
-    (0x06, 4),
-];
-
-/// The numbers for noise reduction, and their steps.
-const NOISE_REDUCTIONS: [(i64, i8); 9] = [
-    (0x2e0, -4),
-    (0x2c0, -3),
-    (0x200, -2),
-    (0x280, -1),
-    (0x000, 0),
-    (0x180, 1),
-    (0x100, 2),
-    (0x1c0, 3),
-    (0x1e0, 4),
+const SHARPNESSES: [i64; 9] = [0x00, 0x01, 0x02, 0x82, 0x03, 0x84, 0x04, 0x05, 0x06];
+const NOISE_REDUCTIONS: [i64; 9] = [
+    0x2e0, 0x2c0, 0x200, 0x280, 0x000, 0x180, 0x100, 0x1c0, 0x1e0,
 ];
 
 impl RecipeSettings {
@@ -179,36 +153,36 @@ impl RecipeSettings {
     /// ones. It's None too when a setting has a value that Cerno doesn't know, since the photo could
     /// then match a recipe it wasn't made with.
     pub fn from_notes(note: &[u8]) -> Option<RecipeSettings> {
-        let film = film_simulation(note)?.to_owned();
-        RecipeSettings::with_film(film, note).ok()
+        RecipeSettings::read(note).ok()
     }
 
-    fn with_film(film: String, note: &[u8]) -> Result<RecipeSettings, Unreadable> {
+    fn read(note: &[u8]) -> Result<RecipeSettings, Unreadable> {
         let strength = |tag| read(note, tag, |n| find(&STRENGTHS, n));
         // The camera writes 16 for each step down.
         let tone = |tag| read(note, tag, |n| Steps::new(-n, 16));
-        let [red, blue] = white_balance_shift(note)?;
+        let film = film_simulation(note).ok_or(Unreadable)?;
+        let color = match numbers(note, SATURATION)? {
+            // The film simulation, in place of the setting.
+            Some([n]) if black_and_white(n).is_some() => None,
+            Some([n]) => Some(Steps::listed(&COLORS, n).ok_or(Unreadable)?),
+            None => None,
+        };
         Ok(RecipeSettings {
-            film,
+            film: film.to_owned(),
             dynamic_range: dynamic_range(note)?,
             highlight: tone(HIGHLIGHT)?,
             shadow: tone(SHADOW)?,
-            color: read(note, SATURATION, |n| match black_and_white(n) {
-                Some(_) => Some(None),
-                None => Some(Some(Steps::whole(find(&COLORS, n)?))),
-            })?
-            .flatten(),
-            sharpness: read(note, SHARPNESS, |n| find(&SHARPNESSES, n).map(Steps::whole))?,
+            color,
+            sharpness: read(note, SHARPNESS, |n| Steps::listed(&SHARPNESSES, n))?,
             clarity: read(note, CLARITY, |n| Steps::new(n, 1000))?,
             noise_reduction: read(note, NOISE_REDUCTION, |n| {
-                find(&NOISE_REDUCTIONS, n).map(Steps::whole)
+                Steps::listed(&NOISE_REDUCTIONS, n)
             })?,
             grain: grain(note)?,
             color_chrome: strength(COLOR_CHROME)?,
             fx_blue: strength(FX_BLUE)?,
             white_balance: white_balance(note)?,
-            white_balance_red: red,
-            white_balance_blue: blue,
+            white_balance_shift: white_balance_shift(note)?,
         })
     }
 
@@ -223,21 +197,16 @@ impl RecipeSettings {
         let steps = |steps: Option<Steps>| steps.map(|steps| steps.to_string());
         let named = |choice: Option<Choice>| choice.map(|choice| choice.text.to_owned());
         let (range_label, range) = match self.dynamic_range {
-            Some(Pick::Choice(choice)) if choice != AUTO_RANGE => {
-                ("D-Range Priority", Some(choice.text.to_owned()))
-            }
-            Some(Pick::Choice(choice)) => ("DR", Some(choice.text.to_owned())),
-            Some(Pick::Number(percent)) => ("DR", Some(percent.to_string())),
+            Some(DynamicRange::Priority(choice)) => ("D-Range Priority", named(Some(choice))),
+            Some(DynamicRange::Auto) => ("DR", Some("Auto".to_owned())),
+            Some(DynamicRange::Percent(percent)) => ("DR", Some(percent.to_string())),
             None => ("DR", None),
         };
-        let shift = [
-            ("R", self.white_balance_red),
-            ("B", self.white_balance_blue),
-        ];
-        let shift = shift.map(|(side, by)| by.map(|by| format!(" {side}{by}")).unwrap_or_default());
+        let shift = (self.white_balance_shift)
+            .map_or_else(String::new, |[red, blue]| format!(" R{red} B{blue}"));
         let balance = self.white_balance.map(|balance| match balance {
-            Pick::Choice(choice) => choice.text.to_owned(),
-            Pick::Number(kelvin) => format!("{kelvin} K"),
+            WhiteBalance::Named(choice) => format!("{}{shift}", choice.text),
+            WhiteBalance::Kelvin(kelvin) => format!("{kelvin} K{shift}"),
         });
         [
             (range_label, range),
@@ -250,7 +219,7 @@ impl RecipeSettings {
             ("Grain", named(self.grain)),
             ("Color chrome", named(self.color_chrome)),
             ("FX blue", named(self.fx_blue)),
-            ("WB", balance.map(|balance| balance + &shift.concat())),
+            ("WB", balance),
         ]
         .into_iter()
         .filter_map(|(label, value)| Some((label, value?)))
@@ -270,15 +239,17 @@ impl fmt::Display for RecipeSettings {
 }
 
 impl Steps {
-    fn whole(steps: i8) -> Steps {
-        Steps(steps * 2)
+    /// The steps that `number` stands for in `all`, the camera's numbers from −4 to +4.
+    fn listed(all: &[i64; 9], number: i64) -> Option<Steps> {
+        let place = all.iter().position(|n| *n == number)?;
+        Steps::new(i64::try_from(place).ok()? - 4, 1)
     }
 
     /// The steps in `number`, where one step is `size`. None when they aren't half or whole steps.
     fn new(number: i64, size: i64) -> Option<Steps> {
-        let half = size / 2;
-        let halves = i8::try_from(number / half).ok()?;
-        (number % half == 0).then_some(Steps(halves))
+        let half_steps = number * 2;
+        let steps = Steps(i8::try_from(half_steps / size).ok()?);
+        (half_steps % size == 0).then_some(steps)
     }
 }
 
@@ -315,32 +286,35 @@ fn find<T: Copy>(table: &[(i64, T)], number: i64) -> Option<T> {
 }
 
 /// D-Range Priority when it's on, and otherwise the dynamic range. With it on, the camera leaves out
-/// the dynamic range. An automatic one counts as automatic, whatever the camera picked for the photo.
-fn dynamic_range(note: &[u8]) -> Result<Option<Pick>, Unreadable> {
-    if let Some([picked]) = numbers(note, PRIORITY)? {
-        let priority = if picked == 0 {
-            Some(AUTO_PRIORITY)
-        } else {
+/// the dynamic range. Either one counts as automatic when it is, whatever the camera picked for the
+/// photo.
+fn dynamic_range(note: &[u8]) -> Result<Option<DynamicRange>, Unreadable> {
+    let priority = read(note, PRIORITY, |n| match n {
+        0 => Some(AUTO_PRIORITY),
+        1 => {
             // The X100VI has the fixed strength under the tag for the automatic one.
-            let strength = match numbers(note, PRIORITY_FIXED)? {
-                None => numbers(note, PRIORITY_AUTO)?,
-                fixed => fixed,
+            let [strength] = match numbers(note, PRIORITY_FIXED).ok()? {
+                None => numbers(note, PRIORITY_AUTO).ok()??,
+                Some(fixed) => fixed,
             };
-            strength.and_then(|[strength]| find(&PRIORITIES, strength))
-        };
-        return priority.map(Pick::Choice).map(Some).ok_or(Unreadable);
+            find(&PRIORITIES, strength)
+        }
+        _ => None,
+    })?;
+    if priority.is_some() {
+        return Ok(priority.map(DynamicRange::Priority));
     }
-    let percent = |[percent]: [i64; 1]| u16::try_from(percent).ok();
-    let range = match numbers(note, DYNAMIC_RANGE)? {
-        None => return Ok(None),
-        Some([0]) => Some(Pick::Choice(AUTO_RANGE)),
-        Some([1]) => (numbers(note, PICKED_DYNAMIC_RANGE)?.and_then(percent)).map(Pick::Number),
-        Some([0x100]) => Some(Pick::Number(100)),
-        Some([0x200]) => Some(Pick::Number(230)),
-        Some([0x201]) => Some(Pick::Number(400)),
-        Some(_) => None,
-    };
-    range.map(Some).ok_or(Unreadable)
+    read(note, DYNAMIC_RANGE, |n| match n {
+        0 => Some(DynamicRange::Auto),
+        1 => {
+            let [percent] = numbers(note, PICKED_DYNAMIC_RANGE).ok()??;
+            u16::try_from(percent).ok().map(DynamicRange::Percent)
+        }
+        0x100 => Some(DynamicRange::Percent(100)),
+        0x200 => Some(DynamicRange::Percent(230)),
+        0x201 => Some(DynamicRange::Percent(400)),
+        _ => None,
+    })
 }
 
 fn grain(note: &[u8]) -> Result<Option<Choice>, Unreadable> {
@@ -370,17 +344,14 @@ fn grain(note: &[u8]) -> Result<Option<Choice>, Unreadable> {
     }))
 }
 
-fn white_balance(note: &[u8]) -> Result<Option<Pick>, Unreadable> {
-    let Some([balance]) = numbers(note, WHITE_BALANCE)? else {
-        return Ok(None);
-    };
-    let pick = if balance == KELVIN {
-        let temperature = numbers(note, COLOR_TEMPERATURE)?;
-        temperature.and_then(|[kelvin]| u16::try_from(kelvin).ok().map(Pick::Number))
-    } else {
-        find(&WHITE_BALANCES, balance).map(Pick::Choice)
-    };
-    pick.map(Some).ok_or(Unreadable)
+fn white_balance(note: &[u8]) -> Result<Option<WhiteBalance>, Unreadable> {
+    read(note, WHITE_BALANCE, |n| {
+        if n != KELVIN {
+            return find(&WHITE_BALANCES, n).map(WhiteBalance::Named);
+        }
+        let [kelvin] = numbers(note, COLOR_TEMPERATURE).ok()??;
+        u16::try_from(kelvin).ok().map(WhiteBalance::Kelvin)
+    })
 }
 
 /// The most steps the camera can shift the white balance by, either way.
@@ -388,22 +359,18 @@ const MOST_SHIFT: i64 = 9;
 
 /// The red and blue shift of the white balance. Newer cameras write 20 for each step, and older ones
 /// write the steps themselves, which are always fewer than 20.
-fn white_balance_shift(note: &[u8]) -> Result<[Option<Steps>; 2], Unreadable> {
+fn white_balance_shift(note: &[u8]) -> Result<Option<[Steps; 2]>, Unreadable> {
     let Some(shift) = numbers::<2>(note, WHITE_BALANCE_SHIFT)? else {
-        return Ok([None; 2]);
+        return Ok(None);
     };
-    let size = if shift.iter().all(|by| by.abs() <= MOST_SHIFT) {
-        1
-    } else {
-        20
+    let is_steps = shift.iter().all(|by| by.abs() <= MOST_SHIFT);
+    let size = if is_steps { 1 } else { 20 };
+    let steps = |by: i64| {
+        let fits = by % size == 0 && (by / size).abs() <= MOST_SHIFT;
+        Steps::new(by, size).filter(|_| fits).ok_or(Unreadable)
     };
-    let step = |by: i64| (by % size == 0).then(|| i8::try_from(by / size).ok())?;
-    let step = |by| step(by).filter(|by| i64::from(by.abs()) <= MOST_SHIFT);
-    let [red, blue] = shift.map(|by| step(by).map(Steps::whole));
-    match (red, blue) {
-        (Some(_), Some(_)) => Ok([red, blue]),
-        _ => Err(Unreadable),
-    }
+    let [red, blue] = shift;
+    Ok(Some([steps(red)?, steps(blue)?]))
 }
 
 #[cfg(test)]
