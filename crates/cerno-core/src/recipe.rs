@@ -9,11 +9,12 @@ use std::fmt;
 use toml_edit::{Item, TableLike, Value};
 
 use crate::details::{SATURATION, black_and_white, film_simulation};
-use crate::maker_notes::{Unreadable, numbers};
+use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
+use crate::maker_notes::{Unreadable, has_every_entry, numbers};
 use crate::settings::{get, set};
 
 /// The Fujifilm maker notes' tags for the settings of a recipe. The film simulation and the color
-/// setting have theirs in `details`.
+/// setting have theirs in `details`, and some for the dynamic range are in `develop`.
 const SHARPNESS: u16 = 0x1001;
 const WHITE_BALANCE: u16 = 0x1002;
 const COLOR_TEMPERATURE: u16 = 0x1005;
@@ -27,10 +28,6 @@ const COLOR_CHROME: u16 = 0x1048;
 const GRAIN_SIZE: u16 = 0x104c;
 const FX_BLUE: u16 = 0x104e;
 const DYNAMIC_RANGE: u16 = 0x1402;
-const PICKED_DYNAMIC_RANGE: u16 = 0x1403;
-const PRIORITY: u16 = 0x1443;
-const PRIORITY_AUTO: u16 = 0x1444;
-const PRIORITY_FIXED: u16 = 0x1445;
 
 /// The settings of a film recipe. Two photos have the same recipe when these are equal.
 ///
@@ -120,6 +117,9 @@ const PRIORITIES: [(i64, Choice); 3] = [
 /// The number for a white balance given as a color temperature, which has a tag of its own.
 const KELVIN: i64 = 0xff0;
 
+/// The color temperatures the camera has.
+const KELVINS: std::ops::RangeInclusive<u16> = 2500..=10_000;
+
 /// The other white balances, by their numbers.
 const WHITE_BALANCES: [(i64, Choice); 18] = [
     (0x000, choice("auto", "Auto")),
@@ -160,9 +160,12 @@ impl RecipeSettings {
     }
 
     fn read(note: &[u8]) -> Result<RecipeSettings, Unreadable> {
+        if !has_every_entry(note) {
+            return Err(Unreadable);
+        }
         let strength = |tag| read(note, tag, |n| find(&STRENGTHS, n));
         // The camera writes 16 for each step down.
-        let tone = |tag| read(note, tag, |n| Steps::new(-n, 16));
+        let tone = |tag| read(note, tag, |n| Steps::new(-n, 16, 4));
         let film = film_simulation(note).ok_or(Unreadable)?;
         let color = match numbers(note, SATURATION)? {
             // The film simulation, in place of the setting.
@@ -177,7 +180,7 @@ impl RecipeSettings {
             shadow: tone(SHADOW)?,
             color,
             sharpness: read(note, SHARPNESS, |n| Steps::listed(&SHARPNESSES, n))?,
-            clarity: read(note, CLARITY, |n| Steps::new(n, 1000))?,
+            clarity: read(note, CLARITY, |n| Steps::new(n, 1000, 5))?,
             noise_reduction: read(note, NOISE_REDUCTION, |n| {
                 Steps::listed(&NOISE_REDUCTIONS, n)
             })?,
@@ -205,12 +208,13 @@ impl RecipeSettings {
             Some(DynamicRange::Percent(percent)) => ("DR", Some(percent.to_string())),
             None => ("DR", None),
         };
-        let shift = (self.white_balance_shift)
-            .map_or_else(String::new, |[red, blue]| format!(" R{red} B{blue}"));
         let balance = self.white_balance.map(|balance| match balance {
-            WhiteBalance::Named(choice) => format!("{}{shift}", choice.text),
-            WhiteBalance::Kelvin(kelvin) => format!("{kelvin} K{shift}"),
+            WhiteBalance::Named(choice) => choice.text.to_owned(),
+            WhiteBalance::Kelvin(kelvin) => format!("{kelvin} K"),
         });
+        let shift = (self.white_balance_shift).map(|[red, blue]| format!("R{red} B{blue}"));
+        let balance: Vec<String> = balance.into_iter().chain(shift).collect();
+        let balance = (!balance.is_empty()).then(|| balance.join(" "));
         [
             (range_label, range),
             ("Highlight", steps(self.highlight)),
@@ -346,14 +350,15 @@ impl Steps {
     /// The steps that `number` stands for in `all`, the camera's numbers from −4 to +4.
     fn listed(all: &[i64; 9], number: i64) -> Option<Steps> {
         let place = all.iter().position(|n| *n == number)?;
-        Steps::new(i64::try_from(place).ok()? - 4, 1)
+        Steps::new(i64::try_from(place).ok()? - 4, 1, 4)
     }
 
-    /// The steps in `number`, where one step is `size`. None when they aren't half or whole steps.
-    fn new(number: i64, size: i64) -> Option<Steps> {
-        let half_steps = number * 2;
-        let steps = Steps(i8::try_from(half_steps / size).ok()?);
-        (half_steps % size == 0).then_some(steps)
+    /// The steps in `number`, where one step is `size`. None when they aren't half or whole steps, or
+    /// are more than the `most` that the camera has either way.
+    fn new(number: i64, size: i64, most: i64) -> Option<Steps> {
+        let half_steps = number * 2 / size;
+        let fits = number * 2 % size == 0 && half_steps.abs() <= most * 2;
+        fits.then_some(Steps(i8::try_from(half_steps).ok()?))
     }
 
     /// The steps as the settings file has them: a whole number, or one with a half.
@@ -401,31 +406,27 @@ fn find<T: Copy>(table: &[(i64, T)], number: i64) -> Option<T> {
 /// the dynamic range. Either one counts as automatic when it is, whatever the camera picked for the
 /// photo.
 fn dynamic_range(note: &[u8]) -> Result<Option<DynamicRange>, Unreadable> {
-    let priority = read(note, PRIORITY, |n| match n {
+    let priority = read(note, D_RANGE_PRIORITY, |n| match n {
         0 => Some(AUTO_PRIORITY),
-        1 => {
-            // The X100VI has the fixed strength under the tag for the automatic one.
-            let [strength] = match numbers(note, PRIORITY_FIXED).ok()? {
-                None => numbers(note, PRIORITY_AUTO).ok()??,
-                Some(fixed) => fixed,
-            };
-            find(&PRIORITIES, strength)
-        }
+        1 => find(&PRIORITIES, priority_strength(note, 1)?.into()),
         _ => None,
     })?;
     if priority.is_some() {
         return Ok(priority.map(DynamicRange::Priority));
     }
-    read(note, DYNAMIC_RANGE, |n| match n {
-        0 => Some(DynamicRange::Auto),
-        1 => {
-            let [percent] = numbers(note, PICKED_DYNAMIC_RANGE).ok()??;
-            u16::try_from(percent).ok().map(DynamicRange::Percent)
-        }
-        0x100 => Some(DynamicRange::Percent(100)),
-        0x200 => Some(DynamicRange::Percent(230)),
-        0x201 => Some(DynamicRange::Percent(400)),
-        _ => None,
+    read(note, DYNAMIC_RANGE, |n| {
+        Some(DynamicRange::Percent(match n {
+            0 => return Some(DynamicRange::Auto),
+            1 => match numbers(note, DEVELOPMENT_DYNAMIC_RANGE).ok()?? {
+                // HDR goes up to 800.
+                [percent @ (100 | 200 | 400 | 800)] => percent as u16,
+                _ => return None,
+            },
+            0x100 => 100,
+            0x200 => 230,
+            0x201 => 400,
+            _ => return None,
+        }))
     })
 }
 
@@ -446,7 +447,8 @@ fn grain(note: &[u8]) -> Result<Option<Choice>, Unreadable> {
     Ok(Some(match (roughness, size) {
         (0, _) => off,
         (32, None | Some(0)) => weak,
-        // Some cameras write the size with the roughness.
+        // An X-HF1 writes the size with the roughness, as 16 or 48 for small grain. Its large grain
+        // looks the same as that of a camera with one size.
         (32, Some(16)) | (16, _) => weak_small,
         (32, Some(32)) => weak_large,
         (64, None | Some(0)) => strong,
@@ -462,7 +464,10 @@ fn white_balance(note: &[u8]) -> Result<Option<WhiteBalance>, Unreadable> {
             return find(&WHITE_BALANCES, n).map(WhiteBalance::Named);
         }
         let [kelvin] = numbers(note, COLOR_TEMPERATURE).ok()??;
-        u16::try_from(kelvin).ok().map(WhiteBalance::Kelvin)
+        let kelvin = u16::try_from(kelvin).ok()?;
+        KELVINS
+            .contains(&kelvin)
+            .then_some(WhiteBalance::Kelvin(kelvin))
     })
 }
 
@@ -477,12 +482,12 @@ fn white_balance_shift(note: &[u8]) -> Result<Option<[Steps; 2]>, Unreadable> {
     };
     let is_steps = shift.iter().all(|by| by.abs() <= MOST_SHIFT);
     let size = if is_steps { 1 } else { 20 };
-    let steps = |by: i64| {
-        let fits = by % size == 0 && (by / size).abs() <= MOST_SHIFT;
-        Steps::new(by, size).filter(|_| fits).ok_or(Unreadable)
-    };
-    let [red, blue] = shift;
-    Ok(Some([steps(red)?, steps(blue)?]))
+    let whole = |by: i64| (by % size == 0).then_some(by);
+    let steps = |by| Steps::new(whole(by)?, size, MOST_SHIFT);
+    match shift.map(steps) {
+        [Some(red), Some(blue)] => Ok(Some([red, blue])),
+        _ => Err(Unreadable),
+    }
 }
 
 /// The number in `item`, with a fraction or without.
@@ -512,6 +517,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::details::FILM_MODE;
     use crate::details::tests::samples;
+    use crate::develop::{D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED};
     use crate::maker_notes::tests::notes_with;
 
     /// One tag of the maker notes: its number, its type and its values.
@@ -663,7 +669,7 @@ pub(crate) mod tests {
     fn a_dynamic_range_and_a_temperature_that_were_picked_read_as_numbers() {
         let range = [
             (DYNAMIC_RANGE, 3, &[1][..]),
-            (PICKED_DYNAMIC_RANGE, 3, &[400]),
+            (DEVELOPMENT_DYNAMIC_RANGE, 3, &[400]),
         ];
         assert_eq!(value(&range, &[], "DR").unwrap(), "400");
         let kelvin = [
@@ -677,6 +683,15 @@ pub(crate) mod tests {
             (COLOR_TEMPERATURE, 3, &[6500]),
         ];
         assert_ne!(settings(&kelvin, &[]), settings(&warmer, &[]));
+        // Neither is a number the camera has.
+        assert_eq!(
+            settings(&[range[0], (DEVELOPMENT_DYNAMIC_RANGE, 3, &[12345])], &[]),
+            None
+        );
+        assert_eq!(
+            settings(&[kelvin[0], (COLOR_TEMPERATURE, 3, &[0])], &[]),
+            None
+        );
         // Without its number, neither says what it is.
         assert_eq!(settings(&range[..1], &[]), None);
         assert_eq!(settings(&kelvin[..1], &[]), None);
@@ -690,17 +705,25 @@ pub(crate) mod tests {
             settings
         };
         let said = |settings: &RecipeSettings| settings.labelled()[0].clone();
+        const ON: Setting = (D_RANGE_PRIORITY, 3, &[1]);
         // As the X100VI writes it.
-        let strong = priority(&[(PRIORITY, 3, &[1]), (PRIORITY_AUTO, 3, &[2])]);
+        let strong = priority(&[ON, (D_RANGE_PRIORITY_FIXED, 3, &[2])]);
         assert_eq!(said(&strong), ("D-Range Priority", "Strong".to_owned()));
-        assert_eq!(
-            strong,
-            priority(&[(PRIORITY, 3, &[1]), (PRIORITY_FIXED, 3, &[2])])
-        );
-        let weak = priority(&[(PRIORITY, 3, &[1]), (PRIORITY_FIXED, 3, &[1])]);
+        // In the tag that another camera may have it in.
+        assert_eq!(strong, priority(&[ON, (D_RANGE_PRIORITY_AUTO, 3, &[2])]));
+        // The strength for Auto isn't in use.
+        let both = [
+            (D_RANGE_PRIORITY_FIXED, 3, &[1][..]),
+            (D_RANGE_PRIORITY_AUTO, 3, &[2]),
+        ];
+        let weak = priority(&[ON, both[0], both[1]]);
         assert_eq!(said(&weak), ("D-Range Priority", "Weak".to_owned()));
-        let auto =
-            [&[1], &[2]].map(|picked| priority(&[(PRIORITY, 3, &[0]), (PRIORITY_AUTO, 3, picked)]));
+        let auto = [&[1], &[2]].map(|picked| {
+            priority(&[
+                (D_RANGE_PRIORITY, 3, &[0]),
+                (D_RANGE_PRIORITY_AUTO, 3, picked),
+            ])
+        });
         assert_eq!(said(&auto[0]), ("D-Range Priority", "Auto".to_owned()));
         // The strength is the camera's pick for one photo, so it isn't a setting.
         assert_eq!(auto[0], auto[1]);
@@ -733,21 +756,27 @@ pub(crate) mod tests {
         );
         assert_ne!(Some(older), settings(&[], &[]));
         assert_eq!(value(&[], &[WHITE_BALANCE_SHIFT], "WB").unwrap(), "Auto");
-        assert_eq!(value(&[], &[WHITE_BALANCE], "WB"), None);
+        assert_eq!(value(&[], &[WHITE_BALANCE], "WB").unwrap(), "R+1 B−2");
+        assert_eq!(
+            value(&[], &[WHITE_BALANCE, WHITE_BALANCE_SHIFT], "WB"),
+            None
+        );
         let no_dynamic_range = settings(&[], &[DYNAMIC_RANGE]).unwrap();
         assert_eq!(no_dynamic_range.labelled()[0].0, "Highlight");
     }
 
     #[test]
     fn a_value_cerno_doesnt_know_gives_no_recipe() {
-        let unknown: [Setting; 15] = [
+        let unknown: [Setting; 17] = [
             (FILM_MODE, 3, &[0xfff0]),
             (SATURATION, 3, &[0x200]),
             (SHARPNESS, 3, &[0x8000]),
             (NOISE_REDUCTION, 3, &[7]),
             (CLARITY, 9, &[250]),
             (HIGHLIGHT, 9, &[3]),
-            (SHADOW, 9, &[9000]),
+            (SHADOW, 9, &[-72]),
+            (HIGHLIGHT, 9, &[-800]),
+            (CLARITY, 9, &[6000]),
             (GRAIN, 9, &[33]),
             (COLOR_CHROME, 9, &[1]),
             (FX_BLUE, 9, &[1]),
@@ -755,7 +784,7 @@ pub(crate) mod tests {
             (WHITE_BALANCE_SHIFT, 9, &[20, 30]),
             (WHITE_BALANCE_SHIFT, 9, &[200, 0]),
             (DYNAMIC_RANGE, 3, &[0x8000]),
-            (PRIORITY, 3, &[1]),
+            (D_RANGE_PRIORITY, 3, &[1]),
         ];
         for setting in unknown {
             assert_eq!(settings(&[setting], &[]), None, "{setting:?}");
@@ -776,7 +805,13 @@ pub(crate) mod tests {
                 "{end} bytes"
             );
         }
+        // The last entry isn't one of the recipe's, and nothing is kept past the entries.
+        let whole = notes(&[], &[WHITE_BALANCE_SHIFT]);
+        assert!(RecipeSettings::from_notes(&whole).is_some());
+        let last_entry = whole.len() - 4;
+        assert_eq!(RecipeSettings::from_notes(&whole[..last_entry - 1]), None);
         // Any one byte changed gives a recipe or none.
+        let whole = notes(&[], &[]);
         for at in 0..whole.len() {
             for byte in [0, 1, 0x7f, 0x80, 0xff] {
                 let mut notes = whole.clone();
@@ -790,7 +825,10 @@ pub(crate) mod tests {
 
     #[test]
     fn settings_come_back_from_the_text_they_are_kept_as() {
-        let priority = [(PRIORITY, 3, &[1][..]), (PRIORITY_FIXED, 3, &[1])];
+        let priority = [
+            (D_RANGE_PRIORITY, 3, &[1][..]),
+            (D_RANGE_PRIORITY_FIXED, 3, &[1]),
+        ];
         let kelvin = [
             (WHITE_BALANCE, 3, &[0xff0][..]),
             (COLOR_TEMPERATURE, 3, &[5200]),
@@ -798,7 +836,7 @@ pub(crate) mod tests {
         let halves = [(HIGHLIGHT, 9, &[24][..]), (SHADOW, 9, &[-8])];
         let range = [
             (DYNAMIC_RANGE, 3, &[1][..]),
-            (PICKED_DYNAMIC_RANGE, 3, &[200]),
+            (DEVELOPMENT_DYNAMIC_RANGE, 3, &[200]),
         ];
         let grain = [(GRAIN, 9, &[64][..]), (GRAIN_SIZE, 3, &[32])];
         for (changed, left_out) in [

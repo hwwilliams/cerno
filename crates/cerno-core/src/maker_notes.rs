@@ -28,7 +28,8 @@ pub(crate) fn pair(note: &[u8], tag: u16) -> Option<[u16; 2]> {
 pub(crate) struct Unreadable;
 
 /// The whole numbers that the Fujifilm maker notes hold under `tag`, or `Ok(None)` when they have no
-/// such tag. A tag that holds anything else than `N` whole numbers is an error.
+/// such tag. A tag that holds anything else than `N` whole numbers is an error. So is one whose
+/// values would be among the entries themselves.
 pub(crate) fn numbers<const N: usize>(
     note: &[u8],
     tag: u16,
@@ -36,11 +37,27 @@ pub(crate) fn numbers<const N: usize>(
     for at in entry_starts(note).ok_or(Unreadable)? {
         let at = at.ok_or(Unreadable)?;
         if u16_at(note, at).ok_or(Unreadable)? == tag {
-            let found = entry_at(note, at).and_then(|entry| entry.numbers());
-            return found.map(Some).ok_or(Unreadable);
+            let entry = entry_at(note, at).ok_or(Unreadable)?;
+            let past_entries = || Some(u32_at(note, at + 8)? as usize >= entries_end(note)?);
+            if !entry.inline && past_entries() != Some(true) {
+                return Err(Unreadable);
+            }
+            return entry.numbers().map(Some).ok_or(Unreadable);
         }
     }
     Ok(None)
+}
+
+/// Whether the Fujifilm maker notes hold every entry they say they have. When they don't, a tag that
+/// isn't found may be one that was lost.
+pub(crate) fn has_every_entry(note: &[u8]) -> bool {
+    note.starts_with(b"FUJIFILM") && entries_end(note).is_some_and(|end| end <= note.len())
+}
+
+/// Where the last entry of the Fujifilm maker notes ends.
+fn entries_end(note: &[u8]) -> Option<usize> {
+    let ifd = usize::try_from(u32_at(note, 8)?).ok()?;
+    ifd.checked_add(2 + 12 * usize::from(u16_at(note, ifd)?))
 }
 
 /// Where each entry of the Fujifilm maker notes starts, or None when they aren't Fujifilm's. An
@@ -373,6 +390,11 @@ pub(crate) mod tests {
         // Cut in the list of entries, a tag that isn't found may have been there.
         assert_eq!(numbers::<1>(&note[..40], 6), Err(Unreadable));
         assert_eq!(numbers::<1>(b"another camera's", 1), Err(Unreadable));
+        assert!(has_every_entry(cut) && !has_every_entry(&note[..73]));
+        // The pair's offset points at the first entry.
+        let mut inside = note.clone();
+        inside[14 + 12 + 8] = 14;
+        assert_eq!(numbers::<2>(&inside, 2), Err(Unreadable));
         // Neither fits what's asked for.
         assert_eq!((number(&note, 1), pair(&note, 2)), (None, None));
     }
