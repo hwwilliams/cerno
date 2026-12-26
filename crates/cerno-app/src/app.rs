@@ -4997,6 +4997,62 @@ mod tests {
     }
 
     #[test]
+    fn a_click_in_the_plan_leaves_the_keyboard_on_back() {
+        for reading in [false, true] {
+            for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+                let case = format!("{button:?}, reading: {reading}");
+                let (tmp, mut harness) = plan_open_with_two();
+                if reading {
+                    let_go_of_a(tmp.path(), &mut harness);
+                }
+                harness.get_by_label("Back").focus();
+                harness.run_steps(4);
+                let photo = harness.get_by_label("b").rect().center();
+                click_with(&mut harness, photo, button);
+                harness.run_steps(4);
+                if button == egui::PointerButton::Primary {
+                    assert!(harness.state().apply.has_changes(), "{case}");
+                } else {
+                    // The keyboard is the menu's until it closes.
+                    assert!(harness.state().menu.is_open(), "{case}");
+                    assert!(!has_keyboard(&harness, "Back"), "{case}");
+                    harness.key_press(egui::Key::Escape);
+                    harness.run_steps(4);
+                    assert!(!harness.state().menu.is_open(), "{case}");
+                }
+                assert!(has_keyboard(&harness, "Back"), "{case}");
+                if reading {
+                    read_afresh(&mut harness);
+                    assert!(has_keyboard(&harness, "Back"), "{case}");
+                }
+                harness.key_press(egui::Key::Enter);
+                harness.run_steps(4);
+                let apply = &harness.state().apply;
+                assert!(!apply.is_open() && !apply.is_running(), "{case}");
+                assert!(tmp.path().join("a.jpg").exists() && tmp.path().join("b.jpg").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_in_clear_marks_leaves_the_keyboard_on_cancel() {
+        let (tmp, mut harness) = clear_open_on_two(false);
+        harness.get_by_label("Cancel").focus();
+        harness.run();
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            harness
+                .get_by_label(&clears("2 marks"))
+                .click_button(button);
+            harness.run();
+            assert!(has_keyboard(&harness, "Cancel"), "{button:?}");
+        }
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(!harness.state().clear.is_open());
+        assert!(tmp.path().join("a.xmp").exists() && tmp.path().join("b.xmp").exists());
+    }
+
+    #[test]
     fn back_and_esc_close_the_plan_while_a_mark_is_read_again() {
         for esc in [false, true] {
             let (tmp, mut harness) = plan_open_with_others();

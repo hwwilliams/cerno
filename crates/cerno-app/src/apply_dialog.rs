@@ -68,8 +68,7 @@ struct Open {
     list_width: f32,
     /// The width of Apply, with room for any number of the marks. It's set when the dialog opens.
     apply_width: Option<f32>,
-    /// Back has the keyboard focus in place of Apply, and the user didn't move it there.
-    on_back: Option<egui::Id>,
+    on_back: dialog::OnBack,
     run: Option<Run>,
 }
 
