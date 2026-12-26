@@ -623,7 +623,7 @@ mod tests {
             for (steps, has_saved) in [(0, true), (1, true), (1, false)] {
                 let mode = mode(steps, None);
                 let (mut parts, mut looks) = (None, false);
-                let mut harness = egui_kittest::Harness::builder()
+                let mut harness = crate::one_device::builder()
                     .with_size([width, 480.0])
                     .build_ui(|ui| {
                         // The typeface is ready from the frame after.

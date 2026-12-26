@@ -1,0 +1,10 @@
+# Every test's harness comes from `one_device::builder`, so that all of them draw with one graphics
+# device. With a device for each test, the tests crashed now and then (#402).
+disallowed-methods = [
+    { path = "egui_kittest::Harness::builder", reason = "use `one_device::builder()`" },
+    { path = "egui_kittest::Harness::new_ui", reason = "use `one_device::builder().build_ui()`" },
+    { path = "egui_kittest::Harness::new_ui_state", reason = "use `one_device::builder().build_ui_state()`" },
+    { path = "egui_kittest::Harness::new_eframe", reason = "use `one_device::builder().build_eframe()`" },
+    { path = "egui_kittest::HarnessBuilder::wgpu", reason = "it starts another graphics device" },
+    { path = "egui_kittest::HarnessBuilder::wgpu_setup", reason = "it starts another graphics device" },
+]

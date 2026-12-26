@@ -13,6 +13,8 @@ use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 
+mod one_device;
+
 /// The window's size. A set, modest size keeps the saved pictures small, since they stay in git.
 const SIZE: [f32; 2] = [800.0, 520.0];
 
@@ -113,7 +115,7 @@ fn window(
     folder: Option<PathBuf>,
     set_up: impl FnOnce(App) -> App + 'static,
 ) -> Harness<'static, App> {
-    Harness::builder()
+    one_device::builder()
         .with_size(SIZE)
         .with_pixels_per_point(1.0)
         .with_max_steps(45)

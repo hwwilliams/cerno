@@ -49,7 +49,6 @@ fn c_line() -> impl Iterator<Item = egui::Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
     #[test]
@@ -76,9 +75,8 @@ mod tests {
 
     #[test]
     fn its_edges_are_sharp_at_each_display_scale() {
-        let _turn = crate::graphics_turn::wait();
         for scale in [1.0, 1.25, 2.0] {
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([60.0, 60.0])
                 .with_pixels_per_point(scale)
                 .build_ui(|ui| {

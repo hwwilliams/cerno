@@ -326,7 +326,7 @@ mod tests {
     fn a_wheel_or_a_click_doesnt_scroll_to_the_focus_but_tab_does() {
         // Ten rows, which a click gives the focus as it does a text field, between two buttons. The room
         // is for two rows and a half.
-        let mut harness = Harness::new_ui(|ui| {
+        let mut harness = crate::one_device::builder().build_ui(|ui| {
             let _ = ui.button("Top");
             list_area(100.0).show(ui, |ui| {
                 follow_focus(ui, |ui| {
@@ -413,7 +413,7 @@ mod tests {
     fn the_keyboard_follows_the_finishing_button_unless_the_user_moved_it() {
         for moved in [false, true] {
             // Whether Finish is on, and why Back has the focus.
-            let mut harness = Harness::new_ui_state(
+            let mut harness = crate::one_device::builder().build_ui_state(
                 |ui, (ready, on_back): &mut (bool, OnBack)| {
                     let _ = ui.button("Other");
                     let finish = ui.add_enabled(*ready, egui::Button::new("Finish"));
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_click_elsewhere_leaves_the_keyboard_on_back_until_the_user_moves_it_off() {
-        let mut harness = Harness::new_ui_state(
+        let mut harness = crate::one_device::builder().build_ui_state(
             |ui, on_back: &mut OnBack| {
                 ui.label("Text");
                 let _ = ui.button("Other");

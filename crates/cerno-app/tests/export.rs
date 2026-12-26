@@ -10,6 +10,8 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+mod one_device;
+
 /// A folder `shoot` with a small JPEG for each name, and its mark. They sort in this order.
 fn shoot(photos: &[(&str, Option<Mark>)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -42,7 +44,7 @@ fn jpeg(width: usize, height: usize) -> Vec<u8> {
 /// The window on the folder `shoot` in `tmp`, with `settings`, once the scan has ended.
 fn open(tmp: &Path, settings: Settings) -> Harness<'static, App> {
     let folder = tmp.join("shoot");
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1000.0, 800.0])
         .with_max_steps(30)
         .build_eframe(move |cc| {
