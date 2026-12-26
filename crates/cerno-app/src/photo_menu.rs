@@ -122,13 +122,13 @@ impl PhotoMenu {
                 // For a window too short for all of it.
                 let scroll = egui::ScrollArea::vertical().min_scrolled_height(0.0);
                 scroll.show(ui, |ui| {
-                    let is_pair = photo.kind() == Kind::RafJpg;
                     for (i, file) in photo.images().enumerate() {
                         if i > 0 {
                             ui.separator();
                         }
-                        if is_pair {
-                            heading(ui, if i == 0 { "RAF" } else { "JPG" });
+                        if photo.kind() == Kind::RafJpg {
+                            let is_raf = Some(file) == photo.raf();
+                            heading(ui, if is_raf { "RAF" } else { "JPG" });
                         }
                         if let Some(entry) = entries(ui, file) {
                             picked = Some(Picked {
@@ -183,11 +183,9 @@ fn cover(ctx: &egui::Context, behind: egui::LayerId, menu: egui::Id) {
 
 /// Which of a pair's two files the entries under it are for.
 fn heading(ui: &mut egui::Ui, text: &str) {
-    // On one line, since this menu's layout would stretch the letters of a wrapped one apart.
-    let label = egui::Label::new(egui::RichText::new(text).weak()).extend();
     egui::Frame::NONE
         .inner_margin(PADDING)
-        .show(ui, |ui| ui.add(label));
+        .show(ui, |ui| ui.weak(text));
 }
 
 /// The entries for `file`. Gives the one that was picked.
