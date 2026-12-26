@@ -133,8 +133,16 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
     assert!(harness.query_by_label_contains("a_share").is_none());
     harness.get_by_label("export").click();
     harness.run();
-    wait_for_text(&mut harness, "b_share  ·  JPG only");
-    harness.get_by_label("a_share  ·  JPG only");
+    // Each copy shows once its file has settled, so either may come first.
+    wait_for_label(&mut harness, "a_share  ·  JPG only");
+    wait_for_label(&mut harness, "b_share  ·  JPG only");
+    // The folder above leaves them out now that they're in.
+    let top = root.file_name().unwrap().to_str().unwrap();
+    harness.get_by_label(top).click();
+    harness.run();
+    harness.get_by_label_contains(" · 2 photos");
+    harness.get_by_label("a  ·  JPG only");
+    assert!(harness.query_by_label_contains("_share").is_none());
 }
 
 /// The buttons at the right end of the top bar, from left to right, each with the key it shows.
