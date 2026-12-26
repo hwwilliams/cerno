@@ -391,31 +391,33 @@ mod tests {
         let mut dialog = UpdateDialog::default();
         dialog.open(newer);
         let mut looks = false;
-        let mut harness = Harness::builder().with_size([700.0, 500.0]).build_ui_state(
-            move |ui, shown: &mut Shown| {
-                if !std::mem::replace(&mut looks, true) {
-                    look::apply(ui.ctx());
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                let asked = shown.dialog.show(&ctx, &shown.offer, shown.state.state());
-                shown.asked.extend(asked);
-                ctx.output(|output| {
-                    for command in &output.commands {
-                        if let egui::OutputCommand::OpenUrl(open) = command {
-                            shown.opened.push(open.url.clone());
-                        }
+        let mut harness = crate::one_device::builder()
+            .with_size([700.0, 500.0])
+            .build_ui_state(
+                move |ui, shown: &mut Shown| {
+                    if !std::mem::replace(&mut looks, true) {
+                        look::apply(ui.ctx());
+                        return;
                     }
-                });
-            },
-            Shown {
-                dialog,
-                offer,
-                state,
-                asked: Vec::new(),
-                opened: Vec::new(),
-            },
-        );
+                    let ctx = ui.ctx().clone();
+                    let asked = shown.dialog.show(&ctx, &shown.offer, shown.state.state());
+                    shown.asked.extend(asked);
+                    ctx.output(|output| {
+                        for command in &output.commands {
+                            if let egui::OutputCommand::OpenUrl(open) = command {
+                                shown.opened.push(open.url.clone());
+                            }
+                        }
+                    });
+                },
+                Shown {
+                    dialog,
+                    offer,
+                    state,
+                    asked: Vec::new(),
+                    opened: Vec::new(),
+                },
+            );
         harness.run_ok();
         harness
     }

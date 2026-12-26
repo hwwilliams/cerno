@@ -75,7 +75,7 @@ mod tests {
         ending: Option<Ending>,
     ) -> Harness<'static, (CrashWarning, Vec<PathBuf>)> {
         let mut looks = false;
-        Harness::builder().with_size(size).build_ui_state(
+        crate::one_device::builder().with_size(size).build_ui_state(
             move |ui, (warning, shown): &mut (CrashWarning, Vec<PathBuf>)| {
                 // The typeface is ready from the frame after.
                 if !std::mem::replace(&mut looks, true) {

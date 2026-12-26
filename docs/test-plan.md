@@ -160,6 +160,7 @@ A power cut can also lose what the system hasn't written to the disk yet. A kill
 ### Testing the window
 
 - **Window tests:** `crates/cerno-app/tests/window.rs` drives the window with egui_kittest. It needs no display. The tests click folders and photos by their labels and check what the list and the bars show.
+- **One graphics device for each test binary:** every test in `cerno-app` starts its harness with `one_device::builder` (`crates/cerno-app/tests/one_device/mod.rs`), and clippy refuses the harness's own ways to start (#402). On Linux, the tests that draw then share one device, and they can run side by side. When each test had a device of its own, the test binary sometimes ended with a segmentation fault. The Vulkan loader keeps a list of the devices, and it freed parts of the list while a test on another thread was looking through it. On a Mac, each test that draws has its own device, because drawing doesn't go through that loader there.
 - **A picture of the window:** `cargo test -p cerno-app --test window -- --ignored` renders it to `target/ui-shots/window.png`.
 - **The real program on a virtual screen:** Xvfb gives a screen that no one sees, and xdotool clicks and types on it. Neither touches the desktop.
   - Start the screen with `Xvfb :99 -screen 0 1400x900x24 &`.

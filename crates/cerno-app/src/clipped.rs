@@ -54,8 +54,6 @@ impl SeeThrough<'_> {
 
 #[cfg(test)]
 mod tests {
-    use egui_kittest::Harness;
-
     use super::*;
 
     #[test]
@@ -82,9 +80,8 @@ mod tests {
         image: egui::ColorImage,
         paint: impl Fn(&egui::Painter, &egui::TextureHandle),
     ) -> Vec<[u8; 4]> {
-        let _turn = crate::graphics_turn::wait();
         let mut texture = None;
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([100.0, 80.0])
             .build_ui(move |ui| {
                 let texture = texture.get_or_insert_with(|| {

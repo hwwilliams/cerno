@@ -15,6 +15,8 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+mod one_device;
+
 const FPS: u32 = 60;
 const FRAMES: u32 = 4 * FPS;
 const POINTS_PER_SECOND: f32 = 2400.0;
@@ -90,7 +92,7 @@ fn thumbnail_coverage(harness: &Harness<'_, App>) -> (usize, usize) {
 fn scrolling_3000_thumbnails_keeps_up() {
     let tmp = shoot();
     let folder = tmp.path().to_path_buf();
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1400.0, 900.0])
         .with_step_dt(1.0 / FPS as f32)
         .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(folder), None));

@@ -16,9 +16,9 @@ use cerno_app::app::App;
 use cerno_app::list::Row;
 use cerno_core::{Cache, DEFAULT_LIMIT, Kind, Photo};
 use eframe::egui;
-use egui_kittest::Harness;
 use sample_pairs::sample_pairs;
 
+mod one_device;
 mod sample_pairs;
 
 const PHOTOS: usize = 3000;
@@ -53,7 +53,7 @@ fn copying_3000_photos_into_the_open_folder_keeps_up() {
         thread::sleep(Duration::from_secs(1));
 
         let cache = Arc::new(Cache::new(&cache, DEFAULT_LIMIT));
-        let mut harness = Harness::builder()
+        let mut harness = one_device::builder()
             .with_size([1400.0, 900.0])
             .with_step_dt(FRAME.as_secs_f32())
             .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(open), Some(cache)));

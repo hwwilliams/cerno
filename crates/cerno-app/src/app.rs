@@ -4111,7 +4111,7 @@ mod tests {
             app.pick_filter(filter);
             // Nothing asks for them again until the rows are rebuilt.
             app.marks.clear();
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([600.0, 400.0])
                 .build_eframe(|cc| styled(cc, app));
             harness.input_mut().events.push(key_down(egui::Key::U));
@@ -4136,7 +4136,7 @@ mod tests {
     #[test]
     fn u_says_that_a_scan_may_still_find_an_unmarked_photo() {
         let (tmp, app) = open_jpegs(1);
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let app = harness.state_mut();
@@ -4389,7 +4389,7 @@ mod tests {
 
     /// The window with the plan open, once its button says `apply`.
     fn plan_open(app: App, apply: &str) -> Harness<'static, App> {
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
         step_until(&mut harness, |harness| {
             harness.query_by_label(apply).is_some()
@@ -4460,7 +4460,7 @@ mod tests {
         let mut app = app.with_settings(None, Settings::default(), None);
         settle(&mut app);
         select_all(&mut app);
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([1000.0, 800.0])
             .build_eframe(|cc| styled(cc, app));
         let (word, gate) = mpsc::sync_channel(0);
@@ -4820,6 +4820,8 @@ mod tests {
     /// Has the marks let go of read again.
     fn read_afresh(harness: &mut Harness<'_, App>) {
         rebuild_next(harness);
+        // "Reading marks…" shows from the next frame on.
+        harness.step();
         step_until(harness, |harness| {
             harness.query_by_label("Reading marks…").is_none()
         });
@@ -5143,7 +5145,7 @@ mod tests {
             let mut app = with_picks(tmp.path());
             app.select_folder(tmp.path().join("x"));
             read_marks(&mut app);
-            let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+            let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
             harness.set_size(egui::vec2(1000.0, 800.0));
             harness.run();
             let keys: Vec<_> = names
@@ -5177,7 +5179,7 @@ mod tests {
         let mut app = with_picks(tmp.path());
         app.select_folder(tmp.path().join("x"));
         read_marks(&mut app);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.run();
         let height = |harness: &mut Harness<'_, App>| {
             harness.run_steps(4);
@@ -5210,7 +5212,7 @@ mod tests {
         mark_deletes(tmp.path(), &["a", "b"]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.run();
         let a = tmp.path().join("a.jpg");
         harness.state_mut().marks.forget([&a]);
@@ -5274,7 +5276,7 @@ mod tests {
         mark_deletes(tmp.path(), &["a", "b"]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.run();
         harness.get_by_label("Clear all").focus();
         harness.run();
@@ -5333,7 +5335,7 @@ mod tests {
         }
         let mailbox = Mailbox::default();
         let app = app.with_requests(mailbox.clone());
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([1000.0, 800.0])
             .build_eframe(|cc| styled(cc, app));
         harness.run();
@@ -5758,7 +5760,7 @@ mod tests {
         let app = App::new(&egui::Context::default(), Some(tmp.path().into()), None);
         let mut app = app.with_settings(None, Settings::default(), None);
         settle(&mut app);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.key_press(egui::Key::E);
         step_until(&mut harness, |h| {
             h.query_by_label("Export 1 photo").is_some()
@@ -5790,7 +5792,7 @@ mod tests {
 
     /// The window with the Clear marks dialog open, once it says `text`.
     fn clear_open(app: App, text: &str) -> Harness<'static, App> {
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.state_mut().clear.open();
         step_until(&mut harness, |harness| {
             harness.query_by_label(text).is_some()
@@ -5846,7 +5848,7 @@ mod tests {
         mark_deletes(tmp.path(), &["a", "b"]);
         let mut app = with_picks(tmp.path());
         read_marks(&mut app);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.run();
         harness.get_by_label("Clear all").focus();
         harness.run();
@@ -5934,7 +5936,7 @@ mod tests {
         app.refresh();
         read_marks(&mut app);
         assert_eq!(shown(&app), "Ac");
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 700.0])
             .build_eframe(|cc| styled(cc, app));
         harness.run_steps(2);
@@ -6272,7 +6274,7 @@ mod tests {
         app.select_folder(tmp.path().join("x"));
         app.refresh();
         assert_eq!(shown(&app), "C");
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         let app = harness.state_mut();
         app.settings.in_use.targets[0].folder = "./other".into();
         harness.step();
@@ -6602,7 +6604,7 @@ mod tests {
     #[test]
     fn shift_z_does_nothing_until_it_can_tell_where_the_focus_point_is() {
         let (_tmp, app) = open_jpegs(1);
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -6693,7 +6695,7 @@ mod tests {
     #[test]
     fn the_details_of_photos_far_from_the_current_one_load_too() {
         let (_tmp, app) = open_jpegs(9);
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -6708,7 +6710,7 @@ mod tests {
     fn a_held_key_steps_once_a_frame_and_waits_for_the_picture() {
         for full_view in [false, true] {
             let (_tmp, app) = open_jpegs(9);
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([600.0, 400.0])
                 .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
@@ -6746,7 +6748,7 @@ mod tests {
     fn a_photo_shown_at_fit_as_it_loads_has_no_zoom_level() {
         let (_tmp, mut app) = open_jpegs(9);
         app.full_view = true;
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([600.0, 400.0])
             .build_eframe(|cc| styled(cc, app));
         let shows = |harness: &Harness<'_, App>, label: &str| {
@@ -6774,7 +6776,7 @@ mod tests {
     fn u_held_down_waits_for_the_picture_too() {
         for full_view in [false, true] {
             let (_tmp, app) = open_jpegs(5);
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([600.0, 400.0])
                 .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
@@ -6795,7 +6797,7 @@ mod tests {
     fn a_held_key_waits_for_a_photo_whose_picture_was_let_go() {
         for full_view in [false, true] {
             let (tmp, app) = open_jpegs(9);
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([600.0, 400.0])
                 .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
@@ -6830,7 +6832,7 @@ mod tests {
             for file in ["1.jpg", "2.jpg"] {
                 fs::write(tmp.path().join(file), b"not a jpeg").unwrap();
             }
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size([600.0, 400.0])
                 .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
@@ -6853,7 +6855,7 @@ mod tests {
             (Layout::Strip, true, egui::vec2(0.5, 400.0)),
         ] {
             let (_tmp, app) = open_jpegs(9);
-            let mut harness = Harness::builder()
+            let mut harness = crate::one_device::builder()
                 .with_size(size)
                 .build_eframe(|cc| styled(cc, app));
             let app = harness.state_mut();
@@ -6880,7 +6882,7 @@ mod tests {
                 settle(&mut app);
                 app.layout = layout;
                 app.rows.truncate(found);
-                let harness = Harness::builder()
+                let harness = crate::one_device::builder()
                     .with_size([600.0, 400.0])
                     .build_eframe(|cc| styled(cc, app));
                 (tmp, harness)
@@ -6997,7 +6999,7 @@ mod tests {
     /// The window with no folder open.
     fn empty_window(size: [f32; 2]) -> Harness<'static, App> {
         let app = App::new(&egui::Context::default(), None, None);
-        Harness::builder()
+        crate::one_device::builder()
             .with_size(size)
             .build_eframe(|cc| styled(cc, app))
     }
@@ -7136,7 +7138,7 @@ mod tests {
     fn a_window_with_no_folder_offers_a_drop_only_where_it_takes_one() {
         for takes_drops in [true, false] {
             let app = App::new(&egui::Context::default(), None, None).with_drops(takes_drops);
-            let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+            let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
             harness.run();
             assert_eq!(harness.query_by_label(DROP_LINE).is_some(), takes_drops);
         }
@@ -7199,7 +7201,7 @@ mod tests {
     ) -> Harness<'static, App> {
         let (storage, settings) = (storage.clone(), settings.clone());
         let folder = folder.map(Path::to_path_buf);
-        Harness::builder()
+        crate::one_device::builder()
             .with_size([900.0, 700.0])
             .build_eframe(move |cc| {
                 if let Some(memory) = eframe::get_value(&storage, "egui") {
@@ -7471,7 +7473,7 @@ mod tests {
         let file = tmp.path().join("settings.toml");
         let mut harness = {
             let (cache, new) = (cache.clone(), new.clone());
-            Harness::builder().build_eframe(move |cc| {
+            crate::one_device::builder().build_eframe(move |cc| {
                 let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
                 let mut app = app.with_settings(Some(file), Settings::default(), None);
                 app.settings.default_folder = None;
@@ -7530,7 +7532,7 @@ mod tests {
         settle(&mut app);
         app.full_view = full_view;
         let asked = hear_menu(&mut app);
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));
@@ -7744,7 +7746,7 @@ mod tests {
         app.settings.section = Section::About;
         let details = Latest::new(Details::gather(Some("1a2b3c4d5e6f"), Some(limit)));
         let app = app.with_details(details.clone());
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));
@@ -8061,7 +8063,7 @@ mod tests {
             let file = tmp.path().join("settings.toml");
             let mut harness = {
                 let (cache, new) = (cache.clone(), new.clone());
-                Harness::builder().build_eframe(move |cc| {
+                crate::one_device::builder().build_eframe(move |cc| {
                     let app = App::new(&cc.egui_ctx, Some(shoot), Some(cache));
                     let mut app = app.with_settings(Some(file), Settings::default(), None);
                     app.settings.default_folder = None;
@@ -8220,7 +8222,7 @@ mod tests {
         app.update_last_folder(&mut storage);
         app.save_last_folder(&mut storage);
         assert_eq!(storage.0, last.0);
-        let mut harness = Harness::builder().build_eframe(|cc| styled(cc, app));
+        let mut harness = crate::one_device::builder().build_eframe(|cc| styled(cc, app));
         harness.state_mut().settings.saved = true;
         harness.step();
         harness.state().update_last_folder(&mut storage);
@@ -8311,7 +8313,7 @@ mod tests {
             ..Settings::default()
         };
         settings.save(&file).unwrap();
-        let mut harness = Harness::builder().build_eframe(move |cc| {
+        let mut harness = crate::one_device::builder().build_eframe(move |cc| {
             let app = App::new(&cc.egui_ctx, None, None);
             let mut app = app.with_settings(Some(file), settings, None);
             app.settings.section = Section::Viewing;
@@ -8352,7 +8354,7 @@ mod tests {
                 check_for_updates: on,
                 ..Settings::default()
             };
-            let mut harness = Harness::builder().build_eframe(move |cc| {
+            let mut harness = crate::one_device::builder().build_eframe(move |cc| {
                 let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
                 let mut app = app.with_checker(checker);
                 app.updates.start_after = Duration::ZERO;
@@ -8383,7 +8385,7 @@ mod tests {
             .unwrap()
             .as_secs()
             - 3600;
-        let mut harness = Harness::builder().build_eframe(move |cc| {
+        let mut harness = crate::one_device::builder().build_eframe(move |cc| {
             let mut storage = Memory::default();
             storage.set_string(CHECKED_AT, an_hour_ago.to_string());
             let app = App::new(&cc.egui_ctx, None, None);
@@ -8417,7 +8419,7 @@ mod tests {
         let installer: Installer = Arc::new(|_, _, _| Ok(()));
         let restart = Restart::default();
         let asked = restart.clone();
-        let mut harness = Harness::builder().build_eframe(move |cc| {
+        let mut harness = crate::one_device::builder().build_eframe(move |cc| {
             let mut storage = Memory::default();
             storage.set_string(FOUND, json);
             let app = App::new(&cc.egui_ctx, Some(folder), None);
@@ -8449,7 +8451,7 @@ mod tests {
             files: Vec::new(),
         };
         let json = cerno_update::Newer::from(release).to_json();
-        let mut harness = Harness::builder().build_eframe(move |cc| {
+        let mut harness = crate::one_device::builder().build_eframe(move |cc| {
             let mut storage = Memory::default();
             storage.set_string(FOUND, json);
             let app = App::new(&cc.egui_ctx, None, None);
@@ -8632,7 +8634,7 @@ mod tests {
             check_for_updates: false,
             ..Settings::default()
         };
-        let mut harness = Harness::builder().build_eframe(move |cc| {
+        let mut harness = crate::one_device::builder().build_eframe(move |cc| {
             let app = App::new(&cc.egui_ctx, None, None).with_settings(None, settings, None);
             let mut app = app.with_checker(checker);
             app.settings.section = Section::About;
@@ -8885,7 +8887,7 @@ mod tests {
         let mut app = App::new(&egui::Context::default(), Some(shoot), None);
         settle(&mut app);
         let app = app.with_crashes(None, Some(marker));
-        Harness::builder()
+        crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app))
@@ -8945,7 +8947,7 @@ mod tests {
             send.send((action, file.to_path_buf())).unwrap();
             Ok(())
         });
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));
@@ -8968,7 +8970,7 @@ mod tests {
         let app = App::new(&egui::Context::default(), None, None)
             .with_crashes(Some(ending), None)
             .after_update();
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));
@@ -9049,7 +9051,7 @@ mod tests {
         let mut app =
             App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
         app.notice.warn("Can't write a.xmp");
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([900.0, 600.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));
@@ -9075,7 +9077,7 @@ mod tests {
             App::new(&egui::Context::default(), None, None).with_crashes(Some(ending), None);
         app.notice
             .warn("Can't write a.xmp, because the folder has gone");
-        let mut harness = Harness::builder()
+        let mut harness = crate::one_device::builder()
             .with_size([240.0, 150.0])
             .with_max_steps(30)
             .build_eframe(|cc| styled(cc, app));

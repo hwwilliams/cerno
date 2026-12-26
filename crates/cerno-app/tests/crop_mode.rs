@@ -10,6 +10,8 @@ use eframe::egui::{self, Key, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+mod one_device;
+
 const SAVED: &str = "Crop saved. Export applies it.";
 const REMOVED: &str = "Crop removed.";
 
@@ -70,7 +72,7 @@ fn open(folder: &Path) -> Harness<'static, App> {
 
 fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(45)
         .with_step_dt(1.0 / 60.0)
