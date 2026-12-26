@@ -252,15 +252,19 @@ impl RecipeSettings {
     /// wrong, by its place after `path`.
     pub(crate) fn from_table(table: &dyn TableLike, path: &str) -> Result<RecipeSettings, String> {
         let at = |key: &str| format!("{path}.{key}");
-        let steps = |key: &str| {
-            get(table, &at(key), "a number such as -1 or 0.5", |item| {
-                let half_steps = number(item)? * 2.0;
-                let fits = half_steps.fract() == 0.0 && half_steps.abs() <= f64::from(i8::MAX);
-                fits.then_some(Steps(half_steps as i8))
+        // With the limits that the camera's own values have.
+        let steps = |key: &str, most: u8, step: f64, want: &str| {
+            let want = format!("{want} from -{most} to {most}");
+            get(table, &at(key), &want, |item| {
+                let steps = number(item)?;
+                let fits = steps % step == 0.0 && steps.abs() <= f64::from(most);
+                fits.then_some(Steps((steps * 2.0) as i8))
             })
         };
+        let whole = |key: &str, most| steps(key, most, 1.0, "a whole number");
+        let halves = |key: &str, most| steps(key, most, 0.5, "a whole or half number");
         let named = |key: &str, choices: &[Choice]| {
-            get(table, &at(key), &keys(choices), |item| {
+            get(table, &at(key), &one_of(choices), |item| {
                 with_key(choices, item)
             })
         };
@@ -273,7 +277,10 @@ impl RecipeSettings {
             keys(&priorities)
         );
         let balances = WHITE_BALANCES.map(|(_, choice)| choice);
-        let shift = [steps("white_balance_red")?, steps("white_balance_blue")?];
+        let shift = [
+            whole("white_balance_red", 9)?,
+            whole("white_balance_blue", 9)?,
+        ];
         Ok(RecipeSettings {
             film: film.unwrap_or_default().to_owned(),
             dynamic_range: get(table, &at("dynamic_range"), &ranges, |item| {
@@ -283,12 +290,12 @@ impl RecipeSettings {
                 let priority = with_key(&priorities, item).map(DynamicRange::Priority);
                 priority.or_else(|| percent_in(item.as_integer()?))
             })?,
-            highlight: steps("highlight")?,
-            shadow: steps("shadow")?,
-            color: steps("color")?,
-            sharpness: steps("sharpness")?,
-            clarity: steps("clarity")?,
-            noise_reduction: steps("noise_reduction")?,
+            highlight: halves("highlight", 4)?,
+            shadow: halves("shadow", 4)?,
+            color: whole("color", 4)?,
+            sharpness: whole("sharpness", 4)?,
+            clarity: halves("clarity", 5)?,
+            noise_reduction: whole("noise_reduction", 4)?,
             grain: named("grain", &GRAINS)?,
             color_chrome: named("color_chrome", &strengths)?,
             fx_blue: named("fx_blue", &strengths)?,
@@ -522,7 +529,17 @@ fn with_key(choices: &[Choice], item: &Item) -> Option<Choice> {
     choices.iter().copied().find(|choice| choice.key == key)
 }
 
-/// The keys of `choices`, to say what a value should be.
+/// The keys of `choices`, to say that a value should be one of them.
+fn one_of(choices: &[Choice]) -> String {
+    match choices.split_last() {
+        Some((last, others)) if !others.is_empty() => {
+            format!("{} or \"{}\"", keys(others), last.key)
+        }
+        _ => keys(choices),
+    }
+}
+
+/// The keys of `choices`, to say what a value should be when there's more that it can be.
 fn keys(choices: &[Choice]) -> String {
     let keys: Vec<String> = (choices.iter())
         .map(|choice| format!("\"{}\"", choice.key))
@@ -902,23 +919,35 @@ white_balance_blue = -2
             ("film_simulation = 3", "r.film_simulation should be text"),
             (
                 "highlight = 0.25",
-                "r.highlight should be a number such as -1 or 0.5",
+                "r.highlight should be a whole or half number from -4 to 4",
             ),
             (
                 "shadow = nan",
-                "r.shadow should be a number such as -1 or 0.5",
+                "r.shadow should be a whole or half number from -4 to 4",
             ),
             (
                 "color = \"high\"",
-                "r.color should be a number such as -1 or 0.5",
+                "r.color should be a whole number from -4 to 4",
             ),
             (
                 "clarity = 1000",
-                "r.clarity should be a number such as -1 or 0.5",
+                "r.clarity should be a whole or half number from -5 to 5",
+            ),
+            (
+                "sharpness = 0.5",
+                "r.sharpness should be a whole number from -4 to 4",
+            ),
+            (
+                "highlight = -4.5",
+                "r.highlight should be a whole or half number from -4 to 4",
+            ),
+            (
+                "white_balance_red = 10",
+                "r.white_balance_red should be a whole number from -9 to 9",
             ),
             (
                 "fx_blue = \"on\"",
-                "r.fx_blue should be \"off\", \"weak\", \"strong\"",
+                "r.fx_blue should be \"off\", \"weak\" or \"strong\"",
             ),
             (
                 "dynamic_range = 150",

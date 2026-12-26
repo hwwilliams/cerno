@@ -746,7 +746,8 @@ impl Inner {
         };
         if let Some(text) = recipe {
             details.recipe = self.recipe(text);
-            // One that a later Cerno kept may have a value that this one doesn't know.
+            // Text that won't read is damaged, so the file is read again. A Cerno that knows more values
+            // has a table of its own, as `details_6` would be.
             if details.recipe.is_none() {
                 return Ok(None);
             }
@@ -829,6 +830,7 @@ impl Inner {
     fn empty(&mut self) -> rusqlite::Result<()> {
         // Views not written yet are of thumbnails that are going.
         self.views.clear();
+        self.recipes.clear();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1398,7 +1400,7 @@ mod tests {
         let stamp = Stamp::of(&p).unwrap();
         let kept = with(&cache, |i| i.details(&stamp)).unwrap();
         assert_eq!(kept.as_ref(), Some(&read));
-        // One that a later Cerno kept, with a value this one doesn't know, is read again.
+        // Text that won't read is read again from the file.
         let other = "UPDATE details_5 SET recipe = 'grain = \"huge\"'";
         with(&cache, |i| i.db.execute(other, [])).unwrap();
         assert_eq!(with(&cache, |i| i.details(&stamp)).unwrap(), None);
