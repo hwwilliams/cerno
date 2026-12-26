@@ -234,7 +234,7 @@ impl Open {
                         let button = ui.add_enabled(on, egui::Button::new(text));
                         look::name_for_readers(&button, name);
                         if button.clicked() {
-                            change = Some(what);
+                            change = Some((what, button.has_focus()));
                         }
                     }
                 };
@@ -285,10 +285,14 @@ impl Open {
             });
         }
         match change {
-            Some(Change::Up(i)) => self.rows.swap(i - 1, i),
-            Some(Change::Down(i)) => self.rows.swap(i, i + 1),
-            Some(Change::Remove(i)) => {
+            Some((Change::Up(i), _)) => self.rows.swap(i - 1, i),
+            Some((Change::Down(i), _)) => self.rows.swap(i, i + 1),
+            Some((Change::Remove(i), had_focus)) => {
                 self.rows.remove(i);
+                let next = super::row_after_removed(&self.rows, i).filter(|_| had_focus);
+                if let Some(row) = next {
+                    ui.memory_mut(|memory| memory.request_focus(field_id(row.key, "name")));
+                }
             }
             None => {}
         }
@@ -373,6 +377,19 @@ mod tests {
         click_save(&mut harness);
         let presets = saved(&file);
         assert_eq!(&names(&presets)[..3], ["Under 10 MB", "24 MP", "Full size"]);
+    }
+
+    #[test]
+    fn a_preset_removed_by_keyboard_gives_the_focus_to_the_one_after_it() {
+        let (_tmp, _file, mut harness) = open_at(Section::Export, "");
+        for (removed, focused) in [(3, "Preset 3 name"), (5, "Preset 4 name")] {
+            let button = format!("Remove preset {removed}");
+            harness.get_by_label(&button).focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert!(harness.get_by_label(focused).is_focused(), "{button}");
+        }
     }
 
     #[test]
