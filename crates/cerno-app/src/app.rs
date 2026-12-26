@@ -1611,7 +1611,7 @@ impl App {
         };
         let settings = &self.settings.in_use;
         let details = self.details.get(&row.key);
-        let texts = list::overlay(row, details, &settings.overlay, settings.shutter_unit);
+        let texts = list::overlay(row, details, settings);
         let tag =
             self.marks
                 .get(&row.key)
