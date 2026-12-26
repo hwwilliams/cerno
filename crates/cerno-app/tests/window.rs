@@ -5197,6 +5197,66 @@ fn the_overlay_has_the_details_picked_in_settings_and_follows_a_save() {
     wait_for_overlay(&mut harness, "JPG only");
 }
 
+/// A small JPEG from a Fujifilm camera, whose film simulation has this number in the maker notes.
+fn film_jpeg(film: u16) -> Vec<u8> {
+    with_exif(
+        &jpeg(60, 40, WHITE),
+        vec![maker_notes(0x1401, 1, [film, 0])],
+    )
+}
+
+#[test]
+fn a_saved_recipes_name_shows_on_every_photo_with_its_settings_and_on_no_other() {
+    let (chrome, velvia) = (0x600, 0x200);
+    let tmp = in_order(&[
+        ("a.jpg", film_jpeg(chrome)),
+        ("b.jpg", film_jpeg(velvia)),
+        // From another camera.
+        ("c.jpg", exposed_jpeg((1, 250), 28, 400)),
+        ("d.jpg", film_jpeg(chrome)),
+    ]);
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.toml");
+    let settings = cerno_core::Settings {
+        overlay: [cerno_core::Detail::FileName, cerno_core::Detail::RecipeName].into(),
+        ..Default::default()
+    };
+    settings.save(&file).unwrap();
+    let mut harness = open_with(tmp.path(), move |app| {
+        app.with_settings(Some(file), settings, None)
+    });
+    // A name that hasn't loaded yet would look like a photo that matches no recipe.
+    until(&mut harness, "the details", |h| h.state().has_all_details());
+    press(&mut harness, egui::Key::Comma);
+    harness.get_by_label("Recipes").click();
+    harness.run();
+    wait_for_label(&mut harness, "a: Classic Chrome.");
+    let field = "Name for the current photo's recipe";
+    harness.get_by_label(field).focus();
+    harness.run();
+    harness.get_by_label(field).type_text("Street");
+    harness.run();
+    harness.get_by_label("Save this photo's recipe").click();
+    harness.run();
+    save_settings(&mut harness);
+    for view in ["strip", "grid", "full view"] {
+        match view {
+            "grid" => press(&mut harness, egui::Key::G),
+            "full view" => enter_full_view(&mut harness),
+            _ => {}
+        }
+        for (i, shown) in ["a, Street", "b", "c", "d, Street"].into_iter().enumerate() {
+            if i > 0 {
+                press(&mut harness, egui::Key::D);
+            }
+            wait_for_overlay(&mut harness, shown);
+        }
+        for _ in 0..3 {
+            press(&mut harness, egui::Key::A);
+        }
+    }
+}
+
 #[test]
 fn a_save_of_another_shutter_unit_changes_the_shot_details_in_every_view_at_once() {
     let tmp = in_order(&[

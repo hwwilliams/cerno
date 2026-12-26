@@ -9,6 +9,7 @@ use cerno_core::{Cache, Settings};
 use eframe::egui;
 
 use self::cache::Held;
+use self::recipes::CurrentPhoto;
 use crate::dialog;
 use crate::look;
 use crate::task::Task;
@@ -20,6 +21,7 @@ pub(crate) mod export;
 mod marking;
 pub(crate) mod metadata;
 pub(crate) mod presets;
+pub(crate) mod recipes;
 mod viewing;
 
 /// The dialog's size, in a window with room for it.
@@ -42,16 +44,18 @@ pub enum Section {
     Viewing,
     Export,
     Metadata,
+    Recipes,
     Cache,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::Marking,
         Section::Viewing,
         Section::Export,
         Section::Metadata,
+        Section::Recipes,
         Section::Cache,
         Section::About,
     ];
@@ -62,6 +66,7 @@ impl Section {
             Section::Viewing => "Viewing",
             Section::Export => "Export",
             Section::Metadata => "Metadata",
+            Section::Recipes => "Recipes",
             Section::Cache => "Cache",
             Section::About => "About",
         }
@@ -74,6 +79,7 @@ impl Section {
             Section::Viewing => "viewing",
             Section::Export => "export",
             Section::Metadata => "metadata",
+            Section::Recipes => "recipes",
             Section::Cache => "cache",
             Section::About => "about",
         }
@@ -100,6 +106,8 @@ pub struct SettingsDialog {
     pub(crate) pick_folder: PickFolder,
     /// The section shown, or shown last.
     pub section: Section,
+    /// The current photo and its recipe settings, for the Recipes section. None without a photo.
+    pub(crate) photo: Option<CurrentPhoto>,
     /// How the last Check now went, for the About section to say.
     pub(crate) update_line: Option<Line>,
     /// Whether Check now was clicked since the window last took this.
@@ -203,7 +211,11 @@ struct Open {
     targets_listed: usize,
     /// The size presets, with their numbers as typed.
     rows: Vec<presets::Row>,
-    /// The key the next row gets.
+    /// The film recipes, with their names as typed.
+    recipe_rows: Vec<recipes::Row>,
+    /// The name typed for the current photo's recipe, before it's listed.
+    new_recipe: String,
+    /// The key the next row of either list gets.
     next_row: u64,
     /// What went wrong: with reading the file, and then with the last save.
     problem: Option<String>,
@@ -244,6 +256,7 @@ impl SettingsDialog {
                 .pick_folder()
             }),
             section: Section::default(),
+            photo: None,
             update_line: None,
             check_asked: false,
             log_folder: None,
@@ -282,13 +295,15 @@ impl SettingsDialog {
                 Err(e) => (self.in_use.clone(), Some(cant_read(&e))),
             },
         };
-        let presets = saved.presets.clone();
+        let (presets, recipes) = (saved.presets.clone(), saved.recipes.clone());
         let open = self.open.insert(Open {
             draft: saved.clone(),
             limit: saved.cache_limit_mb.to_string(),
             typed: egui::IdSet::default(),
             targets_listed: 0,
             rows: Vec::new(),
+            recipe_rows: Vec::new(),
+            new_recipe: String::new(),
             next_row: 0,
             saved,
             problem,
@@ -299,6 +314,7 @@ impl SettingsDialog {
             new: true,
         });
         open.show_presets(&presets);
+        open.show_recipes(&recipes);
     }
 
     /// Whether anything differs from the file, or a save is still under way.
@@ -380,6 +396,7 @@ impl SettingsDialog {
             can_save: self.file.is_some(),
             default_folder: self.default_folder.as_deref(),
             held: self.held.as_ref(),
+            photo: self.photo.as_ref(),
             update_line: self.update_line.as_ref(),
         };
         let modal = dialog::show(ctx, "settings", |ui| {
@@ -445,6 +462,7 @@ struct Around<'a> {
     can_save: bool,
     default_folder: Option<&'a Path>,
     held: Option<&'a Held>,
+    photo: Option<&'a CurrentPhoto>,
     update_line: Option<&'a Line>,
 }
 
@@ -476,6 +494,7 @@ impl Open {
                 // Cancel can't take these back any more.
                 self.limit = settings.cache_limit_mb.to_string();
                 self.show_presets(&settings.presets);
+                self.show_recipes(&settings.recipes);
                 self.draft.clone_from(&settings);
                 self.typed.clear();
                 self.saved = *settings;
@@ -496,6 +515,7 @@ impl Open {
         let mut edited = self.draft.clone();
         self.trim_typed(&mut edited.targets);
         edited.presets = self.presets();
+        edited.recipes = self.recipes();
         self.trim_if_typed(export::field_id(export::FOLDER), &mut edited.export_folder);
         self.trim_if_typed(export::field_id(export::PATTERN), &mut edited.name_pattern);
         self.trim_if_typed(metadata::field_id(metadata::ARTIST), &mut edited.artist);
@@ -529,6 +549,7 @@ impl Open {
             Section::Marking => marking::has_problem(&self.edited()),
             Section::Viewing | Section::Metadata | Section::About => false,
             Section::Export => export::has_problem(&self.edited()) || self.has_number_problem(),
+            Section::Recipes => recipes::has_problem(&self.recipes()),
             Section::Cache => self.limit_mb().is_none(),
         }
     }
@@ -602,6 +623,7 @@ impl Open {
                                 clicked = self.export_section(ui, can_save).map(Button::Export);
                             }
                             Section::Metadata => self.metadata_section(ui, can_save),
+                            Section::Recipes => self.recipes_section(ui, can_save, around.photo),
                             Section::Cache => {
                                 clicked = self
                                     .cache_section(ui, can_save, around.default_folder, around.held)
@@ -773,6 +795,11 @@ impl Save {
         if export::has_problem(&now) {
             let why = "The settings are saved, but a size preset, the export folder or the file \
                        names can't be used, after they were changed by hand.";
+            problems.push(why.to_owned());
+        }
+        if recipes::has_problem(&now.recipes) {
+            let why = "The settings are saved, but a film recipe has no name, after the recipes \
+                       were changed by hand.";
             problems.push(why.to_owned());
         }
         if cache.is_none() && settings.cache_folder != shown.cache_folder {
@@ -1146,6 +1173,9 @@ mod tests {
         let mut text = "[marking.targets]\n".to_owned();
         for key in 1..=9 {
             text += &format!("{key} = {{ name = \"{key}\", folder = \"./{key}\" }}\n");
+        }
+        for n in 1..=9 {
+            text += &format!("[[recipes]]\nname = \"{n}\"\n");
         }
         for section in Section::ALL {
             let (_tmp, _file, mut harness) = open_at(section, &text);
