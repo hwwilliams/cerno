@@ -5036,19 +5036,20 @@ mod tests {
 
     #[test]
     fn a_click_in_clear_marks_leaves_the_keyboard_on_cancel() {
+        let (tmp, mut harness) = clear_open_on_two(false);
+        harness.get_by_label("Cancel").focus();
+        harness.run();
         for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
-            let (tmp, mut harness) = clear_open_on_two(false);
-            harness.get_by_label("Cancel").focus();
-            harness.run();
-            let text = harness.get_by_label(&clears("2 marks")).rect().center();
-            click_with(&mut harness, text, button);
+            harness
+                .get_by_label(&clears("2 marks"))
+                .click_button(button);
             harness.run();
             assert!(has_keyboard(&harness, "Cancel"), "{button:?}");
-            harness.key_press(egui::Key::Enter);
-            harness.run();
-            assert!(!harness.state().clear.is_open());
-            assert!(tmp.path().join("a.xmp").exists());
         }
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(!harness.state().clear.is_open());
+        assert!(tmp.path().join("a.xmp").exists() && tmp.path().join("b.xmp").exists());
     }
 
     #[test]
