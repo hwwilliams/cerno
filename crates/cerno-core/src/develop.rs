@@ -51,11 +51,11 @@ static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The Fujifilm maker notes' tags for the dynamic range. Exiv2 and ExifTool name the last two the
 /// other way round from each other. These are Exiv2's names, which fit the sample shot with D-Range
 /// Priority: it says Fixed, and has only 0x1444.
-const DEVELOPMENT_DYNAMIC_RANGE: u16 = 0x1403;
+pub(crate) const DEVELOPMENT_DYNAMIC_RANGE: u16 = 0x1403;
 const AUTO_DYNAMIC_RANGE: u16 = 0x140b;
-const D_RANGE_PRIORITY: u16 = 0x1443;
-const D_RANGE_PRIORITY_FIXED: u16 = 0x1444;
-const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
+pub(crate) const D_RANGE_PRIORITY: u16 = 0x1443;
+pub(crate) const D_RANGE_PRIORITY_FIXED: u16 = 0x1444;
+pub(crate) const D_RANGE_PRIORITY_AUTO: u16 = 0x1445;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -273,15 +273,7 @@ fn dynamic_range_stops(exif: &[u8]) -> Option<u8> {
 fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
     let get = |tag| number(note, tag);
     if let Some(priority) = get(D_RANGE_PRIORITY) {
-        // 0 for Auto and 1 for Fixed. Each has a strength of its own, and the one in use counts.
-        // The other is read only when that one is missing, in case a camera has them swapped.
-        let (used, other) = if priority == 0 {
-            (D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED)
-        } else {
-            (D_RANGE_PRIORITY_FIXED, D_RANGE_PRIORITY_AUTO)
-        };
-        // 1 for Weak and 2 for Strong.
-        return match get(used).or(get(other))? {
+        return match priority_strength(note, priority)? {
             1 => Some(1),
             2 => Some(2),
             _ => None,
@@ -294,6 +286,18 @@ fn stops_from_maker_notes(note: &[u8]) -> Option<u8> {
         400 => Some(2),
         _ => None,
     }
+}
+
+/// The strength of D-Range Priority, whose tag holds `priority`: 1 for Weak and 2 for Strong.
+pub(crate) fn priority_strength(note: &[u8], priority: u32) -> Option<u32> {
+    // 0 for Auto and 1 for Fixed. Each has a strength of its own, and the one in use counts.
+    // The other is read only when that one is missing, in case a camera has them swapped.
+    let (used, other) = if priority == 0 {
+        (D_RANGE_PRIORITY_AUTO, D_RANGE_PRIORITY_FIXED)
+    } else {
+        (D_RANGE_PRIORITY_FIXED, D_RANGE_PRIORITY_AUTO)
+    };
+    number(note, used).or(number(note, other))
 }
 
 #[cfg(test)]

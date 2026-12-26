@@ -13,41 +13,59 @@ pub(crate) fn maker_notes(exif: &Exif) -> Option<&[u8]> {
 
 /// A number from the Fujifilm maker notes, by its tag.
 pub(crate) fn number(note: &[u8], tag: u16) -> Option<u32> {
-    match entry(note, tag)? {
-        // A short, or a long.
-        (3, 1, [a, b, _, _]) => Some(u16::from_le_bytes([a, b]).into()),
-        (4, 1, value) => Some(u32::from_le_bytes(value)),
-        _ => None,
-    }
+    let [number] = numbers(note, tag).ok()??;
+    u32::try_from(number).ok()
 }
 
 /// Two short numbers kept under one tag of the Fujifilm maker notes.
 pub(crate) fn pair(note: &[u8], tag: u16) -> Option<[u16; 2]> {
-    match entry(note, tag)? {
-        (3, 2, [a, b, c, d]) => Some([u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]),
-        _ => None,
-    }
+    let [a, b] = numbers(note, tag).ok()??;
+    Some([u16::try_from(a).ok()?, u16::try_from(b).ok()?])
 }
 
-/// What the Fujifilm maker notes hold under `tag`: the type, how many values, and the 4 bytes that
-/// follow.
-///
-/// The notes start with `FUJIFILM` and the offset of their one IFD, little-endian, counted from
-/// the start of the notes. The IFD is a count, then 12 bytes for each entry: the tag, the type,
-/// how many values, and the values themselves when they fit in 4 bytes.
-fn entry(note: &[u8], tag: u16) -> Option<(u16, u32, [u8; 4])> {
-    entry_starts(note)?.find_map(|at| {
-        let at = at?;
-        if u16_at(note, at)? != tag {
-            return None;
+/// The maker notes aren't Fujifilm's, or they're damaged where a tag was looked for.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Unreadable;
+
+/// The whole numbers that the Fujifilm maker notes hold under `tag`, or `Ok(None)` when they have no
+/// such tag. A tag that holds anything else than `N` whole numbers is an error. So is one whose
+/// values would be among the entries themselves.
+pub(crate) fn numbers<const N: usize>(
+    note: &[u8],
+    tag: u16,
+) -> Result<Option<[i64; N]>, Unreadable> {
+    for at in entry_starts(note).ok_or(Unreadable)? {
+        let at = at.ok_or(Unreadable)?;
+        if u16_at(note, at).ok_or(Unreadable)? == tag {
+            let entry = entry_at(note, at).ok_or(Unreadable)?;
+            let past_entries = || Some(u32_at(note, at + 8)? as usize >= entries_end(note)?);
+            if !entry.inline && past_entries() != Some(true) {
+                return Err(Unreadable);
+            }
+            return entry.numbers().map(Some).ok_or(Unreadable);
         }
-        let value = note.get(at + 8..at + 12)?.try_into().ok()?;
-        Some((u16_at(note, at + 2)?, u32_at(note, at + 4)?, value))
-    })
+    }
+    Ok(None)
+}
+
+/// Whether the Fujifilm maker notes hold every entry they say they have. When they don't, a tag that
+/// isn't found may be one that was lost.
+pub(crate) fn has_every_entry(note: &[u8]) -> bool {
+    note.starts_with(b"FUJIFILM") && entries_end(note).is_some_and(|end| end <= note.len())
+}
+
+/// Where the last entry of the Fujifilm maker notes ends.
+fn entries_end(note: &[u8]) -> Option<usize> {
+    let ifd = usize::try_from(u32_at(note, 8)?).ok()?;
+    ifd.checked_add(2 + 12 * usize::from(u16_at(note, ifd)?))
 }
 
 /// Where each entry of the Fujifilm maker notes starts, or None when they aren't Fujifilm's. An
 /// entry whose place won't count is None.
+///
+/// The notes start with `FUJIFILM` and the offset of their one IFD, little-endian, counted from
+/// the start of the notes. The IFD is a count, then 12 bytes for each entry: the tag, the type,
+/// how many values, and the values themselves when they fit in 4 bytes, or else their offset.
 fn entry_starts(note: &[u8]) -> Option<impl Iterator<Item = Option<usize>>> {
     if !note.starts_with(b"FUJIFILM") {
         return None;
@@ -95,33 +113,52 @@ struct Entry<'a> {
     inline: bool,
 }
 
-/// Every entry of the Fujifilm maker notes, or None when they aren't Fujifilm's or an entry won't
-/// read whole. An entry whose type Cerno doesn't know, or that points at another IFD, counts as
-/// one that won't read.
-fn entries(note: &[u8]) -> Option<Vec<Entry<'_>>> {
-    let u16_at = |i| u16_at(note, i);
-    let u32_at = |i| u32_at(note, i);
-    entry_starts(note)?
-        .map(|at| {
-            let at = at?;
-            let (kind, count) = (u16_at(at + 2)?, u32_at(at + 4)?);
-            let size = value_size(kind)?.checked_mul(usize::try_from(count).ok()?)?;
-            let inline = size <= 4;
-            let value = if inline {
-                note.get(at + 8..at + 12)?
-            } else {
-                let start = usize::try_from(u32_at(at + 8)?).ok()?;
-                note.get(start..start.checked_add(size)?)?
+impl Entry<'_> {
+    /// The entry's values, when they are `N` whole numbers.
+    fn numbers<const N: usize>(&self) -> Option<[i64; N]> {
+        if usize::try_from(self.count) != Ok(N) {
+            return None;
+        }
+        let mut numbers = [0; N];
+        let values = self.value.chunks_exact(value_size(self.kind)?);
+        for (number, value) in numbers.iter_mut().zip(values) {
+            *number = match (self.kind, value) {
+                (3, &[a, b]) => u16::from_le_bytes([a, b]).into(),
+                (4, &[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]).into(),
+                (8, &[a, b]) => i16::from_le_bytes([a, b]).into(),
+                (9, &[a, b, c, d]) => i32::from_le_bytes([a, b, c, d]).into(),
+                _ => return None,
             };
-            Some(Entry {
-                tag: u16_at(at)?,
-                kind,
-                count,
-                value,
-                inline,
-            })
-        })
-        .collect()
+        }
+        Some(numbers)
+    }
+}
+
+/// Every entry of the Fujifilm maker notes, or None when they aren't Fujifilm's or an entry won't
+/// read whole.
+fn entries(note: &[u8]) -> Option<Vec<Entry<'_>>> {
+    entry_starts(note)?.map(|at| entry_at(note, at?)).collect()
+}
+
+/// The entry of the Fujifilm maker notes that starts at `at`, or None when it won't read whole. An
+/// entry whose type Cerno doesn't know, or that points at another IFD, counts as one that won't read.
+fn entry_at(note: &[u8], at: usize) -> Option<Entry<'_>> {
+    let (kind, count) = (u16_at(note, at + 2)?, u32_at(note, at + 4)?);
+    let size = value_size(kind)?.checked_mul(usize::try_from(count).ok()?)?;
+    let inline = size <= 4;
+    let value = if inline {
+        note.get(at + 8..at + 12)?
+    } else {
+        let start = usize::try_from(u32_at(note, at + 8)?).ok()?;
+        note.get(start..start.checked_add(size)?)?
+    };
+    Some(Entry {
+        tag: u16_at(note, at)?,
+        kind,
+        count,
+        value,
+        inline,
+    })
 }
 
 /// How many bytes one value of a TIFF type takes, or None for a type Cerno doesn't copy. Type 13
@@ -325,6 +362,41 @@ pub(crate) mod tests {
         for (what, note) in damaged {
             assert!(without(&note, &[SERIAL_NUMBER]).is_none(), "{what}");
         }
+    }
+
+    #[test]
+    fn whole_numbers_read_signed_and_from_past_the_entries() {
+        let note = notes_with(
+            &[
+                (1, 9, 1, &(-16i32).to_le_bytes()),
+                (2, 9, 2, &[20, 0, 0, 0, 0xd8, 0xff, 0xff, 0xff]),
+                (3, 8, 1, &(-2i16).to_le_bytes()),
+                (4, 4, 1, &70_000u32.to_le_bytes()),
+                (5, 2, 4, b"abc\0"),
+            ],
+            &[],
+        );
+        assert_eq!(numbers(&note, 1), Ok(Some([-16])));
+        assert_eq!(numbers(&note, 2), Ok(Some([20, -40])));
+        assert_eq!(numbers(&note, 3), Ok(Some([-2])));
+        assert_eq!(numbers(&note, 4), Ok(Some([70_000])));
+        assert_eq!(numbers::<1>(&note, 6), Ok(None), "no such tag");
+        assert_eq!(numbers::<1>(&note, 2), Err(Unreadable), "two, not one");
+        assert_eq!(numbers::<4>(&note, 5), Err(Unreadable), "text");
+        // The pair is the last thing in the notes, and its entry says where it is.
+        let cut = &note[..note.len() - 1];
+        assert_eq!(numbers::<2>(cut, 2), Err(Unreadable));
+        assert_eq!(numbers(cut, 1), Ok(Some([-16])));
+        // Cut in the list of entries, a tag that isn't found may have been there.
+        assert_eq!(numbers::<1>(&note[..40], 6), Err(Unreadable));
+        assert_eq!(numbers::<1>(b"another camera's", 1), Err(Unreadable));
+        assert!(has_every_entry(cut) && !has_every_entry(&note[..73]));
+        // The pair's offset points at the first entry.
+        let mut inside = note.clone();
+        inside[14 + 12 + 8] = 14;
+        assert_eq!(numbers::<2>(&inside, 2), Err(Unreadable));
+        // Neither fits what's asked for.
+        assert_eq!((number(&note, 1), pair(&note, 2)), (None, None));
     }
 
     /// Each sample's maker notes lose their serial number and keep every other entry. Needs
