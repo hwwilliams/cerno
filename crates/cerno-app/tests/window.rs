@@ -17,6 +17,7 @@ use exif::experimental::Writer;
 use exif::{Field, In, Rational, Tag, Value};
 use shade::shade;
 
+mod one_device;
 mod shade;
 
 /// How far a frame moves the window's clock, in seconds. With egui_kittest's own quarter of a second,
@@ -63,7 +64,7 @@ fn start(
     set_up: impl FnOnce(App) -> App + 'static,
 ) -> Harness<'static, App> {
     let folder = folder.to_path_buf();
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1000.0, 700.0])
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
@@ -313,7 +314,7 @@ fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mou
 
 #[test]
 fn with_no_folder_full_view_crop_and_export_are_off_in_the_top_bar() {
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
         .build_eframe(|cc| App::new(&cc.egui_ctx, None, None));

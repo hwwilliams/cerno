@@ -375,7 +375,6 @@ mod tests {
 
     #[test]
     fn a_checkbox_and_a_choice_have_an_outline() {
-        let _turn = crate::graphics_turn::wait();
         // Neither is on, since a tick has pixels like the outline's.
         let (_tmp, _file, mut harness) = open("[marking]\ngo_to_next = false\n");
         for label in ["Go to the next photo", name(DeleteMark::Cross)] {
@@ -394,7 +393,6 @@ mod tests {
 
     #[test]
     fn the_outline_of_a_choice_isnt_cut_off_at_the_left() {
-        let _turn = crate::graphics_turn::wait();
         let (_tmp, _file, mut harness) = open("");
         let row = harness.get_by_label(name(DeleteMark::Cross)).rect();
         let image = harness.render().unwrap();

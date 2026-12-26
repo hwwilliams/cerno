@@ -270,7 +270,7 @@ mod tests {
         let mut list = KeyList::default();
         list.open();
         let mut looks = false;
-        let mut harness = Harness::builder().with_size(size).build_ui_state(
+        let mut harness = crate::one_device::builder().with_size(size).build_ui_state(
             move |ui, list: &mut KeyList| {
                 // The typeface is ready from the frame after.
                 if !std::mem::replace(&mut looks, true) {

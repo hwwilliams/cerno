@@ -43,6 +43,7 @@ use newer_found::{NEWER, newer_found};
 use sample_pairs::sample_pairs;
 
 mod newer_found;
+mod one_device;
 mod sample_pairs;
 
 const FPS: u32 = 60;
@@ -562,7 +563,7 @@ fn an_hour_of_use_leaves_nothing_growing() {
     let full = |frame| shoot.full[&frame];
 
     let cache = Arc::new(Cache::new(&shoot.tmp.path().join("cache"), DEFAULT_LIMIT));
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1920.0, 1080.0])
         .with_step_dt(1.0 / FPS as f32)
         .build_eframe(move |cc| {

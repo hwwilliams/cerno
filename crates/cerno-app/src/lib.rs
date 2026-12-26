@@ -21,8 +21,6 @@ pub mod filter_list;
 pub mod flash;
 pub mod focus;
 mod generations;
-#[cfg(test)]
-mod graphics_turn;
 pub mod installing;
 pub mod key_list;
 pub mod last_photos;
@@ -34,6 +32,9 @@ pub mod marks;
 #[cfg(target_os = "macos")]
 pub mod menu;
 pub mod notice;
+#[cfg(test)]
+#[path = "../tests/one_device/mod.rs"]
+mod one_device;
 pub mod other_apps;
 pub mod overlay;
 pub mod photo_menu;

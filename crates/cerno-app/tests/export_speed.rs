@@ -23,6 +23,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use sample_pairs::sample_pairs;
 
+mod one_device;
 mod sample_pairs;
 
 const PHOTOS: usize = 3000;
@@ -82,7 +83,7 @@ fn stepping_and_marking_keep_up_while_3000_photos_export() {
         ..Settings::default()
     };
     let cache = Arc::new(Cache::new(&cache, DEFAULT_LIMIT));
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1400.0, 900.0])
         .with_step_dt(FRAME.as_secs_f32())
         .with_max_steps(100)

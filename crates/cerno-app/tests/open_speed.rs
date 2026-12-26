@@ -27,6 +27,7 @@ use egui_kittest::kittest::Queryable;
 use log::LevelFilter;
 use sample_pairs::sample_pairs;
 
+mod one_device;
 mod sample_pairs;
 
 const PHOTOS: usize = 3000;
@@ -100,7 +101,7 @@ fn open(folder: &Path, cache: &Path, checker: Option<Checker>) -> [Duration; 2] 
     let cache = Arc::new(Cache::new(cache, DEFAULT_LIMIT));
     let folder = folder.to_path_buf();
     let start = Instant::now();
-    let mut harness = Harness::builder()
+    let mut harness = one_device::builder()
         .with_size([1400.0, 900.0])
         .build_eframe(move |cc| {
             let app = App::new(&cc.egui_ctx, Some(folder), Some(cache));
