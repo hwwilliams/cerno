@@ -2454,6 +2454,7 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
             let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
             let_pass(&mut harness, 1.0);
+            assert!(!harness.query_all_by_label(text).any(is_live), "{key:?}");
             wait_for_pixels(&mut harness, &[(at, BLUE)], |_| true);
         }
         // The mark goes from the picture as it's taken back.
@@ -4161,9 +4162,11 @@ fn scroll(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
     }
 }
 
-/// Waits for the split photo to show at 4 times fit, zoomed about (400, 350). The seam 100 points
+/// Waits for the split photo to stop at 4 times fit, zoomed about (400, 350). The seam 100 points
 /// from there at fit is then 400 points away.
 fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
+    // egui spreads a scroll over several frames, which could pass 4 times on the way to more.
+    let_pass(harness, 1.0);
     wait_for_pixels(
         harness,
         &[
