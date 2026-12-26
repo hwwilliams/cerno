@@ -53,7 +53,7 @@ fn edited(settings: &Settings) -> Settings {
 }
 
 /// The settings files the fuzz test starts from, made here.
-pub(crate) const SEEDS: [(&str, &str); 2] = [
+pub(crate) const SEEDS: [(&str, &str); 3] = [
     (
         "comments.toml",
         "# Kept through a save.\n[marking]\ngo_to_next = false # and this\n\n[marking.targets]\n1 = { name = \"Picks\", folder = \"./picks\" }\n\n[cache]\nlimit_mb = 2048\n",
@@ -61,6 +61,10 @@ pub(crate) const SEEDS: [(&str, &str); 2] = [
     (
         "inline.toml",
         "export = { folder = \"~/out\", name_pattern = \"{name}\", presets = [] }\nmetadata = { artist = \"A\" }\n",
+    ),
+    (
+        "recipes.toml",
+        "# Mine\n[[recipes]]\nname = \"Street\" # and this\nfilm_simulation = \"Classic Chrome\"\ndynamic_range = 200\nhighlight = -1.5\ngrain = \"weak_small\"\nwhite_balance = 5200\nwhite_balance_red = 2\n",
     ),
 ];
 
