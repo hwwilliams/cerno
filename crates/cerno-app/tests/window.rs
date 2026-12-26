@@ -1408,11 +1408,8 @@ fn a_zoomed_photo_stays_where_it_is_when_another_app_rates_it() {
     put(tmp.path(), "photo.xmp", sidecar.as_bytes());
     press(&mut harness, egui::Key::I);
     wait_for_text(&mut harness, "Delete");
-    // The picture loads again behind the one that shows.
-    for _ in 0..50 {
-        harness.step();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The picture loads again behind the one that shows, from the frame in which the mark comes.
+    wait_until_up_to_date(&mut harness);
     wait_for_pixels(&mut harness, &[((100.0, 350.0), BLUE)], |_| true);
 }
 
