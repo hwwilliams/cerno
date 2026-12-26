@@ -904,22 +904,28 @@ const fn rgb(colour: egui::Color32) -> [u8; 3] {
 }
 
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the
-/// image, then gives the image.
+/// image. It gives up after 10 seconds, but only once 2 seconds have passed on the window's clock
+/// too, since a slow computer may draw only a few frames in 10 seconds.
 fn wait_for_pixels(
     harness: &mut Harness<'_, App>,
     checks: &[((f32, f32), [u8; 3])],
     also: impl Fn(&dyn Fn((f32, f32), [u8; 3]) -> bool) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut on_the_clock = 0.0;
     loop {
         harness.step();
+        on_the_clock += FRAME;
         let image = harness.render().unwrap();
         let near =
             |(x, y): (f32, f32), rgb| is_near(&image.get_pixel(x as u32, y as u32).0, rgb, 30);
         if checks.iter().all(|&(at, rgb)| near(at, rgb)) && also(&near) {
             return;
         }
-        assert!(Instant::now() < deadline, "the pixels never showed");
+        assert!(
+            Instant::now() < deadline || on_the_clock < 2.0,
+            "the pixels never showed"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2447,6 +2453,8 @@ fn a_mark_shows_over_the_picture_for_a_moment() {
             let image = harness.render().unwrap();
             let shown = image.get_pixel(at.0 as u32, at.1 as u32).0;
             assert_eq!(shown[..3], rgb(colour), "{key:?}, full view: {full_view}");
+            let_pass(&mut harness, 1.0);
+            assert!(!harness.query_all_by_label(text).any(is_live), "{key:?}");
             wait_for_pixels(&mut harness, &[(at, BLUE)], |_| true);
         }
         // The mark goes from the picture as it's taken back.
@@ -4154,9 +4162,11 @@ fn scroll(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
     }
 }
 
-/// Waits for the split photo to show at 4 times fit, zoomed about (400, 350). The seam 100 points
+/// Waits for the split photo to stop at 4 times fit, zoomed about (400, 350). The seam 100 points
 /// from there at fit is then 400 points away.
 fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
+    // egui spreads a scroll over several frames, which could pass 4 times on the way to more.
+    let_pass(harness, 1.0);
     wait_for_pixels(
         harness,
         &[
