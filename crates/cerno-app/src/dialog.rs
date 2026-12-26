@@ -71,13 +71,23 @@ pub fn text_height(ui: &egui::Ui, text: String, width: f32) -> f32 {
     text.size().y
 }
 
+/// Whether the button that leaves a dialog has the keyboard focus, and why.
+#[derive(Default)]
+pub enum OnBack {
+    #[default]
+    No,
+    /// `focus_finish` put it on this button, in place of the one that finishes the dialog.
+    InPlace(egui::Id),
+    /// The user moved it there.
+    ByUser,
+}
+
 /// Draws the two buttons of a dialog about marks, from the right: `finish`, on when `ready`, and the one
 /// that leaves the dialog, which says `back`. While the dialog is `waiting` for marks to be read, an
-/// Enter pressed too early does nothing, unless the user moved the focus to `back`. `on_back` is as in
-/// `focus_finish`.
+/// Enter pressed too early does nothing, unless the user moved the focus to `back`.
 pub fn finish_and_back(
     ui: &mut egui::Ui,
-    on_back: &mut Option<egui::Id>,
+    on_back: &mut OnBack,
     (ready, waiting): (bool, bool),
     finish: egui::Button<'_>,
     back: &str,
@@ -87,7 +97,9 @@ pub fn finish_and_back(
     }
     let finish = finish_button(ui, ready, finish);
     let back = ui.button(back);
-    if !waiting {
+    if waiting {
+        keep_on_back(ui, on_back, &back);
+    } else {
         focus_finish(ui, on_back, ready, (&finish, &back));
     }
     (finish, back)
@@ -111,38 +123,55 @@ pub fn stop_button(ui: &mut egui::Ui, on: bool, text: &str) -> (egui::Response, 
 
 /// Puts the keyboard focus on the button that finishes the dialog, `finish`, once it's on, and on
 /// `back`, the one that leaves it, while it's off. The keyboard is always in the dialog, never on what's
-/// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. `on_back`
-/// holds `back` while it has the focus only because this put it there. With a photo's menu over the
-/// dialog, the keyboard is the menu's.
+/// behind it. A focus the user moved elsewhere stays, and so does one they moved to `back`. With a
+/// photo's menu over the dialog, the keyboard is the menu's.
 pub fn focus_finish(
     ui: &egui::Ui,
-    on_back: &mut Option<egui::Id>,
+    on_back: &mut OnBack,
     ready: bool,
     (finish, back): (&egui::Response, &egui::Response),
 ) {
-    if !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id())) {
+    if !has_keyboard(ui) {
         return;
     }
+    keep_on_back(ui, on_back, back);
     let focus = ui.ctx().memory(egui::Memory::focused);
-    if focus != *on_back {
-        *on_back = None;
-    }
-    if ready && (focus.is_none() || on_back.is_some()) {
+    if ready && (focus.is_none() || matches!(on_back, OnBack::InPlace(_))) {
         finish.request_focus();
-        *on_back = None;
+        *on_back = OnBack::No;
     } else if !ready && focus.is_none_or(|id| id == finish.id) {
         back.request_focus();
-        *on_back = Some(back.id);
+        *on_back = OnBack::InPlace(back.id);
+    }
+}
+
+/// Whether the keyboard is the dialog's that `ui` is in. It's a photo's menu's while that is over it.
+fn has_keyboard(ui: &egui::Ui) -> bool {
+    ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
+}
+
+/// Notes whether `back` has the keyboard focus, and why. Once the user has moved the focus there, it
+/// comes back after a click elsewhere, which makes egui take it from the button. Call it in place of
+/// `focus_finish` while no button should get the focus by itself.
+pub fn keep_on_back(ui: &egui::Ui, on_back: &mut OnBack, back: &egui::Response) {
+    if !has_keyboard(ui) {
+        return;
+    }
+    match (ui.ctx().memory(egui::Memory::focused), &on_back) {
+        (None, OnBack::ByUser) => back.request_focus(),
+        (Some(id), OnBack::No) if id == back.id => *on_back = OnBack::ByUser,
+        (Some(id), _) if id == back.id => {}
+        _ => *on_back = OnBack::No,
     }
 }
 
 /// Takes the keyboard focus off the button that `focus_finish` put it on in place of the one that
-/// finishes the dialog. Call it in place of `focus_finish` while Enter shouldn't leave the dialog, and before
-/// the buttons, since egui presses a button with the focus as it's drawn. Then no button has the focus,
-/// unless the user moves it.
-pub fn focus_nothing(ui: &egui::Ui, on_back: &mut Option<egui::Id>) {
-    if let Some(back) = on_back.take() {
+/// finishes the dialog. Call it while Enter shouldn't leave the dialog, and before the buttons, since egui
+/// presses a button with the focus as it's drawn. Then no button has the focus, unless the user moves it.
+fn focus_nothing(ui: &egui::Ui, on_back: &mut OnBack) {
+    if let OnBack::InPlace(back) = *on_back {
         ui.memory_mut(|memory| memory.surrender_focus(back));
+        *on_back = OnBack::No;
     }
 }
 
@@ -383,15 +412,15 @@ mod tests {
     #[test]
     fn the_keyboard_follows_the_finishing_button_unless_the_user_moved_it() {
         for moved in [false, true] {
-            // Whether Finish is on, and the button that `focus_finish` gave the focus.
+            // Whether Finish is on, and why Back has the focus.
             let mut harness = Harness::new_ui_state(
-                |ui, (ready, on_back): &mut (bool, Option<egui::Id>)| {
+                |ui, (ready, on_back): &mut (bool, OnBack)| {
                     let _ = ui.button("Other");
                     let finish = ui.add_enabled(*ready, egui::Button::new("Finish"));
                     let back = ui.button("Back");
                     focus_finish(ui, on_back, *ready, (&finish, &back));
                 },
-                (false, None),
+                (false, OnBack::No),
             );
             harness.run();
             let focused = |harness: &Harness<'_, _>, label: &str| {
@@ -409,5 +438,35 @@ mod tests {
             harness.run();
             assert!(focused(&harness, if moved { "Back" } else { "Finish" }));
         }
+    }
+
+    #[test]
+    fn a_click_elsewhere_leaves_the_keyboard_on_back_until_the_user_moves_it_off() {
+        let mut harness = Harness::new_ui_state(
+            |ui, on_back: &mut OnBack| {
+                ui.label("Text");
+                let _ = ui.button("Other");
+                let finish = ui.button("Finish");
+                let back = ui.button("Back");
+                focus_finish(ui, on_back, true, (&finish, &back));
+            },
+            OnBack::No,
+        );
+        let click_text = |harness: &mut Harness<'_, _>, button| {
+            harness.get_by_label("Text").click_button(button);
+            harness.run();
+        };
+        harness.run();
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            click_text(&mut harness, button);
+            assert!(harness.get_by_label("Back").is_focused(), "{button:?}");
+        }
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        assert!(harness.get_by_label("Other").is_focused());
+        click_text(&mut harness, egui::PointerButton::Primary);
+        assert!(harness.get_by_label("Finish").is_focused());
     }
 }

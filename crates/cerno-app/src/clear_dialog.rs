@@ -23,8 +23,7 @@ pub struct ClearDialog {
 struct Open {
     /// The photos whose marks it clears. None are left out, so the plan's groups don't matter here.
     live: LivePlan,
-    /// Cancel has the keyboard focus in place of Clear, and the user didn't move it there.
-    on_cancel: Option<egui::Id>,
+    on_cancel: dialog::OnBack,
 }
 
 enum Click {
