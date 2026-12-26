@@ -61,6 +61,16 @@
 //! capture_time = false
 //! maker_notes = false
 //!
+//! [[recipes]]
+//! name = "Kodachrome"
+//! film_simulation = "Classic Chrome"
+//! dynamic_range = 200
+//! highlight = -1.5
+//! color_chrome = "strong"
+//! white_balance = "daylight"
+//! white_balance_red = 2
+//! white_balance_blue = -4
+//!
 //! [cache]
 //! limit_mb = 1000
 //! folder = "/mnt/ssd/cerno"
@@ -82,6 +92,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::cache::{self, DEFAULT_LIMIT};
 use crate::file::{self, folder_of};
 use crate::folders::cerno_folder;
+use crate::recipe::{Recipe, RecipeSettings};
 use crate::xmp;
 
 /// How many move targets there are: one for each of the keys 1–9 (D-17).
@@ -159,6 +170,8 @@ pub struct Settings {
     pub artist: String,
     /// The copyright line export adds to its files. Empty for none (D-52).
     pub copyright: String,
+    /// The film recipes, in the order they're listed (D-58).
+    pub recipes: Vec<Recipe>,
     /// The folder the cache is in. None for the default one (D-115).
     pub cache_folder: Option<PathBuf>,
     /// The cache's size limit, in megabytes (D-55).
@@ -190,6 +203,7 @@ impl Default for Settings {
             remove_metadata: BTreeSet::from([Metadata::Gps, Metadata::SerialNumbers]),
             artist: String::new(),
             copyright: String::new(),
+            recipes: Vec::new(),
             cache_folder: None,
             cache_limit_mb: DEFAULT_LIMIT / MB,
             check_for_updates: true,
@@ -262,6 +276,14 @@ impl Settings {
         name_parts(&self.name_pattern).err()
     }
 
+    /// The recipe that a photo with these settings was taken with: the first one in the list that has
+    /// them all (D-58).
+    pub fn recipe_with(&self, settings: &RecipeSettings) -> Option<&Recipe> {
+        self.recipes
+            .iter()
+            .find(|recipe| recipe.settings == *settings)
+    }
+
     /// Saves the values that differ from `before` in the file at `path`, as `save` does. Every
     /// other value stays as the file has it, even one changed by hand since `before` was loaded.
     /// When the file can't be used, those come from `before`. Gives the settings saved.
@@ -291,6 +313,7 @@ impl Settings {
             remove_metadata,
             artist,
             copyright,
+            recipes,
             cache_folder,
             cache_limit_mb,
             check_for_updates,
@@ -338,6 +361,8 @@ impl Settings {
         );
         copy_change(artist, &before.artist, &mut now.artist);
         copy_change(copyright, &before.copyright, &mut now.copyright);
+        // One value too, as the presets are.
+        copy_change(recipes, &before.recipes, &mut now.recipes);
         copy_change(cache_folder, &before.cache_folder, &mut now.cache_folder);
         copy_change(
             cache_limit_mb,
@@ -461,6 +486,13 @@ impl Settings {
         set(metadata, "copyright", self.copyright.as_str());
         let (remove, _) = section(metadata, metadata_inline, "remove");
         write_switches(remove, &Metadata::ALL, Metadata::key, &self.remove_metadata);
+
+        // An empty list is left out, except where the file has one, which may hold comments.
+        if !self.recipes.is_empty() || doc.get("recipes").is_some_and(Item::is_value) {
+            write_list(doc.as_table_mut(), "recipes", &self.recipes, false);
+        } else {
+            doc.remove("recipes");
+        }
 
         let (cache, _) = section(doc.as_table_mut(), false, "cache");
         let limit = i64::try_from(self.cache_limit_mb).unwrap_or(i64::MAX);
@@ -663,6 +695,9 @@ fn settings_in(doc: &DocumentMut) -> Result<Settings, String> {
                 &mut settings.remove_metadata,
             )?;
         }
+    }
+    if let Some(recipes) = doc.get("recipes") {
+        settings.recipes = list_in(recipes, "recipes")?;
     }
     if let Some(cache) = get(doc.as_table(), "cache", "a table", Item::as_table_like)? {
         let megabytes = |item: &Item| u64::try_from(item.as_integer()?).ok();
@@ -1508,6 +1543,7 @@ mod tests {
         assert_eq!(removed, [Metadata::Gps, Metadata::SerialNumbers]);
         assert_eq!(settings.artist, "");
         assert_eq!(settings.copyright, "");
+        assert_eq!(settings.recipes, []);
         assert_eq!(settings.cache_folder, None);
         assert_eq!(settings.cache_limit(), DEFAULT_LIMIT);
         assert!(settings.check_for_updates);
@@ -1602,6 +1638,10 @@ mod tests {
             remove_metadata: BTreeSet::from([Metadata::Lens, Metadata::MakerNotes]),
             artist: "Ana \"AL\" Lima".into(),
             copyright: "© 2026 Ana Lima".into(),
+            recipes: vec![
+                recipe("Kodachrome \"64\"", CLASSIC),
+                recipe("Été", "film_simulation = \"Velvia\""),
+            ],
             cache_folder: Some("/mnt/ssd/cerno".into()),
             cache_limit_mb: 2500,
             check_for_updates: false,
@@ -1623,6 +1663,23 @@ mod tests {
         Preset::new(name, long_side, quality, max_mb)
     }
 
+    const CLASSIC: &str = r#"film_simulation = "Classic Chrome"
+dynamic_range = 200
+highlight = -1.5
+grain = "weak_small"
+white_balance = "daylight"
+white_balance_red = 2
+white_balance_blue = -4
+"#;
+
+    /// The recipe with the settings in `text`, as the file has them.
+    fn recipe(name: &str, text: &str) -> Recipe {
+        Recipe {
+            name: name.into(),
+            settings: RecipeSettings::from_text(text).unwrap(),
+        }
+    }
+
     /// A temp folder, and the path of a settings file in it that holds `text`.
     fn file(text: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1641,6 +1698,7 @@ mod tests {
         cleared.targets[0] = MoveTarget::default();
         // No presets at all is a list of none, which differs from a file without them.
         cleared.presets.clear();
+        cleared.recipes.clear();
         for settings in [all_changed(), cleared, Settings::default()] {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path).unwrap(), settings);
@@ -1891,6 +1949,9 @@ check_for_updates = true
             "[export]\npresets = []\n",
             "export.presets = []\n",
             "[[export.presets]]\n[[export.presets]]\n[[export.presets]]\n",
+            "recipes = []\n",
+            "recipes = [{ name = \"Old\" }]\n[cache]\n",
+            "[[recipes]]\n[[recipes]]\n[[recipes]]\n",
         ] {
             let (_tmp, path) = file(text);
             all_changed().save(&path).unwrap();
@@ -2516,6 +2577,12 @@ presets = [ # mine
                 "[metadata.remove]\ngps = \"yes\"",
                 "metadata.remove.gps should be true or false",
             ),
+            ("recipes = 1", "recipes should be a list of tables"),
+            ("[[recipes]]\nname = 1", "recipes[1].name should be text"),
+            (
+                "[[recipes]]\n[[recipes]]\ncolor = \"high\"",
+                "recipes[2].color should be a whole number from -4 to 4",
+            ),
             ("[cache]\nfolder = 1", "cache.folder should be text"),
             (
                 "log_level = \"trace\"",
@@ -2676,5 +2743,84 @@ presets = [ # mine
         let text = "[export]\npresets = [{ name = \"A\", quality = 80 }]\n";
         let text = with_presets(text, |presets| presets.push(preset("B", 0, 90, 0)));
         assert!(text.contains(" }, { name = \"B\""), "{text}");
+    }
+
+    #[test]
+    fn recipes_keep_their_comments_when_added_removed_or_renamed() {
+        let text = format!(
+            r#"# For the street
+[[recipes]]
+name = "Street" # Ana's
+{CLASSIC}
+[[recipes]]
+name = "Old"
+film_simulation = "Provia"
+
+[cache]
+limit_mb = 500
+"#
+        );
+        let (_tmp, path) = file(&text);
+        let before = Settings::load(&path).unwrap();
+        assert_eq!(before.recipes[0], recipe("Street", CLASSIC));
+        let mut settings = before.clone();
+        settings.recipes.remove(1);
+        settings.recipes[0].name = "City".into();
+        let velvia = "film_simulation = \"Velvia\"\ncolor = 2\n";
+        settings.recipes.push(recipe("Hills", velvia));
+        settings.save_changes(&path, &before).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let saved = fs::read_to_string(&path).unwrap();
+        let expected = format!(
+            r#"# For the street
+[[recipes]]
+name = "City" # Ana's
+{CLASSIC}
+[[recipes]]
+name = "Hills"
+{velvia}
+[cache]
+limit_mb = 500
+"#
+        );
+        assert!(saved.starts_with(&expected), "{saved}");
+
+        // The last one takes the list with it.
+        let before = settings.clone();
+        settings.recipes.clear();
+        settings.save_changes(&path, &before).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("recipes"), "{saved}");
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_photo_has_the_first_recipe_with_all_its_settings() {
+        let settings = |text: &str| RecipeSettings::from_text(text).unwrap();
+        let saved = Settings {
+            recipes: vec![
+                recipe("Hills", "film_simulation = \"Velvia\""),
+                recipe("Street", CLASSIC),
+                recipe("Street again", CLASSIC),
+                recipe("Written by hand", "color = 2"),
+            ],
+            ..Settings::default()
+        };
+        let name = |photo: &str| Some(saved.recipe_with(&settings(photo))?.name.as_str());
+        assert_eq!(name(CLASSIC), Some("Street"));
+        // One setting apart, and one that only the photo has.
+        assert_eq!(name(&CLASSIC.replace("-1.5", "-1")), None);
+        assert_eq!(name(&format!("{CLASSIC}clarity = 0\n")), None);
+        assert_eq!(Settings::default().recipe_with(&settings(CLASSIC)), None);
+    }
+
+    #[test]
+    fn a_blank_name_is_no_name() {
+        for (name, has_name) in [("", false), ("  ", false), ("Street", true)] {
+            assert_eq!(recipe(name, CLASSIC).has_name(), has_name, "{name:?}");
+        }
+        // Written by hand without one.
+        let (_tmp, path) = file("[[recipes]]\nfilm_simulation = \"Velvia\"\n");
+        assert!(!Settings::load(&path).unwrap().recipes[0].has_name());
     }
 }
