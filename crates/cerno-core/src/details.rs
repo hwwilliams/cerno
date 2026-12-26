@@ -39,6 +39,8 @@ pub struct ShotDetails {
     /// In millimetres, as the lens has it, whatever the size of the sensor.
     pub focal_length: Option<f64>,
     pub lens: Option<String>,
+    /// The camera's maker and model, such as "FUJIFILM X100VI".
+    pub camera: Option<String>,
     /// The Fujifilm film simulation's name.
     pub film_simulation: Option<String>,
     /// The settings of the Fujifilm film recipe the photo was taken with.
@@ -116,6 +118,7 @@ impl ShotDetails {
             iso: iso(exif),
             focal_length: ratio(exif, Tag::FocalLength),
             lens: text(exif, Tag::LensModel),
+            camera: camera(exif),
             film_simulation: maker_notes(exif).and_then(film_simulation).map(Into::into),
             recipe: maker_notes(exif).and_then(RecipeSettings::from_notes),
             taken: camera_time(exif),
@@ -173,6 +176,20 @@ impl ShutterUnit {
         };
         number + unit
     }
+}
+
+/// The camera's maker and model. Many makers start the model with their own name, which then isn't
+/// said twice.
+fn camera(exif: &Exif) -> Option<String> {
+    let (make, model) = (text(exif, Tag::Make), text(exif, Tag::Model));
+    let (Some(make), Some(model)) = (&make, &model) else {
+        return model.or(make);
+    };
+    let first_word = |name: &str| name.split_whitespace().next().map(str::to_lowercase);
+    if first_word(make) == first_word(model) {
+        return Some(model.clone());
+    }
+    Some(format!("{make} {model}"))
 }
 
 /// The number to one decimal place, or to none when that's a 0.
@@ -328,17 +345,20 @@ pub(crate) mod tests {
                 (Tag::PixelXDimension, Value::Long(vec![4416])),
                 (Tag::PixelYDimension, Value::Long(vec![2944])),
                 (Tag::LensModel, ascii("XF18-55mmF2.8-4 R LM OIS ")),
+                (Tag::Make, ascii("FUJIFILM")),
+                (Tag::Model, ascii("X-T5")),
             ],
         )
     }
 
-    fn texts(details: &ShotDetails) -> [Option<String>; 7] {
+    fn texts(details: &ShotDetails) -> [Option<String>; 8] {
         [
             details.shutter_text(ShutterUnit::S),
             details.aperture_text(),
             details.iso_text(),
             details.focal_length_text(),
             details.lens.clone(),
+            details.camera.clone(),
             details.film_simulation.clone(),
             details.taken_text(),
         ]
@@ -354,6 +374,7 @@ pub(crate) mod tests {
             "ISO 400",
             "18.5 mm",
             "XF18-55mmF2.8-4 R LM OIS",
+            "FUJIFILM X-T5",
             "Classic Chrome",
             "2026-12-20 13:25",
         ];
@@ -472,6 +493,32 @@ pub(crate) mod tests {
         assert_eq!(aperture(2.0), "f/2");
         assert_eq!(aperture(3.6), "f/3.6");
         assert_eq!(aperture(16.0), "f/16");
+    }
+
+    #[test]
+    fn the_camera_says_its_maker_once() {
+        for (make, model, camera) in [
+            (Some("FUJIFILM"), Some("X100VI"), Some("FUJIFILM X100VI")),
+            (Some("Canon"), Some("Canon EOS R5"), Some("Canon EOS R5")),
+            (
+                Some("NIKON CORPORATION"),
+                Some("NIKON Z 6"),
+                Some("NIKON Z 6"),
+            ),
+            (Some("SONY"), Some(" "), Some("SONY")),
+            (None, Some("X100VI"), Some("X100VI")),
+            (None, None, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let names = [(Tag::Make, make), (Tag::Model, model)].into_iter();
+            // An EXIF block can't be empty.
+            let fields: Vec<_> = (names.filter_map(|(tag, name)| Some((tag, ascii(name?)))))
+                .chain([(Tag::Orientation, Value::Short(vec![1]))])
+                .collect();
+            let jpeg = jpeg_with(&solid_jpeg(64, 48, [0; 3]), &fields);
+            let p = photo(tmp.path(), &[("a.jpg", jpeg)]);
+            assert_eq!(shot_details(&p).unwrap().camera.as_deref(), camera);
+        }
     }
 
     /// The focus point of a JPEG whose EXIF gives this pixel, and says the image is 400 × 300.
