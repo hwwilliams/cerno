@@ -473,12 +473,14 @@ impl<'a> Follower<'a> {
             // With no file to look at again, nothing needs doing until something happens, or until
             // it's time to try the folders that can't be read.
             if self.files.held.is_empty() {
-                let going_on = match next(heard, self.unread.due(), &mut gather) {
-                    Ok(message) => self.hear(message),
-                    Err(e) => e == RecvTimeoutError::Timeout,
-                };
-                if !going_on {
-                    return;
+                match next(heard, self.unread.due(), &mut gather) {
+                    Ok(message) => {
+                        if !self.hear(message) {
+                            return;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
             let until = Instant::now() + gather;
@@ -536,7 +538,7 @@ impl<'a> Follower<'a> {
         }
         let read = self.read_dirty(&whole);
         if retry {
-            // From here, since a network drive can take long to say no.
+            // The wait starts after the reads, since a network drive can take long to say no.
             self.unread.wait_for((2 * self.unread.wait).min(RETRY_MOST));
         }
 
@@ -575,8 +577,7 @@ impl<'a> Follower<'a> {
         let nothing_new = read_again.is_empty() && changes.is_empty();
 
         // The times first, so each photo goes straight to its place.
-        self.send_times()
-            && (nothing_new || self.out.send(Update::Changed(read_again, changes)))
+        (nothing_new || self.send_times() && self.out.send(Update::Changed(read_again, changes)))
             && self.files.send(self.out)
             && self.say_unwatched()
     }
