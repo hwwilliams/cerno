@@ -8,7 +8,7 @@ use std::fmt;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::details::{SATURATION, black_and_white, film_simulation};
+use crate::details::{SATURATION, black_and_white, film_names, film_simulation};
 use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
 use crate::maker_notes::{Unreadable, has_every_entry, numbers};
 use crate::settings::{Listed, get, set};
@@ -71,8 +71,9 @@ impl Listed for Recipe {
 /// A setting is None when the camera doesn't have it, as an older one has no clarity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeSettings {
-    /// The film simulation, by the name `ShotDetails::film_simulation` gives it.
-    film: String,
+    /// The film simulation, by the name `ShotDetails::film_simulation` gives it. None only when it's
+    /// missing from settings written by hand, which then match no photo.
+    film: Option<&'static str>,
     dynamic_range: Option<DynamicRange>,
     highlight: Option<Steps>,
     shadow: Option<Steps>,
@@ -225,7 +226,7 @@ impl RecipeSettings {
             None => None,
         };
         Ok(RecipeSettings {
-            film: film.to_owned(),
+            film: Some(film),
             dynamic_range: dynamic_range(note)?,
             highlight: tone(HIGHLIGHT)?,
             shadow: tone(SHADOW)?,
@@ -243,9 +244,9 @@ impl RecipeSettings {
         })
     }
 
-    /// The film simulation's name.
-    pub fn film(&self) -> &str {
-        &self.film
+    /// The film simulation's name, or empty text when there's none.
+    pub fn film(&self) -> &'static str {
+        self.film.unwrap_or_default()
     }
 
     /// Each setting after the film simulation, with its label and its value: ("Highlight", "−1"). One
@@ -284,9 +285,8 @@ impl RecipeSettings {
         .collect()
     }
 
-    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None, and the
-    /// film simulation is then empty text, which matches no photo. The error says which value is
-    /// wrong, by its place after `path`.
+    /// The settings that `table` holds, as `write` leaves them. One that isn't there is None. The
+    /// error says which value is wrong, by its place after `path`.
     pub(crate) fn from_table(table: &dyn TableLike, path: &str) -> Result<RecipeSettings, String> {
         let at = |key: &str| format!("{path}.{key}");
         // With the limits that the camera's own values have.
@@ -301,17 +301,17 @@ impl RecipeSettings {
         let whole = |key: &str, most| steps(key, most, 1.0, "a whole number");
         let halves = |key: &str, most| steps(key, most, 0.5, "a whole or half number");
         let named = |key: &str, choices: &[Choice]| {
-            get(table, &at(key), &one_of(choices), |item| {
+            get(table, &at(key), &one_of(&keys(choices)), |item| {
                 with_key(choices, item)
             })
         };
-        let film = get(table, &at("film_simulation"), "text", Item::as_str)?;
+        let films = film_names();
         let strengths = STRENGTHS.map(|(_, choice)| choice);
         let [weak, strong, plus] = PRIORITIES.map(|(_, choice)| choice);
         let priorities = [AUTO_PRIORITY, weak, strong, plus];
         let ranges = format!(
             "\"auto\", {} or a percentage such as 200",
-            keys(&priorities)
+            listed(&keys(&priorities))
         );
         let balances = WHITE_BALANCES.map(|(_, choice)| choice);
         let shift = [
@@ -319,7 +319,10 @@ impl RecipeSettings {
             whole("white_balance_blue", 9)?,
         ];
         Ok(RecipeSettings {
-            film: film.unwrap_or_default().to_owned(),
+            film: get(table, &at("film_simulation"), &one_of(&films), |item| {
+                let name = item.as_str()?;
+                films.iter().copied().find(|film| *film == name)
+            })?,
             dynamic_range: get(table, &at("dynamic_range"), &ranges, |item| {
                 if item.as_str() == Some("auto") {
                     return Some(DynamicRange::Auto);
@@ -339,7 +342,7 @@ impl RecipeSettings {
             white_balance: get(
                 table,
                 &at("white_balance"),
-                &format!("{} or a temperature such as 5200", keys(&balances)),
+                &format!("{} or a temperature such as 5200", listed(&keys(&balances))),
                 |item| {
                     let balance = with_key(&balances, item).map(WhiteBalance::Named);
                     balance.or_else(|| kelvin_in(item.as_integer()?))
@@ -380,7 +383,7 @@ impl RecipeSettings {
         });
         let shift = self.white_balance_shift;
         for (key, value) in [
-            ("film_simulation", Some(Value::from(self.film.as_str()))),
+            ("film_simulation", self.film.map(Value::from)),
             ("dynamic_range", range),
             ("highlight", steps(self.highlight)),
             ("shadow", steps(self.shadow)),
@@ -408,7 +411,7 @@ impl RecipeSettings {
 /// The film simulation and the other settings on one line, with a dot between them.
 impl fmt::Display for RecipeSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.film)?;
+        f.write_str(self.film())?;
         for (label, value) in self.labelled() {
             write!(f, " · {label} {value}")?;
         }
@@ -566,22 +569,23 @@ fn with_key(choices: &[Choice], item: &Item) -> Option<Choice> {
     choices.iter().copied().find(|choice| choice.key == key)
 }
 
-/// The keys of `choices`, to say that a value should be one of them.
-fn one_of(choices: &[Choice]) -> String {
-    match choices.split_last() {
-        Some((last, others)) if !others.is_empty() => {
-            format!("{} or \"{}\"", keys(others), last.key)
-        }
-        _ => keys(choices),
+/// Says that a value should be one of `names`.
+fn one_of(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, others)) if !others.is_empty() => format!("{} or \"{last}\"", listed(others)),
+        _ => listed(names),
     }
 }
 
-/// The keys of `choices`, to say what a value should be when there's more that it can be.
-fn keys(choices: &[Choice]) -> String {
-    let keys: Vec<String> = (choices.iter())
-        .map(|choice| format!("\"{}\"", choice.key))
-        .collect();
-    keys.join(", ")
+/// `names` in quotes, with commas between them.
+fn listed(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    quoted.join(", ")
+}
+
+/// The keys of `choices`, which the settings file has them by.
+fn keys(choices: &[Choice]) -> Vec<&'static str> {
+    choices.iter().map(|choice| choice.key).collect()
 }
 
 #[cfg(test)]
@@ -962,7 +966,14 @@ white_balance_blue = -2
     #[test]
     fn a_wrong_value_in_the_text_says_what_it_should_be() {
         for (text, expected) in [
-            ("film_simulation = 3", "r.film_simulation should be text"),
+            (
+                "film_simulation = \"Classic Negative\"",
+                "r.film_simulation should be \"Provia\", \"Astia\", \"Velvia\", \"Pro Neg. Std\", \
+                 \"Pro Neg. Hi\", \"Classic Chrome\", \"Eterna\", \"Classic Neg.\", \
+                 \"Eterna Bleach Bypass\", \"Nostalgic Neg.\", \"Reala Ace\", \"Monochrome\", \
+                 \"Monochrome+R\", \"Monochrome+Ye\", \"Monochrome+G\", \"Sepia\", \"Acros\", \
+                 \"Acros+R\", \"Acros+Ye\" or \"Acros+G\"",
+            ),
             (
                 "highlight = 0.25",
                 "r.highlight should be a whole or half number from -4 to 4",
