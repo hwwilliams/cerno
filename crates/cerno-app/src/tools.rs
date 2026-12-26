@@ -11,6 +11,7 @@ use crate::{key_list, look};
 pub enum Tool {
     Layout(Layout),
     FullView,
+    Crop,
     Export,
     Settings,
     Keys,
@@ -28,7 +29,7 @@ const LAYOUTS: [Button; 2] = [
 /// The other buttons, in groups with more space between them.
 const GROUPS: [&[Button]; 3] = [
     &[(Tool::FullView, "Full view", "Enter")],
-    &[(Tool::Export, "Export", "E")],
+    &[(Tool::Crop, "Crop", "C"), (Tool::Export, "Export", "E")],
     &[(Tool::Settings, "Settings", ","), (Tool::Keys, "Keys", "?")],
 ];
 
@@ -56,18 +57,30 @@ pub fn width(ui: &egui::Ui) -> f32 {
 }
 
 /// Adds the buttons to `ui`, from left to right, with that of the `layout` in use lit. Gives the one
-/// clicked. Those that need a folder are off with none open, as their keys do nothing then. Where `ui` has no room for
-/// them all, as when egui's zoom makes everything bigger, they scroll sideways.
-pub fn show(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
+/// clicked. Those that need a folder are off with none open, as their keys do nothing then. In crop mode,
+/// Crop is lit, and those whose keys do something else then are off. Where `ui` has no room for them all,
+/// as when egui's zoom makes everything bigger, they scroll sideways.
+pub fn show(
+    ui: &mut egui::Ui,
+    layout: Layout,
+    has_folder: bool,
+    is_cropping: bool,
+) -> Option<Tool> {
     // So a mouse wheel scrolls them too.
     ui.style_mut().always_scroll_the_only_direction = true;
     let scroll = egui::ScrollArea::horizontal().id_salt("tools");
-    scroll.show(ui, |ui| buttons(ui, layout, has_folder)).inner
+    let show = |ui: &mut egui::Ui| buttons(ui, layout, has_folder, is_cropping);
+    scroll.show(ui, show).inner
 }
 
-fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> {
+fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool, is_cropping: bool) -> Option<Tool> {
     let mut clicked = None;
-    let is_on = |tool| has_folder || !matches!(tool, Tool::FullView | Tool::Export);
+    let is_on = |tool| match tool {
+        Tool::Layout(_) => !is_cropping,
+        Tool::FullView => has_folder && !is_cropping,
+        Tool::Crop | Tool::Export => has_folder,
+        Tool::Settings | Tool::Keys => true,
+    };
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.spacing_mut().button_padding.x = PADDING;
     let mut add = |ui: &mut egui::Ui, (tool, name, key): Button| {
@@ -76,6 +89,7 @@ fn buttons(ui: &mut egui::Ui, layout: Layout, has_folder: bool) -> Option<Tool> 
                 egui::Button::selectable(true, name).fill(look::LIT)
             }
             Tool::Layout(_) => egui::Button::selectable(false, name),
+            Tool::Crop if is_cropping => egui::Button::selectable(true, name).fill(look::LIT),
             _ => egui::Button::new(name).frame_when_inactive(false),
         };
         let response = ui.add_enabled(is_on(tool), button);

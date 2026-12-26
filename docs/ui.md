@@ -34,6 +34,7 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 |---|---|---|
 | Strip, Grid | Switches to that layout. The one in use is lit. | G |
 | Full view | Opens full view | Enter |
+| Crop | Starts crop mode. In crop mode, goes on to the next ratio. | C |
 | Export | Opens the export dialog | E |
 | Settings | Opens Settings | , |
 | Keys | Opens the key list | ? |
@@ -41,7 +42,8 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 - The logo is the C and its blue dot, without the icon's square (D-96). The dot is part of the logo, so its blue doesn't show where you are. The logo is drawn at the screen's own pixel size, so it's sharp at any display scale. Screen readers call it "Cerno".
 - The home folder shows as `~` in the path, such as `~/Pictures/Iceland`. Pointing at such a path shows all of it, with the home folder written out.
 - Each button does what its key does. Pointing at the button shows the key.
-- Full view and Export are off while no folder is open, because their keys do nothing then.
+- Full view, Crop and Export are off while no folder is open, because their keys do nothing then.
+- In crop mode, Crop is lit. Strip, Grid and Full view are off, because the view stays as it is until crop mode ends.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
 - The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
@@ -306,7 +308,19 @@ In both kinds, the mouse wheel, a pinch and Z zoom, and a middle-button drag pan
 The crop bar takes the place of the strip, or of the grid, while crop mode is on (D-113). It has the ratios and three buttons:
 - **Save** (Enter) writes the crop to the sidecar and leaves crop mode.
 - **Cancel** (Esc) leaves crop mode and drops the changes made since C was pressed. A crop saved earlier stays as it was.
-- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop. A saved crop shows as a dashed outline when shot details are on. A tilted crop from another app has no outline and no badge (D-184).
+- **Remove crop** (Backspace) deletes the crop saved in the sidecar, so the photo goes back to its full frame. The button shows only when the photo has a saved crop.
+
+The bar also says what a drag does, and how far the photo is zoomed in. When the bar is too narrow for one row, its buttons wrap onto more rows.
+
+- **A saved crop opens as a free crop**, with its box and its handles, whichever kind it was made with.
+- **Nothing else is drawn over the photo.** The shot details, the focus point, the clipped highlights and full view's buttons are hidden until crop mode ends. A message shows over the crop bar, and goes away by itself. The warnings that stay until you close them wait until crop mode ends.
+- **Only the crop's own keys and the zoom keys act on the photo.** Marking, Clear all, turning, undo and moving to another photo wait until crop mode ends. Settings, the key list, Export and Apply marks still open.
+- **Crop mode ends when another photo becomes the current one**, such as after a click on a folder. The changes are dropped, as with Cancel. The same happens when another app tilts the photo's crop, and a warning says so.
+- **When another app changes the saved crop** while crop mode is open, the box changes with it, unless you have changed the box.
+- **Saving with no box** leaves the saved crop as it is. A box that holds the whole photo is the same as no crop, so saving it removes the saved crop. A message says so when there was none.
+- **A photo that can't be cropped** gets a message that says why, and crop mode doesn't open. This holds for a duplicate (D-86), a view-only file (D-180), a photo whose picture can't be shown and one whose sidecar can't be read. It also holds for a photo with a tilted crop from another app, because Cerno leaves that crop as it is (D-184).
+
+Outside crop mode, a saved crop shows as a dashed outline when shot details are on. A tilted crop has no outline and no badge (D-184).
 
 ### Border
 
@@ -417,8 +431,9 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | ← / → or A / D | Previous / next photo |
 | ↑ / ↓ | Previous / next row (grid) |
 | Home / End | First / last photo |
-| Enter | Switch between browser view and full view |
-| Esc | Leave zoom, side by side, the selection or full view, in that order |
+| Enter | Switch between browser view and full view. In crop mode, save the crop |
+| Esc | Leave zoom, crop mode, side by side, the selection or full view, in that order |
+| Backspace | In crop mode, remove the saved crop |
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
 | Z | Switch between fit and 100% zoom, centered on the mouse |

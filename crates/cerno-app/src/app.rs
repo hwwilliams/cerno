@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cerno_core::{
-    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, Scan, Scanned, Settings,
-    Size, Turn, orient_point,
+    Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan, Scanned,
+    Settings, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -21,6 +21,7 @@ use crate::clear_dialog::ClearDialog;
 use crate::copy_image::CopyImage;
 use crate::crash_warning::CrashWarning;
 use crate::crop;
+use crate::crop_mode::{self, BarButton, CropMode, ToSave};
 use crate::details::Details;
 use crate::dialog;
 use crate::export_dialog::{self, ExportDialog};
@@ -194,6 +195,10 @@ enum Act {
     Details,
     /// F: the square on the focus point, or none.
     FocusPoint,
+    /// C: crop mode, or in it, the next kind of crop (D-53).
+    Crop,
+    /// A button of the crop bar, or its key.
+    CropBar(BarButton),
     /// Opens a dialog, which takes the keys after this one.
     Open(Dialog),
 }
@@ -260,6 +265,9 @@ pub struct App {
     seen_shape: Option<(PathBuf, picture::Shape)>,
     /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
     zoom_key: bool,
+    /// Crop mode is on, for the current photo (D-25). The picture zooms as in full view, also in the
+    /// browser view.
+    crop_mode: Option<CropMode>,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
     /// The shot details show over the picture. It stays as photos change.
@@ -428,6 +436,7 @@ impl App {
             zoom: Zoom::default(),
             seen_shape: None,
             zoom_key: false,
+            crop_mode: None,
             show_clipped: false,
             show_details: true,
             show_focus: Settings::default().show_focus_point,
@@ -1001,7 +1010,8 @@ impl App {
                 ui.set_min_width(room);
                 self.path(ui);
             });
-            clicked = tools::show(ui, self.layout, self.scan.is_some());
+            let cropping = self.crop_mode.is_some();
+            clicked = tools::show(ui, self.layout, self.scan.is_some(), cropping);
         });
         let act = match clicked {
             Some(Tool::Layout(layout)) if layout == self.layout => return,
@@ -1010,6 +1020,7 @@ impl App {
                 self.opened_at = ui.input(|i| i.time);
                 Act::FullView
             }
+            Some(Tool::Crop) => Act::Crop,
             Some(Tool::Export) => Act::Open(Dialog::Export),
             Some(Tool::Settings) => Act::Open(Dialog::Settings),
             Some(Tool::Keys) => Act::Open(Dialog::KeyList),
@@ -1167,7 +1178,9 @@ impl App {
                 show_place(ui, place.as_deref(), slot, font);
                 ui.add_space(AROUND_KEYS);
             }
-            clicked = mark_keys::show(ui, &keys, lit, row.is_some());
+            // The keys themselves do nothing in crop mode.
+            let is_on = row.is_some() && self.crop_mode.is_none();
+            clicked = mark_keys::show(ui, &keys, lit, is_on);
             ui.add_space(AROUND_KEYS);
             // Whether a part is shown, for the dot after it.
             let mut shown = !counts.is_empty();
@@ -1230,7 +1243,9 @@ impl App {
         let space = ui.available_rect_before_wrap();
         // It keeps its space when the filter shows no photo, so the filters stay where they are.
         let has_photos = !self.show.photos().is_empty();
-        let preview = (self.layout == Layout::Grid && has_photos).then(|| {
+        // Crop mode shows the picture in place of the grid.
+        let has_preview = self.layout == Layout::Grid && self.crop_mode.is_none();
+        let preview = (has_preview && has_photos).then(|| {
             let height = (space.width() * 2.0 / 3.0)
                 .min(space.height() / 2.0)
                 .max(0.0);
@@ -1346,7 +1361,7 @@ impl App {
         let marked = self.rows.iter().filter(|r| marks.get(&r.key).is_some());
         let marked = marked.count();
         let on = marked > 0 || self.more_marked();
-        match filter_list::buttons(ui, marked, on) {
+        match filter_list::buttons(ui, marked, on, self.crop_mode.is_none()) {
             Some(Pressed::Apply) => self.apply.open(),
             Some(Pressed::Clear) => self.clear.open(),
             None => {}
@@ -1426,6 +1441,10 @@ impl App {
                 why.unwrap_or_else(|| "No photos in this folder.".to_owned())
             };
             in_the_middle(ui, text);
+            return;
+        }
+        if self.crop_mode.is_some() {
+            self.crop_view(ui);
             return;
         }
         if self.layout == Layout::Grid {
@@ -1551,7 +1570,8 @@ impl App {
         }
     }
 
-    /// Whether full view is zoomed, or will be once it's laid out. A photo with no size stays as it is.
+    /// Whether full view or crop mode is zoomed, or will be once it's laid out. A photo with no size
+    /// stays as it is.
     fn zoomed(&self) -> bool {
         !self.zoom.is_fit() || self.zoom_key && self.picture_size().is_some()
     }
@@ -1638,8 +1658,10 @@ impl App {
         if !self.full_view {
             return;
         }
-        // Z zooms the photo shown now, or none, so it can't wait and zoom the next.
-        let zoom_key = std::mem::take(&mut self.zoom_key);
+        if self.crop_mode.is_some() {
+            self.crop_view(ui);
+            return;
+        }
         let space = ui.max_rect();
         let Some(row) = self.current_row() else {
             let text = if self.is_folder_gone() {
@@ -1664,38 +1686,10 @@ impl App {
             egui::Sense::click_and_drag(),
         );
         self.menu.open_on(&response, &photo);
-        let size = self.picture_size();
-        if let Some(size) = size {
-            let pointer = response.hover_pos().unwrap_or(space.center());
-            if zoom_key {
-                self.zoom.toggle(size, space, ppp, pointer);
-            }
-            if response.hovered() {
-                // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
-                let (scroll, mut factor, source) =
-                    ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
-                if let Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum) =
-                    source
-                {
-                    // Two fingers moved across a Mac's trackpad, and the glide after them, move
-                    // the photo. A Magic Mouse gives the same. Only macOS tells them from a wheel.
-                    self.zoom.pan(scroll, size, space, ppp);
-                } else {
-                    // A notch of a wheel, about 50 points, zooms by about a fifth.
-                    factor *= 2f32.powf(scroll.y / 200.0);
-                }
-                if factor != 1.0 {
-                    self.zoom.scroll(factor, size, space, ppp, pointer);
-                }
-            }
-            // The middle button pans in every mode, and the left one wherever it doesn't do
-            // something else (D-36).
-            let panning = response.dragged_by(egui::PointerButton::Primary)
-                || response.dragged_by(egui::PointerButton::Middle);
-            if panning && !self.zoom.is_fit() {
-                self.zoom.pan(response.drag_delta(), size, space, ppp);
-            }
-        }
+        // The middle button pans in every mode, and the left one wherever it doesn't do something else
+        // (D-36).
+        let buttons = [egui::PointerButton::Primary, egui::PointerButton::Middle];
+        let size = self.zoom_with(ui, &response, space, &buttons);
         // At fit, a click on the left or right quarter steps to the previous or next photo, and a
         // double-click in the middle leaves full view. Zoomed, the left button only pans.
         let across = response
@@ -1746,12 +1740,7 @@ impl App {
                 self.focus_square(ui, space, rect);
             }
             Shown::Loading => {
-                // Asked for here too, since a photo stepped to in full view may never have
-                // been on screen in the browser.
-                self.thumbs.want(std::iter::once((key.as_path(), &photo)));
-                if let Thumb::Ready(texture) = self.thumbs.get(&key) {
-                    paint_fitted(ui, texture, rect, egui::Color32::WHITE);
-                }
+                self.stand_in(ui, &key, &photo, rect);
             }
             Shown::Failed => look::warn_in(ui, space, &label),
         }
@@ -1763,6 +1752,236 @@ impl App {
         // Last, so it's drawn over the picture, and a click on it goes to it.
         if self.exit_button(ui, space) {
             self.leave_full_view(ui);
+        }
+    }
+
+    /// Draws the photo's thumbnail at fit in `rect`, while its picture loads.
+    fn stand_in(&mut self, ui: &egui::Ui, key: &Path, photo: &Photo, rect: egui::Rect) {
+        // Asked for here too, since a photo stepped to in full view may never have been on screen in the
+        // browser.
+        self.thumbs.want(std::iter::once((key, photo)));
+        if let Thumb::Ready(texture) = self.thumbs.get(key) {
+            paint_fitted(ui, texture, rect, egui::Color32::WHITE);
+        }
+    }
+
+    /// Zooms the picture in `space` with Z, the mouse wheel and a pinch, and pans it with a drag of one of
+    /// these `buttons`. `response` is that of the space. Gives the photo's size at 100%, when there's a
+    /// picture to zoom.
+    fn zoom_with(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        space: egui::Rect,
+        buttons: &[egui::PointerButton],
+    ) -> Option<egui::Vec2> {
+        // Z zooms the photo shown now, or none, so it can't wait and zoom the next.
+        let zoom_key = std::mem::take(&mut self.zoom_key);
+        let size = self.picture_size()?;
+        let ppp = ui.ctx().pixels_per_point();
+        let pointer = response.hover_pos().unwrap_or(space.center());
+        if zoom_key {
+            self.zoom.toggle(size, space, ppp, pointer);
+        }
+        if response.hovered() {
+            // A pinch gives its own factor, as does scrolling with Ctrl or Cmd held (D-122).
+            let (scroll, mut factor, source) =
+                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+            if let Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum) =
+                source
+            {
+                // Two fingers moved across a Mac's trackpad, and the glide after them, move
+                // the photo. A Magic Mouse gives the same. Only macOS tells them from a wheel.
+                self.zoom.pan(scroll, size, space, ppp);
+            } else {
+                // A notch of a wheel, about 50 points, zooms by about a fifth.
+                factor *= 2f32.powf(scroll.y / 200.0);
+            }
+            if factor != 1.0 {
+                self.zoom.scroll(factor, size, space, ppp, pointer);
+            }
+        }
+        if buttons.iter().any(|&button| response.dragged_by(button)) && !self.zoom.is_fit() {
+            self.zoom.pan(response.drag_delta(), size, space, ppp);
+        }
+        Some(size)
+    }
+
+    /// Crop mode, in the browser view and in full view: the whole photo with the crop's box, and the crop
+    /// bar under it, in place of the strip or the grid (D-113). Nothing else is drawn over the photo.
+    fn crop_view(&mut self, ui: &mut egui::Ui) {
+        // To the panel's edges, past its margin.
+        let (view, around_bar, bar) = crop_mode::split(ui, ui.clip_rect());
+        let space = view.shrink(crop_mode::AROUND.min(view.size().min_elem() / 2.0));
+        let Some(row) = self.current_row() else {
+            return;
+        };
+        let (key, photo, name) = (row.key.clone(), row.photo.clone(), row.name.clone());
+        // Not `Sense::click_and_drag()`, which takes keyboard focus too.
+        let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+        let response = ui.interact(view, ui.make_persistent_id("crop view"), sense);
+        self.menu.open_on(&response, &photo);
+        let size = self.zoom_with(ui, &response, space, &[egui::PointerButton::Middle]);
+        let ppp = ui.ctx().pixels_per_point();
+        let rect = size.map_or(space, |size| self.zoom.rect(size, space, ppp));
+        // Too small to show anything, as in a window squeezed short or narrow.
+        if space.size().min_elem() * ppp >= 1.0 {
+            self.want_near(space, ppp);
+        }
+        let saved = self.marks.applied_crop(&key);
+        let shown = picture_of(&self.picture, self.changing(), &key, &photo);
+        self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
+        let is_ready = matches!(shown, Shown::Ready(_));
+        let label = match shown {
+            Shown::Ready(_) => format!("Picture of {name}"),
+            _ => format!("Loading the picture of {name}"),
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        match shown {
+            Shown::Ready(texture) => {
+                let painter = ui.painter().with_clip_rect(view);
+                texture.paint(&painter, rect, false);
+            }
+            // A picture that failed ends crop mode in the next frame (`check_crop_mode`).
+            Shown::Loading | Shown::Failed => {
+                self.stand_in(ui, &key, &photo, space);
+            }
+        }
+        let shape = self.picture.shape(&key).filter(|_| is_ready);
+        let darkness = self.settings.in_use.crop_darkness;
+        let zoom = self.zoom.scale().filter(|_| is_ready);
+        let Some(mode) = &mut self.crop_mode else {
+            return;
+        };
+        mode.bar_at = Some(around_bar.y_range());
+        if let Some(shape) = shape {
+            mode.lay_out(shape, saved);
+            mode.drag(ui, &response, rect);
+            mode.show(ui, view, rect, darkness);
+        }
+        ui.painter()
+            .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
+        let area = egui::ScrollArea::vertical().id_salt("crop bar");
+        let bar = egui::UiBuilder::new().max_rect(bar);
+        let pressed = ui.scope_builder(bar, |ui| {
+            area.show(ui, |ui| mode.bar(ui, saved.is_some(), zoom))
+                .inner
+        });
+        if let Some(pressed) = pressed.inner {
+            self.act(Act::CropBar(pressed), &ui.ctx().clone());
+            ui.ctx()
+                .request_discard("a button in the crop bar was clicked");
+        }
+    }
+
+    /// Starts crop mode on the current photo, or in it, goes on to the next kind of crop. A photo that
+    /// can't be cropped gets a message that says why. So does one with a tilted crop, which Cerno leaves
+    /// as it is (D-184).
+    fn crop_key(&mut self, ctx: &egui::Context) {
+        if let Some(mode) = &mut self.crop_mode {
+            mode.step();
+            // To see where the new box is.
+            self.fit();
+            return;
+        }
+        let Some(index) = self.current.index() else {
+            return;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        if !row.can_be_marked() {
+            return self.refuse(index, "cropped");
+        }
+        let name = row.photo.base().to_string_lossy();
+        // Read now if it hasn't been, so the saved crop shows.
+        self.marks.read_now(row);
+        // Read once more for the reason it can't be.
+        if let Some(Err(_)) = self.marks.known(&row.key)
+            && let Err(error) = marks::try_read(&row.photo)
+        {
+            return self.notice.warn(format!("Can't crop {name}: {error}"));
+        }
+        if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
+            return self.notice.warn(tilted_crop(&row.photo));
+        }
+        self.crop_mode = Some(CropMode::new(&row.key));
+        self.fit();
+        // It stays current, even as a scan brings in photos before it.
+        self.current.pick(&self.rows, index);
+        // Enter saves the crop, unless the user moves the focus to a button of the bar.
+        give_up_focus(ctx);
+    }
+
+    /// Does what a button of the crop bar does.
+    fn crop_bar(&mut self, pressed: BarButton, ctx: &egui::Context) {
+        let Some(row) = self.current.index().and_then(|i| self.rows.get(i)) else {
+            return;
+        };
+        // A filter picked in this frame can have changed the current photo already.
+        let Some(mode) = (self.crop_mode.as_mut()).filter(|mode| mode.is_on(&row.key)) else {
+            return;
+        };
+        let saved = self.marks.applied_crop(&row.key);
+        match pressed {
+            BarButton::Kind(kind) => {
+                mode.pick(kind);
+                return self.fit();
+            }
+            BarButton::Save => {
+                match mode.to_save(saved) {
+                    None => return self.notice.say("The picture is still loading."),
+                    Some(ToSave::NoBox) => self.notice.say("No crop drawn."),
+                    Some(ToSave::Same) => self.notice.say("The crop hasn't changed."),
+                    Some(ToSave::Whole) if saved.is_some() => self.marks.set_crop(row, None),
+                    Some(ToSave::Whole) => {
+                        self.notice
+                            .say("No crop saved, since the whole photo is in it.");
+                    }
+                    // `poll_marks` says when it's saved.
+                    Some(ToSave::Crop(crop)) => self.marks.set_crop(row, Some(crop)),
+                }
+            }
+            BarButton::Cancel => {}
+            // Its button isn't there.
+            BarButton::Remove if saved.is_none() => return,
+            BarButton::Remove => self.marks.set_crop(row, None),
+        }
+        self.leave_crop_mode(ctx);
+    }
+
+    fn leave_crop_mode(&mut self, ctx: &egui::Context) {
+        self.crop_mode = None;
+        self.fit();
+        // In full view, the way out shows at first.
+        self.moved_at = ctx.input(|i| i.time);
+    }
+
+    /// Ends crop mode when its photo isn't the current one any more, turns out to have no picture, or gets a
+    /// tilted crop from another app. The changes made in it are dropped, as with Cancel. Otherwise the box
+    /// takes in the crop that's saved now.
+    fn check_crop_mode(&mut self, ctx: &egui::Context) {
+        let Some(mode) = &self.crop_mode else {
+            return;
+        };
+        let row = self.current_row();
+        let Some(row) = row.filter(|row| mode.is_on(&row.key) && row.can_be_marked()) else {
+            return self.leave_crop_mode(ctx);
+        };
+        if matches!(self.picture.get(&row.key), Shown::Failed) && !self.changed.contains(&row.key) {
+            let name = row.photo.base().to_string_lossy();
+            let text = format!("Can't crop {name}: its picture can't be shown.");
+            self.notice.warn(text);
+            return self.leave_crop_mode(ctx);
+        }
+        if self.marks.crop(&row.key) == Some(SavedCrop::Tilted) {
+            let text = tilted_crop(&row.photo);
+            self.notice.warn(text);
+            return self.leave_crop_mode(ctx);
+        }
+        let saved = self.marks.applied_crop(&row.key);
+        if let Some(mode) = &mut self.crop_mode {
+            mode.take_saved(saved);
         }
     }
 
@@ -2042,9 +2261,10 @@ impl App {
 
     /// Whether Enter with `modifiers` is a key of the window, rather than a click on the control with
     /// the focus. Alone, it switches full view, which has nothing to show with no folder open. With
-    /// Ctrl or Cmd, it opens Apply marks.
+    /// Ctrl or Cmd, it opens Apply marks. In crop mode, a control with the focus keeps Enter, and
+    /// `keys` saves the crop with it when there's none.
     fn takes_enter(&self, modifiers: egui::Modifiers) -> bool {
-        modifiers.is_none() && self.scan.is_some()
+        modifiers.is_none() && self.scan.is_some() && self.crop_mode.is_none()
             || modifiers.matches_exact(egui::Modifiers::COMMAND)
     }
 
@@ -2056,7 +2276,8 @@ impl App {
     /// keys pressed without Shift, Alt, Ctrl or Cmd count, so those stay free for other commands.
     /// The exceptions are ? and U, which count with Shift too, [ and ], which count with Option on
     /// a Mac, Shift+Z, and Z and Enter, which count with Ctrl or Cmd. None acts while a dialog is
-    /// open. With no folder open, Enter is for the control with the focus. Gives whether any key acted.
+    /// open. In crop mode, only the keys in `crop_mode_key` act. With no folder open, Enter is for the
+    /// control with the focus. Gives whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         // Even when the keys go elsewhere, or one let go of then would stay down.
         ctx.input_mut(|input| self.held_keys.update(input));
@@ -2066,6 +2287,7 @@ impl App {
         // Taken out of the input, so each key acts before the next is looked at.
         let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
         let mut acted = false;
+        let mut arrows = false;
         events.retain(|event| {
             let egui::Event::Key {
                 key,
@@ -2092,13 +2314,28 @@ impl App {
                 return true;
             }
             if *key == egui::Key::Enter && !self.takes_enter(*modifiers) {
-                return true;
+                let has_focus = ctx.memory(|memory| memory.focused().is_some());
+                if self.crop_mode.is_none() || has_focus {
+                    return true;
+                }
+            }
+            // Held down, these act once, rather than back and forth, or past fit and out.
+            let once = |act| (!*repeat).then_some(act);
+            if self.crop_mode.is_some() {
+                let act = self.crop_mode_key(*key, *modifiers);
+                // Not ?, for the same reason as below.
+                let is_list = *key == egui::Key::Questionmark;
+                if let Some(act) = act.filter(|_| is_list || !*repeat) {
+                    self.act(act, ctx);
+                    acted = true;
+                }
+                arrows |= Move::for_key(*key, Layout::Grid).is_some();
+                // Every other key of the window does nothing in crop mode. These two are egui's.
+                return matches!(key, egui::Key::Tab | egui::Key::Space);
             }
             if *key == egui::Key::U && !*repeat {
                 self.held_u.back = shift;
             }
-            // Held down, these act once, rather than back and forth, or past fit and out.
-            let once = |act| (!*repeat).then_some(act);
             let (full_view, layout) = (self.full_view, self.layout);
             // Full view's keys, held down, are still full view's, though they act once.
             let held = full_view && matches!(key, egui::Key::Z | egui::Key::Escape);
@@ -2116,6 +2353,7 @@ impl App {
                 egui::Key::H => once(Act::Clipped),
                 egui::Key::I => once(Act::Details),
                 egui::Key::F => once(Act::FocusPoint),
+                egui::Key::C => once(Act::Crop),
                 egui::Key::OpenBracket => once(Act::Turn(Turn::Left)),
                 egui::Key::CloseBracket => once(Act::Turn(Turn::Right)),
                 egui::Key::Comma => once(Act::Open(Dialog::Settings)),
@@ -2151,6 +2389,7 @@ impl App {
                         | egui::Key::H
                         | egui::Key::I
                         | egui::Key::F
+                        | egui::Key::C
                         | egui::Key::OpenBracket
                         | egui::Key::CloseBracket
                 );
@@ -2161,17 +2400,39 @@ impl App {
             !consumed
         });
         ctx.input_mut(|input| input.events = events);
-        if acted {
+        if acted || arrows {
             // egui moves keyboard focus with the arrow keys too. Here they move the photo instead.
             ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         }
         acted
     }
 
+    /// What `key` does in crop mode. The keys that would change the photo, its mark, its turn or the view do
+    /// nothing.
+    fn crop_mode_key(&self, key: egui::Key, modifiers: egui::Modifiers) -> Option<Act> {
+        let command = modifiers.command;
+        Some(match key {
+            egui::Key::Enter if command => Act::Open(Dialog::Apply),
+            egui::Key::Z if command => return None,
+            egui::Key::C => Act::Crop,
+            egui::Key::Enter => Act::CropBar(BarButton::Save),
+            // Esc leaves zoom first.
+            egui::Key::Escape if self.zoomed() => Act::Fit,
+            egui::Key::Escape => Act::CropBar(BarButton::Cancel),
+            egui::Key::Backspace => Act::CropBar(BarButton::Remove),
+            egui::Key::Z if modifiers.shift => Act::ZoomToFocus,
+            egui::Key::Z => Act::Zoom,
+            egui::Key::Comma => Act::Open(Dialog::Settings),
+            egui::Key::E => Act::Open(Dialog::Export),
+            egui::Key::Questionmark => Act::Open(Dialog::KeyList),
+            _ => return None,
+        })
+    }
+
     /// Does what one key does.
     fn act(&mut self, act: Act, ctx: &egui::Context) {
         // A key that leaves the photo where it is still brings it back into view. Opening a dialog
-        // leaves the view as it is, and so do H, I and F, which change only the picture, and Esc
+        // leaves the view as it is, and so do H, I, F and C, which change only the picture, and Esc
         // when it only selects no photo. U moves the view only when it finds a photo.
         self.reveal |= !matches!(
             act,
@@ -2179,6 +2440,7 @@ impl App {
                 | Act::Clipped
                 | Act::Details
                 | Act::FocusPoint
+                | Act::Crop
                 | Act::Deselect
                 | Act::Unmarked { .. }
         );
@@ -2225,6 +2487,8 @@ impl App {
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
             Act::FocusPoint => self.show_focus = !self.show_focus,
+            Act::Crop => self.crop_key(ctx),
+            Act::CropBar(pressed) => self.crop_bar(pressed, ctx),
             Act::Open(Dialog::Settings) => self.settings.open(),
             Act::Open(Dialog::KeyList) => self.key_list.open(),
             Act::Open(Dialog::Apply) => self.apply.open(),
@@ -2348,7 +2612,7 @@ impl App {
         let name = display_name(&row.key);
         let text = match row.kind {
             Kind::ViewOnly(format) => format!(
-                "Cerno only shows {} files, and can't mark, turn or export them.",
+                "Cerno only shows {} files, and can't mark, turn, crop or export them.",
                 format.name()
             ),
             _ => "Another file here has the same name, and they would share a sidecar.".to_owned(),
@@ -2414,6 +2678,12 @@ impl App {
     fn poll_marks(&mut self) {
         for failed in self.marks.poll() {
             self.notice.warn(failed.to_string());
+        }
+        for crop in self.marks.take_cropped() {
+            self.notice.say(match crop {
+                Some(_) => "Crop saved. Export applies it.",
+                None => "Crop removed.",
+            });
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -2532,6 +2802,11 @@ impl App {
                 Entry::OtherApp(action) => self.other_apps.start(ctx, action, file),
             }
         }
+        // These have buttons and stay until they're closed, so they wait until crop mode ends (D-113). A
+        // short message shows over the crop bar.
+        if let Some(mode) = &self.crop_mode {
+            return self.notice.show(ctx, 0.0, mode.bar_at);
+        }
         let (report, mut room) = self.crash_warning.show(ctx);
         if let Some(report) = report {
             self.other_apps.start(ctx, Action::ShowInFolder, report);
@@ -2540,7 +2815,7 @@ impl App {
         if room == 0.0 {
             room = self.updated.show_message(ctx);
         }
-        self.notice.show(ctx, room);
+        self.notice.show(ctx, room, None);
     }
 
     /// Draws the update dialog when it's open, and takes in an install that has ended.
@@ -2940,6 +3215,7 @@ impl eframe::App for App {
         self.update_rows();
         self.thumbs.poll();
         self.poll_picture();
+        self.check_crop_mode(&ui.ctx().clone());
         self.copy_system_info(ui.ctx(), frame);
         self.copy_image.poll(ui.ctx(), &mut self.notice);
         for failure in self.other_apps.poll() {
@@ -2966,11 +3242,7 @@ impl eframe::App for App {
             })
         });
         if enter && self.has_keys(&ctx) {
-            ctx.memory_mut(|memory| {
-                if let Some(id) = memory.focused() {
-                    memory.surrender_focus(id);
-                }
-            });
+            give_up_focus(&ctx);
         }
         if self.full_view {
             self.export_bar(ui);
@@ -3597,6 +3869,23 @@ fn folder_row(
             }
         }
     }
+}
+
+/// Why the photo can't be cropped, when its crop is tilted (D-184).
+fn tilted_crop(photo: &Photo) -> String {
+    let name = photo.base().to_string_lossy();
+    format!(
+        "Can't crop {name}: another app tilted its crop, and Cerno leaves a tilted crop as it is."
+    )
+}
+
+/// Takes the keyboard focus from the control that has it.
+fn give_up_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
 }
 
 /// Shows `text` in the middle of `ui`. One that wraps is centred too, rather than stretched to both
