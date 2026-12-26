@@ -7245,6 +7245,7 @@ mod tests {
             let copy = |file: &str| top(&format!("Copy image: {file}"));
             assert!(top("RAF") < copy("b #1.RAF") && copy("b #1.RAF") < top("JPG"));
             assert!(top("JPG") < copy("b #1.JPG"));
+            assert!(harness.query_by_label(file).is_none());
             harness.get_by_label(&format!("{entry}: {file}")).click();
             harness.run();
             assert_eq!(picked(&asked), (action, tmp.path().join(file)));
