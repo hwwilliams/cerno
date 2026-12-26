@@ -11,7 +11,7 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 use crate::details::{SATURATION, black_and_white, film_names, film_simulation};
 use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
 use crate::maker_notes::{Unreadable, has_every_entry, numbers};
-use crate::settings::{get, set};
+use crate::settings::{Listed, get, set};
 
 /// The Fujifilm maker notes' tags for the settings of a recipe. The film simulation and the color
 /// setting have theirs in `details`, and some for the dynamic range are in `develop`.
@@ -28,6 +28,43 @@ const COLOR_CHROME: u16 = 0x1048;
 const GRAIN_SIZE: u16 = 0x104c;
 const FX_BLUE: u16 = 0x104e;
 const DYNAMIC_RANGE: u16 = 0x1402;
+
+/// A recipe saved in Settings: a name for its settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipe {
+    pub name: String,
+    pub settings: RecipeSettings,
+}
+
+impl Recipe {
+    /// Whether it has a name to show. One that was written by hand may have none.
+    pub fn has_name(&self) -> bool {
+        !self.name.trim().is_empty()
+    }
+}
+
+impl Listed for Recipe {
+    fn read(table: &dyn TableLike, path: &str) -> Result<Recipe, String> {
+        let name = get(table, &format!("{path}.name"), "text", Item::as_str)?;
+        Ok(Recipe {
+            name: name.unwrap_or_default().to_owned(),
+            settings: RecipeSettings::from_table(table, path)?,
+        })
+    }
+
+    fn write(&self, table: &mut dyn TableLike) {
+        set(table, "name", self.name.as_str());
+        self.settings.write(table);
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn has_values_of(&self, other: &Recipe) -> bool {
+        self.settings == other.settings
+    }
+}
 
 /// The settings of a film recipe. Two photos have the same recipe when these are equal.
 ///
@@ -915,6 +952,15 @@ white_balance_red = 1
 white_balance_blue = -2
 "#
         );
+    }
+
+    #[test]
+    fn a_blank_name_is_no_name() {
+        for (name, has_name) in [("", false), ("  ", false), ("Street", true)] {
+            let settings = settings(&[], &[]).unwrap();
+            let name = name.to_owned();
+            assert_eq!(Recipe { name, settings }.has_name(), has_name);
+        }
     }
 
     #[test]
