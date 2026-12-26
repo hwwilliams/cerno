@@ -180,6 +180,12 @@ fn list_field(
     field
 }
 
+/// The row of `rows` that takes the keyboard focus from the one that was removed at `i`: the one now
+/// in its place, or the last one. None when no row is left.
+fn row_after_removed<T>(rows: &[T], i: usize) -> Option<&T> {
+    rows.get(i).or(rows.last())
+}
+
 /// Draws a field for `text`, named by the label `title`, as wide as `width` allows. When it's
 /// typed in, `id` goes in `typed`.
 fn typed_field(
@@ -215,8 +221,8 @@ struct Open {
     rows: Vec<presets::Row>,
     /// The film recipes, with their names as typed.
     recipe_rows: Vec<recipes::Row>,
-    /// The name typed for the current photo's recipe, before it's listed.
-    new_recipe: String,
+    /// The current photo's recipe under the name typed so far, before it's listed. A save adds it too.
+    new_recipe: Option<Recipe>,
     /// The key the next row of either list gets.
     next_row: u64,
     /// What went wrong: with reading the file, and then with the last save.
@@ -305,7 +311,7 @@ impl SettingsDialog {
             targets_listed: 0,
             rows: Vec::new(),
             recipe_rows: Vec::new(),
-            new_recipe: String::new(),
+            new_recipe: None,
             next_row: 0,
             saved,
             problem,
