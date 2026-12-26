@@ -2,13 +2,11 @@
 //! top bar and the status bar. Kept apart from egui so it can be tested.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::{
-    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, ShotDetails, ShutterUnit,
-    Unwatched,
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, Settings, ShotDetails, Unwatched,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -227,31 +225,29 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     }
 }
 
-/// The texts the overlay shows for the details `picked` in Settings, in their order (D-117). A detail
-/// the photo doesn't have, or that hasn't loaded, is left out. The shutter speed is written with
-/// `unit`.
-pub fn overlay(
-    row: &Row,
-    details: Option<&ShotDetails>,
-    picked: &BTreeSet<Detail>,
-    unit: ShutterUnit,
-) -> Vec<String> {
+/// The texts the overlay shows for the details picked in `settings`, in their order (D-117). A detail
+/// the photo doesn't have, or that hasn't loaded, is left out.
+pub fn overlay(row: &Row, details: Option<&ShotDetails>, settings: &Settings) -> Vec<String> {
     let unknown = ShotDetails::default();
     let details = details.unwrap_or(&unknown);
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
         Detail::Exposure => vec![
-            details.shutter_text(unit),
+            details.shutter_text(settings.shutter_unit),
             details.aperture_text(),
             details.iso_text(),
         ],
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
+        Detail::RecipeName => {
+            let recipe = (details.recipe.as_ref()).and_then(|photo| settings.recipe_with(photo));
+            vec![recipe.map(|recipe| recipe.name.clone())]
+        }
         Detail::FilmSimulation => vec![details.film_simulation.clone()],
         Detail::CaptureTime => vec![details.taken_text()],
     };
-    (picked.iter())
+    (settings.overlay.iter())
         .flat_map(|&detail| texts(detail))
         .flatten()
         .collect()
@@ -366,7 +362,12 @@ mod tests {
     fn the_overlay_lists_the_picked_details_in_order_and_leaves_out_what_isnt_known() {
         let (tmp, scan) = scanned(&["a.jpg", "a.raf"]);
         let row = &rows(scan.scanned(), tmp.path())[0];
+        let file = tmp.path().join("settings.toml");
+        let street = "[[recipes]]\nname = \"Street\"\nfilm_simulation = \"Acros\"\n";
+        fs::write(&file, street).unwrap();
+        let recipe = Settings::load(&file).unwrap().recipes.remove(0);
         let mut details = ShotDetails {
+            recipe: Some(recipe.settings.clone()),
             shutter: Some(0.004),
             aperture: Some(2.8),
             iso: Some(400),
@@ -376,13 +377,20 @@ mod tests {
             ..Default::default()
         };
         let texts = |details: Option<&ShotDetails>, picked: &[Detail]| {
-            let picked = picked.iter().copied().collect();
-            overlay(row, details, &picked, ShutterUnit::S).join(", ")
+            let settings = Settings {
+                overlay: picked.iter().copied().collect(),
+                recipes: vec![recipe.clone()],
+                ..Settings::default()
+            };
+            overlay(row, details, &settings).join(", ")
         };
         assert_eq!(
             texts(Some(&details), &Detail::ALL),
-            "a, RAF+JPG, 1/250 s, f/2.8, ISO 400, 23 mm, XF23mmF2, Acros"
+            "a, RAF+JPG, 1/250 s, f/2.8, ISO 400, 23 mm, XF23mmF2, Street, Acros"
         );
+        // A photo with no recipe, as from another camera.
+        details.recipe = None;
+        assert_eq!(texts(Some(&details), &[Detail::RecipeName]), "");
         details.aperture = None;
         let picked = [Detail::Lens, Detail::Exposure];
         assert_eq!(texts(Some(&details), &picked), "1/250 s, ISO 400, XF23mmF2");

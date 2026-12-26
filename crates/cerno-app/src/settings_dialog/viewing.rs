@@ -29,6 +29,7 @@ fn name(detail: Detail) -> &'static str {
         Detail::Exposure => "Shutter, aperture and ISO",
         Detail::FocalLength => "Focal length",
         Detail::Lens => "Lens",
+        Detail::RecipeName => "Recipe name, when it matches a saved recipe",
         Detail::FilmSimulation => "Film simulation",
         Detail::CaptureTime => "Capture date and time",
     }

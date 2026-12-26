@@ -28,6 +28,7 @@
 //! exposure = true
 //! focal_length = false
 //! lens = false
+//! recipe_name = false
 //! film_simulation = false
 //! capture_time = false
 //!
@@ -1458,18 +1459,21 @@ pub enum Detail {
     Exposure,
     FocalLength,
     Lens,
+    /// The name of the saved film recipe that the photo matches (D-58).
+    RecipeName,
     FilmSimulation,
     /// Capture date and time.
     CaptureTime,
 }
 
 impl Detail {
-    pub const ALL: [Detail; 7] = [
+    pub const ALL: [Detail; 8] = [
         Detail::FileName,
         Detail::FileKind,
         Detail::Exposure,
         Detail::FocalLength,
         Detail::Lens,
+        Detail::RecipeName,
         Detail::FilmSimulation,
         Detail::CaptureTime,
     ];
@@ -1482,6 +1486,7 @@ impl Detail {
             Detail::Exposure => "exposure",
             Detail::FocalLength => "focal_length",
             Detail::Lens => "lens",
+            Detail::RecipeName => "recipe_name",
             Detail::FilmSimulation => "film_simulation",
             Detail::CaptureTime => "capture_time",
         }
@@ -1787,6 +1792,7 @@ file_kind = false
 exposure = true
 focal_length = false
 lens = false
+recipe_name = false
 film_simulation = false
 capture_time = false
 
@@ -1914,7 +1920,7 @@ folder = "/prints"
 crop_dim = 60
 sharpen_raws = false # softer than the JPEG
 # details
-overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, film_simulation = false, capture_time = false }
+overlay = { sharpness = true, file_name = false , file_kind = false, exposure = false, focal_length = false, lens = true, recipe_name = false, film_simulation = false, capture_time = false }
 crop_darkness = 60
 show_focus_point = true
 copies_in_bursts = false
