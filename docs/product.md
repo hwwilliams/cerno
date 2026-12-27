@@ -223,6 +223,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-206 | Cerno will combine two or more selected photos into one image, a collage (user, 2026-12-27). A photo is never cut to fit. Its saved crop applies, and its border is left out. The space between the photos and around them has one width and one color. The collage is saved as an exported JPEG, and Cerno remembers only the last choices of the dialog. The user picks which details the file carries, because its photos can differ in date and exposure. |
 | D-207 | Border text has a fifth layout, Side, which puts the text beside the photo (user, 2026-12-27). The user picks the left or the right side, and right is the default. The text is upright and sits near the bottom of the photo. The groups are one under the other, and the date and the file name come last. The border on that side is as wide as the text needs, and a long line wraps. The layout works with every border shape. |
 | D-208 | Side by side zooms and pans both photos as one (#316). They sit in the middle of a frame that is as wide as the wider photo and as high as the higher one, and one pixel of a photo is as big on both sides. A photo that reaches its own edge stops there, so it never shows empty space (D-35). The other one goes on to the edge of the frame. At the start, the photo that was current stays the current one when it's among the two. The steps pass over the other side's photo, so the same photo never shows twice. |
+| D-209 | Whether a change made Cerno slower is measured against `main`, on one computer in one sitting (#337). `tools/speed.py` builds both from the same folder and runs their speed tests in turn. A slow computer can then answer the question too, and no recorded number has to match the computer. A run counts only while other programs leave the computer alone. The speed targets stay as they are and are checked on the desktop, because a slower computer misses some of them with no change to Cerno. The [test plan](test-plan.md#comparing-a-change-with-main) says how to run it and how to read the result. |
 
 ## Scope
 
@@ -333,6 +334,27 @@ Measured on 2026-12-20 with command-line tools on the desktop (Ryzen 7 9800X3D, 
   - With an empty cache and the files on the NVMe drive, the first screen showed in 71–78 ms, and in 66–70 ms without reading the details. The last photo's details came in 0.83–0.86 s.
   - With an empty cache and the files in memory, the first screen showed in 68–71 ms, and in 65–73 ms without the details. The last photo's details came in about 0.2 s.
   - With the cache filled, the first screen showed in 31–33 ms, and in 31–37 ms without the details. The last photo's details came in about 50 ms.
+- **The speed tests on a small server** (2026-12-27, #337): a Core i5-8259U with 4 cores and 8 threads, and a SATA SSD on USB. Each test ran ten times on the same code, with other programs taking under 5% of the processor. The photos came from six sample pairs, which were in memory except where the table says otherwise. Each number is the median of the ten runs, with the lowest and the highest.
+
+  | What | Median | Lowest to highest |
+  |---|---|---|
+  | Open 3,000 photos from the disk: first screen, every photo's details | 189 ms, 3.19 s | 162–193 ms, 2.83–3.23 s |
+  | Open them from memory: first screen, every photo's details | 211 ms, 708 ms | 174–232 ms, 567–726 ms |
+  | Open them with the cache filled: first screen, every photo's details | 110 ms, 162 ms | 90–126 ms, 139–178 ms |
+  | Four photos a second at fit: shown in the first frame | 200 of 200 | the same in every run |
+  | Four photos a second at 100%: shown in the first frame | 1 of 40 | the same in every run |
+  | Holding → at fit | 39 photos a second | 38–40 |
+  | Scroll the grid: 99% of the frames took less than | 7.4 ms | 6.9–8.4 ms |
+  | Copy 3,000 photos in, with the strip open: 99% of the frames | 17.9 ms | 16.4–19.5 ms |
+  | Copy 3,000 photos in, with the grid open: 99% of the frames | 15.2 ms | 13.9–16.1 ms |
+  | Step and mark during an export: 99% of the frames | 14.2 ms | 13.0–15.4 ms |
+  | Thumbnails from the JPEG preview: one thread, 8 threads | 3.7 ms, 994 a second | 3.6–3.8 ms, 888–1,030 |
+  | Thumbnails from the RAF preview: one thread, 8 threads | 46 ms, 100 a second | 46–50 ms, 96–102 |
+  | Develop a raw at full size: without sharpening, with it | 3.84 s, 4.24 s | 3.71–3.86 s, 4.15–4.29 s |
+
+  - The slowest single frame varies by about a third from run to run, so it can't show a small change.
+  - Reading from the USB drive is steady. Five reads of a 400 MB file gave 363–418 MB a second.
+  - With other programs taking 91% of the processor at a low priority, 99% of the frames while scrolling took up to 20–29 ms.
 - **UI toolkit:** egui 0.38 and iced 0.14 ran the same scripted test on 2026-12-21 (the toolkit spike in `spikes/toolkit`, D-19). Both draw with wgpu. The window was 1600 × 1000 at 1.45 scaling on a 4K 60 Hz screen, with an RTX 5070 Ti under KDE Wayland. Each app ran three or four times.
   - **Scrolling 3,000 thumbnails** at 2,400 px a second: both held 60 fps with no frame over 25 ms. 93–94% of the visible cells had their thumbnail while scrolling.
   - **Full view with the 40 MP camera JPEG:** egui drops about one frame each time it uploads a new photo (31–34 slow frames over 30 photos). iced dropped 0–2.

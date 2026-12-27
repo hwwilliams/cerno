@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use cerno_app::app::App;
 use eframe::egui;
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use grid_cells::thumbnail_coverage;
 
+mod grid_cells;
 mod one_device;
 mod waits;
 
@@ -48,44 +49,6 @@ fn shoot() -> tempfile::TempDir {
         fs::write(folder.path().join(format!("frame-{i:04}.jpg")), &*jpeg).unwrap();
     }
     folder
-}
-
-fn thumbnail_coverage(harness: &Harness<'_, App>) -> (usize, usize) {
-    let shapes = &harness.output().shapes;
-    // The photo names use the grid's clip rectangle. AccessKit includes a row past it.
-    let viewport = shapes
-        .iter()
-        .find(|paint| {
-            let egui::Shape::Text(text) = &paint.shape else {
-                return false;
-            };
-            let name = text.galley.text();
-            name.starts_with("frame-") && name.len() == "frame-0000".len()
-        })
-        .expect("the last frame shows grid photo names")
-        .clip_rect;
-    let thumbnails: Vec<_> = shapes
-        .iter()
-        .filter_map(|paint| match &paint.shape {
-            egui::Shape::Mesh(mesh)
-                if paint.clip_rect == viewport && mesh.texture_id != egui::TextureId::default() =>
-            {
-                Some(mesh.calc_bounds())
-            }
-            _ => None,
-        })
-        .collect();
-    let mut visible = 0;
-    let mut loaded = 0;
-    for cell in harness.get_all_by_label_contains("  ·  JPG only") {
-        let rect = cell.rect();
-        if rect.intersect(viewport).is_positive() {
-            visible += 1;
-            loaded += usize::from(thumbnails.iter().any(|thumb| rect.contains_rect(*thumb)));
-        }
-    }
-    assert!(visible > 0, "the last frame has no visible grid cells");
-    (loaded, visible)
 }
 
 #[test]
@@ -133,7 +96,6 @@ fn scrolling_3000_thumbnails_keeps_up() {
         harness.query_by_label(first).is_none(),
         "the grid did not scroll"
     );
-    let (loaded, visible) = thumbnail_coverage(&harness);
     times.sort_unstable();
     let median = (times[times.len() / 2 - 1] + times[times.len() / 2]) / 2;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];
@@ -146,6 +108,8 @@ fn scrolling_3000_thumbnails_keeps_up() {
         ms(p99),
         ms(worst),
     );
+    let (loaded, visible) =
+        thumbnail_coverage(&harness, "  ·  JPG only").expect("the last frame shows thumbnails");
     println!(
         "Last frame: {loaded}/{visible} visible cells had thumbnails ({:.1}%)",
         loaded as f64 / visible as f64 * 100.0,
