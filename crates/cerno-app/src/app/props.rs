@@ -533,6 +533,7 @@ fn marks_hold(case: &Case) -> Result<(), TestCaseError> {
                 mark: model.marks[p].map(M::mark),
                 orientation: turn,
                 crop: None,
+                border: None,
             };
             (NAMES[p].to_owned(), fields)
         })

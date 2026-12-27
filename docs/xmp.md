@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped (D-86). A view-only file, such as a GIF, has none either (D-180).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 ## What it holds
 
@@ -23,12 +23,12 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn or a crop, also a turn or a crop another app wrote |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Whether there is a crop, its edges and its angle. [The crop](#the-crop) says how they are measured. These are Adobe Camera Raw's crop fields. |
-| Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
+| Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderLayout`, `cerno:BorderText` | The border's colour, width and shape, how its text is laid out, and which shot details it shows (D-56). [The border](#the-border) says how they are written. Other apps ignore these fields. |
 | Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. Whichever app wrote it, Cerno shows the photo turned by it. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
@@ -59,6 +59,18 @@ The edges are fractions of the photo's width and height, with up to six decimals
 - **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. A crop with a missing edge, or a straight one with no picture left between two edges, counts as no crop.
 - **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it, so the photo is exported whole (D-184).
 
+## The border
+
+A photo has a border when all five fields are there and can be read:
+
+- **`cerno:BorderColour`** is `#` and six hexadecimal digits, two each for red, green and blue. White is `#ffffff`.
+- **`cerno:BorderWidth`** is a fraction of the photo's long side, with up to six decimals. It goes from 0 to 0.12 (D-57), so 4% is `0.04`. A number outside that range counts as the nearest one inside it.
+- **`cerno:BorderShape`** is `even`, `1:1`, `4:5` or `3:4`.
+- **`cerno:BorderLayout`** is `tiers`, `columns`, `card` or `bar`. They stand for Tiers, Two columns, Recipe card and Bottom bar (D-59, D-63).
+- **`cerno:BorderText`** lists the shot details that the border shows, with a space between them: `camera`, `exposure`, `recipe`, `film`, `settings`, `date` and `file`. The recipe's name is `recipe`, and its settings are `settings`. A border without text has an empty list.
+
+When one of the fields is missing or can't be read, the photo counts as having no border. The mark, the turn and the crop are read all the same. The border's fields then stay as they are until a border is saved or removed.
+
 ## When Cerno writes it
 
 - **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
@@ -72,12 +84,12 @@ The edges are fractions of the photo's width and height, with up to six decimals
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
-- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked, turned or cropped (D-92).
+- **Never when read-only.** Cerno leaves a read-only sidecar as it is, and its photo can't be marked, turned or cropped, or get a border (D-92).
 
 ## When Cerno reads it
 
-- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped.
-- **When its photo comes into view.** Cerno reads the mark, the turn and the crop in the background.
+- **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped, or get a border.
+- **When its photo comes into view.** Cerno reads the mark, the turn, the crop and the border in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
 ## What happens to it

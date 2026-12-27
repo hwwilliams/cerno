@@ -1,5 +1,6 @@
-//! Reads and writes a photo's mark (D-16), turn (D-105) and crop (D-04) in its XMP sidecar file. The text
-//! inside is the `xmp` module's job. This one finds the file, and writes it whole or not at all.
+//! Reads and writes a photo's mark (D-16), turn (D-105), crop (D-04) and border (D-56) in its XMP
+//! sidecar file. The text inside is the `xmp` module's job. This one finds the file, and writes it
+//! whole or not at all.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -7,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::border::Border;
 use crate::crop::{Crop, SavedCrop};
 use crate::file::{self, Target, exists, folder_of, sync_folder};
 use crate::pairing::Photo;
@@ -34,10 +36,10 @@ pub fn sidecar_path(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// The photo's mark, its EXIF orientation from 1 to 8 and its crop, read from its sidecar, whichever
-/// app wrote them. The photo shows turned by that orientation in place of its file's own (D-105). A
-/// photo with no sidecar has none of them, and neither has a duplicate (D-86) or a view-only file
-/// (D-180).
+/// The photo's mark, EXIF orientation from 1 to 8, crop and border, read from its sidecar, whichever
+/// app wrote them. The photo shows turned by that orientation in place of its file's own (D-105).
+/// A photo with no sidecar has none of them, and neither has a duplicate (D-86) or a view-only
+/// file (D-180).
 pub fn read_sidecar(photo: &Photo) -> io::Result<Fields> {
     find(photo)?.map_or(Ok(Fields::default()), |(_, sidecar)| {
         xmp::fields(&sidecar.text)
@@ -57,6 +59,11 @@ pub fn read_orientation(photo: &Photo) -> io::Result<Option<u16>> {
 /// The crop that `read_sidecar` gives.
 pub fn read_crop(photo: &Photo) -> io::Result<Option<SavedCrop>> {
     Ok(read_sidecar(photo)?.crop)
+}
+
+/// The border that `read_sidecar` gives.
+pub fn read_border(photo: &Photo) -> io::Result<Option<Border>> {
+    Ok(read_sidecar(photo)?.border)
 }
 
 /// The orientation to show the photo in, in place of its files' own. A sidecar that can't be read
@@ -204,6 +211,12 @@ pub fn write_crop(photo: &Photo, crop: Option<Crop>) -> io::Result<()> {
     write(photo, |old| xmp::with_crop(old, crop))
 }
 
+/// Writes `border` to the photo's sidecar, or clears its border when `border` is `None` (D-56).
+/// The sidecar is made and deleted as `write_mark` does it.
+pub fn write_border(photo: &Photo, border: Option<Border>) -> io::Result<()> {
+    write(photo, |old| xmp::with_border(old, border))
+}
+
 /// Writes the photo's sidecar, unless it can't have one (`Photo::can_be_marked`). `edit` gives its new text from its
 /// old, with `None` for no file. It runs again when the sidecar changes during the write.
 fn write(
@@ -272,8 +285,8 @@ pub(crate) fn refuse_unmarkable(photo: &Photo) -> io::Result<()> {
         return Ok(());
     }
     let why = match photo.view_only() {
-        Some((format, _)) => format!("{} files can't be marked, turned or cropped", format.name()),
-        None => "a duplicate has no sidecar of its own, so it can't be marked, turned or cropped"
+        Some((format, _)) => format!("{} files can't be marked, turned, cropped or bordered", format.name()),
+        None => "a duplicate has no sidecar of its own, so it can't be marked, turned, cropped or bordered"
             .to_owned(),
     };
     Err(io::Error::new(io::ErrorKind::InvalidInput, why))
@@ -599,6 +612,7 @@ pub(crate) mod tests {
             mark,
             orientation,
             crop: crop.map(SavedCrop::Straight),
+            border: None,
         }
     }
 
@@ -621,6 +635,26 @@ pub(crate) mod tests {
         write_crop(&a, None).unwrap();
         assert!(!sidecar_path(&a).unwrap().exists(), "Cerno made it (D-42)");
         assert_eq!(fs::read(a.jpg().unwrap()).unwrap(), jpeg);
+    }
+
+    #[test]
+    fn clearing_a_border_leaves_the_mark_the_turn_and_the_crop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = turnable(tmp.path(), Some(1));
+        let crop = Crop::new([0.1, 0.2, 0.7, 0.9]);
+        write_mark(&a, Some(&Mark::Delete)).unwrap();
+        turn_photo(&a, Turn::Right).unwrap();
+        write_crop(&a, crop).unwrap();
+        let before = fs::read(sidecar_path(&a).unwrap()).unwrap();
+        let border = Border::default();
+        write_border(&a, Some(border)).unwrap();
+        assert_eq!(read_border(&photo(tmp.path(), "a")).unwrap(), Some(border));
+        write_border(&a, None).unwrap();
+        assert_eq!(
+            read_sidecar(&a).unwrap(),
+            fields(Some(Mark::Delete), Some(6), crop)
+        );
+        assert_eq!(fs::read(sidecar_path(&a).unwrap()).unwrap(), before);
     }
 
     #[test]
