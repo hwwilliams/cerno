@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cerno_core::settings::TARGETS;
 use cerno_core::{
-    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, put_back, read_sidecar, turn_photo,
-    write_border, write_crop, write_mark_keeping,
+    Before, Border, Crop, Fields, Mark, Photo, SavedCrop, Turn, is_gone, put_back, read_sidecar,
+    turn_photo, write_border, write_crop, write_mark_keeping,
 };
 use eframe::egui;
 
@@ -353,6 +353,8 @@ enum Done {
         write: Write,
         result: io::Result<Written>,
         holds: Reading,
+        /// The write failed because the photo's files are gone.
+        gone: bool,
     },
     /// A turn, and the orientation the sidecar has now, if the turn was written.
     Turned {
@@ -507,6 +509,7 @@ impl Marks {
                     write,
                     result,
                     holds,
+                    gone,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(write.key.as_os_str())
@@ -521,7 +524,7 @@ impl Marks {
                     }
                     let photo = write.photo.clone();
                     let changed = !matches!(result, Ok(Written::Same));
-                    let failed = settle(&mut self.changes, &write, result).err();
+                    let failed = settle(&mut self.changes, &write, result, gone).err();
                     let failed = failed.map(|error| Failed {
                         photo,
                         action: ["change the mark of", "change the marks of"],
@@ -719,7 +722,8 @@ impl Marks {
     /// written to the sidecar in the background. `poll` says when that fails.
     pub fn set(&mut self, row: &Row, mark: Option<Mark>) {
         let before = self.read_now(row);
-        self.write(row, mark.clone(), What::Mark(mark), None);
+        let edit = self.write(row, mark.clone(), What::Mark(mark), None);
+        self.queue([edit]);
         self.changes.push(Change {
             row: row.clone(),
             step: Step::Mark,
@@ -766,8 +770,10 @@ impl Marks {
             return;
         }
         let batch = self.new_batch(photos.len(), given, left_out);
+        let mut edits = Vec::with_capacity(photos.len());
         for (row, before) in photos {
-            self.write(row, mark.clone(), What::Mark(mark.clone()), Some(batch));
+            let what = What::Mark(mark.clone());
+            edits.push(self.write(row, mark.clone(), what, Some(batch)));
             self.changes.push(Change {
                 row: row.clone(),
                 step: step(batch),
@@ -776,6 +782,7 @@ impl Marks {
                 undone: false,
             });
         }
+        self.queue(edits);
     }
 
     /// Starts a batch of `writes` writes, and gives its number.
@@ -830,24 +837,26 @@ impl Marks {
             Step::Mark => None,
             Step::Selected(_) | Step::Clearing(_) => Some(self.new_batch(undo.len(), None, 0)),
         };
+        let mut edits = Vec::with_capacity(undo.len());
         for i in undo {
             let change = &mut self.changes[i];
             change.undone = true;
             let (before, what) = (change.before.clone(), What::Undo(change.write));
             let row = now(&change.row);
-            self.write(&row, before, what, batch);
+            edits.push(self.write(&row, before, what, batch));
         }
+        self.queue(edits);
     }
 
     /// Turns `row`'s photo 90°, in the background. `take_turned` gives it once that's written, and
     /// `poll` says when it fails.
     pub fn turn(&mut self, row: &Row, turn: Turn) {
         self.turning.push(row.key.clone());
-        self.queue(Edit::Turn {
+        self.queue([Edit::Turn {
             key: row.key.clone(),
             photo: row.photo.clone(),
             turn,
-        });
+        }]);
     }
 
     /// Whether a turn of the photo is still to be written, by its row's key.
@@ -869,12 +878,12 @@ impl Marks {
         let held = self.held(&row.key, &row.photo);
         held.crop = crop.map(SavedCrop::Straight);
         held.cropping = Some(number);
-        self.queue(Edit::Crop {
+        self.queue([Edit::Crop {
             number,
             key: row.key.clone(),
             photo: row.photo.clone(),
             crop,
-        });
+        }]);
     }
 
     /// Whether a crop of the photo is still to be written, by its row's key.
@@ -931,9 +940,9 @@ impl Marks {
         std::mem::take(&mut self.finished)
     }
 
-    /// Queues a write for `row`'s photo, as part of `batch` if it has one. It has `mark` until the worker
-    /// says what its sidecar holds.
-    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What, batch: Option<u64>) {
+    /// Makes a write for `row`'s photo, as part of `batch` if it has one. The caller queues it. The photo has
+    /// `mark` until the worker says what its sidecar holds.
+    fn write(&mut self, row: &Row, mark: Option<Mark>, what: What, batch: Option<u64>) -> Edit {
         self.writes += 1;
         let write = self.writes;
         let held = match batch {
@@ -947,18 +956,18 @@ impl Marks {
         held.mark = Ok(mark);
         held.writing = Some(write);
         self.version += 1;
-        self.queue(Edit::Mark(Write {
+        Edit::Mark(Write {
             number: write,
             batch,
             key: row.key.clone(),
             photo: row.photo.clone(),
             what,
             old_writes: self.old_writes,
-        }));
+        })
     }
 
-    fn queue(&self, edit: Edit) {
-        lock(&self.shared).edits.push_back(edit);
+    fn queue(&self, edits: impl IntoIterator<Item = Edit>) {
+        lock(&self.shared).edits.extend(edits);
         self.shared.wake.notify_one();
     }
 
@@ -1060,7 +1069,7 @@ impl Marks {
     /// they're done then too.
     pub fn when_written(&self) -> mpsc::Receiver<()> {
         let (tell, written) = mpsc::channel();
-        self.queue(Edit::Tell(tell));
+        self.queue([Edit::Tell(tell)]);
         written
     }
 
@@ -1093,8 +1102,14 @@ impl Marks {
     }
 }
 
-/// Keeps the changes true to the sidecars once `write` is done. Gives the error when it failed.
-fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>) -> io::Result<()> {
+/// Keeps the changes true to the sidecars once `write` is done. `gone` says that it failed because the photo
+/// is gone. Gives the error when it failed.
+fn settle(
+    changes: &mut Vec<Change>,
+    write: &Write,
+    result: io::Result<Written>,
+    gone: bool,
+) -> io::Result<()> {
     let number = match write.what {
         What::Mark(_) => write.number,
         What::Undo(number) => number,
@@ -1115,16 +1130,17 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
                 !undone || !has_base(&change.row.key, &base)
             });
         }
-        // It left the sidecar as it was, so there's nothing to take back.
-        (What::Mark(_), result) => {
-            at.map(|at| changes.remove(at));
-            return result.map(|_| ());
-        }
         // The photo still has the mark, so undo can try again.
-        (What::Undo(_), result) => {
+        (What::Undo(_), result) if !gone => {
             if let Some(at) = at {
                 changes[at].undone = false;
             }
+            return result.map(|_| ());
+        }
+        // The write left the sidecar as it was, or there's no photo to try the undo on again. So there's
+        // nothing to take back, and undo goes on to the change before.
+        (_, result) => {
+            at.map(|at| changes.remove(at));
             return result.map(|_| ());
         }
     }
@@ -1302,10 +1318,12 @@ impl Writer {
             Ok((written, holds)) => (Ok(written), holds),
             Err(error) => (Err(error), read(&write.photo).mark),
         };
+        let gone = result.is_err() && is_gone(&write.photo);
         Done::Wrote {
             write,
             result,
             holds,
+            gone,
         }
     }
 
@@ -2197,6 +2215,236 @@ pub(crate) mod tests {
         std::fs::set_permissions(&sidecar, permissions).unwrap();
     }
 
+    /// Five photos with no sidecar, two marks from Cerno and two ratings from another app.
+    fn mixed_marks(root: &Path) -> Vec<Row> {
+        let rows = rows(root, &["a", "b", "c", "d", "e"]);
+        write_mark(&rows[1].photo, delete().as_ref()).unwrap();
+        write_mark(&rows[2].photo, move_to("./picks").as_ref()).unwrap();
+        std::fs::write(root.join("d.xmp"), RATED_BETWEEN.replace("-1", "3")).unwrap();
+        std::fs::write(root.join("e.xmp"), RATED_BETWEEN).unwrap();
+        rows
+    }
+
+    #[test]
+    fn marking_a_group_changes_each_photo_and_one_undo_puts_every_sidecar_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let was = sidecars(&[tmp.path()]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        settle(&mut marks, &rows, 3);
+
+        let target = move_to("./keepers");
+        let selected = [&rows[2], &rows[0], &rows[4], &rows[1], &rows[3]];
+        marks.set_selected(selected, target.clone(), 2);
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(target.clone()),
+                    photos: 5,
+                    left_out: 2,
+                }],
+                vec![],
+            )
+        );
+        assert!(rows.iter().all(|row| holds(row, target.as_ref())));
+        assert!(
+            rows.iter()
+                .all(|row| marks.get(&row.key) == target.as_ref())
+        );
+        assert_eq!(marks.to_undo(), Some(ToUndo::Selected(selected.to_vec())));
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn clearing_a_group_counts_only_the_marks_it_took_off_and_undo_puts_them_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let was = sidecars(&[tmp.path()]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        settle(&mut marks, &rows, 3);
+
+        marks.set_selected(&rows, None, 0);
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(None),
+                    photos: 3,
+                    left_out: 0,
+                }],
+                vec![],
+            )
+        );
+        assert!(rows.iter().all(|row| holds(row, None)));
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[1], &rows[2], &rows[4]]))
+        );
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn undoing_a_group_keeps_another_apps_edit_to_one_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let mut was = sidecars(&[tmp.path()]);
+        let edited = tmp.path().join("e.xmp");
+        was.remove(&edited).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        let target = move_to("./keepers");
+        marks.set_selected(&rows, target.clone(), 0);
+        assert!(written(&mut marks).1.is_empty());
+        assert!(holds(&rows[4], target.as_ref()));
+
+        let text = std::fs::read_to_string(&edited).unwrap();
+        assert!(text.contains("image/jpeg"));
+        std::fs::write(&edited, text.replace("image/jpeg", "image/tiff")).unwrap();
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        let mut now = sidecars(&[tmp.path()]);
+        let text = String::from_utf8(now.remove(&edited).unwrap()).unwrap();
+        assert!(text.contains(r#"dc:format="image/tiff""#));
+        assert!(holds(&rows[4], delete().as_ref()));
+        assert_eq!(marks.get(&rows[4].key), Some(&Mark::Delete));
+        assert_eq!(now, was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn a_group_that_partly_fails_says_so_once_and_undo_can_retry_one_photo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c", "d"]);
+        for row in &rows {
+            write_other_sidecar(row);
+        }
+        write_mark(&rows[2].photo, delete().as_ref()).unwrap();
+        let was = sidecars(&[tmp.path()]);
+        set_read_only(&rows[2], true);
+        set_read_only(&rows[3], true);
+        let mut marks = Marks::new(&egui::Context::default());
+        let target = move_to("./picks");
+
+        marks.set_selected(&rows, target.clone(), 0);
+        let text = "Can't change the marks of 2 photos. The first is c: the sidecar is read-only";
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(target.clone()),
+                    photos: 2,
+                    left_out: 0,
+                }],
+                vec![text.to_owned()],
+            )
+        );
+        assert!(marks.poll().is_empty());
+        for (row, expected) in
+            rows.iter()
+                .zip([target.as_ref(), target.as_ref(), Some(&Mark::Delete), None])
+        {
+            assert_eq!(marks.get(&row.key), expected);
+            assert!(holds(row, expected));
+        }
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(rows[..2].iter().collect()))
+        );
+
+        set_read_only(&rows[0], true);
+        marks.undo(Row::clone);
+        let text = "Can't change the mark of a: the sidecar is read-only";
+        assert_eq!(written(&mut marks), (vec![], vec![text.to_owned()]));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Selected(vec![&rows[0]])));
+        assert_eq!(marks.get(&rows[0].key), target.as_ref());
+        assert!(holds(&rows[0], target.as_ref()));
+        let sidecar = rows[0].key.with_extension("xmp");
+        let mut restored = was.clone();
+        restored.insert(sidecar.clone(), std::fs::read(&sidecar).unwrap());
+        assert_eq!(sidecars(&[tmp.path()]), restored);
+
+        set_read_only(&rows[0], false);
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(marks.to_undo(), None);
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        set_read_only(&rows[2], false);
+        set_read_only(&rows[3], false);
+    }
+
+    #[test]
+    fn undo_goes_past_a_photo_that_another_app_took_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], delete());
+        marks.set_selected(&rows[1..], delete(), 0);
+        assert!(written(&mut marks).1.is_empty());
+        std::fs::remove_file(&rows[2].key).unwrap();
+        marks.undo(Row::clone);
+        let text = "Can't change the mark of c: the photo isn't there any more";
+        assert_eq!(written(&mut marks).1, [text]);
+        assert!(holds(&rows[1], None));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+        // The folder may be on a drive that comes back, so its photos can still be tried again.
+        let away = tmp.path().with_extension("away");
+        std::fs::rename(tmp.path(), &away).unwrap();
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks).1.len(), 1);
+        std::fs::rename(&away, tmp.path()).unwrap();
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert!(holds(&rows[0], None));
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn marking_a_group_and_undoing_it_read_no_sidecar_on_the_windows_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        for row in &rows {
+            write_mark(&row.photo, delete().as_ref()).unwrap();
+        }
+        let (mut marks, _send) = Marks::without_worker();
+        // A photo read here would have the time its sidecar was written.
+        let unread = |marks: &Marks| {
+            rows.iter()
+                .all(|row| marks.marks[row.key.as_os_str()].written.is_none())
+        };
+        marks.set_selected(&rows, move_to("./picks"), 0);
+        assert!(unread(&marks));
+        // The photos have left the view before undo.
+        marks.forget(&keys(&rows));
+        marks.undo(Row::clone);
+        assert!(unread(&marks));
+    }
+
+    #[test]
+    fn closing_the_window_finishes_every_write_of_a_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names: Vec<_> = (0..50).map(|index| index.to_string()).collect();
+        let rows = rows(
+            tmp.path(),
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set_selected(&rows, delete(), 0);
+        drop(marks);
+        assert!(rows.iter().all(|row| holds(row, Some(&Mark::Delete))));
+    }
+
     #[test]
     fn a_key_has_the_base_that_base_gives() {
         for key in [
@@ -2419,6 +2667,93 @@ pub(crate) mod tests {
         marks.send.send(done).unwrap();
     }
 
+    #[test]
+    fn two_group_marks_can_both_be_undone_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        let target = move_to("./picks");
+        marks.set_selected(&rows[..2], delete(), 0);
+        marks.set_selected(&rows[1..], target.clone(), 1);
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[1], &rows[2]]))
+        );
+        marks.undo(Row::clone);
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[0], &rows[1]]))
+        );
+        marks.undo(Row::clone);
+        assert_eq!(marks.to_undo(), None);
+        assert!(sidecars(&[tmp.path()]).is_empty());
+
+        for _ in 0..8 {
+            write_next(&marks, &mut writer, false);
+            assert!(marks.poll().is_empty());
+        }
+        assert_eq!(
+            marks.take_finished(),
+            [
+                Finished {
+                    given: Given::Mark(delete()),
+                    photos: 2,
+                    left_out: 0
+                },
+                Finished {
+                    given: Given::Mark(target),
+                    photos: 2,
+                    left_out: 1
+                },
+            ]
+        );
+        assert!(lock(&marks.shared).edits.is_empty());
+        assert!(writer.before.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| marks.known(&row.key) == Some(Ok(None)) && holds(row, None))
+        );
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn undo_takes_back_a_whole_group_when_only_half_has_been_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        marks.set_selected(&rows, delete(), 0);
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert!(marks.take_finished().is_empty());
+        assert!(holds(&rows[0], Some(&Mark::Delete)));
+        assert!(holds(&rows[1], None));
+
+        marks.undo(Row::clone);
+        assert!(rows.iter().all(|row| marks.get(&row.key).is_none()));
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert_eq!(
+            marks.take_finished(),
+            [Finished {
+                given: Given::Mark(delete()),
+                photos: 2,
+                left_out: 0
+            }]
+        );
+        for _ in 0..2 {
+            write_next(&marks, &mut writer, false);
+            assert!(marks.poll().is_empty());
+        }
+        assert!(marks.take_finished().is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| marks.known(&row.key) == Some(Ok(None)) && holds(row, None))
+        );
+        assert_eq!(marks.to_undo(), None);
+    }
+
     /// What a key does.
     enum Key {
         Set(Option<Mark>),
@@ -2619,6 +2954,7 @@ pub(crate) mod tests {
             let holds = None;
             let failed = Done::Wrote {
                 write,
+                gone: false,
                 result: Err(error),
                 holds: Ok(holds),
             };

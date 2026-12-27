@@ -227,7 +227,7 @@ X marks the current photo for delete, and 1–9 mark it for a move target. Cerno
 - Some keyboards need Shift to type a digit, such as a French one. The digit keys mark without Shift there too.
 - Ctrl/Cmd+Z takes back the last mark, or the last clearing. It goes back to that photo, and picks the photo's own folder in the tree when the photo isn't in the selected folder. The tree opens to show that folder. A photo that the filter hides shows again, until you change the filter or the folder (D-127). Pressing it again takes back the mark before that. Undo starts afresh when another folder is opened with the Open folder button.
 - After Clear all, Ctrl/Cmd+Z puts back every mark it took off, in one step. The view stays where it is (D-132).
-- The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds. An undo that couldn't be written can be tried again.
+- The mark shows before the sidecar is written. When the write fails, Cerno says why, and the photo shows the mark its sidecar holds. An undo that couldn't be written can be tried again, unless another app has taken the photo away since.
 - 0 on a photo whose sidecar can't be read says why.
 - A key with no target says so. So does one whose target can't be used, such as two targets with the same folder.
 

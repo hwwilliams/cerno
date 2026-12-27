@@ -3160,7 +3160,7 @@ impl App {
             None => self.notice.say("Nothing to undo."),
             Some(ToUndo::Mark(row)) => {
                 let row = row.clone();
-                let now = self.go_back_to(&row);
+                let now = self.go_back_to(&row, &[]);
                 self.marks
                     .undo(|_| now.clone().unwrap_or_else(|| row.clone()));
                 self.flash.clear();
@@ -3205,19 +3205,12 @@ impl App {
             .iter()
             .find(|row| Some(row.key.as_path()) == self.current.key());
         let to = current.or(here.last()).map_or(last, |row| *row).clone();
-        self.go_back_to(&to);
-        // The folder may have changed.
-        let find = browse::FindAgain::new(self.show.photos());
-        let here = rows.iter().filter_map(|row| find.row(row));
-        let keys: Vec<PathBuf> = here.map(|row| row.key.clone()).collect();
-        for key in keys {
-            self.show.keep(&key);
-        }
-        self.update_rows();
+        self.go_back_to(&to, rows);
     }
 
-    /// Goes back to the photo whose row this was, for undo. Gives the row it has now, when it's still there.
-    fn go_back_to(&mut self, row: &Row) -> Option<Row> {
+    /// Goes back to the photo whose row this was, for undo, and shows it and the others of its `group` that
+    /// the filter hides. Gives the row it has now, when it's still there.
+    fn go_back_to(&mut self, row: &Row, group: &[Row]) -> Option<Row> {
         // It may have got, lost or changed its JPEG since, and then its row has another key.
         let row_now = |show: &Show| {
             let photos = show.photos();
@@ -3241,6 +3234,10 @@ impl App {
         }
         if let Some(now) = &now {
             self.show.keep(&now.key);
+            let find = browse::FindAgain::new(self.show.photos());
+            let others = group.iter().filter_map(|row| find.row(row));
+            let others: Vec<PathBuf> = others.map(|row| row.key.clone()).collect();
+            others.iter().for_each(|key| self.show.keep(key));
             self.update_rows();
             if let Some(i) = self.rows.iter().position(|r| r.key == now.key) {
                 self.go_to(i);
@@ -3266,18 +3263,17 @@ impl App {
                 photos,
                 left_out,
             } = finished;
-            let text = match given {
+            let (text, have) = match given {
                 Given::Border(border) => {
                     self.kept_border = border.or(self.kept_border);
-                    border_saved(border, photos) + &left_out_text(left_out, "have one")
+                    (border_saved(border, photos), "have one")
                 }
                 Given::Mark(mark) => {
                     let targets = &self.settings.in_use.targets;
-                    marks_changed(mark.as_ref(), photos, targets)
-                        + &left_out_text(left_out, "be marked")
+                    (marks_changed(mark.as_ref(), photos, targets), "be marked")
                 }
             };
-            self.notice.say(text);
+            self.notice.say(text + &left_out_text(left_out, have));
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4624,20 +4620,20 @@ fn is_mark(now: Option<&Mark>, mark: Option<&Mark>) -> bool {
 /// The message for a key that gave the selected photos `mark`, or cleared their marks. `photos` is how many
 /// of them it changed.
 fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> String {
+    let count = list::photos(photos);
     let Some(mark) = mark else {
         return match photos {
             0 => "None of the selected photos has a mark.".to_owned(),
-            1 => "Mark cleared from 1 photo.".to_owned(),
-            _ => format!("Marks cleared from {photos} photos."),
+            1 => format!("Mark cleared from {count}."),
+            _ => format!("Marks cleared from {count}."),
         };
     };
     if photos == 0 {
         return "The selected photos already have this mark.".to_owned();
     }
-    let photos = list::photos(photos);
     match list::tag_texts(mark, targets).and_then(|mut texts| texts.next()) {
-        Some(target) => format!("{photos} marked for {target}."),
-        None => format!("{photos} {}.", list::mark_label(mark)),
+        Some(target) => format!("{count} marked for {target}."),
+        None => format!("{count} {}.", list::mark_label(mark)),
     }
 }
 
@@ -6890,8 +6886,8 @@ mod tests {
     }
 
     /// Waits until the marks set or cleared so far are in their sidecars.
-    fn wait_until_written(harness: &Harness<'_, App>) {
-        let written = harness.state().marks.when_written();
+    fn wait_until_written(app: &App) {
+        let written = app.marks.when_written();
         written.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
@@ -6946,7 +6942,7 @@ mod tests {
             assert_eq!(clear_and_buttons(&harness), before);
             click_with(&mut harness, at, egui::PointerButton::Primary);
             step_until(&mut harness, |harness| !harness.state().clear.is_open());
-            wait_until_written(&harness);
+            wait_until_written(harness.state());
             assert!(!sidecars.iter().any(|sidecar| sidecar.exists()));
         }
     }
@@ -6968,7 +6964,7 @@ mod tests {
             assert_eq!(clear_and_buttons(&harness), before);
             harness.key_press(egui::Key::Enter);
             step_until(&mut harness, |harness| !harness.state().clear.is_open());
-            wait_until_written(&harness);
+            wait_until_written(harness.state());
             assert_eq!(cerno_core::read_mark(&a).unwrap(), None);
             assert!(!tmp.path().join("b.xmp").exists());
             // Undo brings back the mark that was read last, and never the one before it.
@@ -6976,7 +6972,7 @@ mod tests {
             step_until(&mut harness, |harness| {
                 harness.query_by_label("Cleared marks restored.").is_some()
             });
-            wait_until_written(&harness);
+            wait_until_written(harness.state());
             assert_eq!(cerno_core::read_mark(&a).unwrap(), now);
         }
     }
@@ -6990,12 +6986,12 @@ mod tests {
         cerno_core::write_mark(&a, picks.as_ref()).unwrap();
         harness.key_press(egui::Key::Enter);
         step_until(&mut harness, |harness| !harness.state().clear.is_open());
-        wait_until_written(&harness);
+        wait_until_written(harness.state());
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         step_until(&mut harness, |harness| {
             harness.query_by_label("Cleared marks restored.").is_some()
         });
-        wait_until_written(&harness);
+        wait_until_written(harness.state());
         assert_eq!(cerno_core::read_mark(&a).unwrap(), picks);
     }
 
@@ -7227,6 +7223,99 @@ mod tests {
         assert_eq!(shown(&app), "B");
         app.undo();
         assert_eq!(shown(&app), "Ab");
+    }
+
+    #[test]
+    fn undo_shows_the_whole_group_the_filter_hides_and_goes_to_its_last_photo() {
+        use crate::marks::tests::sidecars;
+        let tmp = shoot(&["day1/a.jpg", "day1/b.jpg", "day1/c.jpg", "day2/d.jpg"]);
+        let (day1, day2) = (tmp.path().join("day1"), tmp.path().join("day2"));
+        mark_deletes(&day2, &["d"]);
+        let was = sidecars(&[&day1, &day2]);
+        let mut app = with_picks(tmp.path());
+        app.select_folder(day1.clone());
+        app.refresh();
+        read_marks(&mut app);
+        assert_eq!(shown(&app), "Abc");
+        let group = app.rows[1..].to_vec();
+        let target = Mark::Move("./picks".into());
+        app.marks.set_selected(&group, Some(target.clone()), 0);
+        wait_until_written(&app);
+        app.poll_marks();
+        for row in &group {
+            assert_eq!(
+                cerno_core::read_mark(&row.photo).unwrap(),
+                Some(target.clone())
+            );
+        }
+        app.pick_filter(Filter::Unmarked);
+        assert_eq!(shown(&app), "A");
+
+        app.undo();
+        assert_eq!(shown(&app), "abC");
+        assert_eq!(app.selected.as_deref(), Some(day1.as_path()));
+        assert_eq!(app.show.filter(), &Filter::Unmarked);
+        wait_until_written(&app);
+        app.poll_marks();
+        app.update_rows();
+        assert_eq!(shown(&app), "abC");
+        assert_eq!(sidecars(&[&day1, &day2]), was);
+    }
+
+    #[test]
+    fn undoing_a_group_keeps_the_current_photo_when_it_is_in_the_group() {
+        let tmp = shoot(&["a.jpg", "b.jpg", "c.jpg"]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        app.current.pick(&app.rows, 1);
+        assert_eq!(shown(&app), "aBc");
+        app.marks
+            .set_selected(&app.rows[1..], Some(Mark::Delete), 0);
+        wait_until_written(&app);
+        app.poll_marks();
+
+        app.undo();
+        assert_eq!(shown(&app), "aBc");
+    }
+
+    #[test]
+    fn undoing_a_group_with_its_last_photo_gone_goes_to_the_last_one_left_in_the_folder() {
+        let tmp = shoot(&[
+            "day1/a.jpg",
+            "day1/b.jpg",
+            "day1/c.jpg",
+            "day2/d.jpg",
+            "day2/e.jpg",
+        ]);
+        let mut app = with_picks(tmp.path());
+        read_marks(&mut app);
+        assert_eq!(names(&app), ["a", "b", "c", "d", "e"]);
+        app.marks
+            .set_selected(&app.rows[1..4], Some(Mark::Delete), 0);
+        wait_until_written(&app);
+        app.poll_marks();
+
+        let day1 = tmp.path().join("day1");
+        app.select_folder(day1.clone());
+        app.refresh();
+        read_marks(&mut app);
+        let gone = tmp.path().join("day2/d.jpg");
+        fs::remove_file(&gone).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while list::rows(app.scan.as_ref().unwrap().scanned(), tmp.path())
+            .iter()
+            .any(|row| row.key == gone)
+        {
+            assert!(Instant::now() < deadline, "d.jpg never went");
+            std::thread::sleep(Duration::from_millis(1));
+            app.refresh();
+            app.update_rows();
+        }
+        assert_eq!(shown(&app), "Abc");
+
+        app.undo();
+        assert_eq!(shown(&app), "abC");
+        assert_eq!(app.selected.as_deref(), Some(day1.as_path()));
     }
 
     #[test]
