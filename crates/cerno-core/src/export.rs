@@ -1534,6 +1534,8 @@ mod tests {
         let saved = fs::metadata(&to).unwrap().modified().unwrap();
         let file = fs::File::options().write(true).open(&other).unwrap();
         file.set_modified(saved).unwrap();
+        // The system's clock for the time a file was touched can stand still for up to 10 ms.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         fs::rename(&other, &to).unwrap();
         assert_eq!(export().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&to).unwrap(), b"new");
