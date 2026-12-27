@@ -2197,6 +2197,209 @@ pub(crate) mod tests {
         std::fs::set_permissions(&sidecar, permissions).unwrap();
     }
 
+    /// Five photos with no sidecar, two marks from Cerno and two ratings from another app.
+    fn mixed_marks(root: &Path) -> Vec<Row> {
+        let rows = rows(root, &["a", "b", "c", "d", "e"]);
+        write_mark(&rows[1].photo, delete().as_ref()).unwrap();
+        write_mark(&rows[2].photo, move_to("./picks").as_ref()).unwrap();
+        std::fs::write(root.join("d.xmp"), RATED_BETWEEN.replace("-1", "3")).unwrap();
+        std::fs::write(root.join("e.xmp"), RATED_BETWEEN).unwrap();
+        rows
+    }
+
+    #[test]
+    fn marking_a_group_changes_each_photo_and_one_undo_puts_every_sidecar_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let was = sidecars(&[tmp.path()]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        settle(&mut marks, &rows, 3);
+
+        let target = move_to("./keepers");
+        let selected = [&rows[2], &rows[0], &rows[4], &rows[1], &rows[3]];
+        marks.set_selected(selected, target.clone(), 2);
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(target.clone()),
+                    photos: 5,
+                    left_out: 2,
+                }],
+                vec![],
+            )
+        );
+        assert!(rows.iter().all(|row| holds(row, target.as_ref())));
+        assert!(
+            rows.iter()
+                .all(|row| marks.get(&row.key) == target.as_ref())
+        );
+        assert_eq!(marks.to_undo(), Some(ToUndo::Selected(selected.to_vec())));
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn clearing_a_group_counts_only_the_marks_it_took_off_and_undo_puts_them_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let was = sidecars(&[tmp.path()]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.want(&rows);
+        settle(&mut marks, &rows, 3);
+
+        marks.set_selected(&rows, None, 0);
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(None),
+                    photos: 3,
+                    left_out: 0,
+                }],
+                vec![],
+            )
+        );
+        assert!(rows.iter().all(|row| holds(row, None)));
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[1], &rows[2], &rows[4]]))
+        );
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn undoing_a_group_keeps_another_apps_edit_to_one_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = mixed_marks(tmp.path());
+        let mut was = sidecars(&[tmp.path()]);
+        let edited = tmp.path().join("e.xmp");
+        was.remove(&edited).unwrap();
+        let mut marks = Marks::new(&egui::Context::default());
+        let target = move_to("./keepers");
+        marks.set_selected(&rows, target.clone(), 0);
+        assert!(written(&mut marks).1.is_empty());
+        assert!(holds(&rows[4], target.as_ref()));
+
+        let text = std::fs::read_to_string(&edited).unwrap();
+        assert!(text.contains("image/jpeg"));
+        std::fs::write(&edited, text.replace("image/jpeg", "image/tiff")).unwrap();
+
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        let mut now = sidecars(&[tmp.path()]);
+        let text = String::from_utf8(now.remove(&edited).unwrap()).unwrap();
+        assert!(text.contains(r#"dc:format="image/tiff""#));
+        assert!(holds(&rows[4], delete().as_ref()));
+        assert_eq!(marks.get(&rows[4].key), Some(&Mark::Delete));
+        assert_eq!(now, was);
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn a_group_that_partly_fails_says_so_once_and_undo_can_retry_one_photo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c", "d"]);
+        for row in &rows {
+            write_other_sidecar(row);
+        }
+        write_mark(&rows[2].photo, delete().as_ref()).unwrap();
+        let was = sidecars(&[tmp.path()]);
+        set_read_only(&rows[2], true);
+        set_read_only(&rows[3], true);
+        let mut marks = Marks::new(&egui::Context::default());
+        let target = move_to("./picks");
+
+        marks.set_selected(&rows, target.clone(), 0);
+        let text = "Can't change the marks of 2 photos. The first is c: the sidecar is read-only";
+        assert_eq!(
+            written(&mut marks),
+            (
+                vec![Finished {
+                    given: Given::Mark(target.clone()),
+                    photos: 2,
+                    left_out: 0,
+                }],
+                vec![text.to_owned()],
+            )
+        );
+        assert!(marks.poll().is_empty());
+        for (row, expected) in
+            rows.iter()
+                .zip([target.as_ref(), target.as_ref(), Some(&Mark::Delete), None])
+        {
+            assert_eq!(marks.get(&row.key), expected);
+            assert!(holds(row, expected));
+        }
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(rows[..2].iter().collect()))
+        );
+
+        set_read_only(&rows[0], true);
+        marks.undo(Row::clone);
+        let text = "Can't change the mark of a: the sidecar is read-only";
+        assert_eq!(written(&mut marks), (vec![], vec![text.to_owned()]));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Selected(vec![&rows[0]])));
+        assert_eq!(marks.get(&rows[0].key), target.as_ref());
+        assert!(holds(&rows[0], target.as_ref()));
+        let sidecar = rows[0].key.with_extension("xmp");
+        let mut restored = was.clone();
+        restored.insert(sidecar.clone(), std::fs::read(&sidecar).unwrap());
+        assert_eq!(sidecars(&[tmp.path()]), restored);
+
+        set_read_only(&rows[0], false);
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert_eq!(marks.to_undo(), None);
+        assert_eq!(sidecars(&[tmp.path()]), was);
+        set_read_only(&rows[2], false);
+        set_read_only(&rows[3], false);
+    }
+
+    #[test]
+    fn marking_a_group_and_undoing_it_read_no_sidecar_on_the_windows_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        for row in &rows {
+            write_mark(&row.photo, delete().as_ref()).unwrap();
+        }
+        let (mut marks, _send) = Marks::without_worker();
+        // A photo read here would have the time its sidecar was written.
+        let unread = |marks: &Marks| {
+            rows.iter()
+                .all(|row| marks.marks[row.key.as_os_str()].written.is_none())
+        };
+        marks.set_selected(&rows, move_to("./picks"), 0);
+        assert!(unread(&marks));
+        // The photos have left the view before undo.
+        marks.forget(&keys(&rows));
+        marks.undo(Row::clone);
+        assert!(unread(&marks));
+    }
+
+    #[test]
+    fn closing_the_window_finishes_every_write_of_a_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names: Vec<_> = (0..50).map(|index| index.to_string()).collect();
+        let rows = rows(
+            tmp.path(),
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set_selected(&rows, delete(), 0);
+        drop(marks);
+        assert!(rows.iter().all(|row| holds(row, Some(&Mark::Delete))));
+    }
+
     #[test]
     fn a_key_has_the_base_that_base_gives() {
         for key in [
@@ -2417,6 +2620,93 @@ pub(crate) mod tests {
             set(false);
         }
         marks.send.send(done).unwrap();
+    }
+
+    #[test]
+    fn two_group_marks_can_both_be_undone_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        let target = move_to("./picks");
+        marks.set_selected(&rows[..2], delete(), 0);
+        marks.set_selected(&rows[1..], target.clone(), 1);
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[1], &rows[2]]))
+        );
+        marks.undo(Row::clone);
+        assert_eq!(
+            marks.to_undo(),
+            Some(ToUndo::Selected(vec![&rows[0], &rows[1]]))
+        );
+        marks.undo(Row::clone);
+        assert_eq!(marks.to_undo(), None);
+        assert!(sidecars(&[tmp.path()]).is_empty());
+
+        for _ in 0..8 {
+            write_next(&marks, &mut writer, false);
+            assert!(marks.poll().is_empty());
+        }
+        assert_eq!(
+            marks.take_finished(),
+            [
+                Finished {
+                    given: Given::Mark(delete()),
+                    photos: 2,
+                    left_out: 0
+                },
+                Finished {
+                    given: Given::Mark(target),
+                    photos: 2,
+                    left_out: 1
+                },
+            ]
+        );
+        assert!(lock(&marks.shared).edits.is_empty());
+        assert!(writer.before.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| marks.known(&row.key) == Some(Ok(None)) && holds(row, None))
+        );
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
+    fn undo_takes_back_a_whole_group_when_only_half_has_been_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b"]);
+        let (mut marks, _send) = Marks::without_worker();
+        let mut writer = Writer::default();
+        marks.set_selected(&rows, delete(), 0);
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert!(marks.take_finished().is_empty());
+        assert!(holds(&rows[0], Some(&Mark::Delete)));
+        assert!(holds(&rows[1], None));
+
+        marks.undo(Row::clone);
+        assert!(rows.iter().all(|row| marks.get(&row.key).is_none()));
+        write_next(&marks, &mut writer, false);
+        assert!(marks.poll().is_empty());
+        assert_eq!(
+            marks.take_finished(),
+            [Finished {
+                given: Given::Mark(delete()),
+                photos: 2,
+                left_out: 0
+            }]
+        );
+        for _ in 0..2 {
+            write_next(&marks, &mut writer, false);
+            assert!(marks.poll().is_empty());
+        }
+        assert!(marks.take_finished().is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| marks.known(&row.key) == Some(Ok(None)) && holds(row, None))
+        );
+        assert_eq!(marks.to_undo(), None);
     }
 
     /// What a key does.
