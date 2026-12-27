@@ -2664,6 +2664,9 @@ impl App {
             let later = std::mem::take(&mut self.later_keys);
             ctx.input_mut(|input| drop(input.events.splice(0..0, later)));
         }
+        if !self.has_keys(ctx) {
+            return;
+        }
         // Side by side has Tab. Elsewhere, egui has moved the focus with it already.
         let takes_tab = self.beside().is_some();
         let waits = |event: &mut egui::Event| match event {
@@ -2671,19 +2674,14 @@ impl App {
             egui::Event::Text(_) => true,
             _ => false,
         };
-        if !self.has_keys(ctx) {
-            return;
-        }
-        let has_click = ctx.input_mut(|input| {
-            let Some(click) = input.events.iter().rposition(is_click) else {
-                return false;
-            };
-            self.later_keys = input.events.extract_if(click.., waits).collect();
-            true
+        let later = ctx.input_mut(|input| {
+            let click = input.events.iter().rposition(is_click)?;
+            Some(input.events.extract_if(click.., waits).collect())
         });
-        if !has_click {
+        let Some(later) = later else {
             return;
-        }
+        };
+        self.later_keys = later;
         self.keys(ctx);
         if self.later_keys.iter().any(moves_focus) {
             // As in `keys`, which sees them too late for that.
@@ -4020,16 +4018,10 @@ fn moves_focus(event: &egui::Event) -> bool {
 /// The keys held down as the click in this frame came up. Those of the frame can differ, when a key
 /// was let go of in the same frame. A click from a screen reader has no button, and gets those.
 fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
-    let released = input.events.iter().rev().find_map(|event| match event {
-        egui::Event::PointerButton {
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers,
-            ..
-        } => Some(*modifiers),
-        _ => None,
-    });
-    released.unwrap_or(input.modifiers)
+    match input.events.iter().rfind(|event| is_click(event)) {
+        Some(egui::Event::PointerButton { modifiers, .. }) => *modifiers,
+        _ => input.modifiers,
+    }
 }
 
 /// After the number of photos selected, in the status bar.
