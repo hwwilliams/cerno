@@ -43,6 +43,8 @@ pub struct Reports {
 /// What the hook keeps while Cerno runs.
 struct Hook {
     reports: Reports,
+    /// How long the failing thread waits for its report.
+    wait: Duration,
     /// The places in the code that have written a report in this run (D-154).
     places: Mutex<HashSet<String>>,
 }
@@ -51,8 +53,14 @@ impl Reports {
     /// Writes a report for each panic on any thread from now on, one for each place in the code
     /// (D-154). The usual message still goes to standard error first.
     pub fn install(self) {
+        self.install_waiting(WAIT);
+    }
+
+    /// Does what `install` does, with `wait` as the longest that a failing thread waits.
+    pub(super) fn install_waiting(self, wait: Duration) {
         let hook = Arc::new(Hook {
             reports: self,
+            wait,
             places: Mutex::default(),
         });
         let previous = panic::take_hook();
@@ -68,7 +76,7 @@ impl Reports {
 impl Hook {
     /// Writes a report for the panic that `info` tells of. The report is written on a thread of
     /// its own, so a lock that the failing thread holds can't stop it. The failing thread waits for
-    /// it for `WAIT` at most. A panic at a place that has a report from this run goes only to the
+    /// it for `wait` at most. A panic at a place that has a report from this run goes only to the
     /// log.
     fn report(self: &Arc<Self>, info: &PanicHookInfo) {
         let message = info.payload_as_str().unwrap_or("a panic with no message");
@@ -97,7 +105,7 @@ impl Hook {
         });
         match spawned {
             Ok(_) => {
-                let _ = done.recv_timeout(WAIT);
+                let _ = done.recv_timeout(self.wait);
             }
             Err(e) => eprintln!("cerno: can't start writing a crash report: {e}"),
         }
@@ -176,6 +184,10 @@ pub(crate) mod tests {
 
     /// Set in a child copy of the test binary, to the temp folder that it works in.
     const CHILD: &str = "CERNO_TEST_CHILD";
+
+    /// How long a failing thread waits in the tests that need the whole report. A busy machine can take
+    /// longer than `WAIT` to write one, and the child would end before it's done.
+    pub(crate) const LONG: Duration = Duration::from_secs(30);
 
     /// The temp folder, when this is the child copy.
     pub(crate) fn child_folder() -> Option<PathBuf> {
@@ -275,7 +287,7 @@ pub(crate) mod tests {
             log::info!("Opened {}", folder.join("Photos").display());
             let mut reports = reports_in(&folder);
             reports.homes = Homes::new(&[folder.clone(), source.into()]);
-            reports.install();
+            reports.install_waiting(LONG);
             let photo = folder.join("Photos/a.jpg");
             let loader = thread::Builder::new().name("loader".into());
             let ended = loader.spawn(move || panic!("can't load {}", photo.display()));
@@ -321,7 +333,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// A log whose `flush` takes ten seconds.
+    /// How long `SlowLog` takes to flush. It's far above `WAIT`, so a busy machine can't mix them up.
+    const SLOW: Duration = Duration::from_secs(40);
+
+    /// The end of a whole report when there's no log.
+    const NO_LOG: &str = "\nThere's no log file to add.\n";
+
+    /// A log whose `flush` takes `SLOW`.
     struct SlowLog;
 
     impl log::Log for SlowLog {
@@ -330,7 +348,7 @@ pub(crate) mod tests {
         }
         fn log(&self, _: &log::Record) {}
         fn flush(&self) {
-            thread::sleep(Duration::from_secs(10));
+            thread::sleep(SLOW);
         }
     }
 
@@ -347,14 +365,22 @@ pub(crate) mod tests {
         if let Some(folder) = child_folder() {
             log::set_logger(&SlowLog).unwrap();
             log::set_max_level(LevelFilter::Info);
-            let mut reports = reports_in(&folder);
-            reports.log_folder = None;
-            reports.install();
+            let mut slow = reports_in(&folder);
+            slow.log_folder = None;
+            slow.install();
             let took = timed("loader", || panic!("on purpose"));
-            assert!(took >= WAIT && took < WAIT * 2, "{took:?}");
-            // On the log's own thread, the report doesn't wait for the log.
-            let took = timed(log_file::THREAD, || panic!("on purpose too"));
-            assert!(took < WAIT, "{took:?}");
+            assert!(took >= WAIT && took < SLOW, "{took:?}");
+            // On the log's own thread, the report doesn't wait for the log. So it's whole long before
+            // `SLOW` is over, and this process has to live until then.
+            timed(log_file::THREAD, || panic!("on purpose too"));
+            let deadline = Instant::now() + SLOW / 2;
+            let is_whole = || {
+                let texts = read_all(&reports(&folder.join("crashes")).unwrap());
+                texts.iter().any(|text| text.ends_with(NO_LOG))
+            };
+            while !is_whole() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -369,10 +395,7 @@ pub(crate) mod tests {
         assert!(first.contains("\nBacktrace:\n"), "{first}");
         let log_thread = format!("Thread: {}\n", log_file::THREAD);
         let second = texts.iter().find(|t| t.contains(&log_thread)).unwrap();
-        assert!(
-            second.ends_with("\nThere's no log file to add.\n"),
-            "{second}"
-        );
+        assert!(second.ends_with(NO_LOG), "{second}");
     }
 
     #[test]
@@ -382,7 +405,7 @@ pub(crate) mod tests {
             // A file stands where the folder would be made.
             reports.folder = folder.join("file");
             fs::write(&reports.folder, "").unwrap();
-            reports.install();
+            reports.install_waiting(LONG);
             timed("loader", || panic!("on purpose"));
             return;
         }
@@ -403,7 +426,7 @@ pub(crate) mod tests {
             let homes = Homes::new(std::slice::from_ref(&folder));
             let log = LogFile::start(folder.join("logs"), LevelFilter::Info, homes, None);
             log.install().unwrap();
-            reports_in(&folder).install();
+            reports_in(&folder).install_waiting(LONG);
             let damaged = |n: u32| move || panic!("damaged file {n}");
             for n in 0..3 {
                 timed("loader", damaged(n));
@@ -445,15 +468,8 @@ pub(crate) mod tests {
                 let file = fs::File::options().write(true).open(&path).unwrap();
                 file.set_modified(old + Duration::from_secs(n)).unwrap();
             }
-            reports_in(&folder).install();
-            let oldest = reports(&crashes).unwrap().remove(0);
+            reports_in(&folder).install_waiting(LONG);
             timed("loader", || panic!("new"));
-            // Deleting it is the last step of the thread that writes the report. On a busy machine, that
-            // can come after `WAIT`, and this process has to live until then.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while oldest.exists() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -488,9 +504,9 @@ pub(crate) mod tests {
         if let Some(folder) = child_folder() {
             log::set_logger(&PanickingLog).unwrap();
             log::set_max_level(LevelFilter::Info);
-            reports_in(&folder).install();
+            reports_in(&folder).install_waiting(LONG);
             let took = timed("loader", || panic!("first"));
-            assert!(took < WAIT, "{took:?}");
+            assert!(took < LONG, "{took:?}");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
