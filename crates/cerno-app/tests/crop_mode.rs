@@ -84,6 +84,7 @@ fn open_with(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harnes
     harness
 }
 
+#[track_caller]
 fn until(harness: &mut Harness<'_, App>, what: &str, there: impl Fn(&Harness<'_, App>) -> bool) {
     waits::until(harness, what, |harness| there(harness));
     harness.run();
@@ -93,6 +94,7 @@ fn shows(harness: &Harness<'_, App>, text: &str) -> bool {
     harness.query_all_by_label_contains(text).next().is_some()
 }
 
+#[track_caller]
 fn wait_for(harness: &mut Harness<'_, App>, text: &str) {
     until(harness, text, |harness| shows(harness, text));
 }

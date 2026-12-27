@@ -40,19 +40,19 @@ fn photo(folder: &Path, path: &str, mark: Option<Mark>) {
 }
 
 /// Waits until the button labelled `label` is on and has stayed in its place, then clicks it.
+#[track_caller]
 fn click_when_still(harness: &mut Harness<'_, App>, label: &str) {
-    let mut still = 0;
-    let mut place = egui::Rect::NOTHING;
-    while still < 20 {
-        waits::until(harness, label, |h| {
-            h.query_by_label(label)
-                .is_some_and(|b| !b.accesskit_node().is_disabled())
-        });
-        let now = harness.get_by_label(label).rect();
-        still = if now == place { still + 1 } else { 0 };
+    let (mut place, mut still) = (egui::Rect::NOTHING, 0);
+    waits::until(harness, &format!("{label} in one place"), |h| {
+        let now = h
+            .query_by_label(label)
+            .filter(|button| !button.accesskit_node().is_disabled())
+            .map_or(egui::Rect::NOTHING, |button| button.rect());
+        let same = now != egui::Rect::NOTHING && now == place;
+        still = if same { still + 1 } else { 0 };
         place = now;
-        harness.step();
-    }
+        still == 20
+    });
     harness.get_by_label(label).click();
 }
 
