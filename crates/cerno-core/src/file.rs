@@ -216,6 +216,79 @@ pub(crate) fn replace(
     Ok(true)
 }
 
+/// Does what `replace` does to a file that is there, and keeps the old one until the result is dropped.
+/// None means that nothing was written, because `still_wanted` said no or the file has gone.
+pub(crate) fn replace_keeping(
+    path: &Path,
+    permissions: &fs::Permissions,
+    contents: &[u8],
+    still_wanted: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<Option<Kept>> {
+    let mut temp = TempFile::holding(folder_of(path), Some(permissions), contents)?;
+    if !still_wanted()? {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    hooks::before_replace(path);
+    let kept = match swap(&temp.path, path) {
+        // The hidden name is the old file's now.
+        Ok(()) => Kept(Some(temp)),
+        Err(e) if e == Errno::NOENT => return Ok(None),
+        Err(e) if CANT_REFUSE.contains(&e) => {
+            fs::rename(&temp.path, path)?;
+            temp.renamed = true;
+            Kept(None)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    sync_folder(path);
+    Ok(Some(kept))
+}
+
+/// Has two files trade names in one step, so neither name is ever missing.
+fn swap(one: &Path, other: &Path) -> Result<(), Errno> {
+    #[cfg(test)]
+    if hooks::ONLY_COPIES.get() || hooks::ONLY_LINKS.get() {
+        return Err(CANT_REFUSE[0]);
+    }
+    renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE)
+}
+
+/// The file that `replace_keeping` replaced, under a hidden name. None on a disk that can't swap two
+/// files, such as an NFS one on Linux, where the old one is gone.
+pub(crate) struct Kept(Option<TempFile>);
+
+impl Kept {
+    /// Gives the old file its name back, which has to be free. Where it wasn't kept, a new one with its
+    /// `permissions` and `contents` gets the name. `free` frees the name, or gives `false` when the
+    /// old file isn't wanted there any more.
+    ///
+    /// When the name can't be had, the old file stays under its hidden name, which the error gives.
+    pub(crate) fn put_back(
+        self,
+        path: &Path,
+        permissions: &fs::Permissions,
+        contents: &[u8],
+        free: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<()> {
+        // It's whole on the disk before anything else goes.
+        let temp = match self.0 {
+            Some(temp) => temp,
+            None => TempFile::holding(folder_of(path), Some(permissions), contents)?,
+        };
+        if !free()? {
+            return Ok(());
+        }
+        let hidden = temp.keep();
+        rename_new(&hidden, path).map_err(|e| {
+            let why = format!("it's now {}: {e}", hidden.display());
+            io::Error::new(e.kind(), why)
+        })?;
+        sync_folder(path);
+        Ok(())
+    }
+}
+
 /// Writes `contents` to a new file at `path`, with `permissions` if given. It never takes the place
 /// of anything: when the name is taken, even by a link, the error is `AlreadyExists`.
 pub(crate) fn write_new(
