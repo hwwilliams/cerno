@@ -12,7 +12,7 @@ A RAF and a JPEG with the same base name count as one photo (D-01), and they sha
 2026-12-20_0001.xmp
 ```
 
-A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
+A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When two sidecars differ only in the letter case of `.xmp`, such as `a.XMP` and `a.xmp`, the first in byte order is the photo's sidecar, as with two JPEGs (D-72). Cerno reads and writes only that one. It passes over a link to a missing file when the other one is a real file. A duplicate (D-72) has no sidecar of its own, so it can't be marked, turned or cropped, or have a border (D-86). A view-only file, such as a GIF, has none either (D-180).
 
 When TIFF, PNG and WebP files can be marked, the sidecar of each has its whole file name, such as `2026-12-20_0001.tif.xmp` (D-193).
 
@@ -28,7 +28,7 @@ A photo has at most one mark: delete, or one move target. It can also have stars
 | Stars | `xmp:Rating` | `1` to `5` (D-187). `0` means that the photo has no stars, even when the camera gave it some (D-188). While the photo has a delete mark, its stars are in `cerno:RatingBefore` |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating the photo had, from Cerno or another app, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a rating, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a rating, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there is a turn, a crop or a border that can't be read. A crop that another app has switched off doesn't count |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration once the sidecar has no rating (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
@@ -100,6 +100,7 @@ When one of the fields is missing or can't be read, the photo counts as having n
 ## When Cerno reads it
 
 - **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped, or get a border.
+- **Never as missing when it's a link to a missing file.** The photo's mark, crop, border and turn aren't known then, so its sidecar counts as one that can't be read. Export then does [what it does for any sidecar that can't be read](ui.md#export-dialog), and Cerno writes no new one. A photo with no sidecar at all is exported.
 - **When its photo comes into view.** Cerno reads the mark, the rating, the turn, the crop and the border in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
