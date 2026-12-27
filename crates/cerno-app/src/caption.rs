@@ -296,18 +296,27 @@ fn lay_out(ui: &egui::Ui, rect: egui::Rect, caption: Caption<'_>) -> Vec<(Part, 
     };
 
     let line_height = ui.text_style_height(&style);
+    // Small, the text goes nearer the edges and its parts nearer each other, where a line needs it.
+    let (least_margin, least_gap) = match shape {
+        Shape::Small => (2.0, 4.0),
+        Shape::One | Shape::Two => (MARGIN.x, GAP.x),
+    };
     let top = rect.center().y - shape.height(ui) / 2.0 + MARGIN.y;
     let mut placed = Vec::new();
     for (line, i) in lines.into_iter().zip(0_u8..) {
         let parts: Vec<Part> = line.into_iter().flatten().collect();
-        let width: f32 = parts.iter().map(|part| part.width + GAP.x).sum::<f32>() - GAP.x;
+        let widths: f32 = parts.iter().map(|part| part.width).sum();
+        let gaps = parts.len().saturating_sub(1) as f32;
+        let gap = (rect.width() - 2.0 * least_margin - widths) / gaps.max(1.0);
+        let gap = gap.clamp(least_gap, GAP.x);
         // One that's too wide is cut at its end.
-        let mut left = (rect.center().x - width / 2.0).max(rect.left() + MARGIN.x);
+        let start = rect.center().x - (widths + gap * gaps) / 2.0;
+        let mut left = start.max(rect.left() + least_margin);
         let top = top + f32::from(i) * (line_height + GAP.y);
         for part in parts {
             let size = egui::vec2(part.width, line_height);
             let room = egui::Rect::from_min_size(egui::pos2(left, top), size);
-            left = room.right() + GAP.x;
+            left = room.right() + gap;
             placed.push((part, room));
         }
     }
@@ -385,12 +394,16 @@ mod tests {
     fn nothing_overlaps_or_leaves_the_caption_at_any_width() {
         in_a_window(|ui| {
             let mark = Mark::Move("somewhere/with a rather long name".to_owned());
-            for width in [150.0, 170.0, 250.0, 340.0, 420.0, 480.0, 640.0, 1200.0] {
+            for width in [
+                90.0, 150.0, 170.0, 250.0, 340.0, 420.0, 480.0, 640.0, 1200.0,
+            ] {
                 for name in [
                     "DSCF1234",
                     "a name that is much longer than cameras give them",
                 ] {
-                    let mut shown = caption(name, ["1/8000 s", "f/2.8", "ISO 12800"], true);
+                    // As narrow as the grid layout makes it, where the longest shutter speeds are cut.
+                    let shutter = if width < 100.0 { "1/800 s" } else { "1/8000 s" };
+                    let mut shown = caption(name, [shutter, "f/2.8", "ISO 12800"], true);
                     shown.mark = Some(&mark);
                     shown.zoom = Some("100%".to_owned());
                     let (rect, rooms) = rooms(ui, width, shown);
