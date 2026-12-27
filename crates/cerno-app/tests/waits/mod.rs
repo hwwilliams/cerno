@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 
 /// How long a wait goes on before the test fails. A test that passes never waits this long, so a
-/// longer limit costs nothing.
-pub const PATIENCE: Duration = Duration::from_secs(60);
+/// longer limit costs nothing. Moving or emptying the cache waits for the disk several times in a row,
+/// which can take most of a minute on a busy computer.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 /// The fewest frames that `until` draws before it gives up. A slow computer may draw only a few in
 /// `PATIENCE`, and some of what tests wait for takes time on the window's own clock.
