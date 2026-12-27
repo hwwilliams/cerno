@@ -26,7 +26,7 @@ A photo has at most one mark: delete, or one move target. It can also have stars
 | Stars | `xmp:Rating` | `1` to `5` (D-187). `0` means that the photo has no stars, even when the camera gave it some (D-188). While the photo has a delete mark, its stars are in `cerno:RatingBefore` |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating the photo had, from Cerno or another app, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a rating, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a rating, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there is a turn, a crop or a border that can't be read. A crop that another app has switched off doesn't count |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration once the sidecar has no rating (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |

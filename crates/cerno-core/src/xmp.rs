@@ -98,6 +98,16 @@ impl Field {
         Field::CropBottom,
     ];
 
+    /// Every field of the crop.
+    const CROP: [Field; 6] = [
+        Field::HasCrop,
+        Field::CropLeft,
+        Field::CropTop,
+        Field::CropRight,
+        Field::CropBottom,
+        Field::CropAngle,
+    ];
+
     /// The border's fields, in the order they are written.
     const BORDER: [Field; 5] = [
         Field::BorderColour,
@@ -251,6 +261,18 @@ impl Doc {
             return Some(SavedCrop::Tilted);
         }
         Crop::new(edges).map(SavedCrop::Straight)
+    }
+
+    /// Whether it has a crop that can't be read. One that another app has switched off can be, and it
+    /// counts as no crop.
+    fn has_damaged_crop(&self) -> bool {
+        let is_off = self.get(Field::HasCrop).map(str::trim) == Some("False");
+        !is_off && self.crop().is_none() && self.has_any(&Field::CROP)
+    }
+
+    /// Whether the sidecar holds something in these fields, whatever it is.
+    fn has_any(&self, fields: &[Field]) -> bool {
+        fields.iter().any(|field| self.get(*field).is_some())
     }
 
     fn border(&self) -> Option<Border> {
@@ -874,9 +896,11 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
         }
     };
     // Cerno's own fields stay while the photo has a mark, a turn, a crop or a border. They also stay
-    // while it has a border that can't be read, so clearing that one can delete the sidecar.
-    let border = Field::BORDER.into_iter().any(|f| doc.get(f).is_some());
-    let stays = after != Fields::default() || border && !matches!(change, Change::Border(_));
+    // while it has one that can't be read, so clearing that one can delete the sidecar.
+    let turn = !matches!(change, Change::Orientation(_)) && doc.has_any(&[Field::Orientation]);
+    let crop = !matches!(change, Change::Crop(_)) && doc.has_damaged_crop();
+    let border = !matches!(change, Change::Border(_)) && doc.has_any(&Field::BORDER);
+    let stays = after != Fields::default() || turn || crop || border;
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
         // Another app may have removed the mark, the turn or the crop that these were for.
@@ -2036,6 +2060,63 @@ mod tests {
             }
             assert_eq!(also.as_deref(), Some(damaged.as_str()));
         }
+    }
+
+    #[test]
+    fn a_sidecar_cerno_made_goes_once_a_damaged_crop_or_turn_is_cleared() {
+        let made = |change| with_change(None, change).unwrap().unwrap();
+        let cropped = made(Change::Crop(Some(crop([0.1, 0.05, 0.8, 0.95]))));
+        let damaged = |old: &str, new: &str| {
+            let xml = cropped.replace(old, new);
+            assert_ne!(xml, cropped);
+            (xml, Change::Crop(None))
+        };
+        let turned = made(Change::Orientation(Some(6)));
+        let cases = [
+            damaged(r#"crs:CropLeft="0.1""#, r#"crs:CropLeft="far left""#),
+            damaged(r#"crs:CropLeft="0.1""#, ""),
+            damaged(r#"crs:HasCrop="True""#, r#"crs:HasCrop="yes""#),
+            damaged(r#"crs:HasCrop="True""#, ""),
+            damaged(r#"crs:CropAngle="0""#, r#"crs:CropAngle="straight""#),
+            (turned.replace("\"6\"", "\"9\""), Change::Orientation(None)),
+            (
+                turned.replace("\"6\"", "\"on its side\""),
+                Change::Orientation(None),
+            ),
+        ];
+        for (xml, clear) in cases {
+            let read = fields(&xml).unwrap();
+            assert_eq!((read.crop, read.orientation), (None, None), "{xml}");
+            // Clearing any of the others keeps the marker, and what can't be read.
+            let mut left = xml;
+            for change in [
+                Change::Mark(None),
+                Change::Orientation(None),
+                Change::Crop(None),
+                Change::Border(None),
+            ] {
+                if std::mem::discriminant(&change) != std::mem::discriminant(&clear) {
+                    left = with_change(Some(&left), change).unwrap().unwrap();
+                    assert!(left.contains(r#"cerno:Created="True""#), "{left}");
+                }
+            }
+            assert_eq!(with_change(Some(&left), clear).unwrap(), None, "{left}");
+            // One that another app made is never deleted.
+            let other = left.replace(r#"cerno:Created="True""#, "");
+            assert!(with_change(Some(&other), clear).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn a_crop_that_is_switched_off_doesnt_keep_the_marker() {
+        let marked = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let off = marked.replace(
+            r#"rdf:about="""#,
+            r#"rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasCrop="False" crs:CropLeft="0.2""#,
+        );
+        let cleared = with_mark(Some(&off), None).unwrap().unwrap();
+        assert!(!cleared.contains("cerno:Created"), "{cleared}");
+        assert_eq!(with_crop(Some(&cleared), None).unwrap(), Some(cleared));
     }
 
     #[test]
