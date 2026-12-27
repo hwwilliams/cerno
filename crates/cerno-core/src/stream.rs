@@ -46,7 +46,7 @@ pub(crate) enum Update {
     Changed(Vec<Folder>, Vec<Change>),
     /// The files that may still be being written, in place of those sent before.
     Unsettled(HashSet<PathBuf>),
-    /// Not every change can be seen. Sent once at most.
+    /// Not every change can be seen. Sent once for each reason.
     Unwatched(Unwatched),
 }
 
@@ -135,7 +135,7 @@ impl Scan {
         }
     }
 
-    /// Why not every change can be seen, once.
+    /// Why not every change can be seen, once for each reason.
     pub fn take_unwatched(&mut self) -> Option<Unwatched> {
         self.scanned.unwatched.take()
     }
