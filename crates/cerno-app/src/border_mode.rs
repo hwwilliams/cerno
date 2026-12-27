@@ -232,7 +232,9 @@ impl BorderMode {
     ) -> (egui::Rect, egui::Rect, egui::Rect) {
         let size = (whole.size() - egui::Vec2::splat(2.0 * BAR_MARGIN)).max(egui::Vec2::ZERO);
         let most = (whole.height() * MOST_BAR - 2.0 * BAR_MARGIN).max(0.0);
-        let height = Lines::new(self, ui, size.x, photos).height().min(most);
+        let height = Lines::new(self, ui, egui::vec2(size.x, most), photos)
+            .height()
+            .min(most);
         let top = (whole.bottom() - height - 2.0 * BAR_MARGIN).max(whole.top());
         let (photo, bar) = whole.split_top_bottom_at_y(top);
         (photo, bar, bar.shrink(BAR_MARGIN))
@@ -243,7 +245,7 @@ impl BorderMode {
     /// button pressed at its end.
     pub fn bar(&mut self, ui: &mut egui::Ui, has_saved: bool, photos: usize) -> Option<BarButton> {
         let bar = ui.available_rect_before_wrap();
-        let lines = Lines::new(self, ui, bar.width(), photos);
+        let lines = Lines::new(self, ui, bar.size(), photos);
         let mut pressed = None;
         self.focus = None;
         let bottom = bar.bottom() - lines.actions_height;
@@ -340,7 +342,7 @@ impl BorderMode {
                     // Otherwise a saved width that's between two steps would change by itself.
                     .clamping(egui::SliderClamping::Edits)
                     .show_value(false);
-                let slider = ui.add(slider);
+                let slider = look::slider(ui, slider);
                 if slider.changed() {
                     self.set_width(percent);
                 }
@@ -515,9 +517,17 @@ fn level_slider(ui: &mut egui::Ui, levels: &mut [f32; 3], which: usize) -> egui:
         .step_by(1.0)
         .clamping(egui::SliderClamping::Edits)
         .show_value(false);
-    let slider = ui.add(slider);
+    let slider = look::slider(ui, slider);
     if slider.changed() {
         levels[which] = shown / most;
+        let [_, saturation, brightness] = levels;
+        // White, greys and black look the same in every hue. So a hue picked for one gives it a colour.
+        if which == 0 && *saturation == 0.0 {
+            *saturation = 1.0;
+        }
+        if which == 0 && *brightness == 0.0 {
+            *brightness = 1.0;
+        }
     }
     slider
 }
@@ -565,7 +575,8 @@ struct Lines {
     /// Each part from the top left of the settings, in the order that Tab goes through them.
     settings: Vec<(Part, egui::Rect)>,
     settings_height: f32,
-    /// The buttons at the end. They're in the settings' last row when they fit there. Otherwise they have
+    /// The buttons at the end. They're in the settings' last row when they fit there and the settings don't
+    /// scroll. Otherwise they have
     /// rows of their own under it, which stay in view when the settings scroll.
     actions: Vec<(Part, egui::Rect)>,
     /// The height of those rows, or 0.
@@ -573,7 +584,9 @@ struct Lines {
 }
 
 impl Lines {
-    fn new(mode: &BorderMode, ui: &egui::Ui, width: f32, photos: usize) -> Lines {
+    /// The lines for a bar as wide as `room`, and at most as high.
+    fn new(mode: &BorderMode, ui: &egui::Ui, room: egui::Vec2, photos: usize) -> Lines {
+        let width = room.x;
         let gap = ui.spacing().item_spacing.x;
         let text = |name: &str| look::text_width(ui, name, egui::TextStyle::Body).ceil();
         let button = |name: &str| look::button_width(ui, name).ceil();
@@ -638,7 +651,9 @@ impl Lines {
             (Part::Action(BarButton::Save), save),
         ];
         let settings_height = flow.at.y + flow.row;
-        let is_beside = flow.at.x + GROUP_GAP + flow.width_of(&ends) <= width;
+        // Not where the settings scroll. The bar is as high as they are otherwise, but for rounding.
+        let is_beside = flow.at.x + GROUP_GAP + flow.width_of(&ends) <= width
+            && settings_height <= room.y + 0.5;
         let mut actions = Vec::new();
         let mut own = Flow {
             at: egui::Pos2::ZERO,
@@ -838,6 +853,74 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_buttons_at_the_end_stay_in_view_at_any_size() {
+        let mut mode = mode(None);
+        mode.picker = Some(Picker::new(WHITE));
+        let mut harness = window([700.0, 400.0], mode, 1);
+        for width in (220..=720).step_by(20) {
+            for height in [200, 300, 340, 380, 420, 480] {
+                harness.set_size(egui::vec2(width as f32, height as f32));
+                harness.run();
+                let [_, bar] = harness.state().split;
+                for name in [REMOVE, CANCEL, SAVE] {
+                    let rect = harness.get_by_label(name).rect();
+                    let at = format!("{name} at {rect:?} in {bar:?}, {width} x {height}");
+                    assert!(bar.expand(0.5).contains_rect(rect), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_slider_with_the_focus_has_a_blue_outline() {
+        let mut harness = window([1000.0, 600.0], mode(None), 1);
+        click(&mut harness, OTHER);
+        for name in LEVELS.into_iter().chain(["Width: 4%"]) {
+            let slider = harness.get_by_role_and_label(egui::Role::Slider, name);
+            let rect = slider.rect();
+            slider.focus();
+            for has_focus in [true, false] {
+                harness.run();
+                let picture = harness.render().unwrap();
+                let is_blue = |x, y| {
+                    // The devices that tests draw on round a colour in their own way.
+                    let pixel = picture.get_pixel(x, y).0.into_iter();
+                    let mut parts = pixel.zip(look::HERE.to_array());
+                    parts.all(|(part, wanted)| part.abs_diff(wanted) <= 3)
+                };
+                // The outline's top edge is somewhere at the slider's.
+                let across = rect.left() as u32 + 5..rect.right() as u32 - 5;
+                let top = rect.top() as u32;
+                let has_outline = (top - 3..top + 3).any(|y| across.clone().all(|x| is_blue(x, y)));
+                assert_eq!(has_outline, has_focus, "{name}");
+                harness.get_by_label("Black").focus();
+            }
+        }
+    }
+
+    #[test]
+    fn a_hue_gives_white_grey_and_black_a_colour() {
+        for grey in [WHITE, [90; 3], BLACK] {
+            let mut harness = window([1000.0, 600.0], mode(Some(with_colour(grey))), 1);
+            click(&mut harness, OTHER);
+            let hue = harness.get_by_role_and_label(egui::Role::Slider, "Hue");
+            let at = hue.rect().center();
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.run();
+            // The middle of the rail.
+            let [red, green, blue] = harness.state().mode.border.colour;
+            let most = if grey == BLACK { 255 } else { grey[0] };
+            assert!(
+                red < 20 && green.abs_diff(blue) < 12,
+                "{red} {green} {blue}"
+            );
+            assert!(blue.abs_diff(most) < 12, "{red} {green} {blue}");
         }
     }
 
