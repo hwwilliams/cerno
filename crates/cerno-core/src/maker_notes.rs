@@ -123,6 +123,8 @@ impl Entry<'_> {
         let values = self.value.chunks_exact(value_size(self.kind)?);
         for (number, value) in numbers.iter_mut().zip(values) {
             *number = match (self.kind, value) {
+                (1, &[a]) => a.into(),
+                (6, &[a]) => a.cast_signed().into(),
                 (3, &[a, b]) => u16::from_le_bytes([a, b]).into(),
                 (4, &[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]).into(),
                 (8, &[a, b]) => i16::from_le_bytes([a, b]).into(),
