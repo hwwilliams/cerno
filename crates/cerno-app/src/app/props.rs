@@ -11,6 +11,8 @@ use std::fs;
 
 use proptest::prelude::*;
 
+use cerno_core::Mark;
+
 use super::*;
 use crate::marks::{
     self,

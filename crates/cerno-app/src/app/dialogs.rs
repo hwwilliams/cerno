@@ -12,7 +12,6 @@ use crate::export_dialog;
 use crate::installing::Offer;
 use crate::key_list::COMMAND_Z;
 use crate::list;
-use crate::look;
 use crate::other_apps::Action;
 use crate::photo_menu::{Entry, Picked};
 use crate::run;
@@ -225,16 +224,6 @@ impl App {
                 // It isn't known which photos went, so everything is read afresh.
                 self.open(root.clone());
             }
-        }
-    }
-
-    /// Shows `text` in place of the photos, and logs it the first time it shows (D-150).
-    pub(super) fn warning_page(&self, ui: &mut egui::Ui, text: String) {
-        look::warning_page(ui, &text);
-        let mut logged = self.page_logged.borrow_mut();
-        if logged.as_deref() != Some(text.as_str()) {
-            log::warn!("{text}");
-            *logged = Some(text);
         }
     }
 
