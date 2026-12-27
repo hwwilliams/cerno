@@ -361,6 +361,8 @@ pub struct App {
     /// opened.
     all_marks: bool,
     notice: Notice,
+    /// What was last said about changes that can't be seen.
+    unwatched: String,
     /// The warning that says how the last Cerno ended (D-159).
     crash_warning: CrashWarning,
     /// This Cerno's marker, which a normal close marks closed (D-156).
@@ -501,6 +503,7 @@ impl App {
             more_marked: None,
             all_marks: false,
             notice: Notice::default(),
+            unwatched: String::new(),
             crash_warning: CrashWarning::default(),
             marker: None,
             flash: Flash::default(),
@@ -773,7 +776,9 @@ impl App {
             self.marks.forget(&others);
         }
         if let Some(why) = scan.take_unwatched() {
-            self.notice.warn(list::unwatched(&why));
+            // The last one may say otherwise about trying again.
+            let text = list::unwatched(&why);
+            self.notice.warn_again(&mut self.unwatched, text);
         }
         if !self.stale && !self.picked_folder {
             return;
@@ -1026,7 +1031,9 @@ impl App {
         let is_listed = (self.scan.as_ref()).is_some_and(|scan| scan.scanned().is_listed());
         is_listed
             && self.selected_folder().is_none_or(|folder| {
-                (folder.error()).is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                // A file has taken the place of a folder when it's the second.
+                let gone = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+                (folder.error()).is_some_and(|e| gone.contains(&e.kind()))
             })
     }
 

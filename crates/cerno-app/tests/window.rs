@@ -632,7 +632,10 @@ fn the_open_folder_counts_as_gone_once_one_above_it_is_renamed() {
     let above = tmp.path().join("above");
     let mut harness = open(&above.join("open"));
     fs::rename(&above, tmp.path().join("other")).unwrap();
+    // The system gives another error with a file there.
+    fs::write(&above, "").unwrap();
     wait_for_text(&mut harness, "This folder isn't there any more.");
+    fs::remove_file(&above).unwrap();
     fs::rename(tmp.path().join("other"), &above).unwrap();
     wait_for_text(&mut harness, "a  ·");
 }
