@@ -1,7 +1,7 @@
-//! Loads the current photo's picture and its neighbours' in the background, at the size of the
-//! space they're shown in (D-02, D-97, D-107).
+//! Loads the pictures on screen and their neighbours' in the background, at the size of the space
+//! they're shown in (D-02, D-97, D-107). Side by side has two on screen, and the other views one.
 //!
-//! Each frame, the view says which photos it wants, the current one first. The ones not loaded
+//! Each frame, the view says which photos it wants, those on screen first. The ones not loaded
 //! yet go in a queue, which is replaced each time, so stepping quickly never builds up a backlog.
 //! Pictures no longer wanted are dropped, and so are those past the memory limit. A space that
 //! grows loads the picture again, larger. Raws are developed by a worker of their own, since one
@@ -19,14 +19,14 @@ use eframe::egui;
 use crate::clipped::{self, SeeThrough};
 use crate::generations::Generations;
 
-/// The most memory the pictures take, though the current photo's is always kept (D-107). A photo
+/// The most memory the pictures take, though those on screen are always kept (D-107). A photo
 /// from the X100VI takes 159 MB at 100%.
 const MOST_BYTES: usize = 800 << 20;
 
 /// How many pictures load at a time. Each takes a core, and up to about 150 MB while it loads.
 const LOADERS: usize = 4;
 
-/// The pictures of the current photo and its neighbours, loaded in the background.
+/// The pictures of the photos on screen and their neighbours, loaded in the background.
 pub struct Picture {
     ctx: egui::Context,
     shared: Arc<Shared>,
@@ -34,8 +34,10 @@ pub struct Picture {
     #[cfg(test)]
     send: mpsc::Sender<Done>,
     done: mpsc::Receiver<Done>,
-    /// The photos last asked for, and the size of each. The current one is first.
+    /// The photos last asked for, and the size of each. Those on screen are first.
     wanted: Vec<(PathBuf, Size)>,
+    /// How many of them are on screen.
+    on_screen: usize,
     loaded: HashMap<PathBuf, Loaded>,
     /// The photos whose raw wouldn't develop, so it isn't tried again each frame.
     undevelopable: HashSet<PathBuf>,
@@ -234,6 +236,7 @@ impl Picture {
             send,
             done,
             wanted: Vec::new(),
+            on_screen: 0,
             loaded: HashMap::new(),
             undevelopable: HashSet::new(),
             sharpen: true,
@@ -320,7 +323,7 @@ impl Picture {
                 kind == Kind::Develop && image.preview.is_some_and(|p| wanted <= p);
             let raw_next = kind == Kind::Load
                 && image.preview.is_some_and(|p| wanted > p)
-                && self.wanted.first().is_some_and(|w| w.0 == key)
+                && (self.wanted.iter().take(self.on_screen)).any(|w| w.0 == key)
                 && !self.undevelopable.contains(&key);
             if shown.is_some_and(|l| {
                 l.serves(wanted)
@@ -357,24 +360,26 @@ impl Picture {
         }
     }
 
-    /// Asks for the pictures of `photos`, the current photo first, then the others by how soon
-    /// they're needed. Loads each one unless the one loaded already serves, or one that will is on
-    /// its way. Drops the pictures of all other photos, and stops before the first photo that
-    /// would take the pictures past `MOST_BYTES`. Each photo comes once.
+    /// Asks for the pictures of `photos`. The first ones, as many as are `on_screen`, start with the
+    /// current photo. The others follow by how soon they're needed. Loads each one unless the one
+    /// loaded already serves, or one that will is on its way. Drops the pictures of all other photos,
+    /// and stops before the first photo off screen that would take the pictures past `MOST_BYTES`.
+    /// Each photo comes once.
     ///
-    /// When the current photo has only a RAF and is wanted bigger than its preview, it gets the
+    /// When a photo on screen has only a RAF and is wanted bigger than its preview, it gets the
     /// preview first and then its developed raw. The others get no more than the preview.
-    pub fn want(&mut self, photos: &[Wanted]) {
+    pub fn want(&mut self, photos: &[Wanted], on_screen: usize) {
         // No bigger than the GPU can hold in one texture.
         let most = self.ctx.input(|i| i.max_texture_side);
         let most = u32::try_from(most).unwrap_or(u32::MAX).max(1);
         self.wanted.clear();
+        self.on_screen = on_screen;
         let mut bytes = 0_usize;
         for (i, &Wanted { key, size, .. }) in photos.iter().enumerate() {
             let within = size.within.map(|side| side.clamp(1, most));
             let size = Size { within, ..size };
-            bytes = bytes.saturating_add(self.bytes(key, size, i == 0));
-            if bytes > MOST_BYTES && !self.wanted.is_empty() {
+            bytes = bytes.saturating_add(self.bytes(key, size, i < on_screen));
+            if bytes > MOST_BYTES && i >= on_screen {
                 break;
             }
             self.wanted.push((key.to_path_buf(), size));
@@ -389,8 +394,11 @@ impl Picture {
         let slot = &mut *slot;
         slot.load.clear();
         slot.develop = None;
+        // Whether a photo on screen has no picture yet. Its raw goes before those of the photos after it.
+        let mut waits = false;
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
             let Some(loaded) = self.up_to_date(key) else {
+                waits = true;
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -402,7 +410,7 @@ impl Picture {
             // The preview's long side, when more than that is wanted.
             let raw_past = loaded.preview.filter(|&p| long > p);
             let load = raw_past.unwrap_or(long);
-            let develop = i == 0 && raw_past.is_some() && !self.undevelopable.contains(key);
+            let develop = i < on_screen && raw_past.is_some() && !self.undevelopable.contains(key);
             // A raw already developed stays when it's better than the preview. A far bigger or
             // outdated one does too when the right one is coming, since the preview would only
             // take its place for a moment. An outdated one stays too when its preview won't load.
@@ -414,7 +422,8 @@ impl Picture {
                 let job = self.job(slot, key, photo, Size::long_side(load), Kind::Load);
                 slot.load.extend(job);
             }
-            if develop {
+            // One at a time, the current photo's first. A frame after that has begun asks for the other.
+            if develop && !waits && slot.develop.is_none() {
                 slot.develop = self.job(slot, key, photo, Size::long_side(long), Kind::Develop);
             }
         }
@@ -427,7 +436,7 @@ impl Picture {
     /// The memory `key`'s picture takes at `size`. One that serves already counts as it is. Until
     /// its shape is known it counts as filling the space, or as the biggest picture Cerno loads
     /// when the space is bigger than that.
-    fn bytes(&self, key: &Path, size: Size, current: bool) -> usize {
+    fn bytes(&self, key: &Path, size: Size, on_screen: bool) -> usize {
         let pixels = |[width, height]: [usize; 2]| width.saturating_mul(height);
         let pixels = match self.loaded.get(key) {
             None => pixels(size.within.map(|side| side as usize)).min(MOST_PIXELS),
@@ -435,10 +444,10 @@ impl Picture {
                 None => 0,
                 Some(texture) => {
                     let long = size.long(loaded.full);
-                    // A neighbour gets no more than its preview, or keeps a raw it has already.
-                    let preview = loaded.preview.filter(|_| !current);
+                    // One off screen gets no more than its preview, or keeps a raw it has already.
+                    let preview = loaded.preview.filter(|_| !on_screen);
                     let load = long.min(preview.unwrap_or(long)) as usize;
-                    if loaded.serves(long) || (!current && loaded.outranks(load, long)) {
+                    if loaded.serves(long) || (!on_screen && loaded.outranks(load, long)) {
                         pixels(texture.resolution())
                     } else {
                         let (width, height) = (loaded.full.0 as usize, loaded.full.1 as usize);
@@ -527,7 +536,7 @@ impl Picture {
     }
 
     /// Sets whether a raw is sharpened as it's developed. When that changes, a developed raw stays
-    /// until the current photo's is made again, or a neighbour's preview has loaded. The pictures
+    /// until that of a photo on screen is made again, or a neighbour's preview has loaded. The pictures
     /// made from JPEGs stay.
     pub fn sharpen_raws(&mut self, sharpen: bool) {
         if self.sharpen == sharpen {
@@ -688,17 +697,22 @@ mod tests {
     /// Asks for one photo alone.
     fn want(picture: &mut Picture, key: &Path, photo: &Photo, long: u32) {
         let size = px(long);
-        picture.want(&[Wanted { key, photo, size }]);
+        picture.want(&[Wanted { key, photo, size }], 1);
     }
 
     /// Asks for all these photos, the first as the current one, at `long` px.
     fn want_all(picture: &mut Picture, photos: &[(PathBuf, Photo)], long: u32) {
+        want_with(picture, photos, long, 1);
+    }
+
+    /// The same, with this many of them on screen.
+    fn want_with(picture: &mut Picture, photos: &[(PathBuf, Photo)], long: u32, on_screen: usize) {
         let size = px(long);
         let wanted: Vec<_> = photos
             .iter()
             .map(|(key, photo)| Wanted { key, photo, size })
             .collect();
-        picture.want(&wanted);
+        picture.want(&wanted, on_screen);
     }
 
     /// Whether a picture is waiting for a worker.
@@ -733,6 +747,18 @@ mod tests {
             pixels: egui::ColorImage::filled(s, egui::Color32::RED),
             full: (4000, 3000),
             preview,
+            orientation: 1,
+        });
+        picture.send.send(Done { asked, image }).unwrap();
+        picture.poll();
+    }
+
+    /// The same, for a photo whose developed raw is past the memory limit by itself.
+    fn finish_huge(picture: &mut Picture, asked: Asked) {
+        let image = Some(Image {
+            pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
+            full: (30_000, 30_000),
+            preview: Some(4),
             orientation: 1,
         });
         picture.send.send(Done { asked, image }).unwrap();
@@ -993,12 +1019,12 @@ mod tests {
                 },
             ]
         };
-        picture.want(&near(1500));
+        picture.want(&near(1500), 1);
         assert_eq!(&take(&picture).key, b);
         assert!(!waiting(&picture), "a's preview would be dropped");
         assert_eq!(picture.bytes(a, px(1500), false), 1000 * 750 * 4);
         // Zoomed out, the raw is far too big, and the preview takes its place.
-        picture.want(&near(450));
+        picture.want(&near(450), 1);
         let wanted: Vec<_> = [take(&picture), take(&picture)].into();
         assert_eq!((&wanted[1].key, wanted[1].size), (a, px(400)));
         assert_eq!(picture.bytes(a, px(450), false), 400 * 300 * 4);
@@ -1366,6 +1392,41 @@ mod tests {
         assert_eq!(size(&picture, &a.0), Some([1000, 750]));
     }
 
+    #[test]
+    fn both_photos_on_screen_get_their_raws_the_current_one_first() {
+        let photos = ["a", "b", "c"].map(fake);
+        let mut picture = idle();
+        let ask = |picture: &mut Picture| want_with(picture, &photos, 1000, 2);
+        ask(&mut picture);
+        let previews = photos.each_ref().map(|(key, _)| {
+            let preview = take(&picture);
+            assert_eq!((&preview.key, preview.kind), (key, Kind::Load));
+            preview
+        });
+        // The current photo's preview comes last, and its raw still goes first.
+        for preview in previews.into_iter().rev() {
+            ask(&mut picture);
+            assert!(!waiting(&picture));
+            finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
+        }
+        let raws = [0, 1].map(|i| {
+            ask(&mut picture);
+            let raw = take(&picture);
+            assert_eq!((&raw.key, raw.kind), (&photos[i].0, Kind::Develop));
+            assert!(!waiting(&picture));
+            raw
+        });
+        ask(&mut picture);
+        assert!(!waiting(&picture), "c isn't on screen");
+        for raw in raws {
+            finish_raf(&mut picture, raw, Some([1000, 750]), Some(400));
+        }
+        ask(&mut picture);
+        let sizes = photos.each_ref().map(|(key, _)| size(&picture, key));
+        assert_eq!(sizes, [[1000, 750], [1000, 750], [400, 300]].map(Some));
+        assert!(!waiting(&picture));
+    }
+
     /// Pictures with one photo's raw developed at `long` px, past its preview of 400 px.
     fn developed(key: &Path, photo: &Photo, long: u32) -> Picture {
         let mut picture = idle();
@@ -1546,7 +1607,7 @@ mod tests {
                     photo: &photos[i].1,
                     size,
                 });
-                picture.want(&near);
+                picture.want(&near, 1);
             };
             for _ in 0..random(100) {
                 match random(11) {
@@ -1627,17 +1688,25 @@ mod tests {
         // The current photo is loaded however big it is.
         let asked = take(&picture);
         assert_eq!(asked.key, photos[0].0);
-        let image = Image {
-            pixels: egui::ColorImage::filled([4, 4], egui::Color32::RED),
-            full: (30_000, 30_000),
-            preview: Some(4),
-            orientation: 1,
-        };
-        let image = Some(image);
-        picture.send.send(Done { asked, image }).unwrap();
-        picture.poll();
+        finish_huge(&mut picture, asked);
         want_all(&mut picture, &photos, u32::MAX);
         assert_eq!(picture.wanted.len(), 1);
+        assert_eq!(take(&picture).kind, Kind::Develop);
+    }
+
+    #[test]
+    fn both_photos_on_screen_load_however_big_they_are() {
+        let photos = ["a", "b", "c"].map(fake);
+        let mut picture = idle_with_textures(usize::MAX);
+        want_with(&mut picture, &photos, u32::MAX, 2);
+        for (key, _) in &photos[..2] {
+            let asked = take(&picture);
+            assert_eq!(&asked.key, key);
+            finish_huge(&mut picture, asked);
+        }
+        want_with(&mut picture, &photos, u32::MAX, 2);
+        let keys: Vec<_> = picture.wanted.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, [&photos[0].0, &photos[1].0]);
         assert_eq!(take(&picture).kind, Kind::Develop);
     }
 
@@ -1671,7 +1740,7 @@ mod tests {
         ] {
             let ask = |picture: &mut Picture, size| {
                 let (key, photo) = (&a, &pa);
-                picture.want(&[Wanted { key, photo, size }]);
+                picture.want(&[Wanted { key, photo, size }], 1);
             };
             let zoom = Size {
                 within: [u32::MAX; 2],
@@ -1743,7 +1812,7 @@ mod tests {
         assert_eq!(bytes(&picture, a, 1000, true), 0);
         // With no photo to show, everything goes.
         want(&mut picture, b, pb, 100);
-        picture.want(&[]);
+        picture.want(&[], 0);
         assert!(picture.loaded.is_empty() && !waiting(&picture));
     }
 
