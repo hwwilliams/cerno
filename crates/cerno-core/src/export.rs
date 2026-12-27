@@ -510,6 +510,7 @@ fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::border::{bounds, choices};
     use crate::capture::text;
     use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
@@ -519,7 +520,6 @@ mod tests {
         camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
     use crate::recipe::tests::notes;
-    use crate::recipe::{Recipe, RecipeSettings};
     use crate::settings::ShutterUnit;
     use crate::sidecar::tests::names;
     use crate::thumb::Turn;
@@ -1123,17 +1123,6 @@ mod tests {
         (header.width, header.height)
     }
 
-    /// What Settings gives the text of a border, with a recipe that `bordered` matches.
-    fn choices() -> WordChoices {
-        WordChoices {
-            shutter_unit: ShutterUnit::S,
-            recipes: vec![Recipe {
-                name: "LECIA X".into(),
-                settings: RecipeSettings::from_notes(&notes(&[], &[])).unwrap(),
-            }],
-        }
-    }
-
     /// A made-up camera JPEG, `corner` turned by `orientation`, with the shot details that a border can
     /// show.
     fn shot(width: usize, height: usize, orientation: u16) -> Vec<u8> {
@@ -1154,42 +1143,15 @@ mod tests {
         )
     }
 
-    const ALL_TEXT: BorderText = BorderText {
-        camera: true,
-        exposure: true,
-        recipe_name: true,
-        film: true,
-        recipe_settings: true,
-        date: true,
-        file_name: true,
-    };
-
     fn border(width: f64, shape: BorderShape, layout: BorderLayout, text: BorderText) -> Border {
         Border::new([255; 3], width, shape, layout, text).unwrap()
     }
 
     fn with_border(long: Option<u32>) -> Export {
         Export {
-            border: Some(choices()),
+            border: Some(choices(ShutterUnit::S)),
             ..sized(long, false)
         }
-    }
-
-    /// The first and last column and row of `rgb` with a pixel that `is`.
-    fn bounds(rgb: &Rgb, is: impl Fn([u8; 3]) -> bool) -> [u32; 4] {
-        let mut found = [u32::MAX, u32::MAX, 0, 0];
-        for (i, px) in rgb.pixels.as_chunks::<3>().0.iter().enumerate() {
-            let (x, y) = (i as u32 % rgb.width, i as u32 / rgb.width);
-            if is(*px) {
-                found = [
-                    found[0].min(x),
-                    found[1].min(y),
-                    found[2].max(x),
-                    found[3].max(y),
-                ];
-            }
-        }
-        found
     }
 
     /// Whether a pixel is as dark as the letters on white, which the photo's own colours aren't.
@@ -1210,10 +1172,11 @@ mod tests {
             let p = photo(dir.path(), &[("a.jpg", shot(900, 600, orientation))]);
             crate::write_crop(&p, crop).unwrap();
             for layout in BorderLayout::ALL {
-                let border = border(0.04, BorderShape::Even, layout, ALL_TEXT);
+                let border = border(0.04, BorderShape::Even, layout, BorderText::ALL);
                 crate::write_border(&p, Some(border)).unwrap();
                 let case = format!("{layout:?} {shape:?}");
-                let full = super::full_size(&p, false, true, Some(&choices())).unwrap();
+                let full =
+                    super::full_size(&p, false, true, Some(&choices(ShutterUnit::S))).unwrap();
                 assert_eq!(full.picture, shape, "{case}");
 
                 let mut texts = Vec::new();
@@ -1311,7 +1274,7 @@ mod tests {
         };
         let e = export_picture(&p, &only_border).unwrap_err();
         assert!(e.to_string().contains("border aren't known"), "{e}");
-        assert!(super::full_size(&p, false, false, Some(&choices())).is_err());
+        assert!(super::full_size(&p, false, false, Some(&choices(ShutterUnit::S))).is_err());
     }
 
     #[test]

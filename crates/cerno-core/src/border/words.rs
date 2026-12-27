@@ -47,34 +47,23 @@ impl BorderWords {
     /// out.
     pub fn of(photo: &Photo, text: BorderText, choices: &WordChoices) -> BorderWords {
         let details = shot_details(photo).unwrap_or_default();
-        let recipe = (details.recipe.as_ref())
-            .and_then(|settings| Recipe::matching(choices.recipes.iter(), settings));
-        // `clean` leaves out a name that's empty.
-        let recipe_name = recipe.map(|recipe| recipe.name.as_str());
-        let file_name = photo.base().to_string_lossy();
-        BorderWords::new(
-            text,
-            &details,
-            recipe_name,
-            &file_name,
-            choices.shutter_unit,
-        )
+        BorderWords::new(text, &details, &photo.base().to_string_lossy(), choices)
     }
 
-    /// The details that `text` picks. `recipe_name` is the name of the film recipe that the photo
-    /// matches, and `file_name` has no extension. The shutter speed is written in `unit` (D-178).
+    /// The details that `text` picks. `file_name` has no extension.
     pub fn new(
         text: BorderText,
         details: &ShotDetails,
-        recipe_name: Option<&str>,
         file_name: &str,
-        unit: ShutterUnit,
+        choices: &WordChoices,
     ) -> BorderWords {
         let words = |on: bool, words: Option<&str>| words.filter(|_| on).and_then(clean);
+        let recipe = (details.recipe.as_ref())
+            .and_then(|settings| Recipe::matching(choices.recipes.iter(), settings));
         let exposure = [
             details.focal_length_text(),
             details.aperture_text(),
-            details.shutter_text(unit),
+            details.shutter_text(choices.shutter_unit),
             details.iso_text(),
         ];
         let settings = (details.recipe.as_ref())
@@ -87,7 +76,7 @@ impl BorderWords {
             exposure: (exposure.into_iter().flatten())
                 .filter(|_| text.exposure)
                 .collect(),
-            recipe_name: words(text.recipe_name, recipe_name),
+            recipe_name: words(text.recipe_name, recipe.map(|recipe| recipe.name.as_str())),
             film: words(text.film, details.film_simulation.as_deref()),
             settings: settings.unwrap_or_default(),
             date: words(text.date, date.as_deref()),
@@ -97,13 +86,24 @@ impl BorderWords {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::recipe::RecipeSettings;
     use crate::recipe::tests::notes;
 
+    /// The choices with a recipe that a photo with the usual maker notes matches.
+    pub(crate) fn choices(shutter_unit: ShutterUnit) -> WordChoices {
+        WordChoices {
+            shutter_unit,
+            recipes: vec![Recipe {
+                name: "LECIA X".into(),
+                settings: RecipeSettings::from_notes(&notes(&[], &[])).unwrap(),
+            }],
+        }
+    }
+
     fn words(text: BorderText, details: &ShotDetails) -> BorderWords {
-        BorderWords::new(text, details, Some("LECIA X"), "DSCF0042", ShutterUnit::Sec)
+        BorderWords::new(text, details, "DSCF0042", &choices(ShutterUnit::Sec))
     }
 
     fn details() -> ShotDetails {
@@ -151,9 +151,8 @@ mod tests {
         let bare = BorderWords::new(
             BorderText::ALL,
             &ShotDetails::default(),
-            None,
             "a\nb",
-            ShutterUnit::S,
+            &choices(ShutterUnit::S),
         );
         let name = BorderWords {
             file_name: Some("a b".into()),
