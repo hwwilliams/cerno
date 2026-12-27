@@ -33,12 +33,14 @@ const SETTLE: Duration = Duration::from_secs(1);
 /// The longest that changes are gathered.
 const GATHER_MOST: Duration = Duration::from_secs(2);
 
-/// How long until the folders that can't be read are tried again. It doubles with each try, up to
-/// `RETRY_MOST`, so one that stays locked costs next to nothing. After a try that took long, as on a
-/// network drive that stopped answering, it's longer, so other changes still get their turn.
+/// How long until the folders that can't be read or watched are tried again. It doubles with each
+/// try, up to `RETRY_MOST`, so one that stays locked costs next to nothing. After a try that took
+/// long, as on a network drive that stopped answering, it's longer, so other changes still get their
+/// turn.
 const RETRY: Duration = Duration::from_secs(1);
 
-/// The longest until the folders that can't be read are tried again, unless a try takes long.
+/// The longest until the folders that can't be read or watched are tried again, unless a try takes
+/// long.
 const RETRY_MOST: Duration = Duration::from_secs(30);
 
 /// How far the clock of a file system may be behind, for telling what changed since the scan began.
@@ -95,8 +97,13 @@ pub(crate) fn run(root: &Path, out: &Out, send: Sender<Message>, heard: &Receive
 /// The system's watch on the tree's folders.
 struct Watching {
     root: PathBuf,
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<Box<dyn Watcher>>,
+    /// Why the first folder that failed can't be watched, or none can.
     failed: Option<String>,
+    /// The system's limit is reached, so no other folder can be watched either.
+    full: bool,
+    /// The folders that can't be watched, each for a reason of its own.
+    unwatched: Failing,
     /// Which folder was at each path when it was last listed.
     ids: HashMap<PathBuf, Id>,
     /// The numbers of the drives the tree is on.
@@ -126,20 +133,18 @@ impl Watching {
             }
         };
         match RecommendedWatcher::new(hear, config) {
-            Ok(watcher) => Watching::with(root, Some(watcher), None),
+            Ok(watcher) => Watching::with(root, Some(Box::new(watcher)), None),
             Err(e) => Watching::with(root, None, failure(&e)),
         }
     }
 
-    fn with(
-        root: PathBuf,
-        watcher: Option<RecommendedWatcher>,
-        failed: Option<String>,
-    ) -> Watching {
+    fn with(root: PathBuf, watcher: Option<Box<dyn Watcher>>, failed: Option<String>) -> Watching {
         Watching {
             root,
             watcher,
             failed,
+            full: false,
+            unwatched: Failing::new(),
             ids: HashMap::new(),
             drives: HashSet::new(),
             network: false,
@@ -159,17 +164,10 @@ impl Watching {
     /// On macOS, a watch on the top folder covers the whole tree and stays.
     fn add(&mut self, folder: &Path) -> bool {
         let known = self.ids.contains_key(folder);
-        let mode = match cfg!(target_os = "macos") {
-            true if known || folder != self.root => None,
-            true => Some(RecursiveMode::Recursive),
-            false => Some(RecursiveMode::NonRecursive),
-        };
-        // Once one failed, as when the system's limit is reached, the others would too.
-        if self.failed.is_none()
-            && let (Some(watcher), Some(mode)) = (&mut self.watcher, mode)
-            && let Err(e) = watcher.watch(folder, mode)
-        {
-            self.failed = failure(&e);
+        let covered = cfg!(target_os = "macos") && (known || folder != self.root);
+        // One that failed waits for `try_again`, which says that its changes have to be looked for.
+        if !covered && !self.unwatched.folders.contains_key(folder) {
+            self.watch(folder);
         }
         let Some(id) = Id::of(folder) else {
             return false;
@@ -181,8 +179,47 @@ impl Watching {
         old.is_some_and(|old| old != id)
     }
 
+    /// Asks the system to watch `folder`, and keeps it to try again when that fails. Gives false
+    /// then.
+    fn watch(&mut self, folder: &Path) -> bool {
+        let Some(watcher) = self.watcher.as_mut().filter(|_| !self.full) else {
+            return false;
+        };
+        let mode = match cfg!(target_os = "macos") {
+            true => RecursiveMode::Recursive,
+            false => RecursiveMode::NonRecursive,
+        };
+        let error = watcher.watch(folder, mode).err();
+        let Some((why, is_limit)) = error.and_then(|e| Some((failure(&e)?, is_limit(&e)))) else {
+            self.unwatched.remove(folder);
+            return true;
+        };
+        self.failed.get_or_insert_with(|| why.clone());
+        if is_limit {
+            self.full = true;
+            self.unwatched = Failing::new();
+        } else {
+            self.unwatched.insert(folder, why);
+        }
+        false
+    }
+
+    /// Tries the folders that can't be watched again, when it's time. Gives those that no longer
+    /// fail, since anything may have changed there meanwhile.
+    fn try_again(&mut self) -> Vec<PathBuf> {
+        if !self.unwatched.is_due() {
+            return Vec::new();
+        }
+        let began = Instant::now();
+        let mut folders: Vec<PathBuf> = self.unwatched.folders.keys().cloned().collect();
+        folders.retain(|folder| self.watch(folder));
+        self.unwatched.back_off(began.elapsed());
+        folders
+    }
+
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
+        self.unwatched.remove(folder);
         if let Some(watcher) = &mut self.watcher
             && !cfg!(target_os = "macos")
         {
@@ -205,6 +242,12 @@ fn failure(error: &notify::Error) -> Option<String> {
         }
         _ => Some(error.to_string()),
     }
+}
+
+/// Whether the system's limit on watched folders is reached. On Linux, `notify` makes this of the
+/// system's "no space left" (ENOSPC).
+fn is_limit(error: &notify::Error) -> bool {
+    matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
 }
 
 /// What an event says, without the hidden files and folders (D-73, D-74).
@@ -346,10 +389,10 @@ impl Files {
     }
 }
 
-/// The folders that can't be read. Nothing may be heard when they can be read again, so they're tried
-/// again after a while, all at once.
-struct Unread {
-    /// Why each can't be read, as sent.
+/// The folders that can't be read, or those that can't be watched. Nothing may be heard when they can
+/// be again, so they're tried again after a while, all at once.
+struct Failing {
+    /// Why each fails.
     folders: HashMap<PathBuf, String>,
     /// When they're next tried.
     at: Instant,
@@ -357,9 +400,9 @@ struct Unread {
     wait: Duration,
 }
 
-impl Unread {
-    fn new() -> Unread {
-        Unread {
+impl Failing {
+    fn new() -> Failing {
+        Failing {
             folders: HashMap::new(),
             at: Instant::now(),
             wait: RETRY,
@@ -369,17 +412,23 @@ impl Unread {
     /// Takes in how reading `folder` went. One that's gone isn't tried again.
     fn note(&mut self, folder: &Folder) {
         let error = folder.error();
-        let Some(e) = error.filter(|e| e.kind() != io::ErrorKind::NotFound) else {
-            self.folders.remove(folder.path());
-            return;
-        };
+        match error.filter(|e| e.kind() != io::ErrorKind::NotFound) {
+            Some(e) => self.insert(folder.path(), e.to_string()),
+            None => self.remove(folder.path()),
+        }
+    }
+
+    fn insert(&mut self, folder: &Path, why: String) {
         let others = self.due();
-        let before = (self.folders).insert(folder.path().to_path_buf(), e.to_string());
-        if before.is_none() {
+        if self.folders.insert(folder.to_path_buf(), why).is_none() {
             self.wait_for(RETRY);
             // The others don't wait longer because of this one.
             self.at = others.map_or(self.at, |at| at.min(self.at));
         }
+    }
+
+    fn remove(&mut self, folder: &Path) {
+        self.folders.remove(folder);
     }
 
     /// Waits longer than the last time, after a try that took this long.
@@ -387,9 +436,13 @@ impl Unread {
         self.wait_for((2 * self.wait).min(RETRY_MOST).max(4 * took));
     }
 
-    /// When to try again. None when every folder can be read.
+    /// When to try again. None when no folder fails.
     fn due(&self) -> Option<Instant> {
         (!self.folders.is_empty()).then_some(self.at)
+    }
+
+    fn is_due(&self) -> bool {
+        self.due().is_some_and(|at| at <= Instant::now())
     }
 
     fn wait_for(&mut self, wait: Duration) {
@@ -415,7 +468,8 @@ struct Follower<'a> {
     again: HashSet<PathBuf>,
     /// The folders to read again.
     dirty: BTreeSet<PathBuf>,
-    unread: Unread,
+    /// The folders that can't be read, and why, as sent.
+    unread: Failing,
     files: Files,
     /// The photos whose sort times have been sent, by their keys.
     timed: HashSet<PathBuf>,
@@ -435,7 +489,7 @@ impl<'a> Follower<'a> {
             began: SystemTime::now() - CLOCK_SLACK,
             again: HashSet::new(),
             dirty: BTreeSet::new(),
-            unread: Unread::new(),
+            unread: Failing::new(),
             files: Files::default(),
             timed: HashSet::new(),
             said: false,
@@ -480,9 +534,10 @@ impl<'a> Follower<'a> {
         let mut gather = GATHER;
         loop {
             // With no file to look at again, nothing needs doing until something happens, or until
-            // it's time to try the folders that can't be read.
+            // it's time to try the folders that can't be read or watched.
             if self.files.held.is_empty() {
-                match next(heard, self.unread.due(), &mut gather) {
+                let due = [self.unread.due(), self.watching.unwatched.due()];
+                match next(heard, due.into_iter().flatten().min(), &mut gather) {
                     Ok(message) => {
                         if !self.hear(message) {
                             return;
@@ -529,6 +584,9 @@ impl<'a> Follower<'a> {
 
     /// Looks at what was heard of, and sends what changed. Returns false when the scan was cancelled.
     fn pass(&mut self) -> bool {
+        for folder in self.watching.try_again() {
+            self.look_again(&folder);
+        }
         self.sort_seen();
         for (path, file) in &mut self.files.held {
             file.look(path);
@@ -541,7 +599,7 @@ impl<'a> Follower<'a> {
         for path in whole.settled.keys().chain(&whole.folders) {
             self.dirty.extend(self.known(path));
         }
-        let retry = self.unread.due().is_some_and(|at| at <= Instant::now());
+        let retry = self.unread.is_due();
         if retry {
             self.dirty.extend(self.unread.folders.keys().cloned());
         }
@@ -591,17 +649,25 @@ impl<'a> Follower<'a> {
             && self.say_unwatched()
     }
 
+    /// Has `top` and every folder under it read again, and the files there that changed since the scan
+    /// began looked at, because what happened there wasn't heard.
+    fn look_again(&mut self, top: &Path) {
+        let folders: Vec<PathBuf> = self.under(top).cloned().collect();
+        let photos = folders.iter().flat_map(|folder| &self.folders[folder]);
+        let photos: Vec<&Photo> = photos.collect();
+        let files = photos.par_iter().flat_map_iter(|photo| photo.files());
+        let changed = files.filter(|file| touched_since(file, self.began));
+        let changed: Vec<_> = changed.map(Path::to_path_buf).collect();
+        for file in changed {
+            self.seen.entry(file).or_insert(false);
+        }
+        self.dirty.extend(folders);
+    }
+
     /// Sorts what was heard into files to look at and folders to read again.
     fn sort_seen(&mut self) {
         if std::mem::take(&mut self.lost) {
-            let photos: Vec<&Photo> = self.folders.values().flatten().collect();
-            let files = photos.par_iter().flat_map_iter(|photo| photo.files());
-            let changed = files.filter(|file| touched_since(file, self.began));
-            let changed: Vec<_> = changed.map(Path::to_path_buf).collect();
-            for file in changed {
-                self.seen.entry(file).or_insert(false);
-            }
-            self.dirty.extend(self.folders.keys().cloned());
+            self.look_again(self.root);
         }
         for (path, whole) in std::mem::take(&mut self.seen) {
             if self.folders.contains_key(&path) {
@@ -700,7 +766,7 @@ impl<'a> Follower<'a> {
         let under: Vec<_> = self.under(folder).cloned().collect();
         for path in under {
             self.watching.remove(&path);
-            self.unread.folders.remove(&path);
+            self.unread.remove(&path);
             // Another folder may come by this name, with photos taken at other times.
             for photo in self.folders.remove(&path).into_iter().flatten() {
                 photo.key().map(|key| self.timed.remove(key));
@@ -863,9 +929,9 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
 
     use super::*;
@@ -1160,6 +1226,148 @@ mod tests {
             assert!(moved[0].sidecar().is_some(), "it isn't held back");
             assert!(!sent.try_iter().any(|update| said(&update)));
         });
+    }
+
+    /// The system's watcher, which fails for one folder as long as `why` gives an error.
+    struct Refusing {
+        watcher: Box<dyn Watcher>,
+        folder: PathBuf,
+        why: Arc<Mutex<Option<notify::ErrorKind>>>,
+    }
+
+    impl Watcher for Refusing {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            unreachable!("the tests make it")
+        }
+
+        fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            match &*self.why.lock().unwrap() {
+                Some(why) if path == self.folder => Err(notify::Error::new(again(why))),
+                _ => self.watcher.watch(path, mode),
+            }
+        }
+
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            self.watcher.unwatch(path)
+        }
+
+        fn kind() -> notify::WatcherKind {
+            RecommendedWatcher::kind()
+        }
+    }
+
+    /// The same error once more, since they can't be cloned.
+    fn again(why: &notify::ErrorKind) -> notify::ErrorKind {
+        match why {
+            notify::ErrorKind::Io(e) => {
+                notify::ErrorKind::Io(io::Error::from_raw_os_error(e.raw_os_error().unwrap()))
+            }
+            _ => notify::ErrorKind::MaxFilesWatch,
+        }
+    }
+
+    /// A drive error, as the system gives it.
+    fn drive_error() -> notify::ErrorKind {
+        notify::ErrorKind::Io(io::Error::from_raw_os_error(5))
+    }
+
+    /// Scans `root` and follows it as `watch` does, but `folder` can't be watched until what this
+    /// gives is None.
+    fn watch_refusing(
+        root: &Path,
+        folder: &Path,
+        why: notify::ErrorKind,
+    ) -> (Scan, Arc<Mutex<Option<notify::ErrorKind>>>) {
+        let why = Arc::new(Mutex::new(Some(why)));
+        let (watching, heard) = mpsc::channel();
+        let (send, refused) = (watching.clone(), why.clone());
+        let (root, folder) = (root.to_path_buf(), folder.to_path_buf());
+        let mut scan = Scan::spawn(
+            || {},
+            Some(watching),
+            move |out| {
+                let mut watching = Watching::new(&root, send);
+                let watcher = watching.watcher.take().unwrap();
+                watching.watcher = Some(Box::new(Refusing {
+                    watcher,
+                    folder,
+                    why: refused,
+                }));
+                let mut follower = Follower::new(&root, out, watching);
+                if follower.scan() {
+                    follower.follow(&heard);
+                }
+            },
+        );
+        while scan.wait() {}
+        (scan, why)
+    }
+
+    // A Mac watches the whole tree at once, so no folder there fails on its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_cant_be_watched_doesnt_stop_the_others() {
+        let tmp = shoot(&["a/a.jpg", "b/b.jpg", "c/c.jpg"]);
+        let root = tmp.path();
+        let (mut scan, why) = watch_refusing(root, &root.join("b"), drive_error());
+        assert!(matches!(scan.take_unwatched(), Some(Unwatched::Failed(_))));
+        add(root, "c/new.jpg");
+        until(&mut scan, |s| photos(s, &root.join("c")).len() == 2);
+        // A new folder is watched too.
+        add(root, "d/d.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 5);
+        add(root, "d/new.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 6);
+        // What changed in the folder meanwhile shows once it can be watched, and so does what comes
+        // after.
+        add(root, "b/new.jpg");
+        fs::write(root.join("b/b.jpg"), b"other").unwrap();
+        *why.lock().unwrap() = None;
+        assert!(change(&mut scan, "b").files);
+        until(&mut scan, |s| photos(s, &root.join("b")).len() == 2);
+        add(root, "b/newer.jpg");
+        until(&mut scan, |s| photos(s, &root.join("b")).len() == 3);
+        assert_eq!(scan.take_unwatched(), None, "it's said once");
+    }
+
+    #[test]
+    fn an_open_folder_that_cant_be_watched_at_first_is_followed_later() {
+        let tmp = shoot(&["a.jpg", "sub/b.jpg"]);
+        let root = tmp.path();
+        let (mut scan, why) = watch_refusing(root, root, drive_error());
+        assert!(scan.take_unwatched().is_some());
+        add(root, "sub/c.jpg");
+        add(root, "d.jpg");
+        *why.lock().unwrap() = None;
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
+        add(root, "sub/e.jpg");
+        add(root, "f.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 6);
+        assert_eq!(scan.take_unwatched(), None, "it's said once");
+    }
+
+    #[test]
+    fn once_the_systems_limit_is_reached_no_folder_is_tried_again() {
+        let tmp = shoot(&["a.jpg"]);
+        let root = tmp.path();
+        let (send, _heard) = mpsc::channel();
+        let mut watching = Watching::new(root, send);
+        let why = Arc::new(Mutex::new(Some(drive_error())));
+        watching.watcher = Some(Box::new(Refusing {
+            watcher: watching.watcher.take().unwrap(),
+            folder: root.to_path_buf(),
+            why: why.clone(),
+        }));
+        watching.add(root);
+        let said = watching.failed.clone();
+        assert!(watching.unwatched.due().is_some());
+        *why.lock().unwrap() = Some(notify::ErrorKind::MaxFilesWatch);
+        watching.unwatched.at = Instant::now();
+        assert!(watching.try_again().is_empty());
+        assert_eq!(watching.unwatched.due(), None);
+        *why.lock().unwrap() = None;
+        assert!(!watching.watch(root));
+        assert_eq!(watching.failed, said, "the first reason stays");
     }
 
     #[test]
@@ -1545,7 +1753,7 @@ mod tests {
             let error = io::Error::from(io::ErrorKind::PermissionDenied);
             Folder::read(PathBuf::from(path), Err(error))
         };
-        let mut unread = Unread::new();
+        let mut unread = Failing::new();
         unread.note(&failed("a"));
         let first = unread.due();
         unread.note(&failed("b"));
