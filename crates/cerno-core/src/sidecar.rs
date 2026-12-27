@@ -483,13 +483,11 @@ fn replace(
 /// when another app has changed it since, or made it read-only (D-92). Nothing comes back when the new
 /// one has gone with the photo.
 fn put_old_back(path: &Path, old: &Sidecar, kept: Kept, contents: &[u8]) -> io::Result<()> {
-    let free = || match read(path)? {
-        Some(now) if now.text.as_bytes() == contents && !now.permissions.readonly() => {
-            remove(path, &now)
-        }
-        _ => Ok(false),
+    let is_new = |at: &Path| {
+        let now = read(at)?;
+        Ok(now.is_some_and(|now| now.text.as_bytes() == contents && !now.permissions.readonly()))
     };
-    kept.put_back(path, &old.permissions, old.text.as_bytes(), free)
+    kept.put_back(path, &old.permissions, old.text.as_bytes(), is_new)
 }
 
 /// Gives an error when the photo has gone, and deletes the sidecar just made at `target` with
@@ -1143,7 +1141,7 @@ pub(crate) mod tests {
         let files: Vec<PathBuf> = a.images().map(Path::to_owned).collect();
         file::hooks::on_replace(move |_| {
             for file in &files {
-                fs::remove_file(file).unwrap();
+                let _ = fs::remove_file(file);
             }
         });
         write_mark(&a, Some(&Mark::Delete)).unwrap_err()
@@ -1229,6 +1227,7 @@ pub(crate) mod tests {
         swaps: bool,
         then: impl FnOnce(&Path),
     ) -> (tempfile::TempDir, io::Result<()>) {
+        file::hooks::on_replace(|_| {});
         file::hooks::ONLY_LINKS.set(!swaps);
         let tmp = folder(&[("a.xmp", "old")]);
         let path = tmp.path().join("a.xmp");
@@ -1261,16 +1260,31 @@ pub(crate) mod tests {
             let (tmp, result) = put_back_after(swaps, |path| fs::remove_file(path).unwrap());
             result.unwrap();
             assert!(all(&tmp).is_empty());
-            // Or it saves one at the last moment, while the new one is on its way out.
-            let (tmp, result) = put_back_after(swaps, |path| {
-                let path = path.to_owned();
-                file::hooks::on_hide(move |_| fs::write(&path, "theirs").unwrap());
-            });
-            let error = result.unwrap_err().to_string();
-            assert!(error.contains("it's now "), "{error}");
-            assert_eq!(all(&tmp), ["old", "theirs"]);
-            file::hooks::on_hide(|_| {});
         }
+    }
+
+    #[test]
+    fn what_another_app_does_just_before_the_old_sidecar_comes_back_is_kept() {
+        // Once the new sidecar was looked at for the last time.
+        let at_last = |act: fn(&Path)| put_back_after(true, |_| file::hooks::on_replace(act));
+        let (tmp, result) = at_last(|path| fs::write(path, "theirs").unwrap());
+        result.unwrap();
+        assert_eq!(names(tmp.path()), ["a.xmp"]);
+        let text = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+        assert_eq!(text, "theirs");
+        let (tmp, result) = at_last(|path| fs::remove_file(path).unwrap());
+        result.unwrap();
+        assert!(names(tmp.path()).is_empty());
+        // Something that can't be read has its name, so the old one is kept beside it.
+        let (tmp, result) = at_last(|path| {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("the other version is now "), "{error}");
+        let there = names(tmp.path());
+        assert_eq!(there.len(), 2);
+        assert_eq!(fs::read_to_string(tmp.path().join("a.xmp")).unwrap(), "old");
     }
 
     #[test]
