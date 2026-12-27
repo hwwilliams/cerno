@@ -532,8 +532,9 @@ impl Marks {
                     holds,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
+                    // One forgotten and read again since may have been read before this write.
                     if let Some(held) = self.marks.get_mut(write.key.as_os_str())
-                        && held.writing == Some(write.number)
+                        && held.writing.is_none_or(|newest| newest == write.number)
                     {
                         held.writing = None;
                         // One from before the window started over is known from now on.
@@ -3280,6 +3281,25 @@ pub(crate) mod tests {
         assert_eq!(marks.known(&rows[1].key), None);
         marks.want(&rows);
         assert_eq!(take_reads(&marks).len(), 2);
+    }
+
+    #[test]
+    fn a_mark_written_after_its_photo_was_forgotten_and_read_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (mut marks, _send) = Marks::without_worker();
+        marks.want(&rows);
+        marks.set(&rows[0], delete());
+        // Its files change, and a key reads the sidecar before the worker has written the mark.
+        marks.forget(&keys(&rows));
+        marks.want(&rows);
+        assert_eq!(marks.read_now(&rows[0]), None);
+        let version = marks.version();
+        write_next(&marks, &mut Writer::default(), false);
+        assert!(marks.poll().is_empty());
+        assert!(holds(&rows[0], delete().as_ref()));
+        assert_eq!(marks.get(&rows[0].key), Some(&Mark::Delete));
+        assert!(marks.version() > version);
     }
 
     #[test]
