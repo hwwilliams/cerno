@@ -1,5 +1,8 @@
 //! A photo's border at export (D-56). The `xmp` module reads and writes it.
 
+#[allow(dead_code, reason = "nothing draws a border yet")]
+mod letters;
+
 use crate::crop::STEPS;
 
 /// A border's colour, width, shape and shot details (D-57, D-59, D-63).
