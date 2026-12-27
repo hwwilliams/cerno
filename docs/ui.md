@@ -489,6 +489,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
 | Two-finger swipe | On a Mac's trackpad, pan when zoomed in. On Linux, zoom (D-122) |
 | Middle-button drag | Pan when zoomed in, also in crop mode |
+| Space | Pause or play an animated GIF (D-205) |
 | I | Show or hide the shot details overlay |
 | X | Mark for delete (press again to clear) |
 | 1–9 | Mark for move target 1–9 (press again to clear) |
