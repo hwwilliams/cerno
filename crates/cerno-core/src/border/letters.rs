@@ -24,6 +24,8 @@ pub(super) const DESCENT: f64 = 0.25;
 /// The room after each letter, as a part of the text's size.
 const LETTER_SPACING: f64 = 0.02;
 
+const RULE_OPACITY: f64 = 0.35;
+
 /// The size that text is measured at.
 const MEASURED: f64 = 100.0;
 
@@ -101,7 +103,7 @@ pub(super) fn width(text: &str, style: Style) -> f64 {
         left: 0.0,
         baseline: 0.0,
     };
-    let Some(tree) = tree(&svg(&[run], [0; 3])) else {
+    let Some(tree) = tree(&svg(&[run], None, [0; 3])) else {
         return 0.0;
     };
     let widths = tree.root().children().iter().map(|node| match node {
@@ -111,18 +113,21 @@ pub(super) fn width(text: &str, style: Style) -> f64 {
     widths.sum::<f64>() * style.size / MEASURED
 }
 
-/// Draws `runs` in the colour `ink` onto `picture`, which has the one colour `paper` where they go.
+/// Draws `runs` and the thin line `rule` in the colour `ink` onto `picture`, which has the one colour
+/// `paper` where they go. `rule` has a left, a top, a width and a height.
 /// The part that's drawn has its left, top, width and height at `part`, in pixels. A point of the
 /// layout is `scale` times as far from `origin`, which is in pixels too.
 pub(super) fn draw(
     picture: &mut Rgb,
     runs: &[Run],
+    rule: Option<[f64; 4]>,
     [ink, paper]: [[u8; 3]; 2],
     [left, top, width, height]: [u32; 4],
     origin: [f64; 2],
     scale: f64,
 ) {
-    let (Some(tree), Some(mut drawn)) = (tree(&svg(runs, ink)), Pixmap::new(width, height)) else {
+    let (Some(tree), Some(mut drawn)) = (tree(&svg(runs, rule, ink)), Pixmap::new(width, height))
+    else {
         return;
     };
     let [red, green, blue] = paper;
@@ -148,9 +153,9 @@ pub(super) fn draw(
     }
 }
 
-/// The SVG that holds `runs` in this colour. Without optical sizing, a font's letters are as wide for
-/// their size when they're drawn as when they're measured.
-fn svg(runs: &[Run], [red, green, blue]: [u8; 3]) -> String {
+/// The SVG that holds `runs` and `rule` in this colour. Without optical sizing, a font's letters are as
+/// wide for their size when they're drawn as when they're measured.
+fn svg(runs: &[Run], rule: Option<[f64; 4]>, [red, green, blue]: [u8; 3]) -> String {
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"1000\" \
          font-family=\"Instrument Sans\" font-optical-sizing=\"none\" \
@@ -172,6 +177,13 @@ fn svg(runs: &[Run], [red, green, blue]: [u8; 3]) -> String {
             style.size * LETTER_SPACING,
             style.opacity,
             quick_xml::escape::escape(text),
+        );
+    }
+    if let Some([left, top, width, height]) = rule {
+        let _ = write!(
+            svg,
+            "<rect x=\"{left}\" y=\"{top}\" width=\"{width}\" height=\"{height}\" \
+             fill-opacity=\"{RULE_OPACITY}\"/>"
         );
     }
     svg + "</svg>"
@@ -320,7 +332,8 @@ mod tests {
             baseline: 20.0,
         };
         let ink = [200, 0, 0];
-        draw(&mut picture, &[run], [ink, paper], part, [40.0, 30.0], 2.0);
+        let colours = [ink, paper];
+        draw(&mut picture, &[run], None, colours, part, [40.0, 30.0], 2.0);
         let inked: Vec<_> = (picture.pixels.as_chunks::<3>().0.iter().enumerate())
             .filter(|(_, px)| **px == ink)
             .map(|(i, _)| (i % 300, i / 300))

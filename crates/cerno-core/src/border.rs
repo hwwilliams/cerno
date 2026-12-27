@@ -1,11 +1,11 @@
 //! A photo's border at export (D-56). The `xmp` module reads and writes it.
 
-#[allow(dead_code, reason = "nothing draws a border yet")]
+mod frame;
 mod layout;
-#[allow(dead_code, reason = "nothing draws a border yet")]
 mod letters;
 mod words;
 
+pub use frame::{BorderFrame, Placed};
 pub use words::BorderWords;
 
 use crate::crop::STEPS;
