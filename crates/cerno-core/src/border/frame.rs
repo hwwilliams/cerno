@@ -13,8 +13,8 @@ const LONG: f64 = 1000.0;
 /// The room around the text, on every side.
 const PADDING: f64 = 26.0;
 
-/// The longest side that a JPEG can have.
-const MOST_SIDE: f64 = 65_535.0;
+/// The longest side that libjpeg-turbo writes, which is a little less than a JPEG can have.
+const MOST_SIDE: f64 = 65_500.0;
 
 /// The most pixels of a photo with its border. A square around a narrow photo has many more than the
 /// photo, so the photo is made smaller when they would be more than twice the most it can have.
@@ -129,6 +129,10 @@ impl BorderFrame {
         let sides = (picture.width, picture.height);
         let Placed { size, photo, scale } = match placed.photo {
             [_, _, width, height] if (width, height) == sides => *placed,
+            // Its short side was rounded another way, so the border keeps its size.
+            [_, _, width, height] if width.max(height) == sides.0.max(sides.1) => {
+                self.around(sides, placed.scale)
+            }
             _ => self.placed_around(sides),
         };
         let mut whole = Rgb {
@@ -434,6 +438,10 @@ pub(crate) mod tests {
             assert!(f64::from(width) * f64::from(height) < MOST_PIXELS * 1.001);
             assert!(placed.photo[2] < photo.0);
         }
+        // This one has few pixels, and only its long side is more than the encoder takes.
+        let thin = border(0.01, BorderShape::Even, BorderLayout::Tiers);
+        let placed = BorderFrame::new(&thin, &words, (65_000, 100)).placed(None);
+        assert_eq!(placed.size.0, 65_500);
     }
 
     /// A photo of one colour that no border has.
@@ -500,6 +508,14 @@ pub(crate) mod tests {
             bounds(&drawn, |px| px == [200, 0, 0]),
             [100, 100, 1099, 599]
         );
+        // One a pixel off, as when it's read at a quarter of its size, keeps the size asked for.
+        let border = self::border(0.06, BorderShape::Even, BorderLayout::Tiers);
+        let frame = BorderFrame::new(&border, &BorderWords::default(), (6000, 4001));
+        let placed = frame.placed(Some(1440));
+        assert_eq!(placed.photo[2..], [1285, 857]);
+        let drawn = frame.draw(&red(1285, 858), &placed);
+        assert_eq!((drawn.width, drawn.height), placed.size);
+        assert_eq!(drawn.width, 1440);
         // The smallest there is, with text.
         let frame = BorderFrame::new(&border, &mockup_words(), (1, 1));
         let drawn = frame.draw(&red(1, 1), &frame.placed(Some(1)));
