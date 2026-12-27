@@ -416,7 +416,8 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 - Only one export runs at a time.
 - An export never replaces a photo that was in the open folder when Export was pressed, and never a file it saved itself (D-45).
-- Replace only takes the place of files that were there when the export began, so a photo that arrives later is safe (`a_photo_that_arrives_during_an_export_is_never_replaced`).
+- Replace only takes the place of files that were there when Export was pressed and haven't changed since. So a photo that arrives later is safe, under a new name or an old one (`a_photo_that_arrives_during_an_export_is_never_replaced`).
+- In a folder that the view shows, Replace leaves a file that the scan doesn't have yet (`a_photo_that_isnt_in_the_view_yet_is_never_replaced`).
 - An output folder that failed fails the rest of its photos at once.
 
 ### Settings
