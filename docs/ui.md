@@ -5,7 +5,7 @@ Draft. The key map and layouts get tested in a clickable mockup before any code 
 ## Look
 
 - **Colours:** each one has one meaning (D-109). Blue shows where you are: the current photo, the active side and the focused control. Red marks a photo for delete. Yellow marks it for a move. Orange is for warnings, and a warning triangle comes with it. Everything else is a neutral grey with no tint, so the colours around a photo don't change how it looks. Cerno is always dark, whatever the system is set to (D-118).
-- **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
+- **Where you are:** the current photo has a blue outline, and selected photos have a white one. A photo that is both has the blue outline with a white edge around it. In side by side, the other side's photo has a dashed blue outline. A thin dark gap keeps the outline apart from the photo. The current folder and filter have a blue bar on their left edge (D-119).
 - **Contrast:** text has at least 4.5 to 1, and the outlines of text boxes and menus have at least 3 to 1 (D-120).
 - **Type:** Atkinson Hyperlegible, in regular and bold (D-110). Its digits differ in width, so the photo's place in the view and each note about the photo in the status bar have a fixed slot. They stay put while stepping. A note too long for the window is cut short, so the mark counts always show. Border text keeps its own typeface, Instrument Sans.
 - **The photo's own colors:** a JPEG or RAF photo in a wider color space than sRGB, such as an iPhone's, is converted to sRGB. Its thumbnail isn't, so the two can differ a little (D-194).
@@ -34,6 +34,7 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 | Button | What it does | Key |
 |---|---|---|
 | Strip, Grid | Switches to that layout. The one in use is lit. | G |
+| Side by side | Shows two photos side by side, or goes back to one. It's lit while two show. | S |
 | Full view | Opens full view | Enter |
 | Crop | Starts crop mode. In crop mode, goes on to the next ratio. | C |
 | Border | Opens border mode. In border mode, leaves it as Cancel does. | B |
@@ -45,10 +46,10 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 - The logo is the C and its blue dot, without the icon's square (D-96). The dot is part of the logo, so its blue doesn't show where you are. The logo is drawn at the screen's own pixel size, so it's sharp at any display scale. Screen readers call it "Cerno".
 - The home folder shows as `~` in the path, such as `~/Pictures/Iceland`. Pointing at such a path shows all of it, with the home folder written out.
 - Each button does what its key does. Pointing at the button shows the key.
-- Full view, Crop, Border and Export are off while no folder is open, because their keys do nothing then.
-- In crop mode, Crop is lit. In border mode, Border is lit. Strip, Grid and Full view are off in both modes, and so is the other mode's button, because the view stays as it is until the mode ends.
+- Side by side, Full view, Crop, Border and Export are off while no folder is open, because their keys do nothing then.
+- In crop mode, Crop is lit. In border mode, Border is lit. Strip, Grid, Side by side and Full view are off in both modes, and so is the other mode's button, because the view stays as it is until the mode ends.
 - The buttons keep their place whatever the path is. In a narrow window, the path is cut short first, and then the name of the filter. Pointing at a cut path shows all of it.
-- In a narrow window, the buttons stand closer together, which leaves the path some room.
+- In a narrow window, the buttons stand closer together, which leaves the path some room. The number of photos can also lose its word there, so "998 photos" shows as "(998)".
 - The window gets no smaller than 720 × 480, so every button fits. Where the system makes it narrower anyway, or Ctrl/Cmd and + make everything bigger, the buttons scroll sideways.
 - Full view has no top bar.
 
@@ -204,7 +205,7 @@ Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the 
 
 - The status bar says how many photos are selected, such as "2 selected".
 - A click without Ctrl/Cmd makes the photo current and selects no photo.
-- Esc selects no photo. It leaves zoom first, and full view after.
+- Esc selects no photo. It leaves zoom and side by side first, and full view after.
 - Picking another folder or another filter selects no photo. So does undo when it picks another folder.
 - A photo that leaves the view leaves the selection. One that gets or loses its JPEG stays selected.
 - The selection stays when the layout changes.
@@ -290,6 +291,7 @@ The shot details are the one place that shows the current photo's file name and 
 - In full view, the mark and the place show even when Settings has no detail picked.
 - The text is smaller on a narrow picture, such as the preview in the grid layout. Lines that don't fit in the picture's height are left out.
 - Clicks and drags go through it to the picture.
+- In side by side, [the captions](#side-by-side) take its place. I then shows and hides only the outline of a saved crop.
 
 ### Focus and highlights
 
@@ -308,14 +310,23 @@ These work in the browser view and in full view.
 
 ### Side by side
 
-S shows two photos next to each other (D-26, D-29). If exactly two photos are selected with Ctrl/Cmd+click in the strip or grid, those two are shown. Otherwise it shows the current photo and the next one.
+S shows two photos next to each other (D-26, D-29), and so does the Side by side button. If exactly two photos are selected with Ctrl/Cmd+click in the strip or grid, those two are shown, in the order they have in the view. Otherwise it shows the current photo and the next one. When the current photo is the last one, a message says that there's no next photo.
 
-- One side is active, with a colored outline. Tab or a click switches sides.
-- The arrow keys, A and D step the active side through the shoot. The other side stays put.
+- One side is active, with a colored outline, and its photo is the current one. At the start, that's the side with the photo that was current (D-208). When neither photo was, it's the left side.
+- Tab or a click on the other side makes it active. So does a click on its photo in the strip or the grid.
+- The arrow keys, A and D step the active side through the shoot. The other side stays put, and the steps pass over its photo.
 - Marks and ratings go only to the active side's photo, also when both photos are selected (D-190). After a mark, the active side steps to the next photo, unless Settings turn that off (D-191).
-- Zoom and pan stay in step on both sides.
 - In the strip or grid, the active photo has a solid outline and the other photo a dashed one.
-- A caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. In full view, the captions replace the shot details overlay.
+- It works in the browser view and in full view. In the grid layout, the two photos show in the preview under the folder tree.
+- Crop mode and border mode open on the active side's photo alone. The two photos come back when the mode ends.
+- S or Esc goes back to one photo, which is the active side's. This also happens when a photo leaves the view, because another filter is picked or the file is gone. The photo that is left then shows alone.
+
+**Zoom:** zoom and pan stay in step on both sides, in the browser view too. One pixel of a photo is always as big on one side as on the other. The two photos can differ in size or shape, such as a landscape photo beside a portrait one. Panning then goes on until the edge of the larger photo, and the smaller one stops at its own edge (D-208).
+
+**Captions:** a caption under each side shows the file name, its mark, and its shutter, aperture and ISO (D-60). A value that differs from the other side is underlined, so a change of exposure stands out. The captions sit below the photos and never cover them (D-113).
+- While the photos are zoomed, each caption shows the zoom level too. A narrow caption has no room for that, such as the one in the grid layout's preview.
+- What has too little room is cut short. The caption is as high for every photo, so the pictures keep their size while stepping.
+- In full view, the captions replace the shot details overlay, the photo's place in the view and the Exit full view button.
 
 ### Crop
 
@@ -501,12 +512,12 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | Backspace | In crop mode or border mode, remove the saved crop or border |
 | Ctrl/Cmd+click | Select photos in the strip or grid |
 | G | Switch between the strip and grid layouts |
-| Z | Switch between fit and 100% zoom, centered on the mouse |
+| Z | Switch between fit and 100% zoom in full view and side by side, centered on the mouse |
 | Shift+Z | Zoom to 100% centred on the focus point (D-98). Without one, the same as Z |
 | F | Show or hide the focus point (D-98) |
 | H | Show or hide clipped highlights (D-100) |
 | Mouse wheel / drag | Zoom / pan when zoomed in. Panning stops at the photo's edges (D-35) |
-| Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view (D-122) |
+| Pinch, or Ctrl/Cmd+scroll | Zoom around the pointer in full view and side by side (D-122) |
 | Two-finger swipe | On a Mac's trackpad, pan when zoomed in. On Linux, zoom (D-122) |
 | Middle-button drag | Pan when zoomed in, also in crop mode |
 | Space | Pause or play an animated GIF (D-205) |
@@ -522,8 +533,8 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | Ctrl/Cmd+Enter | Review and apply marks |
 | B | Border. In border mode, leave it without saving (see [Border](#border)) |
 | C | Crop. In crop mode, step through Free, 3:2, 1:1, 4:5, 3:4 and 16:9 (see [Crop](#crop)) |
-| S | Side by side |
-| Tab | Switch the active side in side by side |
+| S | Two photos side by side, or back to one |
+| Tab | In side by side, make the other side active |
 | E | Export |
 | J | Join the selected photos into a collage (D-206) |
 | , | Settings |

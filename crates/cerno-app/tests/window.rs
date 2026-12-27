@@ -146,9 +146,10 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
 }
 
 /// The buttons at the right end of the top bar, from left to right, each with the key it shows.
-const TOOLS: [(&str, &str); 8] = [
+const TOOLS: [(&str, &str); 9] = [
     ("Strip", "G"),
     ("Grid", "G"),
+    ("Side by side", "S"),
     ("Full view", "Enter"),
     ("Crop", "C"),
     ("Border", "B"),
@@ -261,7 +262,10 @@ fn the_top_bars_buttons_fit_beside_a_long_path_and_a_long_filter() {
             parts.push(in_the_bar(tmp.path().to_str().unwrap()).unwrap());
             if !filter.contains("All") {
                 parts.push(in_the_bar("Show: ").unwrap());
-                parts.push(in_the_bar(" photos)").unwrap());
+                // Its word gives way in the smallest window.
+                let count = filter.split(", ").last().unwrap();
+                let number = count.split(' ').next().unwrap();
+                parts.push(in_the_bar(&format!("({number}")).unwrap());
             }
             parts.extend(TOOLS.map(|(name, _)| tool(&harness, name).rect()));
             let at = format!("at {size:?} with {filter}: {parts:?}");
@@ -331,7 +335,7 @@ fn with_no_folder_the_buttons_that_need_one_are_off_in_the_top_bar() {
         let is_off = tool(&harness, name).accesskit_node().is_disabled();
         assert_eq!(
             is_off,
-            ["Full view", "Crop", "Border", "Export"].contains(&name),
+            ["Side by side", "Full view", "Crop", "Border", "Export"].contains(&name),
             "{name}"
         );
     }
@@ -2669,7 +2673,9 @@ fn a_long_target_name_leaves_the_count_and_the_status_in_view() {
     for (width, keys) in [(1200.0, 3), (700.0, 3), (400.0, 1), (330.0, 1)] {
         harness.set_size(egui::vec2(width, height));
         harness.run();
-        let count = harness.get_by_label("(1 photo)").rect();
+        // A narrow top bar shows the count without its word.
+        let count = if width > 1000.0 { "(1 photo)" } else { "(1)" };
+        let count = harness.get_by_label(count).rect();
         assert!(count.right() < width, "{count:?}");
         // In the status bar, the name gives way to the counts and the mark keys.
         let shown = harness.get_all_by_label_contains("Show: 1 The best");
@@ -3770,7 +3776,8 @@ fn tab_shows_which_folder_arrow_has_the_focus_and_skips_the_photos() {
     let top = harness.get_by_label(&name).rect();
     let arrow = egui::Rect::from_min_max(egui::pos2(4.0, top.top()), top.left_bottom());
     let (mut seen, mut photos) = (false, 0);
-    for _ in 0..10 {
+    // Past the top bar's buttons.
+    for _ in 0..12 {
         harness.key_press(egui::Key::Tab);
         harness.run();
         seen |= count_pixels(&mut harness, arrow, rgb(look::HERE)) > 20;

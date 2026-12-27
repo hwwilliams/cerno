@@ -322,6 +322,41 @@ fn full_view_zoomed_in() {
     compare(&mut harness, "full-view-zoomed");
 }
 
+/// Draws frames until both sides show their photos, near the middle of their sides, over the white band.
+fn settle_sides(harness: &mut Harness<'_, App>, photos: [&Photo; 2]) {
+    wait_for_colours(harness, "both photos", |harness| {
+        let above = |photo: &Photo| {
+            let label = format!("Picture of {}", photo.name);
+            let side = harness.query_by_label(&label)?;
+            Some((side.rect().center() - egui::vec2(0.0, 40.0), photo.rgb))
+        };
+        Some(vec![above(photos[0])?, above(photos[1])?])
+    });
+}
+
+#[test]
+fn two_photos_side_by_side() {
+    let photos = photos();
+    let mut harness = open_shoot("side-by-side", |app| app);
+    // The first photo stays on the left, and the right side steps to the fourth one.
+    harness.key_press(egui::Key::S);
+    harness.key_press(egui::Key::Tab);
+    harness.key_press(egui::Key::D);
+    harness.key_press(egui::Key::D);
+    settle_sides(&mut harness, [&photos[0], &photos[3]]);
+    compare(&mut harness, "side-by-side");
+}
+
+#[test]
+fn side_by_side_in_full_view() {
+    let photos = photos();
+    let mut harness = open_shoot("side-by-side-full", |app| app);
+    harness.key_press(egui::Key::S);
+    harness.key_press(egui::Key::Enter);
+    settle_sides(&mut harness, [&photos[0], &photos[1]]);
+    compare(&mut harness, "side-by-side-full-view");
+}
+
 #[test]
 fn crop_mode_on_a_saved_crop() {
     let mut harness = open_shoot("crop", |app| app);
