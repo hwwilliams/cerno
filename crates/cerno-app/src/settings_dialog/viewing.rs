@@ -53,7 +53,7 @@ impl Open {
             // Otherwise a value from the file that's between two steps would change by itself.
             .clamping(egui::SliderClamping::Edits)
             .show_value(false);
-        ui.add(slider).labelled_by(title.id);
+        look::slider(ui, slider).labelled_by(title.id);
         ui.weak("0% shows the whole photo. 100% shows only the crop.");
 
         ui.add_space(16.0);
