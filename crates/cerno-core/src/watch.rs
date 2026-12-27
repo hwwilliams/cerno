@@ -104,8 +104,6 @@ struct Watching {
     watcher: Option<Box<dyn Watcher + Send>>,
     /// Why the first folder that failed can't be watched, or none can.
     failed: Option<String>,
-    /// The top folder is watched.
-    is_top_watched: bool,
     /// The system's limit is reached, so no other folder can be watched either.
     full: bool,
     /// The folders that can't be watched, each for a reason of its own.
@@ -153,7 +151,6 @@ impl Watching {
             root,
             watcher,
             failed,
-            is_top_watched: false,
             full: false,
             unwatched: Failing::new(),
             ids: HashMap::new(),
@@ -172,9 +169,10 @@ impl Watching {
     /// watched already may have lost its watch, by moving away and back.
     ///
     /// Linux watches one folder at a time, and leaving that to `notify` would hide which ones failed.
-    /// On macOS, a watch on the top folder covers the whole tree and stays as long as that folder.
+    /// On macOS, a watch on the top folder covers the whole tree. Asking for it again changes nothing
+    /// while it's the same folder.
     fn add(&mut self, folder: &Path) -> bool {
-        let covered = cfg!(target_os = "macos") && (self.is_top_watched || folder != self.root);
+        let covered = cfg!(target_os = "macos") && folder != self.root;
         // One that failed waits for `try_again`, which says that its changes have to be looked for.
         if !covered && !self.unwatched.folders.contains_key(folder) {
             self.watch(folder);
@@ -199,14 +197,8 @@ impl Watching {
             true => RecursiveMode::Recursive,
             false => RecursiveMode::NonRecursive,
         };
-        let watched = watcher.watch(folder, mode);
-        if folder == self.root {
-            self.is_top_watched = watched.is_ok();
-        }
-        let failed = watched
-            .err()
-            .and_then(|e| Some((failure(&e)?, is_limit(&e))));
-        let Some((why, is_limit)) = failed else {
+        let error = watcher.watch(folder, mode).err();
+        let Some((why, is_limit)) = error.and_then(|e| Some((failure(&e)?, is_limit(&e)))) else {
             self.unwatched.remove(folder);
             return true;
         };
@@ -238,7 +230,8 @@ impl Watching {
         self.unwatched.remove(folder);
         let is_top = folder == self.root;
         if is_top {
-            self.is_top_watched = false;
+            // The whole tree went, and its watches with it.
+            self.full = false;
         }
         if let Some(watcher) = &mut self.watcher
             && (is_top || !cfg!(target_os = "macos"))
@@ -1407,6 +1400,9 @@ mod tests {
         assert_eq!(watching.unwatched.due(), None);
         *why.lock().unwrap() = None;
         assert!(!watching.watch(root));
+        // The watches of a tree that's gone are free again.
+        watching.remove(root);
+        assert!(watching.watch(root));
         assert_eq!(watching.failed, said, "the first reason stays");
     }
 
@@ -1742,6 +1738,22 @@ mod tests {
         add(&root, "c.jpg");
         add(&root, "sub/d.jpg");
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+    }
+
+    #[test]
+    fn an_open_folder_swapped_for_another_is_followed_too() {
+        let tmp = shoot(&["shoot/a.jpg", "other/b.jpg", "other/sub/c.jpg"]);
+        let root = tmp.path().join("shoot");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        // So fast that Cerno never sees it missing.
+        fs::rename(&root, tmp.path().join("old")).unwrap();
+        fs::rename(tmp.path().join("other"), &root).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
+        thread::sleep(2 * SETTLE);
+        add(&root, "d.jpg");
+        add(&root, "sub/e.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
     }
 
     #[test]
