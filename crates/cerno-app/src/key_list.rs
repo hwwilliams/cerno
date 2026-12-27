@@ -51,18 +51,27 @@ const GROUPS: &[Group] = &[
             keys(&["Enter"], "Full view on or off"),
             keys(&["S"], "Two photos side by side, or one"),
             keys(&["Tab"], "Side by side: the other side"),
-            keys(&["Z"], "Fit or 100% in full view, at the mouse"),
-            keys(&["Shift+Z"], "100% in full view, at the focus point"),
+            keys(
+                &["Z"],
+                "Fit or 100% in full view or side by side, at the mouse",
+            ),
+            keys(
+                &["Shift+Z"],
+                "100% in full view or side by side, at the focus point",
+            ),
             keys(&["F"], "Show or hide the focus point"),
             keys(&["H"], "Show or hide clipped highlights"),
-            keys(&["Mouse wheel"], "Zoom in full view"),
-            keys(&["Pinch", COMMAND_SCROLL], "Zoom in full view"),
+            keys(&["Mouse wheel"], "Zoom in full view or side by side"),
+            keys(
+                &["Pinch", COMMAND_SCROLL],
+                "Zoom in full view or side by side",
+            ),
             keys(
                 &["Two-finger swipe"],
                 if MAC {
                     "Pan when zoomed in"
                 } else {
-                    "Zoom in full view"
+                    "Zoom in full view or side by side"
                 },
             ),
             keys(&["Drag", "Middle drag"], "Pan when zoomed in"),

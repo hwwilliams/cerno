@@ -284,7 +284,7 @@ pub struct App {
     in_view: bool,
     /// Full view shows the current photo alone, filling the window.
     full_view: bool,
-    /// How full view's picture is zoomed. It stays as photos change, so they compare at the
+    /// How the picture is zoomed, in full view and side by side. It stays as photos change, so they compare at the
     /// same zoom.
     zoom: Zoom,
     /// The keys of the photos on screen, and the shape of each when its picture last loaded.
@@ -292,7 +292,7 @@ pub struct App {
     /// Side by side, while it's on (D-26). It stays under crop mode and border mode, which show the active
     /// side's photo alone.
     compare: Option<Compare>,
-    /// Z was pressed at fit, for full view to zoom about the mouse once it's laid out.
+    /// Z was pressed at fit, for full view or side by side to zoom about the mouse once it's laid out.
     zoom_key: bool,
     /// Crop mode is on, for the current photo (D-25). The picture zooms as in full view, also in the
     /// browser view.
@@ -903,7 +903,7 @@ impl App {
                     self.current.pick(&self.rows, other);
                 }
                 if !has_other || !same || self.other() == self.current.index() {
-                    self.stop_comparing(&self.ctx.clone());
+                    self.stop_comparing();
                 }
             }
             // The photo may have come into the rows only now, or moved as the scan sorts them. The
@@ -933,7 +933,7 @@ impl App {
             return;
         }
         // Ended at once, so a key pressed in this frame doesn't mark the photo that takes a side.
-        self.stop_comparing(&self.ctx.clone());
+        self.stop_comparing();
         self.show.pick(filter);
         self.selection.clear();
         self.current.start_over();
@@ -969,7 +969,7 @@ impl App {
     /// Shows `folder` from the photo last viewed in it (D-104), once its rows are built. No photo
     /// stays selected.
     fn show_folder(&mut self, folder: PathBuf) {
-        self.stop_comparing(&self.ctx.clone());
+        self.stop_comparing();
         // Gone at once, so a key pressed in this frame doesn't pick one of the last folder's photos.
         self.rows.clear();
         self.selection.clear();
@@ -1681,8 +1681,7 @@ impl App {
 
     /// Whether there's a picture to zoom, on either side in side by side.
     fn can_zoom(&self) -> bool {
-        let other = self.other().and_then(|i| self.rows.get(i));
-        let other = other.filter(|_| !self.is_editing());
+        let other = self.beside().and_then(|i| self.rows.get(i));
         self.picture_size().is_some() || other.is_some_and(|row| self.size_of(&row.key).is_some())
     }
 
@@ -2327,8 +2326,8 @@ impl App {
             scale: scale.min(1.0),
         };
         let other = self.other();
-        // Crop mode and border mode show only the current photo. The other one stays loaded for afterwards.
-        let beside = other.filter(|_| !self.is_editing());
+        // The other one stays loaded while a mode shows the current photo alone.
+        let beside = self.beside();
         let zoomed = |key| {
             // Side by side, a photo that fits larger than the zoom shows at fit.
             let size = beside.and_then(|_| self.size_of(key));
@@ -2892,8 +2891,8 @@ impl App {
                     && let Some(at) = self.current.index().and_then(|i| self.focus_point(i)) =>
             {
                 self.zoom.centre_on(at.to_pos2());
-                let frame = self.compare.as_ref().and_then(|compare| compare.frame);
-                if let Some(frame) = frame.filter(|_| !self.is_editing())
+                let compare = self.beside().and(self.compare.as_ref());
+                if let Some(frame) = compare.and_then(|compare| compare.frame)
                     && let Some(size) = self.picture_size()
                 {
                     self.zoom.reframe(size, frame);
@@ -2916,7 +2915,7 @@ impl App {
             Act::Zoom | Act::ZoomToFocus => self.zoom_key = self.can_zoom(),
             Act::Fit => self.fit(),
             Act::Deselect => self.selection.clear(),
-            Act::Compare => self.compare_key(ctx),
+            Act::Compare => self.compare_key(),
             Act::Side => self.switch_sides(),
             Act::Clipped => self.show_clipped = !self.show_clipped,
             Act::Details => self.show_details = !self.show_details,
@@ -3149,7 +3148,7 @@ impl App {
     /// it would show another part of it, so it fits again.
     fn poll_picture(&mut self) {
         self.picture.poll();
-        let other = self.other().and_then(|i| self.rows.get(i));
+        let other = self.beside().and_then(|i| self.rows.get(i));
         let on_screen = [self.current.key(), other.map(|row| row.key.as_path())];
         let mut shapes = Vec::with_capacity(2);
         for key in on_screen.into_iter().flatten() {
@@ -3688,8 +3687,13 @@ impl eframe::App for App {
         self.update_bursts();
         let check = self.settings.in_use.check_for_updates;
         self.updates.update(ui.ctx(), check);
+        // The photos on screen first.
         let near = self.current.near(self.rows.len(), self.other());
-        let near = near.map(|(i, _)| i).chain(self.other());
+        let mut near: Vec<_> = near.map(|(i, _)| i).collect();
+        if let Some(other) = self.other() {
+            near.insert(near.len().min(1), other);
+        }
+        let near = near.into_iter();
         let near = near.map(|i| (self.rows[i].key.as_path(), &self.rows[i].photo));
         self.details.want(near);
         if let Some(storage) = frame.storage_mut() {
@@ -3710,7 +3714,7 @@ impl eframe::App for App {
             give_up_focus(&ctx);
         }
         // egui moves the focus on with Tab as the bars are drawn, before `keys` switches sides with it.
-        let has_tab = self.compare.is_some() && !self.is_editing() && self.has_keys(&ctx);
+        let has_tab = self.beside().is_some() && self.has_keys(&ctx);
         if has_tab && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Tab)) {
             ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         }
@@ -3994,11 +3998,9 @@ fn photo_cell(
     }
     // Around the photo itself, with a gap that keeps it apart from the photo's own colours
     // (D-119). Each ring's width and colour, from the photo out. They fit in the cell's margin.
-    let rings: &[(f32, egui::Color32)] = match (on, selected) {
+    let rings: &[(f32, egui::Color32)] = match (on || beside, selected) {
         (true, true) => &[(2.0, look::HERE), (1.0, look::SELECTED)],
         (true, false) => &[(3.0, look::HERE)],
-        (false, true) if beside => &[(2.0, look::HERE), (1.0, look::SELECTED)],
-        (false, false) if beside => &[(3.0, look::HERE)],
         (false, true) => &[(2.0, look::SELECTED)],
         (false, false) if response.hovered() => &[(1.0, look::EDGE)],
         (false, false) => &[],
