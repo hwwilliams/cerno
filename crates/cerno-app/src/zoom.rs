@@ -200,8 +200,12 @@ impl Zoom {
     }
 
     /// A drag or a swipe by `delta` points moves the photo with it, up to its edges. At fit, it
-    /// does nothing.
+    /// does nothing. Without a move, the zoom keeps its place past the edges of a smaller photo, for the
+    /// next photo that's as big as the last.
     pub fn pan(&mut self, delta: Vec2, photo: Vec2, space: Rect, ppp: f32) {
+        if delta == Vec2::ZERO {
+            return;
+        }
         let Some(zoomed) = self.zoomed.as_mut().filter(|_| usable(ppp)) else {
             return;
         };
@@ -491,6 +495,17 @@ mod tests {
     /// Where each photo draws in side by side.
     fn both(zoom: Zoom, space: Rect, ppp: f32) -> [Rect; 2] {
         [PHOTO, UPRIGHT].map(|photo| zoom.rect_in(FRAME, photo, space, ppp))
+    }
+
+    #[test]
+    fn a_smaller_photo_between_two_bigger_ones_leaves_the_place_as_it_was() {
+        let mut zoom = Zoom::default();
+        zoom.toggle(UPRIGHT, space(), 1.0, space().center());
+        zoom.pan(vec2(0.0, -10_000.0), UPRIGHT, space(), 1.0);
+        let before = zoom.rect(UPRIGHT, space(), 1.0);
+        // A frame without a drag, on a photo that ends higher up.
+        zoom.pan(Vec2::ZERO, PHOTO, space(), 1.0);
+        assert_eq!(zoom.rect(UPRIGHT, space(), 1.0), before);
     }
 
     #[test]

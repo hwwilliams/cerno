@@ -877,20 +877,23 @@ impl App {
             let old = self.current.key().map(Path::to_path_buf);
             let same = self.current.rebuilt(&self.rows, &rows);
             self.selection.rebuilt(&self.rows, &rows);
+            let old_other = self.other().map(|i| self.rows[i].key.clone());
             let compare = self.compare.as_mut();
             let has_other = compare.map(|compare| compare.rebuilt(&self.rows, &rows));
             self.rows = rows;
+            if has_other == Some(true)
+                && let Some(old) = old_other
+                && let Some(row) = self.other().and_then(|i| self.rows.get(i))
+            {
+                rename(&mut self.seen_shapes, &old, &row.key);
+            }
             // A photo that got or lost its JPEG has another key. It's still zoomed as it was, and is
             // still the one last viewed.
             if let (Some(old), Some(key)) = (old, self.current.key())
                 && same
                 && old != key
             {
-                for (seen, _) in &mut self.seen_shapes {
-                    if *seen == old {
-                        *seen = key.to_path_buf();
-                    }
-                }
+                rename(&mut self.seen_shapes, &old, key);
                 if let Some(folder) = &self.selected
                     && self.last_photos.get(folder) == Some(&old)
                 {
@@ -1615,7 +1618,7 @@ impl App {
                 let ppp = ui.ctx().pixels_per_point();
                 let fitted = Zoom::default().rect(texture.resolution_vec2(), rect, ppp);
                 texture.paint(ui.painter(), fitted, self.show_clipped);
-                self.crop_outline(ui, rect, fitted);
+                self.crop_outline(ui, index, rect, fitted);
                 self.focus_square(ui, index, rect, fitted);
             }
             Shown::Loading => {
@@ -1705,10 +1708,17 @@ impl App {
         }
     }
 
-    /// The outline of the current photo's saved crop, while the shot details show. The picture is drawn in
-    /// `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it (D-184).
-    fn crop_outline(&self, ui: &mut egui::Ui, space: egui::Rect, picture: egui::Rect) {
-        let Some(row) = self.current_row().filter(|_| self.show_details) else {
+    /// The outline of the saved crop of the photo at `index`, while the shot details show. The picture is
+    /// drawn in `picture`, and shows in `space`. A tilted crop has none, since Cerno doesn't apply it
+    /// (D-184).
+    fn crop_outline(
+        &self,
+        ui: &mut egui::Ui,
+        index: usize,
+        space: egui::Rect,
+        picture: egui::Rect,
+    ) {
+        let Some(row) = self.rows.get(index).filter(|_| self.show_details) else {
             return;
         };
         let crop = self.marks.applied_crop(&row.key);
@@ -1859,7 +1869,7 @@ impl App {
         match shown {
             Shown::Ready(texture) => {
                 texture.paint(&painter, rect, self.show_clipped);
-                self.crop_outline(ui, space, rect);
+                self.crop_outline(ui, index, space, rect);
                 self.focus_square(ui, index, space, rect);
             }
             Shown::Loading => {
@@ -2476,7 +2486,11 @@ impl App {
             let first = ((viewport.min.x / cell.x).floor().max(0.0) as usize).min(rows.len());
             let end = ((viewport.max.x / cell.x).ceil().max(0.0) as usize + 1).min(rows.len());
             let shown = &rows[first..end];
-            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            // The other side shows its thumbnail while its picture loads.
+            let beside = other.filter(|i| !(first..end).contains(i));
+            let beside = beside.and_then(|i| rows.get(i));
+            let wanted = shown.iter().chain(beside);
+            thumbs.want(wanted.map(|r| (r.key.as_path(), &r.photo)));
             ui.skip_ahead_auto_ids(first);
             for (row, i) in shown.iter().zip(first..) {
                 let rect = egui::Rect::from_min_size(at(i), cell);
@@ -2560,7 +2574,11 @@ impl App {
             let first = (first_line * columns).min(rows.len());
             let end = (end_line * columns).min(rows.len());
             let shown = &rows[first..end];
-            thumbs.want(shown.iter().map(|r| (r.key.as_path(), &r.photo)));
+            // The other side shows its thumbnail while its picture loads.
+            let beside = other.filter(|i| !(first..end).contains(i));
+            let beside = beside.and_then(|i| rows.get(i));
+            let wanted = shown.iter().chain(beside);
+            thumbs.want(wanted.map(|r| (r.key.as_path(), &r.photo)));
             ui.skip_ahead_auto_ids(first);
             for (row, i) in shown.iter().zip(first..) {
                 let rect = egui::Rect::from_min_size(at(i), cell);
@@ -4482,6 +4500,15 @@ fn border_mode_key(mode: &BorderMode, key: egui::Key) -> Option<Act> {
         egui::Key::Backspace => Act::BorderBar(BarButton::Remove),
         _ => return None,
     })
+}
+
+/// Gives the photo with the key `old` its new `key` in `shapes`.
+fn rename(shapes: &mut [(PathBuf, picture::Shape)], old: &Path, key: &Path) {
+    for (seen, _) in shapes {
+        if seen == old {
+            *seen = key.to_path_buf();
+        }
+    }
 }
 
 /// Takes the keyboard focus from the control that has it.

@@ -49,6 +49,8 @@ impl App {
                 let (space, ppp) = (self.ctx.content_rect(), self.ctx.pixels_per_point());
                 self.zoom = self.zoom.alone(frame, size, space, ppp);
             }
+            // It goes on from there once its picture has loaded.
+            (_, None) if self.full_view => {}
             _ => self.fit(),
         }
     }
@@ -57,6 +59,8 @@ impl App {
     pub(super) fn switch_sides(&mut self) {
         if let Some(compare) = &mut self.compare {
             compare.switch(&self.rows, &mut self.current);
+            // The last mark went to the side left.
+            self.flash.clear();
         }
     }
 
@@ -215,7 +219,11 @@ impl App {
                 let rect = self.zoom.rect_in(frame.unwrap_or(size), size, space, ppp);
                 let painter = ui.painter().with_clip_rect(space);
                 texture.paint(&painter, rect, self.show_clipped);
-                self.focus_square(ui, index, space, rect);
+                // Each side has its own of these, so they need ids of their own.
+                ui.push_id(index, |ui| {
+                    self.focus_square(ui, index, space, rect);
+                    self.crop_outline(ui, index, space, rect);
+                });
             }
             // While the picture loads, the thumbnail shows at fit.
             Shown::Loading => {
