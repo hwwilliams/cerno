@@ -71,7 +71,7 @@ fn layout_name(layout: BorderLayout) -> &'static str {
 }
 
 /// What the buttons at the end of the border bar do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BarButton {
     Save,
     Cancel,
@@ -96,8 +96,13 @@ impl Picker {
         picker
     }
 
-    /// Goes to `colour`, unless it's there. What the colour doesn't say stays as it was.
     fn take(&mut self, colour: [u8; 3]) {
+        self.turn_to(colour);
+        self.code = colour_text(colour);
+    }
+
+    /// Moves the sliders to `colour`, unless they're there. What the colour doesn't say stays as it was.
+    fn turn_to(&mut self, colour: [u8; 3]) {
         if self.colour() != colour {
             let HsvaGamma { h, s, v, .. } = Hsva::from_srgb(colour).into();
             let [hue, saturation, _] = self.levels;
@@ -107,7 +112,6 @@ impl Picker {
                 (false, false) => [hue, saturation, 0.0],
             };
         }
-        self.code = colour_text(colour);
     }
 
     fn colour(&self) -> [u8; 3] {
@@ -319,12 +323,9 @@ impl BorderMode {
                 if field.changed()
                     && let Some(colour) = colour_from_text(&typed)
                 {
-                    let code = picker.code.clone();
-                    self.set_colour(colour);
-                    // It stays as the user types it.
-                    if let Some(picker) = &mut self.picker {
-                        picker.code = code;
-                    }
+                    // The code stays as the user types it.
+                    picker.turn_to(colour);
+                    self.border.colour = colour;
                 }
                 if field.lost_focus() {
                     self.set_colour(self.border.colour);
@@ -419,7 +420,7 @@ enum Part {
     Shape(usize),
     Layout(usize),
     Text(usize),
-    Action(&'static str),
+    Action(BarButton),
 }
 
 /// A `Ui` for one part of the bar. Its id comes from the part, so the focus stays on a control when others
@@ -445,17 +446,9 @@ fn show_focused(control: &egui::Response) {
     }
 }
 
-fn lit(button: egui::Button<'_>, is_lit: bool) -> egui::Button<'_> {
-    if is_lit {
-        button.fill(look::LIT)
-    } else {
-        button
-    }
-}
-
 /// A button for one of a few choices, lit while it's on.
 fn chip(ui: &mut egui::Ui, name: &str, is_lit: bool) -> egui::Response {
-    ui.add(lit(egui::Button::selectable(is_lit, name), is_lit))
+    ui.add(look::lit(egui::Button::selectable(is_lit, name), is_lit))
 }
 
 /// A button for a colour, with a square of it before its name. Without a colour, the square has every hue.
@@ -467,7 +460,8 @@ fn swatch_button(
 ) -> egui::Response {
     let id = egui::IdSalt::new("swatch");
     let swatch = egui::Atom::custom(id, egui::Vec2::splat(SWATCH));
-    let button = lit(egui::Button::selectable(is_lit, (swatch, name)), is_lit).atom_ui(ui);
+    let button = egui::Button::selectable(is_lit, (swatch, name));
+    let button = look::lit(button, is_lit).atom_ui(ui);
     if let Some(rect) = button.rect(id) {
         ui.painter().add(match colour {
             Some(colour) => blend(rect, |_| colour),
@@ -547,11 +541,14 @@ fn actions(
     let save = save_text(photos);
     let mut pressed = None;
     for (part, at) in parts {
-        let (button, key, does) = match part {
-            Part::Action(REMOVE) if !has_saved => continue,
-            Part::Action(REMOVE) => (egui::Button::new(REMOVE), "Backspace", BarButton::Remove),
-            Part::Action(CANCEL) => (egui::Button::new(CANCEL), "Esc", BarButton::Cancel),
-            _ => (look::finish_button(&save), "Enter", BarButton::Save),
+        let Part::Action(does) = *part else {
+            continue;
+        };
+        let (button, key) = match does {
+            BarButton::Remove if !has_saved => continue,
+            BarButton::Remove => (egui::Button::new(REMOVE), "Backspace"),
+            BarButton::Cancel => (egui::Button::new(CANCEL), "Esc"),
+            BarButton::Save => (look::finish_button(&save), "Enter"),
         };
         let button = child(ui, *part, at.translate(origin.to_vec2())).add(button);
         show_focused(&button);
@@ -614,12 +611,10 @@ impl Lines {
         let texts = texts.map(|(i, (name, _))| (Part::Text(i), button(name)));
         groups.push(std::iter::once(title("Text")).chain(texts).collect());
 
-        let line = ui.text_style_height(&egui::TextStyle::Button);
-        let line = line + 2.0 * ui.spacing().button_padding.y;
         let mut flow = Flow {
             width,
             gap,
-            row: line.max(ui.spacing().interact_size.y).ceil(),
+            row: look::button_height(ui).ceil(),
             at: egui::Pos2::ZERO,
         };
         let mut settings = Vec::new();
@@ -638,9 +633,9 @@ impl Lines {
         // Room for Remove border stays when it's not there, so the photo stays where it is.
         let save = look::button_width(ui, look::bold_text(&save_text(photos))).ceil();
         let ends = [
-            (Part::Action(REMOVE), button(REMOVE)),
-            (Part::Action(CANCEL), button(CANCEL)),
-            (Part::Action(SAVE), save),
+            (Part::Action(BarButton::Remove), button(REMOVE)),
+            (Part::Action(BarButton::Cancel), button(CANCEL)),
+            (Part::Action(BarButton::Save), save),
         ];
         let settings_height = flow.at.y + flow.row;
         let is_beside = flow.at.x + GROUP_GAP + flow.width_of(&ends) <= width;
@@ -653,15 +648,11 @@ impl Lines {
         let actions_height = if is_beside { 0.0 } else { own.at.y + own.row };
         // Each row of them ends at the right.
         let down = if is_beside { flow.at.y } else { 0.0 };
-        let ends_at = |top: f32| {
-            let row = actions.iter().filter(|(_, at)| at.top() == top);
-            row.map(|(_, at)| at.right()).fold(0.0, f32::max)
-        };
-        let to_right: Vec<_> = (actions.iter())
-            .map(|(_, at)| (width - ends_at(at.top())).max(0.0))
-            .collect();
-        for ((_, at), across) in actions.iter_mut().zip(to_right) {
-            *at = at.translate(egui::vec2(across, down));
+        for row in actions.chunk_by_mut(|(_, a), (_, b)| a.top() == b.top()) {
+            let across = (width - row[row.len() - 1].1.right()).max(0.0);
+            for (_, at) in row {
+                *at = at.translate(egui::vec2(across, down));
+            }
         }
         Lines {
             settings,

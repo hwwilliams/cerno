@@ -321,6 +321,18 @@ pub fn button_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
     text_width(ui, text, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x
 }
 
+/// How high a button is.
+pub fn button_height(ui: &egui::Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let button = text + 2.0 * ui.spacing().button_padding.y;
+    button.max(ui.spacing().interact_size.y)
+}
+
+/// `button`, lit when it's the choice in use.
+pub fn lit(button: egui::Button<'_>, is_lit: bool) -> egui::Button<'_> {
+    if is_lit { button.fill(LIT) } else { button }
+}
+
 /// Tells a screen reader that a control is called `name`, for one whose own text doesn't say which
 /// it is.
 pub fn name_for_readers(control: &egui::Response, name: String) {
