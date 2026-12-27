@@ -373,8 +373,9 @@ fn the_picture_is_the_one_that_export_makes() {
         save_border(tmp.path(), "a.jpg", Border::from_line(line).unwrap());
         let mut harness = open(tmp.path());
         start(&mut harness);
-        // The picture for this size can come after the border.
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // The picture for this size can come after the border. This has a loop of its own, so that a
+        // failure says how far apart the two pictures are.
+        let deadline = Instant::now() + waits::PATIENCE;
         loop {
             let window = drawn(&mut harness);
             let export = Export {

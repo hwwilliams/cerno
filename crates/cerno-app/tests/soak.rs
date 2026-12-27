@@ -193,7 +193,7 @@ fn frame(harness: &mut Harness<'_, App>) {
     harness.step();
 }
 
-/// Draws frames until `done` holds.
+/// Draws frames until `done` holds, at the pace of a real window.
 fn until(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done(harness) {
