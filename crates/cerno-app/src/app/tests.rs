@@ -18,6 +18,7 @@ mod updates;
 
 use super::*;
 use crate::dialog;
+use crate::key_list::COMMAND_Z;
 use crate::picture::Wanted;
 use crate::settings_dialog::recipes::PhotoRecipe;
 use crate::thumbs::Thumb;
