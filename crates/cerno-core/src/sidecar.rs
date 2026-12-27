@@ -119,8 +119,8 @@ pub(crate) fn find(photo: &Photo) -> io::Result<Option<(PathBuf, Sidecar)>> {
 ///
 /// A duplicate (D-72) can't be marked, since the sidecar with its base name belongs to the
 /// photo that paired (D-86). A view-only file can't be marked either (D-180). A read-only
-/// sidecar is left as it is. A photo that was moved, trashed or deleted since isn't marked either,
-/// so that no sidecar is left where it was.
+/// sidecar is left as it is, and so is one that already holds this mark. A photo that was moved, trashed
+/// or deleted since isn't marked either, so that no sidecar is left where it was.
 pub fn write_mark(photo: &Photo, mark: Option<&Mark>) -> io::Result<Option<Mark>> {
     Ok(write_mark_keeping(photo, mark)?.mark)
 }
@@ -156,7 +156,11 @@ pub fn write_mark_keeping(photo: &Photo, mark: Option<&Mark>) -> io::Result<Befo
     let mut before = None;
     write_locked(photo, |old| {
         let had = old.map_or(Ok(None), xmp::mark)?;
-        let new = xmp::with_mark(old, mark)?;
+        let new = if had.as_ref() == mark {
+            old.map(str::to_owned)
+        } else {
+            xmp::with_mark(old, mark)?
+        };
         // A mark that can't be written back keeps its text instead, such as one whose edit would
         // leave XML that isn't well-formed.
         let back = xmp::with_mark(new.as_deref(), had.as_ref()).ok();
@@ -281,14 +285,6 @@ fn refuse_gone(photo: &Photo) -> io::Result<()> {
         }
     }
     Err(error.unwrap_or(gone))
-}
-
-/// Whether the photo's files are gone from their folder. Not when the folder is gone too, since that may be
-/// on a drive that comes back.
-pub fn is_gone(photo: &Photo) -> bool {
-    let folder = photo.key().and_then(Path::parent);
-    folder.is_some_and(Path::is_dir)
-        && refuse_gone(photo).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// An error for a duplicate, since the sidecar with its base name belongs to the photo that paired
@@ -924,6 +920,27 @@ pub(crate) mod tests {
             put_back(&photo(tmp.path(), "a"), &before).unwrap();
             assert_eq!(bytes(&path), was, "case {i}");
         }
+    }
+
+    #[test]
+    fn a_mark_that_is_there_already_leaves_every_byte_as_it_was() {
+        let tmp = folder(&[("a.jpg", "")]);
+        let a = photo(tmp.path(), "a");
+        let path = tmp.path().join("a.xmp");
+        let picks = Mark::Move("./picks".into());
+        write_mark(&a, Some(&picks)).unwrap();
+        // Another app's rating of -1, which a move mark takes away (D-87).
+        let text = fs::read_to_string(&path).unwrap();
+        let start = "<rdf:Description ";
+        let rated = r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1" "#;
+        assert!(text.contains(start), "{text}");
+        let text = text.replacen(start, rated, 1);
+        fs::write(&path, &text).unwrap();
+        let has = read_mark(&a).unwrap();
+        let before = write_mark_keeping(&a, has.as_ref()).unwrap();
+        assert_eq!(before.mark(), has.as_ref());
+        assert_eq!(has, Some(picks));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]
