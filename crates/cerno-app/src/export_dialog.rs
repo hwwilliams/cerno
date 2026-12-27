@@ -729,6 +729,13 @@ impl ExportDialog {
         self.open = None;
     }
 
+    /// Another app changed the photo, so when it's the first one, its size is read again.
+    pub fn renew(&mut self, key: &Path) {
+        if let Some(open) = &mut self.open {
+            open.first.take_if(|first| first.key == key);
+        }
+    }
+
     /// Whether anything was changed since the dialog opened (D-39).
     pub fn has_changes(&self) -> bool {
         (self.open.as_ref()).is_some_and(|open| open.picked != open.start)

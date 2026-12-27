@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use cerno_app::app::App;
 use cerno_core::{Mark, Settings, pair, write_mark};
+use cerno_test_files::raf;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -161,6 +162,35 @@ fn apply_crops_sets_the_sizes_and_cuts_the_files_until_its_turned_off() {
                  tilted crop.";
     wait(&mut harness, whole, |h| h.query_by_label(whole).is_some());
     assert_eq!(size("b_24-mp.jpg"), (48, 32));
+}
+
+#[test]
+fn the_sizes_follow_the_first_photos_files_while_the_dialog_is_open() {
+    let tmp = shoot(&[("a", None), ("b", None)]);
+    let folder = tmp.path().join("shoot");
+    fs::write(folder.join("a.raf"), raf(&jpeg(60, 40), None)).unwrap();
+    let mut harness = open(tmp.path(), Settings::default());
+    harness.key_press(egui::Key::E);
+    assert!(is_on(&mut harness, "Export 1 photo"));
+    let size = |width, height| format!("24 MP: {width} × {height} px (0.0 MP), quality 90");
+    // Another app saves the file at another size, twice.
+    let replace_twice = |harness: &mut Harness<'_, App>, name: &str| {
+        for (width, height) in [(80, 40), (24, 64)] {
+            let picture = jpeg(width, height);
+            let is_raf = name.ends_with(".raf");
+            let new = tmp.path().join("new");
+            fs::write(&new, if is_raf { raf(&picture, None) } else { picture }).unwrap();
+            fs::rename(new, folder.join(name)).unwrap();
+            let label = size(width, height);
+            wait(harness, &label, |h| h.query_by_label(&label).is_some());
+        }
+    };
+    harness.get_by_label(&size(48, 32));
+    replace_twice(&mut harness, "a.jpg");
+    harness.get_by_label("The RAF, converted").click();
+    harness.run();
+    harness.get_by_label(&size(60, 40));
+    replace_twice(&mut harness, "a.raf");
 }
 
 #[test]

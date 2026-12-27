@@ -424,7 +424,7 @@ Ctrl/Cmd+Enter opens a plan of what will change, before anything changes. The pl
 
 E opens the export dialog. Nothing is written until Export is pressed.
 - **Photos:** this photo, the selected photos, each Show group that has photos, or all photos in view (D-44). The groups are unmarked, marked for delete and one per move target. View-only files are left out of the choices and their counts (D-180). When one is the current photo, nothing is chosen unless there is a selection or a filter. The dialog then says that files of its format can't be exported. The selection is chosen first when there is one, then the group the filter shows.
-- **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels.
+- **Size:** one of the presets from Settings (D-48), or Custom. Each choice shows its pixel size and megapixels. These are the sizes of the first photo, and they are worked out again when another app changes that photo.
   - The long side sets the resolution, which is how many pixels the photo has. It includes the border when one is added (D-185). A photo smaller than the chosen size keeps its own size, and its border goes around that.
   - The JPEG quality sets the compression, which is how much detail is thrown away to make the file smaller.
   - A preset can also set a maximum file size. Export then lowers the quality until the file fits. A photo that is still too big at quality 50 isn't saved (D-49).
