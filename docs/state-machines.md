@@ -212,7 +212,7 @@ Update this page in the same pull request as a change to one of these states or 
 
 ### Open folder
 
-The scan, the top folder and the selected folder in `App` (`crates/cerno-app/src/app.rs`) change together. This is implicit.
+The scan, the top folder and the selected folder in `App` (`crates/cerno-app/src/app.rs`) change together. This is implicit. The code that changes them is in `app/folders.rs` beside it.
 
 | From | Event | To |
 |---|---|---|
@@ -545,7 +545,7 @@ The [kill tests](test-plan.md#kill-tests) stop Cerno partway through these steps
 
 ### A folder from outside
 
-`Waiting` in `crates/cerno-app/src/app.rs` holds a folder from a later start, a drop or the Dock (D-142, D-161).
+`Waiting` in `crates/cerno-app/src/app.rs` holds a folder from a later start, a drop or the Dock (D-142, D-161). The code that changes it is in `app/requests.rs` beside it.
 
 | From | Event | To |
 |---|---|---|

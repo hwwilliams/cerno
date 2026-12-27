@@ -18,10 +18,13 @@ mod updates;
 
 use super::*;
 use crate::dialog;
+use crate::key_list::COMMAND_Z;
+use crate::list;
 use crate::picture::Wanted;
 use crate::settings_dialog::recipes::PhotoRecipe;
 use crate::thumbs::Thumb;
-use cerno_core::Size;
+use cerno_core::instance::Request;
+use cerno_core::{Mark, Size};
 use eframe::Storage;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};

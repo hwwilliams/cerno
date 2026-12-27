@@ -564,6 +564,16 @@ impl App {
             ui.ctx().request_discard("a folder may be open now");
         }
     }
+
+    /// Shows `text` in place of the photos, and logs it the first time it shows (D-150).
+    fn warning_page(&self, ui: &mut egui::Ui, text: String) {
+        look::warning_page(ui, &text);
+        let mut logged = self.page_logged.borrow_mut();
+        if logged.as_deref() != Some(text.as_str()) {
+            log::warn!("{text}");
+            *logged = Some(text);
+        }
+    }
 }
 
 /// The current photo's `place` in the view, at the right of a slot `slot` wide. The slot stays empty
