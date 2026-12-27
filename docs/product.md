@@ -220,6 +220,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | D-203 | In the browser view, only the status bar and the Show section give a move target's name (user, 2026-12-27). A photo marked for a move used to show the key and the name under its thumbnail, over the picture and in the status bar, which looked messy. The line under the thumbnail now has the key alone, and hovering over the thumbnail shows the name. The shot details show the mark only in full view, which has no status bar and no thumbnails. |
 | D-204 | More formats come in two steps (user, 2026-12-27). One adds picture formats that take little work, such as TGA, QOI and MPO. They're view-only, as a GIF is (D-180). Radiance HDR and OpenEXR files wait until Cerno can show HDR (D-198). The other adds raw files from more cameras, such as Hasselblad, Leaf and Phase One, after the first eight formats (D-200). One without a JPEG inside is developed in the background for its thumbnail, as a DNG is (D-202). A Sigma X3F shows only the JPEG inside it, with a message that the raw can't be developed. Formats that take a lot of work wait until there is a real file to open. Cerno won't show formats that have no known open decoder, or that need their maker's software or LibreOffice. It also won't show those where only the metadata can be read. These formats are BRAW, R3D, N-RAW, X-OCN, Canon's RMF, PDN, CLIP, Affinity files, CorelDRAW, ODG and Visio files, CS1 and RWZ. |
 | D-205 | Cerno will play animated GIFs, which show only their first frame today (D-180). A GIF plays in the large picture of the browser view and in full view, and its thumbnail stays still (user, 2026-12-27). It starts when it becomes the current photo, and stops when another photo does. Space pauses it and plays it again. While a button has the keyboard focus, Space presses that button instead. The GIF repeats as often as its file says. Animated PNG and WebP files keep their still picture until GIFs play well. |
+| D-206 | Cerno will combine two or more selected photos into one image, a collage (user, 2026-12-27). A photo is never cut to fit. Its saved crop applies, and its border is left out. The space between the photos and around them has one width and one color. The collage is saved as an exported JPEG, and Cerno remembers only the last choices of the dialog. The user picks which details the file carries, because its photos can differ in date and exposure. |
 
 ## Scope
 
@@ -254,7 +255,7 @@ The other pages are the [UI](ui.md), the [XMP sidecars](xmp.md) and the [test pl
 | Next | Show a photo with a wider color space in the right colors (D-194) |
 | Next | Name the files that Apply marks leaves behind (D-195) |
 | Later | Color labels |
-| Later | Collage: combine the selected photos into one image |
+| Later | Collage: combine the selected photos into one image (D-206) |
 | Later | Border text beside the photo, in a wide left or right border |
 | Later | Refine the border text layouts |
 | Later | Export in Adobe RGB or Display P3 (D-51) |
