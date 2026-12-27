@@ -16,15 +16,16 @@ A photo with only a RAF or only a JPEG gets a sidecar with the same naming. When
 
 ## What it holds
 
-A photo has at most one mark: delete, or one move target. It can also have a crop, a border and a turn. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).
+A photo has at most one mark: delete, or one move target. It can also have stars, a crop, a border and a turn. If another app adds `xmp:Rating -1` to a sidecar that holds a move mark, Cerno shows the move mark (D-87).
 
 | What | Field | Value |
 |---|---|---|
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
+| Stars | `xmp:Rating` | `1` to `5` (D-187). `0` means that the photo has no stars, even when the camera gave it some (D-188). While the photo has a delete mark, its stars are in `cerno:RatingBefore` |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
-| Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
-| Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
+| Rating before a delete mark | `cerno:RatingBefore` | The rating the photo had, from Cerno or another app, put back when the delete mark is cleared (D-84) |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a rating, a turn, a crop or a border, also a turn or a crop another app wrote. It also stays while there are border fields that can't be read |
+| Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration once the sidecar has no rating (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Whether there is a crop, its edges and its angle. [The crop](#the-crop) says how they are measured. These are Adobe Camera Raw's crop fields. |
@@ -73,14 +74,14 @@ When one of the fields is missing or can't be read, the photo counts as having n
 
 ## When Cerno writes it
 
-- **On every change.** Cerno writes the sidecar as soon as a mark, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
+- **On every change.** Cerno writes the sidecar as soon as a mark, rating, crop, border or turn changes. The write runs in the background, and closing the window waits for it.
 - **Whole or not at all.** Cerno writes the new sidecar to a hidden file in the same folder, then renames it over the old one. A crash leaves either the old sidecar or the new one.
-- **Only when needed.** A photo that never gets a mark, crop, border or turn never gets a sidecar.
+- **Only when needed.** A photo that never gets a mark, rating, crop, border or turn never gets a sidecar.
 - **Alongside other apps.** If another app already wrote the sidecar, Cerno keeps every field it doesn't own and changes only its own. Every other byte of the file stays as it was (D-85).
 - **Over another app's crop.** A new crop replaces a straight crop that another app wrote, and clearing the crop removes its fields. Other `crs:` fields stay.
-- **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete.
+- **Over another app's rating.** A delete mark replaces the photo's rating with -1, and keeps the old rating in `cerno:RatingBefore`. Clearing the mark puts the old rating back (D-84). A kept rating of -1 is dropped instead, since putting it back would leave the photo marked for delete. Rating a photo in Cerno replaces its stars, whichever app wrote them. On a photo marked for delete, it replaces the stars in `cerno:RatingBefore`, and the delete mark stays (D-187).
 - **Back at the camera's orientation.** Cerno removes `tiff:Orientation`, also when another app wrote it.
-- **When the last mark, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42).
+- **When the last mark, rating, crop, border or turn is cleared.** Cerno removes its own fields. If Cerno created the file (`cerno:Created`, D-88) and nothing else is left in it, Cerno deletes the file. Anything another app added keeps the file, even a comment or an attribute outside the properties. White space alone doesn't. Cerno never deletes a sidecar that another app wrote (D-42). The one exception is the `xmp:Rating 0` that takes off the camera's stars (D-188). It stays, and so does the file.
 - **Through a link.** A sidecar that is a link to a file is written through the link. Cerno never deletes a sidecar through a link, and empties one it created instead (D-91).
 - **Never over another photo's sidecar.** On a disk that ignores letter case, `dscf0001.xmp` is the same file as `DSCF0001.xmp`. Cerno won't mark, turn or crop `dscf0001.jpg` there while `DSCF0001.RAF` has the sidecar (D-93).
 - **Never into a file it can't read back.** Taking a field out joins the text on either side of it, which could leave text that isn't well-formed XML. Cerno then leaves the sidecar as it is, and the window says that the mark can't be saved.
@@ -89,13 +90,13 @@ When one of the fields is missing or can't be read, the photo counts as having n
 ## When Cerno reads it
 
 - **Only when it is well-formed XML with namespaces.** Cerno can't read a sidecar that breaks one of XML's rules, such as two attributes with no space between them. It can't read one with a DTD either, because the entities a DTD declares could make other apps see fields that Cerno doesn't. The same goes for a sidecar with a second byte order mark, a prefix that nothing declares, or a name with two colons. It also goes for one that declares the prefix `xmlns`, or that binds `xml` to another namespace. Writing to it could leave a file that no app reads, so Cerno leaves it as it is. Its photo then shows that the mark can't be read, and can't be marked, turned or cropped, or get a border.
-- **When its photo comes into view.** Cerno reads the mark, the turn, the crop and the border in the background.
+- **When its photo comes into view.** Cerno reads the mark, the rating, the turn, the crop and the border in the background.
 - **When another app changes it.** Cerno reads it again while the folder is open (D-103). A mark made in Cerno that is still waiting to be written stays, and is then written over the other app's change.
 
 ## What happens to it
 
 - **Applying a delete** sends the RAF, the JPEG and the sidecar to the system trash together (D-03, D-130). The sidecar keeps the delete mark, so a restored photo is still marked.
-- **Applying a move** moves all three to the target folder and removes the move mark from the sidecar. The crop, border and turn stay. When one of the three can't be moved, all of them stay where they were (D-128).
+- **Applying a move** moves all three to the target folder and removes the move mark from the sidecar. The stars, crop, border and turn stay. When one of the three can't be moved, all of them stay where they were (D-128).
 - **Export** reads the crop and border from the sidecar. It applies the crop first, then adds the border around it (D-04, D-56).
 - **The cache.** Any database Cerno keeps can be thrown away. The sidecars hold the real data, so deleting the cache loses no marks (D-05).
 
