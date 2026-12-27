@@ -84,7 +84,8 @@ impl Listed for Recipe {
 
 /// The settings of a film recipe. Two photos have the same recipe when these are equal.
 ///
-/// A setting is None when the camera doesn't have it, as an older one has no clarity.
+/// A setting is None when the camera doesn't have it, as an older one has no clarity. Only the toning
+/// counts as 0 instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeSettings {
     /// The film simulation, by the name `ShotDetails::film_simulation` gives it. None only when it's
@@ -271,7 +272,7 @@ impl RecipeSettings {
     }
 
     /// Each setting after the film simulation, with its label and its value: ("Highlight", "−1"). One
-    /// the camera doesn't have is left out.
+    /// the camera doesn't have is left out, except the toning, which then says 0.
     pub fn labelled(&self) -> Vec<(&'static str, String)> {
         let toning = (self.toning).map(|[warm, green]| format!("WC{warm} MG{green}"));
         (self.slots().into_iter())

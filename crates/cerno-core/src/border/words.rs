@@ -148,26 +148,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_border_leaves_the_toning_out() {
-        let toned = ShotDetails {
-            recipe: acros(1, 3, -18),
+        let toned = |warm, green| ShotDetails {
+            recipe: acros(1, warm, green),
             ..details()
         };
-        assert!(
-            toned
-                .recipe
-                .as_ref()
-                .unwrap()
-                .to_string()
-                .contains("Toning")
-        );
-        let labels = |details| {
-            let settings = words(BorderText::ALL, details).settings;
-            settings
-                .into_iter()
-                .map(|(label, _)| label)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(&toned), labels(&details()));
+        assert_ne!(toned(3, -18), toned(0, 0));
+        let words = |details| words(BorderText::ALL, &details);
+        assert_eq!(words(toned(3, -18)), words(toned(0, 0)));
+        let labels = words(toned(3, -18))
+            .settings
+            .into_iter()
+            .map(|(label, _)| label);
+        assert!(!labels.collect::<Vec<_>>().contains(&"Toning"));
     }
 
     #[test]
