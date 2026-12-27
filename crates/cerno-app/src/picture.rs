@@ -394,8 +394,11 @@ impl Picture {
         let slot = &mut *slot;
         slot.load.clear();
         slot.develop = None;
+        // Whether a photo on screen has no picture yet. Its raw goes before those of the photos after it.
+        let mut waits = false;
         for (i, (&Wanted { key, photo, .. }, &(_, size))) in photos.iter().zip(wanted).enumerate() {
             let Some(loaded) = self.up_to_date(key) else {
+                waits = true;
                 slot.load
                     .extend(self.job(slot, key, photo, size, Kind::Load));
                 continue;
@@ -420,7 +423,7 @@ impl Picture {
                 slot.load.extend(job);
             }
             // One at a time, the current photo's first. A frame after that has begun asks for the other.
-            if develop && slot.develop.is_none() {
+            if develop && !waits && slot.develop.is_none() {
                 slot.develop = self.job(slot, key, photo, Size::long_side(long), Kind::Develop);
             }
         }
@@ -1395,9 +1398,15 @@ mod tests {
         let mut picture = idle();
         let ask = |picture: &mut Picture| want_with(picture, &photos, 1000, 2);
         ask(&mut picture);
-        for (key, _) in &photos {
+        let previews = photos.each_ref().map(|(key, _)| {
             let preview = take(&picture);
             assert_eq!((&preview.key, preview.kind), (key, Kind::Load));
+            preview
+        });
+        // The current photo's preview comes last, and its raw still goes first.
+        for preview in previews.into_iter().rev() {
+            ask(&mut picture);
+            assert!(!waiting(&picture));
             finish_raf(&mut picture, preview, Some([400, 300]), Some(400));
         }
         let raws = [0, 1].map(|i| {
