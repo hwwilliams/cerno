@@ -78,7 +78,7 @@ impl Scan {
         })
     }
 
-    fn spawn(
+    pub(crate) fn spawn(
         wake: impl Fn() + Send + Sync + 'static,
         watching: Option<Sender<Message>>,
         work: impl FnOnce(&Out) + Send + 'static,
