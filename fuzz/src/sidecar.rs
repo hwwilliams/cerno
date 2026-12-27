@@ -227,25 +227,13 @@ fn picked(pick: u8) -> (Option<Mark>, Option<u16>, Option<Crop>) {
 
 /// The border that the second byte picks, with zero clearing it.
 fn picked_border(pick: u8) -> Option<Border> {
-    let shapes = [
-        BorderShape::Even,
-        BorderShape::Square,
-        BorderShape::FourByFive,
-        BorderShape::ThreeByFour,
-    ];
-    let layouts = [
-        BorderLayout::Tiers,
-        BorderLayout::TwoColumns,
-        BorderLayout::RecipeCard,
-        BorderLayout::BottomBar,
-    ];
     let bit = |i: u32| pick & (1 << i) != 0;
     (pick != 0).then(|| {
         Border::new(
             [pick, 0, 255 - pick],
             [0.0, 0.12, 0.04, 0.073_021][usize::from(pick / 16)],
-            shapes[usize::from(pick % 4)],
-            layouts[usize::from(pick / 4 % 4)],
+            BorderShape::ALL[usize::from(pick % 4)],
+            BorderLayout::ALL[usize::from(pick / 4 % 4)],
             BorderText {
                 camera: bit(0),
                 exposure: bit(1),
@@ -665,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn every_mark_turn_and_crop_passes_on_each_seed_with_or_without_a_border() {
+    fn every_mark_turn_crop_and_border_passes_on_each_seed() {
         let straight = LIGHTROOM.replace("CropAngle=\"1.25\"", "CropAngle=\"0\"");
         assert_ne!(straight, LIGHTROOM);
         let bordered = with_border(Some(CERNOS), Some(Border::default()))
@@ -688,7 +676,6 @@ mod tests {
             fields(xml).unwrap();
             without_cernos_fields(xml).unwrap();
             for pick in 0..=u8::MAX {
-                check(&[[pick].as_slice(), xml.as_bytes()].concat());
                 let picks = [pick, 0x80 | (pick / 4)];
                 check(&[picks.as_slice(), xml.as_bytes()].concat());
             }

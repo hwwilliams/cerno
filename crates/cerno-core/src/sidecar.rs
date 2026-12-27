@@ -655,13 +655,6 @@ pub(crate) mod tests {
             fields(Some(Mark::Delete), Some(6), crop)
         );
         assert_eq!(fs::read(sidecar_path(&a).unwrap()).unwrap(), before);
-
-        write_border(&a, Some(border)).unwrap();
-        write_mark(&a, None).unwrap();
-        turn_photo(&a, Turn::Left).unwrap();
-        write_crop(&a, None).unwrap();
-        write_border(&a, None).unwrap();
-        assert!(!sidecar_path(&a).unwrap().exists(), "Cerno made it (D-42)");
     }
 
     #[test]

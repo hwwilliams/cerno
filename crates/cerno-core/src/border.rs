@@ -1,5 +1,7 @@
 //! A photo's border at export (D-56). The `xmp` module reads and writes it.
 
+use crate::crop::STEPS;
+
 /// A border's colour, width, shape and shot details (D-57, D-59, D-63).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Border {
@@ -24,7 +26,7 @@ impl Border {
             return None;
         }
         // Adding zero turns a negative zero into a positive one.
-        let width = (width.clamp(0.0, 0.12) * 1e6).round() / 1e6 + 0.0;
+        let width = (width.clamp(0.0, 0.12) * STEPS).round() / STEPS + 0.0;
         Some(Border {
             colour,
             width,
@@ -68,11 +70,11 @@ pub enum BorderShape {
 }
 
 impl BorderShape {
-    const NAMES: [(Self, &str); 4] = [
-        (Self::Even, "even"),
-        (Self::Square, "1:1"),
-        (Self::FourByFive, "4:5"),
-        (Self::ThreeByFour, "3:4"),
+    pub const ALL: [BorderShape; 4] = [
+        BorderShape::Even,
+        BorderShape::Square,
+        BorderShape::FourByFive,
+        BorderShape::ThreeByFour,
     ];
 
     /// The width-to-height ratio to pad to. An even border has no fixed ratio.
@@ -85,19 +87,18 @@ impl BorderShape {
         }
     }
 
+    /// Its name in the sidecar.
     pub(crate) fn name(self) -> &'static str {
-        Self::NAMES
-            .into_iter()
-            .find(|&(shape, _)| shape == self)
-            .expect("each border shape has a name")
-            .1
+        match self {
+            BorderShape::Even => "even",
+            BorderShape::Square => "1:1",
+            BorderShape::FourByFive => "4:5",
+            BorderShape::ThreeByFour => "3:4",
+        }
     }
 
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .into_iter()
-            .find(|&(_, text)| text == name)
-            .map(|(shape, _)| shape)
+    pub(crate) fn from_name(name: &str) -> Option<BorderShape> {
+        (BorderShape::ALL.into_iter()).find(|one| one.name() == name)
     }
 }
 
@@ -111,26 +112,25 @@ pub enum BorderLayout {
 }
 
 impl BorderLayout {
-    const NAMES: [(Self, &str); 4] = [
-        (Self::Tiers, "tiers"),
-        (Self::TwoColumns, "columns"),
-        (Self::RecipeCard, "card"),
-        (Self::BottomBar, "bar"),
+    pub const ALL: [BorderLayout; 4] = [
+        BorderLayout::Tiers,
+        BorderLayout::TwoColumns,
+        BorderLayout::RecipeCard,
+        BorderLayout::BottomBar,
     ];
 
+    /// Its name in the sidecar.
     pub(crate) fn name(self) -> &'static str {
-        Self::NAMES
-            .into_iter()
-            .find(|&(layout, _)| layout == self)
-            .expect("each border layout has a name")
-            .1
+        match self {
+            BorderLayout::Tiers => "tiers",
+            BorderLayout::TwoColumns => "columns",
+            BorderLayout::RecipeCard => "card",
+            BorderLayout::BottomBar => "bar",
+        }
     }
 
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .into_iter()
-            .find(|&(_, text)| text == name)
-            .map(|(layout, _)| layout)
+    pub(crate) fn from_name(name: &str) -> Option<BorderLayout> {
+        (BorderLayout::ALL.into_iter()).find(|one| one.name() == name)
     }
 }
 
@@ -171,10 +171,7 @@ impl BorderText {
     pub(crate) fn from_words(words: &str) -> Option<Self> {
         let mut text = Self::default();
         let mut fields = text.words();
-        for word in words
-            .split([' ', '\t', '\r', '\n'])
-            .filter(|w| !w.is_empty())
-        {
+        for word in words.split_ascii_whitespace() {
             let (_, on) = fields.iter_mut().find(|(name, _)| *name == word)?;
             **on = true;
         }
