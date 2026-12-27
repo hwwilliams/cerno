@@ -627,6 +627,17 @@ fn a_folder_that_goes_says_so_in_full_view_too_until_its_back_and_when_its_the_o
 }
 
 #[test]
+fn the_open_folder_counts_as_gone_once_one_above_it_is_renamed() {
+    let tmp = shoot(&[("above/open/a.jpg", 1)]);
+    let above = tmp.path().join("above");
+    let mut harness = open(&above.join("open"));
+    fs::rename(&above, tmp.path().join("other")).unwrap();
+    wait_for_text(&mut harness, "This folder isn't there any more.");
+    fs::rename(tmp.path().join("other"), &above).unwrap();
+    wait_for_text(&mut harness, "a  ·");
+}
+
+#[test]
 fn a_missing_folder_says_why() {
     let tmp = tempfile::tempdir().unwrap();
     let harness = open(&tmp.path().join("gone"));
