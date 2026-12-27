@@ -169,10 +169,10 @@ impl Watching {
     /// watched already may have lost its watch, by moving away and back.
     ///
     /// Linux watches one folder at a time, and leaving that to `notify` would hide which ones failed.
-    /// On macOS, a watch on the top folder covers the whole tree and stays.
+    /// On macOS, a watch on the top folder covers the whole tree. Asking for it again changes nothing
+    /// while it's the same folder.
     fn add(&mut self, folder: &Path) -> bool {
-        let known = self.ids.contains_key(folder);
-        let covered = cfg!(target_os = "macos") && (known || folder != self.root);
+        let covered = cfg!(target_os = "macos") && folder != self.root;
         // One that failed waits for `try_again`, which says that its changes have to be looked for.
         if !covered && !self.unwatched.folders.contains_key(folder) {
             self.watch(folder);
@@ -228,8 +228,13 @@ impl Watching {
     fn remove(&mut self, folder: &Path) {
         self.ids.remove(folder);
         self.unwatched.remove(folder);
+        let is_top = folder == self.root;
+        if is_top {
+            // The whole tree went, and its watches with it.
+            self.full = false;
+        }
         if let Some(watcher) = &mut self.watcher
-            && !cfg!(target_os = "macos")
+            && (is_top || !cfg!(target_os = "macos"))
         {
             // It fails when the watch went with its folder.
             let _ = watcher.unwatch(folder);
@@ -417,10 +422,10 @@ impl Failing {
         }
     }
 
-    /// Takes in how reading `folder` went. One that's gone isn't tried again.
+    /// Takes in how reading `folder` went. Only the top folder comes here when it's gone, and that one
+    /// may come back.
     fn note(&mut self, folder: &Folder) {
-        let error = folder.error();
-        match error.filter(|e| e.kind() != io::ErrorKind::NotFound) {
+        match folder.error() {
             Some(e) => self.insert(folder.path(), e.to_string()),
             None => self.remove(folder.path()),
         }
@@ -740,6 +745,10 @@ impl<'a> Follower<'a> {
                     continue;
                 }
                 Err(e) => {
+                    // Its watch went with it, or followed it to another place.
+                    if e.kind() == io::ErrorKind::NotFound {
+                        self.watching.remove(&folder);
+                    }
                     read.gone.extend(known);
                     Err(e)
                 }
@@ -947,6 +956,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
+    use jiff::Timestamp;
+
     use super::*;
     use crate::pairing::Kind;
     use crate::sidecar::tests::is_root;
@@ -1006,6 +1017,11 @@ mod tests {
             format!("{} {:?}", name.display(), e.photo().kind())
         });
         photos.collect()
+    }
+
+    /// The sort time of the first photo under `root`.
+    fn time(scanned: &Scanned, root: &Path) -> Option<Timestamp> {
+        scanned.time(scanned.view(root).unwrap().entries()[0].photo())
     }
 
     /// Polls until a change comes for the photo with this base name.
@@ -1107,8 +1123,7 @@ mod tests {
         let root = tmp.path();
         let mut scan = watch(root);
         let sub = root.join("sub");
-        let time = |s: &Scanned| s.time(s.view(&sub).unwrap().entries()[0].photo());
-        let old = time(scan.scanned()).unwrap();
+        let old = time(scan.scanned(), &sub).unwrap();
         fs::rename(&sub, root.join(".sub")).unwrap();
         until(&mut scan, |s| s.tree().unwrap().total_subfolders() == 0);
         let photo = File::open(root.join(".sub/b.jpg")).unwrap();
@@ -1116,7 +1131,7 @@ mod tests {
         fs::rename(root.join(".sub"), &sub).unwrap();
         // The photo may come after the folder, since a file heard of just now is held back.
         until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
-        assert_ne!(time(scan.scanned()).unwrap(), old);
+        assert_ne!(time(scan.scanned(), &sub).unwrap(), old);
     }
 
     #[test]
@@ -1385,6 +1400,9 @@ mod tests {
         assert_eq!(watching.unwatched.due(), None);
         *why.lock().unwrap() = None;
         assert!(!watching.watch(root));
+        // The watches of a tree that's gone are free again.
+        watching.remove(root);
+        assert!(watching.watch(root));
         assert_eq!(watching.failed, said, "the first reason stays");
     }
 
@@ -1520,12 +1538,11 @@ mod tests {
         photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         let mut scan = watch(root);
         let x = root.join("sub/x");
-        let time = |s: &Scanned| s.time(s.view(&x).unwrap().entries()[0].photo());
-        let old = time(scan.scanned());
+        let old = time(scan.scanned(), &x);
         fs::rename(root.join("sub"), root.join(".old")).unwrap();
         fs::rename(root.join(".other"), root.join("sub")).unwrap();
         assert!(change(&mut scan, "e").files);
-        assert_ne!(time(scan.scanned()), old);
+        assert_ne!(time(scan.scanned(), &x), old);
         add(root, "sub/x/f.jpg");
         until(&mut scan, |s| photos(s, &x).len() == 2);
         // Away and straight back.
@@ -1697,6 +1714,93 @@ mod tests {
     }
 
     #[test]
+    fn an_open_folder_that_goes_and_comes_back_shows_its_photos_again() {
+        let tmp = shoot(&["shoot/a.jpg", "shoot/sub/b.jpg"]);
+        let root = tmp.path().join("shoot");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        let old = time(scan.scanned(), &root.join("sub")).unwrap();
+        let error = |s: &Scanned| s.tree().unwrap().error().map(io::Error::kind);
+        fs::remove_dir_all(&root).unwrap();
+        until(&mut scan, |s| error(s) == Some(io::ErrorKind::NotFound));
+        assert_eq!(scan.scanned().tree().unwrap().total_photos(), 0);
+        // Its files are looked at once more after a moment, and that would find the folder too.
+        thread::sleep(2 * SETTLE);
+        // Another folder by the same name, with a photo taken at another time.
+        add(tmp.path(), "other/sub/b.jpg");
+        let photo = File::open(tmp.path().join("other/sub/b.jpg")).unwrap();
+        photo.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        fs::rename(tmp.path().join("other"), &root).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 1);
+        assert_eq!(error(scan.scanned()), None);
+        assert_ne!(time(scan.scanned(), &root.join("sub")).unwrap(), old);
+        // It's watched from then on, with the folders in it.
+        add(&root, "c.jpg");
+        add(&root, "sub/d.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+    }
+
+    #[test]
+    fn an_open_folder_swapped_for_another_is_followed_too() {
+        let tmp = shoot(&["shoot/a.jpg", "other/b.jpg", "other/sub/c.jpg"]);
+        let root = tmp.path().join("shoot");
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        // So fast that Cerno never sees it missing.
+        fs::rename(&root, tmp.path().join("old")).unwrap();
+        fs::rename(tmp.path().join("other"), &root).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 2);
+        thread::sleep(2 * SETTLE);
+        add(&root, "d.jpg");
+        add(&root, "sub/e.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 4);
+    }
+
+    #[test]
+    fn an_open_folder_that_moves_away_and_back_is_followed_again() {
+        let tmp = shoot(&["shoot/a.jpg", "shoot/sub/b.jpg"]);
+        let (root, away) = (tmp.path().join("shoot"), tmp.path().join("away"));
+        let mut scan = watch(&root);
+        let_late_news_pass(&mut scan);
+        fs::rename(&root, &away).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().error().is_some());
+        add(&away, "c.jpg");
+        // What is heard of the photo is dealt with before the folder is back.
+        thread::sleep(2 * SETTLE);
+        fs::rename(&away, &root).unwrap();
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 3);
+        add(&root, "d.jpg");
+        add(&root, "sub/e.jpg");
+        until(&mut scan, |s| s.tree().unwrap().total_photos() == 5);
+    }
+
+    #[test]
+    fn an_open_folder_that_stays_away_is_tried_ever_less_often_and_sent_once() {
+        let tmp = shoot(&["shoot/a.jpg", "shoot/sub/b.jpg"]);
+        let root = tmp.path().join("shoot");
+        unwatched(&root, |follower, sent| {
+            fs::remove_dir_all(&root).unwrap();
+            follower.hear(Message::ReadAgain(vec![root.clone()]));
+            assert!(follower.pass());
+            assert!(sent.try_iter().count() > 0);
+            assert_tried_ever_less_often(follower, sent);
+        });
+    }
+
+    /// Has the folder that can't be read tried seven times, each time once it's due.
+    fn assert_tried_ever_less_often(follower: &mut Follower, sent: &Receiver<Update>) {
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            waits.push(follower.unread.wait.as_secs());
+            follower.unread.at = Instant::now();
+            assert!(follower.pass());
+            assert!(follower.unread.due().unwrap() > Instant::now());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(sent.try_iter().count(), 0, "the window knows");
+    }
+
+    #[test]
     fn a_folder_that_stays_locked_is_tried_ever_less_often_and_sent_once() {
         if is_root() {
             return;
@@ -1707,15 +1811,7 @@ mod tests {
         let locked = Locked::new(sub.clone());
         unwatched(root, |follower, sent| {
             sent.try_iter().for_each(drop);
-            let mut waits = Vec::new();
-            for _ in 0..7 {
-                waits.push(follower.unread.wait.as_secs());
-                follower.unread.at = Instant::now();
-                assert!(follower.pass());
-                assert!(follower.unread.due().unwrap() > Instant::now());
-            }
-            assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
-            assert_eq!(sent.try_iter().count(), 0, "the window knows");
+            assert_tried_ever_less_often(follower, sent);
             drop(locked);
             assert!(follower.pass());
             assert!(follower.folders[&sub].is_empty(), "it isn't time yet");
