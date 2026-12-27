@@ -234,7 +234,7 @@ struct Sidecars {
     /// How many have a tilted one, which it doesn't (D-184).
     tilted: usize,
     borders: usize,
-    /// How many have a sidecar that can't be read, which keeps them from being exported.
+    /// How many have a sidecar that can't be read. An export that asks for crops or borders leaves them out.
     unreadable: usize,
     /// Whether some haven't been read yet, so the counts may still go up.
     reading: bool,
@@ -266,7 +266,7 @@ impl Sidecars {
             (true, true) => "crops and borders",
             (true, false) => "crops",
             (false, true) => "borders",
-            (false, false) => return String::new(),
+            (false, false) => return self.turns_text(),
         };
         if self.reading {
             return format!(" Still counting the {edits}.");
@@ -294,6 +294,22 @@ impl Sidecars {
             }
         }
         text
+    }
+
+    /// The same, for an export without crops and borders. It turns each photo as its sidecar says, or as the
+    /// camera did when the sidecar can't be read.
+    fn turns_text(&self) -> String {
+        if self.reading {
+            return " Still checking the sidecars.".to_owned();
+        }
+        match self.unreadable {
+            0 => String::new(),
+            1 => " 1 has a sidecar that can't be read, so a saved turn could be missing from it."
+                .to_owned(),
+            n => format!(
+                " {n} have a sidecar that can't be read, so saved turns could be missing from them."
+            ),
+        }
     }
 }
 
@@ -1444,7 +1460,14 @@ mod tests {
             summary(&shoot, false, true),
             format!(" 1 with a border.{unreadable}")
         );
-        assert_eq!(summary(&shoot, false, false), "");
+        let unreadable =
+            " 1 has a sidecar that can't be read, so a saved turn could be missing from it.";
+        assert_eq!(summary(&shoot, false, false), unreadable);
+        fs::write(shoot.root.join("b.xmp"), "<not a sidecar").unwrap();
+        read(&mut shoot);
+        let unreadable =
+            " 2 have a sidecar that can't be read, so saved turns could be missing from them.";
+        assert_eq!(summary(&shoot, false, false), unreadable);
         // Only the last photo's sidecar is still to be read.
         shoot.marks.clear();
         for row in &shoot.rows[..2] {
@@ -1456,7 +1479,10 @@ mod tests {
         );
         assert_eq!(summary(&shoot, true, false), " Still counting the crops.");
         assert_eq!(summary(&shoot, false, true), " Still counting the borders.");
-        assert_eq!(summary(&shoot, false, false), "");
+        assert_eq!(
+            summary(&shoot, false, false),
+            " Still checking the sidecars."
+        );
     }
 
     #[test]
