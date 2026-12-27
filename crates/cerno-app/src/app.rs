@@ -1954,7 +1954,7 @@ impl App {
         if space.size().min_elem() * ppp >= 1.0 {
             self.want_near(space, ppp);
         }
-        let saved = self.marks.applied_crop(&key);
+        let crop = self.marks.crop(&key);
         let shown = picture_of(&self.picture, self.changing(), &key, &photo);
         self.drawn = (!matches!(shown, Shown::Loading)).then(|| key.clone());
         let is_ready = matches!(shown, Shown::Ready(_));
@@ -1981,7 +1981,7 @@ impl App {
         };
         mode.bar_at = Some(around_bar.y_range());
         if let Some(shape) = shape {
-            mode.lay_out(shape, saved);
+            mode.lay_out(shape, crop.and_then(SavedCrop::applied));
             mode.drag(ui, &response, rect);
             mode.show(ui, view, rect, darkness);
         }
@@ -1989,10 +1989,8 @@ impl App {
             .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
         let area = egui::ScrollArea::vertical().id_salt("crop bar");
         let bar = egui::UiBuilder::new().max_rect(bar);
-        let pressed = ui.scope_builder(bar, |ui| {
-            area.show(ui, |ui| mode.bar(ui, self.marks.crop(&key), zoom))
-                .inner
-        });
+        let pressed =
+            ui.scope_builder(bar, |ui| area.show(ui, |ui| mode.bar(ui, crop, zoom)).inner);
         if let Some(pressed) = pressed.inner {
             self.act(Act::CropBar(pressed), &ui.ctx().clone());
             ui.ctx()

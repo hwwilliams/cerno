@@ -519,6 +519,9 @@ fn a_crop_keeps_the_mark_the_turn_and_another_apps_fields() {
     assert_eq!(kept(&mut harness, REMOVED), before);
 }
 
+/// The fields of a crop whose left edge can't be read.
+const DAMAGED_CROP: &str = r#" crs:HasCrop="True" crs:CropLeft="far left" crs:CropTop="0" crs:CropRight="0.5" crs:CropBottom="1" crs:CropAngle="0""#;
+
 /// Writes the sidecar of `a.jpg` with a mark, a rating of another app and these crop fields.
 fn write_sidecar_of_a(folder: &Path, crop: &str) {
     let text = format!(
@@ -541,9 +544,8 @@ fn a_crop_that_cant_be_read_can_be_removed_and_nothing_else_changes() {
     let sidecar = || fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
     write_sidecar_of_a(tmp.path(), "");
     let without = sidecar();
-    let damaged = r#" crs:HasCrop="True" crs:CropLeft="far left" crs:CropTop="0" crs:CropRight="0.5" crs:CropBottom="1" crs:CropAngle="0""#;
     for by_key in [false, true] {
-        write_sidecar_of_a(tmp.path(), damaged);
+        write_sidecar_of_a(tmp.path(), DAMAGED_CROP);
         let mut harness = open(tmp.path());
         press(&mut harness, Key::C);
         wait_for(&mut harness, DAMAGED);
@@ -562,7 +564,7 @@ fn a_crop_that_cant_be_read_can_be_removed_and_nothing_else_changes() {
     }
 
     // One that another app switched off isn't damaged.
-    let off = damaged.replace("True", "False");
+    let off = DAMAGED_CROP.replace("True", "False");
     write_sidecar_of_a(tmp.path(), &off);
     let before = sidecar();
     let mut harness = open(tmp.path());
@@ -612,6 +614,19 @@ fn a_box_with_the_whole_photo_in_it_is_no_crop() {
         );
         assert!(!tmp.path().join("a.xmp").exists());
     }
+    drop(harness);
+
+    // It takes the place of a crop that can't be read too.
+    write_sidecar_of_a(tmp.path(), "");
+    let without = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+    write_sidecar_of_a(tmp.path(), DAMAGED_CROP);
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::C);
+    click(&mut harness, "3:2");
+    press(&mut harness, Key::Enter);
+    wait_for(&mut harness, REMOVED);
+    let left = fs::read_to_string(tmp.path().join("a.xmp")).unwrap();
+    assert_eq!(left, without);
 }
 
 #[test]
