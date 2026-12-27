@@ -83,9 +83,10 @@ const GROUPS: &[Group] = &[
         name: "Crop and border",
         keys: &[
             keys(&["C"], "Crop, then the next ratio"),
-            keys(&["Enter"], "Save the crop"),
-            keys(&["Backspace"], "Remove the saved crop"),
-            keys(&["Esc"], "Leave zoom, then crop mode without saving"),
+            keys(&["B"], "Border, or leave it without saving"),
+            keys(&["Enter"], "Save the crop or the border"),
+            keys(&["Backspace"], "Remove the saved crop or border"),
+            keys(&["Esc"], "Leave zoom, then the mode without saving"),
         ],
     },
     Group {

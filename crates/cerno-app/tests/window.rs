@@ -146,11 +146,12 @@ fn copies_exported_while_the_folder_is_open_leave_its_view_as_it_was() {
 }
 
 /// The buttons at the right end of the top bar, from left to right, each with the key it shows.
-const TOOLS: [(&str, &str); 7] = [
+const TOOLS: [(&str, &str); 8] = [
     ("Strip", "G"),
     ("Grid", "G"),
     ("Full view", "Enter"),
     ("Crop", "C"),
+    ("Border", "B"),
     ("Export", "E"),
     ("Settings", ","),
     ("Keys", "?"),
@@ -321,7 +322,7 @@ fn the_top_bar_shows_the_home_folder_as_a_tilde_and_the_whole_path_under_the_mou
 }
 
 #[test]
-fn with_no_folder_full_view_crop_and_export_are_off_in_the_top_bar() {
+fn with_no_folder_the_buttons_that_need_one_are_off_in_the_top_bar() {
     let mut harness = one_device::builder()
         .with_max_steps(MOST_FRAMES)
         .with_step_dt(FRAME)
@@ -330,7 +331,7 @@ fn with_no_folder_full_view_crop_and_export_are_off_in_the_top_bar() {
         let is_off = tool(&harness, name).accesskit_node().is_disabled();
         assert_eq!(
             is_off,
-            ["Full view", "Crop", "Export"].contains(&name),
+            ["Full view", "Crop", "Border", "Export"].contains(&name),
             "{name}"
         );
     }
@@ -350,11 +351,11 @@ fn a_double_click_on_the_full_view_button_only_opens_full_view() {
     let first = pictured(&harness);
     // The button is over full view's right quarter in the wide window, and over its middle in the
     // narrow one.
-    for width in [1400.0, 800.0] {
+    for width in [1600.0, 800.0] {
         harness.set_size(egui::vec2(width, 700.0));
         harness.run();
         let at = tool(&harness, "Full view").rect().center();
-        assert_eq!(at.x > 0.75 * width, width == 1400.0);
+        assert_eq!(at.x > 0.75 * width, width == 1600.0);
         harness.event(egui::Event::PointerMoved(at));
         harness.step();
         for _ in 0..2 {

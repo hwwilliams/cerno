@@ -331,6 +331,35 @@ fn crop_mode_on_a_saved_crop() {
 }
 
 #[test]
+fn border_mode_with_the_colour_picker() {
+    let mut harness = open_shoot("border", |app| app);
+    harness.key_press(egui::Key::B);
+    until(&mut harness, "the border", |harness| {
+        (harness.query_by_label_contains("Photo and border, ")).is_some()
+    });
+    harness.get_by_label("Other colour").click();
+    harness.run();
+    let field = harness.get_by_role(egui::accesskit::Role::TextInput);
+    field.focus();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("#20405f");
+    harness.run();
+    // Leaves the field and its blinking cursor, and not the mode.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    // The border's colour, near its top left corner.
+    wait_for_colours(&mut harness, "the new border", |harness| {
+        let border = harness.query_by_label_contains("Photo and border, ")?;
+        let corner = border.rect().min + egui::vec2(4.0, 4.0);
+        Some(vec![(corner, [0x20, 0x40, 0x5f])])
+    });
+    compare(&mut harness, "border-mode");
+}
+
+#[test]
 fn the_apply_marks_dialog() {
     let mut harness = open_shoot("apply", |app| app);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
