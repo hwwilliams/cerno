@@ -23,12 +23,12 @@ A photo has at most one mark: delete, or one move target. It can also have a cro
 | Delete mark | `xmp:Rating` | `-1`, the standard "rejected" rating |
 | Move mark | `cerno:MoveTarget` | The target's folder as written in Settings, such as `./picks` (D-41) |
 | Rating before a delete mark | `cerno:RatingBefore` | The rating another app gave the photo, put back when the delete mark is cleared (D-84) |
-| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn or a crop, also a turn or a crop another app wrote |
+| Made by Cerno | `cerno:Created` | `True` in a sidecar Cerno created, so Cerno may delete it once it's empty (D-88). It stays while the photo has a mark, a turn, a crop or a border, also a turn or a crop another app wrote |
 | Declared by Cerno | `cerno:AddedXmp` | `True` when Cerno declared the `xmp:` namespace for its rating, so it removes the declaration when the mark is cleared (D-90) |
 | Declared by Cerno for a turn | `cerno:AddedTiff` | `True` when Cerno declared the `tiff:` namespace for its turn, so it removes the declaration when the photo is turned back (D-90) |
 | Declared by Cerno for a crop | `cerno:AddedCrs` | `True` when Cerno declared the `crs:` namespace for its crop, so it removes the declaration when the crop is cleared (D-90) |
 | Crop | `crs:HasCrop`, `crs:CropLeft`, `crs:CropTop`, `crs:CropRight`, `crs:CropBottom`, `crs:CropAngle` | Whether there is a crop, its edges and its angle. [The crop](#the-crop) says how they are measured. These are Adobe Camera Raw's crop fields. |
-| Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderText` | The border's colour, its width as a fraction of the long side, its shape, and which shot details it shows (D-56). Other apps ignore these fields. |
+| Border | `cerno:BorderColour`, `cerno:BorderWidth`, `cerno:BorderShape`, `cerno:BorderLayout`, `cerno:BorderText` | The border's colour, width and shape, how its text is laid out, and which shot details it shows (D-56). [The border](#the-border) says how they are written. Other apps ignore these fields. |
 | Turn | `tiff:Orientation` | The EXIF orientation value after the turn, from 1 to 8 (D-105). Cerno writes it only when the turn differs from the camera's orientation. Whichever app wrote it, Cerno shows the photo turned by it. |
 
 A move mark stores the folder, not the key number. Changing which folder a key points to in Settings then leaves older marks pointing where they were made.
@@ -58,6 +58,18 @@ The edges are fractions of the photo's width and height, with up to six decimals
 - **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps measure them the same way, and so does darktable's import of Lightroom sidecars. This was checked on 2026-12-25 with six photos that Lightroom or Camera Raw had cropped without a tilt. Five were stored on their side and one was mirrored. In all six, the part that the sidecar's edges keep before the turn was the part in Adobe's own export. Cerno's export of one of them had the same size and showed the same part. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
 - **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. A crop with a missing edge, or a straight one with no picture left between two edges, counts as no crop.
 - **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it, so the photo is exported whole (D-184).
+
+## The border
+
+A photo has a border when all five fields are there and can be read:
+
+- **`cerno:BorderColour`** is `#` and six hexadecimal digits, two each for red, green and blue. White is `#ffffff`.
+- **`cerno:BorderWidth`** is a fraction of the photo's long side, with up to six decimals. It goes from 0 to 0.12 (D-57), so 4% is `0.04`. A number outside that range counts as the nearest one inside it.
+- **`cerno:BorderShape`** is `even`, `1:1`, `4:5` or `3:4`.
+- **`cerno:BorderLayout`** is `tiers`, `columns`, `card` or `bar`. They stand for Tiers, Two columns, Recipe card and Bottom bar (D-59, D-63).
+- **`cerno:BorderText`** lists the shot details that the border shows, with a space between them: `camera`, `exposure`, `recipe`, `film`, `settings`, `date` and `file`. The recipe's name is `recipe`, and its settings are `settings`. A border without text has an empty list.
+
+When one of the fields is missing or can't be read, the photo counts as having no border. The mark, the turn and the crop are read all the same. The border's fields then stay as they are until a border is saved or removed.
 
 ## When Cerno writes it
 
