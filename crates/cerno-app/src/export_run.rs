@@ -2,8 +2,10 @@
 //! after the photo it's at, and the files saved so far stay.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,7 +31,8 @@ pub enum IfExists {
     Number,
     /// Leave the photo out.
     Skip,
-    /// Put the export in the file's place. A photo's own files are never replaced.
+    /// Put the export in the file's place. A photo's own files are never replaced, and nor is a file that
+    /// came during the export.
     Replace,
 }
 
@@ -86,13 +89,13 @@ impl Protected {
     }
 
     /// Whether the file name `name`, in the folder `real` with its links followed, is a photo's.
-    fn has(&self, real: &Path, name: &std::ffi::OsStr) -> bool {
+    fn has(&self, real: &Path, name: &OsStr) -> bool {
         let stem = Path::new(name).file_stem().unwrap_or(name);
         self.names.contains(&(real.to_owned(), lower(stem)))
     }
 }
 
-fn lower(name: &std::ffi::OsStr) -> String {
+fn lower(name: &OsStr) -> String {
     name.to_string_lossy().to_lowercase()
 }
 
@@ -235,9 +238,53 @@ struct Folders {
     /// The name of each file saved, in any letter case, by its folder with links followed. Two output
     /// folders can be one through a link, and the run never replaces a file it saved itself.
     saved: HashSet<(PathBuf, String)>,
+    /// The names of the files that were in each folder when the run began, by the folder with links
+    /// followed. Replace takes the place of these alone, since any other may be a photo that has come
+    /// since (#490).
+    there: HashMap<PathBuf, HashSet<OsString>>,
 }
 
 impl Folders {
+    /// The folders of `jobs` before anything is saved in them.
+    fn before(jobs: &[Job]) -> Folders {
+        let folders: HashSet<&Path> = jobs.iter().map(|job| job.named.folder.as_path()).collect();
+        let names = |folder| {
+            Some(
+                fs::read_dir(folder)
+                    .ok()?
+                    .flatten()
+                    .map(|file| file.file_name()),
+            )
+        };
+        let there = (folders.into_iter())
+            .filter_map(|folder| Some((real_folder(folder), names(folder)?.collect())))
+            .collect();
+        Folders {
+            there,
+            ..Folders::default()
+        }
+    }
+
+    /// Whether the file `name` in the folder `real` was there when the run began.
+    fn was_there(&self, real: &Path, name: &OsStr) -> bool {
+        let Some(there) = self.there.get(real) else {
+            return false;
+        };
+        if there.contains(name) {
+            return true;
+        }
+        // On a disk that takes A.jpg and a.jpg for one name, the file may have the other one.
+        let id = |name: &OsStr| {
+            let file = fs::metadata(real.join(name)).ok()?;
+            Some((file.dev(), file.ino()))
+        };
+        let Some(file) = id(name) else {
+            return false;
+        };
+        let name = lower(name);
+        (there.iter()).any(|other| lower(other) == name && id(other) == Some(file))
+    }
+
     /// The folder `folder` with its links followed, once it's there and can be written to. A folder that
     /// failed once fails again with the same error, so its photos aren't read for nothing.
     fn ready(
@@ -306,10 +353,10 @@ fn carry_out(
         total: order.jobs.len(),
         ..Outcome::default()
     };
+    let jobs = std::mem::take(&mut order.jobs);
+    let mut folders = Folders::before(&jobs);
     // An error means that the window has closed, once they're written.
     let _ = order.written.recv();
-    let mut folders = Folders::default();
-    let jobs = std::mem::take(&mut order.jobs);
     let total = jobs.len();
     let photos = count(total, "photo");
     log::info!("Exporting {photos} to {}", outcome.folder_text);
@@ -371,12 +418,13 @@ fn export_one(
             number = order.names.give(folder, stem, number + 1);
             continue;
         }
+        let may_replace = order.if_exists == IfExists::Replace && folders.was_there(&real, &name);
         // `export` tells whether a file has the name before it makes any picture.
         let tried = match (order.if_exists, order.protected.has(&real, &name)) {
             (IfExists::Replace, true) => return Err(another_photos_name()),
             (IfExists::Skip, true) => return Ok(Done::Skipped),
             (IfExists::Number, true) => None,
-            (IfExists::Replace, false) => {
+            (_, false) if may_replace => {
                 Some(export(photo, settings, metadata, &to, IfTaken::Replace))
             }
             (_, false) => Some(export(photo, settings, metadata, &to, IfTaken::Keep)),
@@ -385,6 +433,9 @@ fn export_one(
             (_, None) => {}
             (IfExists::Number, Some(Err(e))) if taken(&e) => {}
             (IfExists::Skip, Some(Err(e))) if taken(&e) => return Ok(Done::Skipped),
+            (IfExists::Replace, Some(Err(e))) if taken(&e) && !may_replace && to.exists() => {
+                return Err(came_since());
+            }
             (_, Some(done)) => {
                 if done.is_ok() {
                     folders.saved.insert(saved);
@@ -404,6 +455,13 @@ fn another_photos_name() -> io::Error {
     io::Error::new(
         io::ErrorKind::AlreadyExists,
         "that's the name of a photo in the folder",
+    )
+}
+
+fn came_since() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "a file with that name came during the export",
     )
 }
 
@@ -614,6 +672,36 @@ mod tests {
         );
         assert_ne!(fs::read(out.join("a.jpg")).unwrap(), b"old");
         assert_eq!(files(&out), ["a.jpg", "a_2.jpg", "a_3.jpg", "b.jpg"]);
+    }
+
+    #[test]
+    fn a_photo_that_arrives_during_an_export_is_never_replaced() {
+        let (_tmp, shoot, photos, mut scan) = shoot(&["a", "b", "c"]);
+        fs::write(shoot.join("a_x.jpg"), b"old").unwrap();
+        let mut replace = order(&mut scan, &shoot, &photos, "./", "{name}_x");
+        // An export from before, which the open folder doesn't show as a photo.
+        replace.protected = Protected::default();
+        replace.if_exists = IfExists::Replace;
+        let export =
+            |photo: &Photo, export: &Export, metadata: &MetadataChoices, to: &Path, if_taken| {
+                // One comes while another photo is exported, and one while its own name is being used.
+                match photo.base().to_str() {
+                    Some("a") => fs::write(shoot.join("b_x.jpg"), b"new photo").unwrap(),
+                    Some("c") => fs::write(to, b"new photo").unwrap(),
+                    _ => {}
+                }
+                export_photo(photo, export, metadata, to, if_taken)
+            };
+        let outcome = carry_out(replace, &Progress::default(), || (), export);
+        for name in ["b_x.jpg", "c_x.jpg"] {
+            assert_eq!(fs::read(shoot.join(name)).unwrap(), b"new photo", "{name}");
+        }
+        assert_ne!(fs::read(shoot.join("a_x.jpg")).unwrap(), b"old");
+        let done = "Exported 1 photo to each photo's own folder.";
+        assert_eq!(outcome.done().as_deref(), Some(done));
+        let why =
+            "Can't export 2 photos. The first is b: a file with that name came during the export";
+        assert_eq!(outcome.problems(), [why]);
     }
 
     #[test]
