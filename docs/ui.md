@@ -38,6 +38,7 @@ The top bar has Cerno's logo at its left end, and then the Open folder button. T
 | Crop | Starts crop mode. In crop mode, goes on to the next ratio. | C |
 | Border | Opens border mode. In border mode, leaves it as Cancel does. | B |
 | Export | Opens the export dialog | E |
+| Collage | Opens the collage dialog. It's off until two photos are selected (D-206). | J |
 | Settings | Opens Settings | , |
 | Keys | Opens the key list | ? |
 
@@ -198,7 +199,7 @@ Frames from one burst or bracket share a line under their thumbnails, in both la
 
 ### Selecting photos
 
-Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the selection. The current photo stays where it is. The export dialog offers the selected photos (D-44), and side by side uses them (D-26). Save in border mode gives them the border (D-57).
+Ctrl/Cmd+click selects a photo in the strip or the grid, or takes it out of the selection. The current photo stays where it is. The export dialog offers the selected photos (D-44), and side by side uses them (D-26). Save in border mode gives them the border (D-57). The collage dialog combines them (D-206).
 
 - The status bar says how many photos are selected, such as "2 selected".
 - A click without Ctrl/Cmd makes the photo current and selects no photo.
@@ -443,6 +444,24 @@ The summary at the bottom gives the number of photos and the export size. It als
 
 The dialog keeps its size while it's open, and its buttons stay in place, whatever is picked or typed (#347). So it opens with a little space over the summary, which the custom size's fields and longer text can take. When that isn't enough, the choices scroll.
 
+### Collage (dialog)
+
+J opens the collage dialog when two or more photos are selected (D-206). With fewer, J shows a message that says to select photos. A preview shows the collage, and changes with every choice. Nothing is written until Save is pressed.
+
+- **Photos:** they start in the order of the view. Dragging a photo in the preview moves it to another place. View-only files are left out, as they are from an export (D-180).
+- **Layout:** each photo keeps its shape in all three.
+  - Rows puts the photos in several rows that are equally wide.
+  - Side by side puts them in one row, all with the same height.
+  - Stacked puts them in one column, all with the same width.
+- **Crops and borders:** saved crops apply, and borders are left out. A photo with a tilted crop goes in whole, and the dialog says so (D-184). When a photo or its sidecar can't be read, the dialog names it and Save stays off.
+- **Space:** one width, from none to wide, and one color. White and black are one click away, as for a border (D-57).
+- **Size:** one of the presets from Settings, or Custom (D-48). The long side is that of the whole collage.
+- **Details:** artist and copyright only, which is the default. The other choices are to add the first photo's date, or to keep everything from the first photo. What Settings removes from exported files is removed here too. The focus point and the face positions are always left out, because they don't fit a collage (D-12).
+
+A RAF+JPEG pair uses its camera JPEG, and a photo with only a RAF is read as in an export (D-23, D-67). The file is an sRGB JPEG (D-51).
+
+The output folder and the file name work as in the export dialog. `{name}` and `{date}` are those of the first photo in the collage, and a `./` folder is inside that photo's folder. The dialog opens with the layout, space, color, size and details used last.
+
 ### Clear marks (dialog)
 
 The Clear all button in the Show section removes every mark from the photos in view, after a confirmation (D-30). Crops and stars stay. Ctrl/Cmd+Z brings the cleared marks back (D-132).
@@ -504,6 +523,7 @@ When a newer version is out, an "Update to 0.2.0" button shows at the right end 
 | S | Side by side |
 | Tab | Switch the active side in side by side |
 | E | Export |
+| J | Join the selected photos into a collage (D-206) |
 | , | Settings |
 | ? | Key map |
 | Cmd+M / Cmd+W | On macOS, minimise the window / quit Cerno (D-123) |
