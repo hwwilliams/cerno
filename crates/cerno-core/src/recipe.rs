@@ -8,7 +8,7 @@ use std::fmt;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::details::{SATURATION, black_and_white, film_names, film_simulation};
+use crate::details::{SATURATION, black_and_white, film_names, film_simulation, is_toned};
 use crate::develop::{D_RANGE_PRIORITY, DEVELOPMENT_DYNAMIC_RANGE, priority_strength};
 use crate::maker_notes::{Unreadable, has_every_entry, numbers};
 use crate::settings::{Listed, get, set};
@@ -600,12 +600,6 @@ fn white_balance_shift(note: &[u8]) -> Result<Option<[Steps; 2]>, Unreadable> {
 /// The most steps the camera can tone a photo by, either way.
 const MOST_TONING: u8 = 18;
 
-/// Whether the camera tones photos with `film`. Its manual says that it does so with Acros and
-/// Monochrome, so not with Sepia.
-fn is_toned(film: &str) -> bool {
-    film.starts_with("Acros") || film.starts_with("Monochrome")
-}
-
 /// The toning towards warm and green of a photo with `film`. An older camera has only the first, or
 /// neither.
 fn toning(note: &[u8], film: &str) -> Result<Option<[Steps; 2]>, Unreadable> {
@@ -891,7 +885,7 @@ pub(crate) mod tests {
     }
 
     /// Acros with a yellow filter, toned by `warm` and `green` as the maker notes have them.
-    fn acros(kind: u16, warm: i32, green: i32) -> Option<RecipeSettings> {
+    pub(crate) fn acros(kind: u16, warm: i32, green: i32) -> Option<RecipeSettings> {
         let toning = [
             (TONING_WARM, kind, &[warm][..]),
             (TONING_GREEN, kind, &[green]),
@@ -922,16 +916,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn two_photos_apart_in_one_toning_have_two_recipes() {
-        let plain = acros(1, 0, 0);
-        for (warm, green) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            assert_ne!(acros(1, warm, green), plain, "{warm} {green}");
-        }
-        assert_ne!(acros(1, 3, 0), acros(1, 0, 3));
-        // An older camera has no tag for one of them, or for either.
+    fn a_toning_the_camera_doesnt_have_counts_as_0() {
         let warm = settings(&[ACROS, (TONING_WARM, 1, &[3])], &[FILM_MODE]);
         assert_eq!(warm, acros(1, 3, 0));
-        assert_eq!(settings(&[ACROS], &[FILM_MODE]), plain);
+        assert_eq!(settings(&[ACROS], &[FILM_MODE]), acros(1, 0, 0));
     }
 
     #[test]
@@ -968,13 +956,6 @@ pub(crate) mod tests {
         assert_eq!(RecipeSettings::from_text(before), Some(plain));
         let half = format!("{before}toning_green = -2\n");
         assert_eq!(RecipeSettings::from_text(&half), acros(1, 0, -2));
-    }
-
-    #[test]
-    fn a_border_has_no_place_for_the_toning() {
-        let toned = acros(1, 3, -2).unwrap();
-        assert!(toned.to_string().ends_with(" · Toning WC+3 MG−2"));
-        assert!(toned.slots().iter().all(|(label, _)| *label != "Toning"));
     }
 
     #[test]
