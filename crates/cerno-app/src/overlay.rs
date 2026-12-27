@@ -71,7 +71,8 @@ impl<'a> Tag<'a> {
                 ink: look::ON_MOVE,
             },
             None => Tag {
-                texts: Box::new(std::iter::once("Delete".to_owned())),
+                // The key that marks for delete stands in where the word has no room.
+                texts: Box::new(["Delete", "X"].map(str::to_owned).into_iter()),
                 fill: look::DELETE,
                 ink: look::ON_DELETE,
             },
@@ -79,14 +80,14 @@ impl<'a> Tag<'a> {
     }
 
     /// Its text laid out for a tag `room` wide, its padding included. With no room for any of the texts,
-    /// the tag has none, and its colour still shows the mark. None when there's no room for the padding.
+    /// it shows "…", or its colour alone when that has no room either. None when there's no room for the padding.
     pub fn text(
         self,
         ui: &egui::Ui,
         room: f32,
         style: &egui::TextStyle,
     ) -> Option<Arc<egui::Galley>> {
-        let texts = self.texts.chain(std::iter::once(String::new()));
+        let texts = self.texts.chain(["…", ""].map(str::to_owned));
         look::first_that_fits(ui, texts, room - 2.0 * TAG_PADDING.x, style)
     }
 }
