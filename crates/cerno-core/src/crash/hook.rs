@@ -173,6 +173,7 @@ pub(crate) mod tests {
 
     use std::fs;
     use std::process::Command;
+    use std::sync::Barrier;
     use std::time::Instant;
 
     use log::LevelFilter;
@@ -333,22 +334,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// How long `SlowLog` takes to flush. It's far above `WAIT`, so a busy machine can't mix them up.
-    const SLOW: Duration = Duration::from_secs(40);
+    /// Where the thread that flushes `HeldLog` waits for the test.
+    static HELD: Barrier = Barrier::new(2);
 
-    /// The end of a whole report when there's no log.
-    const NO_LOG: &str = "\nThere's no log file to add.\n";
+    /// A log whose `flush` ends only once the test comes to `HELD` too.
+    struct HeldLog;
 
-    /// A log whose `flush` takes `SLOW`.
-    struct SlowLog;
-
-    impl log::Log for SlowLog {
+    impl log::Log for HeldLog {
         fn enabled(&self, _: &log::Metadata) -> bool {
             true
         }
         fn log(&self, _: &log::Record) {}
         fn flush(&self) {
-            thread::sleep(SLOW);
+            HELD.wait();
         }
     }
 
@@ -363,39 +361,44 @@ pub(crate) mod tests {
     #[test]
     fn a_log_that_holds_the_report_up_holds_the_failing_thread_two_seconds_at_most() {
         if let Some(folder) = child_folder() {
-            log::set_logger(&SlowLog).unwrap();
+            log::set_logger(&HeldLog).unwrap();
             log::set_max_level(LevelFilter::Info);
-            let mut slow = reports_in(&folder);
-            slow.log_folder = None;
-            slow.install();
+            reports_in(&folder).install();
             let took = timed("loader", || panic!("on purpose"));
-            assert!(took >= WAIT && took < SLOW, "{took:?}");
-            // On the log's own thread, the report doesn't wait for the log. So it's whole long before
-            // `SLOW` is over, and this process has to live until then.
-            timed(log_file::THREAD, || panic!("on purpose too"));
-            let deadline = Instant::now() + SLOW / 2;
-            let is_whole = || {
-                let texts = read_all(&reports(&folder.join("crashes")).unwrap());
-                texts.iter().any(|text| text.ends_with(NO_LOG))
-            };
-            while !is_whole() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
+            assert!(took >= WAIT && took < LONG, "{took:?}");
+            // The report is at the log only once it has the parts before it.
+            HELD.wait();
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let name = "a_log_that_holds_the_report_up_holds_the_failing_thread_two_seconds_at_most";
         let ended = run_child(module_path!(), name, tmp.path());
         assert!(ended.success, "{}", ended.stderr);
-        let found = reports(&tmp.path().join("crashes")).unwrap();
-        assert_eq!(found.len(), 2);
-        // Each has its part up to the log, and the one that didn't wait has the end too.
-        let texts = read_all(&found);
-        let first = texts.iter().find(|t| t.contains("Thread: loader")).unwrap();
-        assert!(first.contains("\nBacktrace:\n"), "{first}");
-        let log_thread = format!("Thread: {}\n", log_file::THREAD);
-        let second = texts.iter().find(|t| t.contains(&log_thread)).unwrap();
-        assert!(second.ends_with(NO_LOG), "{second}");
+        let texts = read_all(&reports(&tmp.path().join("crashes")).unwrap());
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("\nBacktrace:\n"), "{}", texts[0]);
+    }
+
+    #[test]
+    fn a_report_of_a_panic_on_the_logs_own_thread_doesnt_wait_for_the_log() {
+        if let Some(folder) = child_folder() {
+            log::set_logger(&HeldLog).unwrap();
+            log::set_max_level(LevelFilter::Info);
+            let mut reports = reports_in(&folder);
+            reports.log_folder = None;
+            reports.install_waiting(LONG);
+            timed(log_file::THREAD, || panic!("on purpose"));
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let name = "a_report_of_a_panic_on_the_logs_own_thread_doesnt_wait_for_the_log";
+        let ended = run_child(module_path!(), name, tmp.path());
+        assert!(ended.success, "{}", ended.stderr);
+        let texts = read_all(&reports(&tmp.path().join("crashes")).unwrap());
+        assert_eq!(texts.len(), 1);
+        // A report that waited for the log would have no end, since nothing comes to `HELD`.
+        let end = "\nThere's no log file to add.\n";
+        assert!(texts[0].ends_with(end), "{}", texts[0]);
     }
 
     #[test]

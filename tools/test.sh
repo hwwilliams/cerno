@@ -20,14 +20,9 @@ echo "Running cargo test. The full output is in $log"
 CARGO_TERM_COLOR=never cargo test --no-fail-fast "$@" >"$log" 2>&1
 status=$?
 
-count() { # count <word>: adds up the numbers before that word in the lines with each result
-    awk -v word="$1" '/^test result: / {
-        for (i = 2; i <= NF; i++) if ($i == word ";") sum += $(i - 1)
-    } END { print sum + 0 }' "$log"
-}
-passed=$(count passed)
-failed=$(count failed)
-ignored=$(count ignored)
+# One line for each test program: "test result: ok. 27 passed; 0 failed; 0 ignored; ..."
+read -r passed failed ignored <<<"$(awk '/^test result: / { p += $4; f += $6; i += $8 }
+    END { print p + 0, f + 0, i + 0 }' "$log")"
 
 if [ "$status" -ne 0 ]; then
     # What each failed test printed, and then cargo's own errors, such as code that doesn't compile or
