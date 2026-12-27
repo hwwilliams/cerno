@@ -233,12 +233,11 @@ mod tests {
         between.border.colour = [0; 3];
         preview.update(&ctx, &between);
         assert!(preview.making.is_some());
-        let start = std::time::Instant::now();
-        while preview.making.is_some() {
+        crate::waits::until_true("the end of the one in between", || {
             preview.update(&ctx, &first);
             assert!(preview.shows(&first));
-            assert!(start.elapsed().as_secs() < 30, "no border");
-        }
+            preview.making.is_none()
+        });
         settle(&ctx, &mut preview, &between);
         assert!(preview.shows(&between));
     }
