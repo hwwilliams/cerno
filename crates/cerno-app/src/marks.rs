@@ -353,6 +353,8 @@ enum Done {
         write: Write,
         result: io::Result<Written>,
         holds: Reading,
+        /// The write failed because the photo's files are gone.
+        gone: bool,
     },
     /// A turn, and the orientation the sidecar has now, if the turn was written.
     Turned {
@@ -507,6 +509,7 @@ impl Marks {
                     write,
                     result,
                     holds,
+                    gone,
                 } => {
                     // Unless a newer write of this photo is on its way, it shows what it has.
                     if let Some(held) = self.marks.get_mut(write.key.as_os_str())
@@ -521,7 +524,7 @@ impl Marks {
                     }
                     let photo = write.photo.clone();
                     let changed = !matches!(result, Ok(Written::Same));
-                    let failed = settle(&mut self.changes, &write, result).err();
+                    let failed = settle(&mut self.changes, &write, result, gone).err();
                     let failed = failed.map(|error| Failed {
                         photo,
                         action: ["change the mark of", "change the marks of"],
@@ -1093,8 +1096,14 @@ impl Marks {
     }
 }
 
-/// Keeps the changes true to the sidecars once `write` is done. Gives the error when it failed.
-fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>) -> io::Result<()> {
+/// Keeps the changes true to the sidecars once `write` is done. `gone` says that it failed because the photo
+/// is gone. Gives the error when it failed.
+fn settle(
+    changes: &mut Vec<Change>,
+    write: &Write,
+    result: io::Result<Written>,
+    gone: bool,
+) -> io::Result<()> {
     let number = match write.what {
         What::Mark(_) => write.number,
         What::Undo(number) => number,
@@ -1117,6 +1126,11 @@ fn settle(changes: &mut Vec<Change>, write: &Write, result: io::Result<Written>)
         }
         // It left the sidecar as it was, so there's nothing to take back.
         (What::Mark(_), result) => {
+            at.map(|at| changes.remove(at));
+            return result.map(|_| ());
+        }
+        // There's no photo to try again on, and undo has to reach the changes before this one.
+        (What::Undo(_), result) if gone => {
             at.map(|at| changes.remove(at));
             return result.map(|_| ());
         }
@@ -1302,10 +1316,12 @@ impl Writer {
             Ok((written, holds)) => (Ok(written), holds),
             Err(error) => (Err(error), read(&write.photo).mark),
         };
+        let gone = result.is_err() && is_gone(&write.photo);
         Done::Wrote {
             write,
             result,
             holds,
+            gone,
         }
     }
 
@@ -1340,6 +1356,14 @@ impl Writer {
         }
         Ok((Written::Undone, Ok(before.mark().cloned())))
     }
+}
+
+/// Whether the photo's files are gone, and not the drive or the folder with them, which may come back.
+fn is_gone(photo: &Photo) -> bool {
+    let is_there = |file: &Path| !matches!(file.try_exists(), Ok(false));
+    let mut files = photo.images();
+    let folder = photo.key().and_then(Path::parent);
+    folder.is_some_and(Path::is_dir) && !files.any(is_there)
 }
 
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
@@ -2366,6 +2390,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn undo_goes_past_a_photo_that_another_app_took_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a", "b", "c"]);
+        let mut marks = Marks::new(&egui::Context::default());
+        marks.set(&rows[0], delete());
+        marks.set_selected(&rows[1..], delete(), 0);
+        assert!(written(&mut marks).1.is_empty());
+        std::fs::remove_file(&rows[2].key).unwrap();
+        marks.undo(Row::clone);
+        let text = "Can't change the mark of c: the photo isn't there any more";
+        assert_eq!(written(&mut marks).1, [text]);
+        assert!(holds(&rows[1], None));
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+        // The folder may be on a drive that comes back, so its photos can still be tried again.
+        let away = tmp.path().with_extension("away");
+        std::fs::rename(tmp.path(), &away).unwrap();
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks).1.len(), 1);
+        std::fs::rename(&away, tmp.path()).unwrap();
+        assert_eq!(marks.to_undo(), Some(ToUndo::Mark(&rows[0])));
+        marks.undo(Row::clone);
+        assert_eq!(written(&mut marks), (vec![], vec![]));
+        assert!(holds(&rows[0], None));
+        assert_eq!(marks.to_undo(), None);
+    }
+
+    #[test]
     fn marking_a_group_and_undoing_it_read_no_sidecar_on_the_windows_thread() {
         let tmp = tempfile::tempdir().unwrap();
         let rows = rows(tmp.path(), &["a", "b"]);
@@ -2909,6 +2960,7 @@ pub(crate) mod tests {
             let holds = None;
             let failed = Done::Wrote {
                 write,
+                gone: false,
                 result: Err(error),
                 holds: Ok(holds),
             };
