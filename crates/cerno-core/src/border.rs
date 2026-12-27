@@ -1,5 +1,12 @@
 //! A photo's border at export (D-56). The `xmp` module reads and writes it.
 
+#[allow(dead_code, reason = "nothing draws a border yet")]
+mod letters;
+#[allow(dead_code, reason = "nothing draws a border yet")]
+mod words;
+
+pub use words::BorderWords;
+
 use crate::crop::STEPS;
 
 /// A border's colour, width, shape and shot details (D-57, D-59, D-63).
@@ -147,6 +154,17 @@ pub struct BorderText {
 }
 
 impl BorderText {
+    /// Every detail that a border can show.
+    pub const ALL: BorderText = BorderText {
+        camera: true,
+        exposure: true,
+        recipe_name: true,
+        film: true,
+        recipe_settings: true,
+        date: true,
+        file_name: true,
+    };
+
     /// The sidecar's words, in the order they go in it, and the field each sets.
     fn words(&mut self) -> [(&'static str, &mut bool); 7] {
         [
