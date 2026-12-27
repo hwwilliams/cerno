@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cerno_core::Crop;
+use cerno_core::{Crop, SavedCrop};
 use eframe::egui;
 
 use crate::crop_box::{self, CropBox, Hold, Point};
@@ -312,8 +312,9 @@ impl CropMode {
     }
 
     /// How to go on, for the crop bar.
-    fn hint(&self) -> &'static str {
+    fn hint(&self, saved: Option<SavedCrop>) -> &'static str {
         match (self.kind, self.area) {
+            (Kind::FREE, None) if saved == Some(SavedCrop::Damaged) => DAMAGED,
             (Kind::FREE, None) => DRAW,
             (Kind::FREE, Some(_)) => RESIZE,
             _ => MOVE,
@@ -321,8 +322,13 @@ impl CropMode {
     }
 
     /// Draws the crop bar in `ui`: how to go on and the zoom, then the ratios and the buttons. Remove crop
-    /// is there when `has_saved` says that the photo has a saved crop. Gives the button pressed.
-    pub fn bar(&self, ui: &mut egui::Ui, has_saved: bool, zoom: Option<f32>) -> Option<BarButton> {
+    /// is there when the photo has a `saved` crop to remove. Gives the button pressed.
+    pub fn bar(
+        &self,
+        ui: &mut egui::Ui,
+        saved: Option<SavedCrop>,
+        zoom: Option<f32>,
+    ) -> Option<BarButton> {
         let mut pressed = None;
         let lines = Lines::new(ui, ui.available_width());
         let (hint, _) = ui.allocate_exact_size(
@@ -337,7 +343,7 @@ impl CropMode {
                     look::name_for_readers(&label, format!("Zoomed to {text}"));
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(self.hint()).wrap());
+                    ui.add(egui::Label::new(self.hint(saved)).wrap());
                 });
             });
         });
@@ -362,7 +368,7 @@ impl CropMode {
             };
             add(ui, look::finish_button(SAVE), "Enter", BarButton::Save);
             add(ui, egui::Button::new(CANCEL), "Esc", BarButton::Cancel);
-            if has_saved {
+            if saved.is_some_and(SavedCrop::is_removable) {
                 let button = egui::Button::new(REMOVE);
                 add(ui, button, "Backspace", BarButton::Remove);
             }
@@ -382,7 +388,8 @@ impl CropMode {
     }
 }
 
-/// How to go on: with no box, with a free one, and with a ratio's.
+/// How to go on: with a saved crop that can't be read, with no box, with a free one, and with a ratio's.
+const DAMAGED: &str = "The saved crop can't be read. Remove it, or drag to draw a new one.";
 const DRAW: &str = "Drag across the picture to draw a crop. C steps to a fixed ratio.";
 const RESIZE: &str = "Drag an edge or a corner to resize the crop, or its inside to move it.";
 const MOVE: &str = "Drag to move the crop. C steps to the next ratio.";
@@ -405,7 +412,7 @@ impl Lines {
         // Beside the zoom at its widest.
         let zoom = look::text_width(ui, "800%", egui::TextStyle::Body) + gap;
         let room = (width - zoom).max(1.0);
-        let heights = [DRAW, RESIZE, MOVE].map(|hint| {
+        let heights = [DAMAGED, DRAW, RESIZE, MOVE].map(|hint| {
             let colour = egui::Color32::WHITE;
             let text = ui
                 .painter()
@@ -625,7 +632,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         // Beside a folder tree at its widest, the smallest window leaves about 220 points.
         for width in [220.0, 300.0, 420.0, 520.0, 1200.0] {
-            for (steps, has_saved) in [(0, true), (1, true), (1, false)] {
+            let damaged = Some(SavedCrop::Damaged);
+            for (steps, saved) in [(0, damaged), (1, damaged), (1, None)] {
                 let mode = mode(steps, None);
                 let (mut parts, mut looks) = (None, false);
                 let mut harness = crate::one_device::builder()
@@ -639,14 +647,12 @@ mod tests {
                         let (picture, _, bar) = split(ui, ui.ctx().content_rect());
                         let zoom = Some(8.0);
                         let at = egui::UiBuilder::new().max_rect(bar);
-                        ui.scope_builder(at, |ui| mode.bar(ui, has_saved, zoom));
+                        ui.scope_builder(at, |ui| mode.bar(ui, saved, zoom));
                         parts = Some((picture, bar));
                     });
                 harness.run();
                 let names = KINDS.map(|(name, _)| name).into_iter();
-                let names = names
-                    .chain([SAVE, CANCEL])
-                    .chain(has_saved.then_some(REMOVE));
+                let names = names.chain([SAVE, CANCEL]).chain(saved.map(|_| REMOVE));
                 let rects: Vec<_> = names
                     .map(|name| harness.get_by_label(name).rect())
                     .collect();

@@ -61,7 +61,8 @@ A photo marked for target 1 with a crop:
 The edges are fractions of the photo's width and height, with up to six decimals. The left and top edges of the photo are 0, and the right and bottom edges are 1.
 
 - **Measured before any turn.** The edges count on the picture as the photo's files store it, before the EXIF orientation turns it. Adobe's apps measure them the same way, and so does darktable's import of Lightroom sidecars. This was checked on 2026-12-25 with six photos that Lightroom or Camera Raw had cropped without a tilt. Five were stored on their side and one was mirrored. In all six, the part that the sidecar's edges keep before the turn was the part in Adobe's own export. Cerno's export of one of them had the same size and showed the same part. A portrait photo is often stored on its side, so its `crs:CropLeft` can be an edge that shows at the top or the bottom. Because of this, a saved crop turns with the photo (D-105), and a turn leaves the crop's fields as they are.
-- **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. A crop with a missing edge, or a straight one with no picture left between two edges, counts as no crop.
+- **Only when it's on.** The photo has a crop when `crs:HasCrop` is `True`. When it's `False`, another app has switched the crop off, and it counts as no crop.
+- **Only when it can be read.** A crop with a missing edge can't be read. Neither can a straight one with no picture left between two edges, or one without `crs:HasCrop`. Cerno doesn't apply such a crop, and leaves its fields as they are until the user saves a crop or removes it ([crop mode](ui.md#crop)).
 - **Never tilted.** Cerno writes `crs:CropAngle="0"`, because its crops are straight. Lightroom can also tilt a crop. Cerno leaves a tilted crop in the sidecar as it is, and doesn't apply it, so the photo is exported whole (D-184).
 
 ## The border
