@@ -72,7 +72,7 @@ fn blur(middle: f32, pair: impl Fn(usize) -> f32) -> f32 {
 }
 
 /// How bright a pixel looks, from 0 to 255.
-fn brightness(px: &[u8]) -> f32 {
+pub(crate) fn brightness(px: &[u8]) -> f32 {
     0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2])
 }
 
