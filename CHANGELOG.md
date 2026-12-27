@@ -10,6 +10,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Browse a folder and all of its subfolders together, as a strip or a grid. A RAF and a JPEG of the same photo show as one photo. A JPEG can also end in `.jpeg`, `.jpe` or `.jfif`.
 - GIF, PNG, WebP, SVG, BMP and ICO files show too, as still pictures. You can't mark, turn, crop or export them, so Cerno never moves or deletes one.
 - Look at photos in full view, zoom to 100%, and see the clipped highlights, the focus point and the shot details.
+- Compare two photos side by side with S or the Side by side button. Zoom and pan move both. A caption under each one shows its mark and exposure, and underlines what differs. Tab or a click picks the side that the arrow keys and marks act on.
 - Open a photo in Cerno from your file manager, or pick Cerno as the app that opens JPEG and Fujifilm RAF files. On Linux, this needs one of the packages, because the system doesn't know about an AppImage.
 - Shutter speeds show with their unit, such as 1/250 s and 2.5 s. Settings has two other ways to write them.
 - The status bar shows the current photo's place among the photos in view, such as 31 of 48. The file name and the exposure show in one place, the shot details over the picture.
@@ -28,7 +29,7 @@ This page lists what changed in each version of Cerno, with the newest version f
 - Add a border to a photo with B or the Border button. Pick its colour, width and shape, and the shot details it shows as text, in one of four layouts. The picture shows the photo as it will be exported. With photos selected, Save gives each one the same border, with its own shot details.
 - A border saved in a photo's XMP sidecar shows as a badge under the thumbnail. At export, it goes around the photo or its crop and shows the shot details as text. Turn off Add borders to export without it.
 - The top bar shows Cerno's logo, and the path of the open folder with your home folder as `~`. Point at the path to see all of it.
-- Buttons in the top bar for the strip, the grid, full view, cropping, borders, export, Settings and the key list. Point at one to see its key.
+- Buttons in the top bar for the strip, the grid, side by side, full view, cropping, borders, export, Settings and the key list. Point at one to see its key.
 - Export photos as JPEGs at a size you choose, and leave out the location and the serial numbers of the camera and lens.
 - The window opens at the size it was closed at, and maximized if it was. When that size doesn't fit on the screen, it opens smaller. It also opens in the same place, except on Wayland, where the system places it.
 - Save the film recipe of a Fujifilm photo in Settings, under a name you type. A switch in Settings then shows that name in the shot details of every photo with the same recipe settings. The toning of a black and white photo counts as one of those settings.

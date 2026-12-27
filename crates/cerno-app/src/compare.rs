@@ -26,7 +26,7 @@ pub enum Side {
 impl Side {
     pub const BOTH: [Side; 2] = [Side::Left, Side::Right];
 
-    fn across(self) -> Side {
+    pub fn across(self) -> Side {
         match self {
             Side::Left => Side::Right,
             Side::Right => Side::Left,
