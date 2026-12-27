@@ -2,6 +2,10 @@
 
 #[allow(dead_code, reason = "nothing draws a border yet")]
 mod letters;
+#[allow(dead_code, reason = "nothing draws a border yet")]
+mod words;
+
+pub use words::BorderWords;
 
 use crate::crop::STEPS;
 
