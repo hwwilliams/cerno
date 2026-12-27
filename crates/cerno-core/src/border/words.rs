@@ -2,8 +2,29 @@
 
 use super::BorderText;
 use super::letters::clean;
-use crate::details::ShotDetails;
-use crate::settings::ShutterUnit;
+use crate::details::{ShotDetails, shot_details};
+use crate::pairing::Photo;
+use crate::recipe::Recipe;
+use crate::settings::{Settings, ShutterUnit};
+
+/// What the text in borders takes from Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordChoices {
+    /// The unit of the shutter speed (D-178).
+    pub shutter_unit: ShutterUnit,
+    /// The film recipes, which give the names (D-58).
+    pub recipes: Vec<Recipe>,
+}
+
+impl WordChoices {
+    /// The choices made in Settings.
+    pub fn from_settings(settings: &Settings) -> WordChoices {
+        WordChoices {
+            shutter_unit: settings.shutter_unit,
+            recipes: settings.recipes.clone(),
+        }
+    }
+}
 
 /// The text of a photo's border. A detail that the border leaves out is empty here, and so is one that
 /// the photo doesn't have.
@@ -22,6 +43,24 @@ pub struct BorderWords {
 }
 
 impl BorderWords {
+    /// The details of `photo` that `text` picks, read from its files. Those that can't be read are left
+    /// out.
+    pub fn of(photo: &Photo, text: BorderText, choices: &WordChoices) -> BorderWords {
+        let details = shot_details(photo).unwrap_or_default();
+        let recipe = (details.recipe.as_ref())
+            .and_then(|settings| Recipe::matching(choices.recipes.iter(), settings));
+        // `clean` leaves out a name that's empty.
+        let recipe_name = recipe.map(|recipe| recipe.name.as_str());
+        let file_name = photo.base().to_string_lossy();
+        BorderWords::new(
+            text,
+            &details,
+            recipe_name,
+            &file_name,
+            choices.shutter_unit,
+        )
+    }
+
     /// The details that `text` picks. `recipe_name` is the name of the film recipe that the photo
     /// matches, and `file_name` has no extension. The shutter speed is written in `unit` (D-178).
     pub fn new(

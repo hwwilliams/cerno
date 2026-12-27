@@ -78,15 +78,15 @@ pub(crate) fn turn_of(photo: &Photo) -> Option<u16> {
     shown_orientation(photo).or_else(|| camera_orientation(photo).ok())
 }
 
-/// The orientation that `turn_of` gives, and the crop in the sidecar, which is read once for both. A
-/// sidecar that can't be read is an error here, since the photo might have a crop.
-pub(crate) fn turn_and_crop(photo: &Photo) -> io::Result<(Option<u16>, Option<SavedCrop>)> {
+/// The orientation that `turn_of` gives, and what the sidecar holds, which is read once for both. A
+/// sidecar that can't be read is an error here, since the photo might have a crop or a border.
+pub(crate) fn turn_and_fields(photo: &Photo) -> io::Result<(Option<u16>, Fields)> {
     let saved = read_sidecar(photo).map_err(|e| {
-        let why = format!("its crop isn't known, since its sidecar can't be read: {e}");
+        let why = format!("its crop and border aren't known, since its sidecar can't be read: {e}");
         io::Error::new(e.kind(), why)
     })?;
     let turn = (saved.orientation).or_else(|| camera_orientation(photo).ok());
-    Ok((turn, saved.crop))
+    Ok((turn, saved))
 }
 
 /// The photo's sidecar, read from disk, and where it is. A duplicate has none (D-86), nor

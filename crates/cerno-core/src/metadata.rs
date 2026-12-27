@@ -101,8 +101,8 @@ pub enum LeftOut {
 pub(crate) struct Shape {
     pub width: u32,
     pub height: u32,
-    /// Whether the export turned or cropped the picture, so a point on the stored photo is somewhere
-    /// else on it.
+    /// Whether the export turned or cropped the picture, or gave it a border, so a point on the stored
+    /// photo is somewhere else on it.
     pub moved: bool,
 }
 
