@@ -874,6 +874,14 @@ fn flag(on: bool) -> Option<String> {
     on.then(|| "True".to_owned())
 }
 
+/// Whether `field` is there once `values` are written.
+fn is_left(values: &[(Field, Option<String>)], doc: &Doc, field: Field) -> bool {
+    match values.iter().find(|(f, _)| *f == field) {
+        Some((_, value)) => value.is_some(),
+        None => doc.get(field).is_some(),
+    }
+}
+
 /// The text of `xml` with the fields that `change` is about changed.
 fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     let mut after = doc.fields();
@@ -897,12 +905,13 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     };
     // Cerno's own fields stay while the photo has a mark, a turn, a crop or a border. They also stay
     // while it has one that can't be read, so clearing that one can delete the sidecar.
-    let turn = !matches!(change, Change::Orientation(_)) && doc.has_any(&[Field::Orientation]);
-    // Another app's damaged crop isn't cleared, so there are no values for it then.
-    let changes_crop = matches!(change, Change::Crop(_)) && !values.is_empty();
-    let crop = !changes_crop && doc.has_damaged_crop();
-    let border = !matches!(change, Change::Border(_)) && doc.has_any(&Field::BORDER);
-    let stays = after != Fields::default() || turn || crop || border;
+    let stays = {
+        let left = |field: Field| is_left(&values, doc, field);
+        after != Fields::default()
+            || left(Field::Orientation)
+            || Field::BORDER.into_iter().any(left)
+            || doc.has_damaged_crop() && Field::CROP.into_iter().any(left)
+    };
     values.insert(0, (Field::Created, flag(created && stays)));
     if !stays {
         // Another app may have removed the mark, the turn or the crop that these were for.
@@ -912,11 +921,7 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
             }
         }
     }
-    // Whether `field` is there after the edit.
-    let there = |field: Field| match values.iter().find(|(f, _)| *f == field) {
-        Some((_, value)) => value.is_some(),
-        None => doc.get(field).is_some(),
-    };
+    let there = |field: Field| is_left(&values, doc, field);
     // A declaration goes when nothing is left that uses it. Another namespace's goes only when Cerno
     // added it (D-90). When another app has declared it here too, they all stay, since nothing says
     // which one is Cerno's.
