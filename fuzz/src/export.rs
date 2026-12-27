@@ -8,9 +8,11 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use cerno_core::border::WordChoices;
 use cerno_core::export::{Export, Exported, IfTaken, export_photo};
 use cerno_core::settings::Metadata;
-use cerno_core::{MetadataChoices, Photo};
+use cerno_core::xmp::with_border;
+use cerno_core::{Border, BorderLayout, BorderShape, BorderText, MetadataChoices, Photo, Settings};
 use exif::{Context, In, Reader, Tag, Value};
 use turbojpeg::PixelFormat;
 
@@ -52,6 +54,9 @@ pub struct Choices {
     pub sharpen: bool,
     /// Whether the photo has a crop, which the export applies.
     pub crop: bool,
+    /// Whether the photo has a border, which the export adds. Its layout and shape follow from `long` and
+    /// `quality`, and its text shows every shot detail, so the damaged file's own text is drawn.
+    pub border: bool,
     /// The long side, as a step of 2 px from 1 px, so at most 511 px. A big export would spend
     /// the run on developing raws.
     pub long: u8,
@@ -84,6 +89,7 @@ impl Choices {
             quality,
             limit: bit(flags, 4).then_some(limit),
             crop: bit(flags, 5),
+            border: bit(flags, 6),
         };
         Some((choices, file))
     }
@@ -102,6 +108,7 @@ impl Choices {
             self.sharpen,
             self.limit.is_some(),
             self.crop,
+            self.border,
         ];
         let flags = (flags.into_iter().zip(0..)).fold(0, |byte, (on, n)| byte | u8::from(on) << n);
         [
@@ -134,7 +141,24 @@ impl Choices {
             from_raf: self.from_raf,
             sharpen: self.sharpen,
             crop: self.crop,
+            border: (self.border).then(|| WordChoices::from_settings(&Settings::default())),
         }
+    }
+
+    /// The photo's sidecar, when it has a crop or a border.
+    fn sidecar(&self) -> Option<String> {
+        let cropped = self.crop.then_some(CROPPED);
+        if !self.border {
+            return cropped.map(str::to_owned);
+        }
+        let border = Border::new(
+            [self.quality, 128, self.long],
+            f64::from(self.quality) / 1000.0,
+            BorderShape::ALL[usize::from(self.quality % 4)],
+            BorderLayout::ALL[usize::from(self.long % 4)],
+            BorderText::ALL,
+        );
+        with_border(cropped, border).expect("the border can be written")
     }
 
     fn metadata(&self) -> MetadataChoices {
@@ -206,6 +230,18 @@ pub fn seeds() -> Vec<(&'static str, Choices, Vec<u8>)> {
             },
             RAF.clone(),
         ),
+        // A border with every shot detail, around a crop.
+        (
+            "jpeg-border.bin",
+            Choices {
+                crop: true,
+                border: true,
+                long: 162,
+                quality: 85,
+                ..Choices::default()
+            },
+            JPEG.clone(),
+        ),
     ]
 }
 
@@ -220,11 +256,13 @@ pub fn check(data: &[u8]) -> Vec<Exported> {
         true => ("raf", "x.JPG", &*JPEG),
         false => ("jpeg", "x.RAF", &*RAF),
     };
-    // Photos without a crop get folders of their own, where no sidecar is left from another input.
-    let (kind, sidecar) = match choices.crop {
-        true => (format!("{kind}-crop"), Some(("x.xmp", CROPPED.as_bytes()))),
-        false => (kind.to_owned(), None),
+    // Photos without a sidecar get folders of their own, where none is left from another input.
+    let sidecar = choices.sidecar();
+    let kind = match sidecar {
+        Some(_) => format!("{kind}-sidecar"),
+        None => kind.to_owned(),
     };
+    let sidecar = (sidecar.as_ref()).map(|text| ("x.xmp", text.as_bytes()));
     let made = |folder: &str, files: &[(&str, &[u8])]| {
         let files: Vec<_> = files.iter().copied().chain(sidecar).collect();
         photo(&format!("export-{kind}-{folder}"), &files)

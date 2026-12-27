@@ -24,6 +24,7 @@ const EXPORT: Export = Export {
     from_raf: true,
     sharpen: false,
     crop: false,
+    border: None,
 };
 
 impl Write for Exports {

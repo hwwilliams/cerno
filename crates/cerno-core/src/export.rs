@@ -6,7 +6,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::apply::{make_folder, missing_folder};
-use crate::crop::{Cut, SavedCrop};
+use crate::border::{BorderFrame, BorderWords, WordChoices};
+use crate::crop::{Crop, Cut, SavedCrop};
 use crate::develop::develop_raw;
 use crate::file::{Id, exists, folder_of, place_new, replace};
 use crate::metadata::{LeftOut, MetadataChoices, Shape, header};
@@ -18,16 +19,18 @@ use crate::picture::{
 };
 use crate::preview::{exif_block, jpeg_header, raf_preview_header, whole_jpeg};
 use crate::settings::{MB, export_folder_shape, full_folder};
-use crate::sidecar::{sidecar_path, turn_and_crop, turn_of};
+use crate::sidecar::{sidecar_path, turn_and_fields, turn_of};
 use crate::thumb::{Rgb, fit};
+use crate::xmp::Fields;
 
 /// The lowest JPEG quality an export uses, also to fit a size limit (D-49).
 pub const LOWEST_QUALITY: u8 = 50;
 
 /// How to export a photo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Export {
-    /// The long side in pixels, or None for full size. A smaller photo keeps its own size.
+    /// The long side in pixels, or None for full size. It includes the border (D-185). A smaller photo
+    /// keeps its own size.
     pub long: Option<u32>,
     /// The JPEG quality, from 50 to 100. A quality outside that counts as the nearest one in it.
     pub quality: u8,
@@ -39,6 +42,8 @@ pub struct Export {
     pub sharpen: bool,
     /// Whether the crop in the photo's sidecar is applied (D-04).
     pub crop: bool,
+    /// Whether the border in the photo's sidecar is added (D-56), and what its text takes from Settings.
+    pub border: Option<WordChoices>,
 }
 
 /// Which picture an export starts from.
@@ -59,17 +64,45 @@ pub enum Source {
 /// cut to the sidecar's crop (D-04), and a sidecar that can't be read is an error. It's cut out before
 /// the picture is shrunk, so nothing outside the crop shows at its edges, and the size asked for is
 /// that of the cropped picture. So a crop of a RAF can need the raw where the whole photo wouldn't.
+/// With `export.border`, the sidecar's border goes around what's left (D-56), and the size asked for
+/// is that of both together (D-185).
 pub fn export_picture(photo: &Photo, export: &Export) -> io::Result<(Rgb, Source)> {
     made_picture(photo, export).map(|made| (made.rgb, made.source))
 }
 
-/// The width and height of the picture an export of `photo` starts from, upright and at full size.
+/// The picture that an export of a photo starts from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FullSize {
+    /// Its width and height, upright, cropped and at full size.
+    pub picture: (u32, u32),
+    /// The border that goes around it.
+    pub frame: Option<BorderFrame>,
+}
+
+impl FullSize {
+    /// The width and height of an export at most `long` px on its long side, with the border. None is
+    /// full size. A smaller picture keeps its own size.
+    pub fn exported(&self, long: Option<u32>) -> (u32, u32) {
+        match &self.frame {
+            Some(frame) => frame.placed(long).size,
+            None => fit(self.picture.0, self.picture.1, long.unwrap_or(u32::MAX)),
+        }
+    }
+}
+
+/// The picture an export of `photo` starts from, upright and at full size, with its border.
 /// That's its camera JPEG, or its RAF when `from_raf` says so or it has no JPEG. A RAF gives its raw's
 /// size, or its preview's when the header doesn't give the raw's. With `crop`, it's the size of the part
-/// that the sidecar's crop keeps. Only the files' headers and the sidecar are read.
-pub fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, u32)> {
+/// that the sidecar's crop keeps. With `border`, the sidecar's border goes around that. Only the files'
+/// headers, the photo's shot details and the sidecar are read.
+pub fn full_size(
+    photo: &Photo,
+    from_raf: bool,
+    crop: bool,
+    border: Option<&WordChoices>,
+) -> io::Result<FullSize> {
     refuse_view_only(photo)?;
-    let (turned, saved) = saved_for(photo, crop)?;
+    let (turned, saved) = saved_for(photo, crop, border.is_some())?;
     let (header, raf) = match start_raf(photo, from_raf) {
         Some(raf) => (raf_preview_header(raf)?, Some(raf)),
         None => (
@@ -82,21 +115,48 @@ pub fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, 
     let bigger = raf.and_then(|raf| raw_size(raf, size).filter(|&raw| is_bigger(raw, size)));
     let orientation = turned.or(header.orientation).unwrap_or(1);
     let stored = bigger.unwrap_or(size);
-    let kept = saved.and_then(SavedCrop::applied).map(|crop| {
+    let picture = kept(stored, saved.crop.and_then(SavedCrop::applied), orientation);
+    Ok(FullSize {
+        picture,
+        frame: frame(photo, &saved, picture, border),
+    })
+}
+
+/// The size of what `crop` keeps of a picture `stored` in size, turned upright.
+fn kept(stored: (u32, u32), crop: Option<Crop>, orientation: u16) -> (u32, u32) {
+    let kept = crop.map(|crop| {
         let [_, _, width, height] = crop.pixels(stored);
         (width, height)
     });
-    Ok(upright(kept.unwrap_or(stored), orientation))
+    upright(kept.unwrap_or(stored), orientation)
 }
 
-/// The orientation to turn the photo's files by, and the crop in its sidecar when `crop` asks for it.
-/// Only a crop needs a sidecar that can be read, so that no photo is exported whole by mistake.
-fn saved_for(photo: &Photo, crop: bool) -> io::Result<(Option<u16>, Option<SavedCrop>)> {
-    if crop {
-        turn_and_crop(photo)
-    } else {
-        Ok((turn_of(photo), None))
+/// The frame that the border in `saved` puts around a picture of `photo` with this size.
+fn frame(
+    photo: &Photo,
+    saved: &Fields,
+    picture: (u32, u32),
+    choices: Option<&WordChoices>,
+) -> Option<BorderFrame> {
+    let (border, choices) = (saved.border?, choices?);
+    let words = BorderWords::of(photo, border.text, choices);
+    Some(BorderFrame::new(&border, &words, picture))
+}
+
+/// The orientation to turn the photo's files by, and what its sidecar holds: the crop when `crop` asks
+/// for it, and the border when `border` does. Only those need a sidecar that can be read, so that no
+/// photo is exported whole or without its border by mistake.
+fn saved_for(photo: &Photo, crop: bool, border: bool) -> io::Result<(Option<u16>, Fields)> {
+    if !crop && !border {
+        return Ok((turn_of(photo), Fields::default()));
     }
+    let (turned, saved) = turn_and_fields(photo)?;
+    let asked = Fields {
+        crop: saved.crop.filter(|_| crop),
+        border: saved.border.filter(|_| border),
+        ..Fields::default()
+    };
+    Ok((turned, asked))
 }
 
 /// An error for a view-only file, such as a GIF (D-180).
@@ -112,12 +172,6 @@ fn refuse_view_only(photo: &Photo) -> io::Result<()> {
 /// the photo has no JPEG (D-23).
 fn start_raf(photo: &Photo, from_raf: bool) -> Option<&Path> {
     photo.raf().filter(|_| from_raf || photo.jpg().is_none())
-}
-
-/// The width and height of an export at most `long` px on its long side, of a picture `full` in size.
-/// None is full size. A smaller picture keeps its own size.
-pub fn exported_size(full: (u32, u32), long: Option<u32>) -> (u32, u32) {
-    fit(full.0, full.1, long.unwrap_or(u32::MAX))
 }
 
 /// Where the output folder set in Settings puts exports (D-45).
@@ -187,7 +241,7 @@ struct Made {
     source: Source,
     /// The EXIF block of the JPEG the picture came from: the camera JPEG, or the RAF's preview.
     exif: Option<Vec<u8>>,
-    /// Whether the picture was turned from the way it was stored, or cropped.
+    /// Whether the picture was turned from the way it was stored, cropped, or given a border.
     moved: bool,
     /// Whether the photo has a tilted crop that wasn't applied.
     tilted: bool,
@@ -196,16 +250,29 @@ struct Made {
 /// What `export_picture` does, keeping the EXIF and the turn of the JPEG it starts from.
 fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
     refuse_view_only(photo)?;
-    let (turned, saved) = saved_for(photo, export.crop)?;
-    let crop = saved.and_then(SavedCrop::applied);
-    let cut_for = |stored| Cut::new(stored, crop, export.long.unwrap_or(u32::MAX));
+    let (turned, saved) = saved_for(photo, export.crop, export.border.is_some())?;
+    let crop = saved.crop.and_then(SavedCrop::applied);
+    // The part to keep of a picture stored in this size, and the border around it. The photo is made as
+    // much smaller as its border needs.
+    let cut_for = |stored, orientation| {
+        let picture = kept(stored, crop, orientation);
+        let framed = frame(photo, &saved, picture, export.border.as_ref()).map(|frame| {
+            let placed = frame.placed(export.long);
+            (frame, placed)
+        });
+        let long = match &framed {
+            Some((_, placed)) => placed.photo[2].max(placed.photo[3]),
+            None => export.long.unwrap_or(u32::MAX),
+        };
+        (Cut::new(stored, crop, long), framed)
+    };
     let raf = start_raf(photo, export.from_raf);
-    let (rgb, source, jpeg, cropped) = match (raf, photo.jpg()) {
+    let (rgb, source, jpeg, cropped, framed) = match (raf, photo.jpg()) {
         (None, Some(jpg)) => {
             let jpeg = whole_jpeg(jpg)?.turned_by(turned);
-            let cut = cut_for(size(&jpeg).map_err(invalid)?);
+            let (cut, framed) = cut_for(size(&jpeg).map_err(invalid)?, jpeg.orientation);
             let rgb = srgb_picture(&jpeg, &cut, MOST_EXPORT_PIXELS)?;
-            (rgb, Source::Jpeg, jpeg, cut.crops())
+            (rgb, Source::Jpeg, jpeg, cut.crops(), framed)
         }
         (Some(raf), _) => {
             let RafSizes {
@@ -214,7 +281,7 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
                 bigger,
                 ..
             } = raf_sizes(raf, turned)?;
-            let cut = cut_for(bigger.unwrap_or(size));
+            let (cut, framed) = cut_for(bigger.unwrap_or(size), preview.orientation);
             let (rgb, source) = if cut.fits_in(size) {
                 let rgb = srgb_picture(&preview, &cut, MOST_EXPORT_PIXELS)?;
                 (rgb, Source::RafPreview)
@@ -222,16 +289,23 @@ fn made_picture(photo: &Photo, export: &Export) -> io::Result<Made> {
                 let rgb = develop_raw(raf, &preview, size, &cut, export.sharpen)?;
                 (rgb, Source::Raw)
             };
-            (rgb, source, preview, cut.crops())
+            (rgb, source, preview, cut.crops(), framed)
         }
         (None, None) => unreachable!("a photo has a RAF or a JPEG"),
+    };
+    // A border of no width and without text has nothing to draw.
+    let framed = framed.filter(|(_, placed)| placed.size != (rgb.width, rgb.height));
+    let bordered = framed.is_some();
+    let rgb = match framed {
+        Some((frame, placed)) => frame.draw(&rgb, &placed),
+        None => rgb,
     };
     Ok(Made {
         rgb,
         source,
         exif: exif_block(&jpeg.jpeg),
-        moved: jpeg.orientation != 1 || cropped,
-        tilted: saved == Some(SavedCrop::Tilted),
+        moved: jpeg.orientation != 1 || cropped || bordered,
+        tilted: saved.crop == Some(SavedCrop::Tilted),
     })
 }
 
@@ -436,6 +510,7 @@ fn is_own_file(photo: &Photo, to: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::border::{bounds, choices};
     use crate::capture::text;
     use crate::colour::tests::{ADOBE, adobe_jpeg};
     use crate::details::tests::ascii;
@@ -444,8 +519,11 @@ mod tests {
     use crate::preview::tests::{
         camera_jpeg, holds, jpeg, jpeg_with, photo, raf_claiming, raf_with, solid_jpeg,
     };
+    use crate::recipe::tests::notes;
+    use crate::settings::ShutterUnit;
     use crate::sidecar::tests::names;
     use crate::thumb::Turn;
+    use crate::{Border, BorderLayout, BorderShape, BorderText};
     use crate::{Crop, Size};
     use cerno_test_files::sample_folder;
     use exif::{Tag, Value};
@@ -464,7 +542,21 @@ mod tests {
             from_raf,
             sharpen: true,
             crop: true,
+            border: None,
         }
+    }
+
+    /// The width and height of the picture that an export without its border starts from.
+    fn full_size(photo: &Photo, from_raf: bool, crop: bool) -> io::Result<(u32, u32)> {
+        super::full_size(photo, from_raf, crop, None).map(|full| full.picture)
+    }
+
+    fn exported_size(picture: (u32, u32), long: Option<u32>) -> (u32, u32) {
+        let full = FullSize {
+            picture,
+            frame: None,
+        };
+        full.exported(long)
     }
 
     #[test]
@@ -853,7 +945,10 @@ mod tests {
         crop_to_corner(&p);
         fs::write(tmp.path().join("a.xmp"), "<not a sidecar").unwrap();
         let e = export_picture(&p, &sized(None, false)).unwrap_err();
-        assert!(e.to_string().contains("its crop isn't known"), "{e}");
+        assert!(
+            e.to_string().contains("its crop and border aren't known"),
+            "{e}"
+        );
         assert!(full_size(&p, false, true).is_err());
         let whole = Export {
             crop: false,
@@ -1026,6 +1121,179 @@ mod tests {
     fn decoded_size(jpeg: &[u8]) -> (usize, usize) {
         let header = turbojpeg::read_header(jpeg).unwrap();
         (header.width, header.height)
+    }
+
+    /// A made-up camera JPEG, `corner` turned by `orientation`, with the shot details that a border can
+    /// show.
+    fn shot(width: usize, height: usize, orientation: u16) -> Vec<u8> {
+        let rational = |num, denom| Value::Rational(vec![exif::Rational { num, denom }]);
+        jpeg_with(
+            &corner(width, height),
+            &[
+                (Tag::Make, ascii("FUJIFILM")),
+                (Tag::Model, ascii("X100VI")),
+                (Tag::Orientation, Value::Short(vec![orientation])),
+                (Tag::ExposureTime, rational(1, 250)),
+                (Tag::FNumber, rational(56, 10)),
+                (Tag::PhotographicSensitivity, Value::Short(vec![400])),
+                (Tag::DateTimeOriginal, ascii("2026:12:20 13:25:48")),
+                (Tag::FocalLength, rational(23, 1)),
+                (Tag::MakerNote, Value::Undefined(notes(&[], &[]), 0)),
+            ],
+        )
+    }
+
+    fn border(width: f64, shape: BorderShape, layout: BorderLayout, text: BorderText) -> Border {
+        Border::new([255; 3], width, shape, layout, text).unwrap()
+    }
+
+    fn with_border(long: Option<u32>) -> Export {
+        Export {
+            border: Some(choices(ShutterUnit::S)),
+            ..sized(long, false)
+        }
+    }
+
+    /// Whether a pixel is as dark as the letters on white, which the photo's own colours aren't.
+    fn is_ink([red, green, blue]: [u8; 3]) -> bool {
+        red < 150 && red.abs_diff(green) < 8 && red.abs_diff(blue) < 8
+    }
+
+    #[test]
+    fn a_border_goes_around_the_photo_or_its_crop_with_the_same_text_at_every_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A landscape, a portrait that's stored on its side, and a crop of that one.
+        for (orientation, crop, shape) in [
+            (1, None, (900, 600)),
+            (6, None, (600, 900)),
+            (6, Crop::new([0.2, 0.0, 0.8, 1.0]), (600, 540)),
+        ] {
+            let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+            let p = photo(dir.path(), &[("a.jpg", shot(900, 600, orientation))]);
+            crate::write_crop(&p, crop).unwrap();
+            for layout in BorderLayout::ALL {
+                let border = border(0.04, BorderShape::Even, layout, BorderText::ALL);
+                crate::write_border(&p, Some(border)).unwrap();
+                let case = format!("{layout:?} {shape:?}");
+                let full =
+                    super::full_size(&p, false, true, Some(&choices(ShutterUnit::S))).unwrap();
+                assert_eq!(full.picture, shape, "{case}");
+
+                let mut texts = Vec::new();
+                for long in [None, Some(600)] {
+                    let made = made_picture(&p, &with_border(long)).unwrap();
+                    assert!(made.moved, "{case}");
+                    let rgb = made.rgb;
+                    assert_eq!((rgb.width, rgb.height), full.exported(long), "{case}");
+                    let height = f64::from(rgb.height);
+                    if let Some(long) = long {
+                        assert_eq!(rgb.width.max(rgb.height), long, "{case}");
+                    }
+                    let picture = bounds(&rgb, |[red, _, blue]| blue > 150 && red < 60);
+                    let ink = bounds(&rgb, is_ink);
+                    assert!(ink[1] > picture[3], "the text is below the photo, {case}");
+                    assert!(ink[0] > picture[0] && ink[2] < picture[2], "{case}");
+                    assert!(ink[3] < rgb.height - 1, "{case}");
+                    let width = f64::from(rgb.width);
+                    texts.push([
+                        f64::from(ink[0]) / width,
+                        f64::from(ink[1]) / height,
+                        f64::from(ink[2]) / width,
+                        f64::from(ink[3]) / height,
+                    ]);
+                }
+                for (full, small) in texts[0].iter().zip(texts[1]) {
+                    assert!((full - small).abs() < 0.006, "{case} {texts:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_border_is_added_only_when_asked_and_its_size_is_part_of_the_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", shot(600, 400, 1))]);
+        let none = BorderText::default();
+        let layout = BorderLayout::Tiers;
+        let set = |width, shape| {
+            let border = border(width, shape, layout, none);
+            crate::write_border(&p, Some(border)).unwrap();
+        };
+        let size = |export: &Export| {
+            let (rgb, _) = export_picture(&p, export).unwrap();
+            (rgb.width, rgb.height)
+        };
+        set(0.1, BorderShape::Even);
+        assert_eq!(size(&with_border(None)), (720, 520));
+        assert_eq!(size(&with_border(Some(360))), (360, 260));
+        // A photo smaller than the size asked for keeps its own.
+        assert_eq!(size(&with_border(Some(6000))), (720, 520));
+        assert_eq!(size(&sized(None, false)), (600, 400));
+        set(0.1, BorderShape::FourByFive);
+        assert_eq!(size(&with_border(None)), (720, 900));
+        // Nothing to draw, so the photo's own points still hold.
+        set(0.0, BorderShape::Even);
+        let made = made_picture(&p, &with_border(None)).unwrap();
+        assert_eq!((made.rgb.width, made.moved), (600, false));
+
+        // The file limit counts the border, and the EXIF has the size with it.
+        set(0.1, BorderShape::Square);
+        let to = tmp.path().join("out.jpg");
+        let export = Export {
+            most_bytes: Some(20_000),
+            quality: 100,
+            ..with_border(None)
+        };
+        let saved = export_to(&p, &export, &to, IfTaken::Keep).unwrap();
+        assert!(saved.bytes <= 20_000);
+        assert_eq!((saved.width, saved.height), (720, 720));
+        let width = exif_of(&to)
+            .get_field(Tag::PixelXDimension, exif::In::PRIMARY)
+            .and_then(|field| field.value.get_uint(0));
+        assert_eq!(width, Some(720));
+    }
+
+    #[test]
+    fn a_border_that_cant_be_read_is_left_out_and_a_sidecar_that_cant_be_stops_the_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = photo(tmp.path(), &[("a.jpg", shot(600, 400, 1))]);
+        crop_to_corner(&p);
+        crate::write_border(&p, Some(Border::default())).unwrap();
+        let sidecar = tmp.path().join("a.xmp");
+        let text = fs::read_to_string(&sidecar).unwrap();
+        let damaged = text.replace("\"tiers\"", "\"stairs\"");
+        assert_ne!(damaged, text);
+        fs::write(&sidecar, damaged).unwrap();
+        let (rgb, _) = export_picture(&p, &with_border(None)).unwrap();
+        assert_eq!((rgb.width, rgb.height), (300, 200));
+
+        fs::write(&sidecar, "<not a sidecar").unwrap();
+        let only_border = Export {
+            crop: false,
+            ..with_border(None)
+        };
+        let e = export_picture(&p, &only_border).unwrap_err();
+        assert!(e.to_string().contains("border aren't known"), "{e}");
+        assert!(super::full_size(&p, false, false, Some(&choices(ShutterUnit::S))).is_err());
+    }
+
+    #[test]
+    fn a_border_makes_the_photo_smaller_so_a_raf_can_still_use_its_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let preview = solid_jpeg(300, 200, RED);
+        let p = photo(tmp.path(), &[("a.raf", raf_claiming(&preview, 600, 400))]);
+        let wide = border(
+            0.12,
+            BorderShape::Even,
+            BorderLayout::Tiers,
+            BorderText::default(),
+        );
+        crate::write_border(&p, Some(wide)).unwrap();
+        // 1.24 times 300, which leaves 300 px for the photo.
+        let (rgb, source) = export_picture(&p, &with_border(Some(372))).unwrap();
+        assert_eq!((rgb.width, source), (372, Source::RafPreview));
+        // One more pixel needs the raw, which this RAF doesn't have.
+        assert!(export_picture(&p, &with_border(Some(374))).is_err());
     }
 
     #[test]
