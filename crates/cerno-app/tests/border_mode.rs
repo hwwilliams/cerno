@@ -575,6 +575,80 @@ fn the_other_keys_wait_until_border_mode_ends() {
     assert!(border.accesskit_node().is_disabled());
 }
 
+/// Presses these keys in one frame, as happens when it takes long.
+fn press_at_once(harness: &mut Harness<'_, App>, keys: &[Key]) {
+    for &key in keys {
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    harness.run();
+}
+
+fn focus(harness: &mut Harness<'_, App>, role: Role, name: &str) {
+    harness.get_by_role_and_label(role, name).focus();
+    harness.run();
+}
+
+#[test]
+fn the_width_sliders_arrows_change_only_the_width() {
+    let tmp = three();
+    let mut harness = open(tmp.path());
+    start(&mut harness);
+    focus(&mut harness, Role::Slider, "Width: 4%");
+    // These would go to another control, and Enter would press it.
+    press(&mut harness, Key::ArrowUp);
+    press(&mut harness, Key::ArrowDown);
+    let slider = harness.get_by_role_and_label(Role::Slider, "Width: 4%");
+    assert!(slider.accesskit_node().is_focused());
+    press_at_once(&mut harness, &[Key::ArrowRight, Key::Enter]);
+    wait_for(&mut harness, SAVED);
+    assert!(!is_bordering(&harness));
+    assert_eq!(border_of(tmp.path(), "a.jpg").unwrap().width(), 0.045);
+}
+
+#[test]
+fn enter_on_the_border_button_only_leaves_border_mode() {
+    let tmp = three();
+    let mut harness = open(tmp.path());
+    start(&mut harness);
+    focus(&mut harness, Role::Button, "Border");
+    press_at_once(&mut harness, &[Key::Enter]);
+    assert!(!is_bordering(&harness));
+    // Full view has no top bar.
+    harness.get_by_label("Open folder");
+}
+
+#[test]
+fn a_border_that_hasnt_changed_still_says_who_cant_have_one() {
+    let tmp = folder(&[("a.jpeg", jpeg(600, 400)), ("a.jpg", jpeg(600, 400))]);
+    save_border(tmp.path(), "a.jpeg", other_border());
+    let mut harness = open(tmp.path());
+    select(&mut harness, "a");
+    start(&mut harness);
+    press(&mut harness, Key::Enter);
+    let text = "The border hasn't changed. 1 of the selected files can't have one.";
+    wait_for(&mut harness, text);
+}
+
+#[test]
+fn a_photo_without_a_picture_gets_no_border_however_fast_the_keys_come() {
+    let tmp = folder(&[("a.jpg", jpeg(600, 400)), ("b.jpg", b"broken".to_vec())]);
+    let mut harness = open(tmp.path());
+    press(&mut harness, Key::D);
+    wait_for(&mut harness, "Can't show b");
+    press_at_once(&mut harness, &[Key::B, Key::Enter]);
+    wait_for(&mut harness, "its picture can't be shown.");
+    assert!(!is_bordering(&harness) && !shows(&harness, SAVED));
+    assert!(!tmp.path().join("b.xmp").exists());
+}
+
 #[test]
 fn a_photo_that_cant_have_a_border_says_why() {
     let tmp = folder(&[
@@ -653,8 +727,9 @@ fn a_border_follows_another_apps_change_until_it_is_changed_here() {
     let mut third = other_border();
     third.shape = BorderShape::ThreeByFour;
     save_border(tmp.path(), "a.jpg", third);
-    // Once the change has come in, Remove border and Save still act on what is shown.
-    harness.run_steps(120);
+    // The mark comes in with the border, or after it. Save still acts on what is shown.
+    cerno_core::write_mark(&photo(tmp.path(), "a.jpg"), Some(&Mark::Delete)).unwrap();
+    wait_for(&mut harness, "1 to delete");
     harness.get_by_label("Width: 2%");
     press(&mut harness, Key::Enter);
     let mut wanted = other_border();

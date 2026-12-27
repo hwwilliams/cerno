@@ -284,8 +284,13 @@ pub struct App {
     crop_mode: Option<CropMode>,
     /// Border mode on the current photo (D-56). It's never on together with crop mode.
     border_mode: Option<BorderMode>,
-    /// The border last saved, which a new one starts from. None until one is saved for the first time.
+    /// The border that Save was last pressed for, which a new one starts from. None until the first time.
     last_border: Option<Border>,
+    /// The last border that a sidecar got, which is there after a restart.
+    kept_border: Option<Border>,
+    /// A button of the border bar whose key came right after one for the bar's slider. It acts once the
+    /// slider has moved.
+    after_bar: Option<border_mode::BarButton>,
     /// The picture shows its clipped highlights in red (D-100). It stays as photos change.
     show_clipped: bool,
     /// The shot details show over the picture. It stays as photos change.
@@ -457,6 +462,8 @@ impl App {
             crop_mode: None,
             border_mode: None,
             last_border: None,
+            kept_border: None,
+            after_bar: None,
             show_clipped: false,
             show_details: true,
             show_focus: Settings::default().show_focus_point,
@@ -555,6 +562,7 @@ impl App {
             // One that can't be read counts as none.
             let border = storage.get_string(LAST_BORDER);
             self.last_border = border.and_then(|line| Border::from_line(&line));
+            self.kept_border = self.last_border;
             self.updates.load(storage);
         }
         self
@@ -976,9 +984,9 @@ impl App {
         }
     }
 
-    /// Writes the border last saved to the disk when `storage` has another, so a crash doesn't lose it.
+    /// Writes the border last kept to the disk when `storage` has another, so a crash doesn't lose it.
     fn update_last_border(&self, storage: &mut dyn eframe::Storage) {
-        let Some(last) = self.last_border.map(|border| border.to_line()) else {
+        let Some(last) = self.kept_border.map(|border| border.to_line()) else {
             return;
         };
         if storage.get_string(LAST_BORDER).as_ref() != Some(&last) {
@@ -1048,6 +1056,10 @@ impl App {
             let editing = self.editing();
             clicked = tools::show(ui, spacing, self.layout, self.scan.is_some(), editing);
         });
+        if clicked.is_some() {
+            // Enter pressed the button, so it isn't for the view too.
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
         let act = match clicked {
             Some(Tool::Layout(layout)) if layout == self.layout => return,
             Some(Tool::Layout(_)) => Act::Layout,
@@ -1959,13 +1971,13 @@ impl App {
         self.marks.read_now(row);
         // Read once more for the reason it can't be.
         if let Some(Err(_)) = self.marks.known(&row.key)
-            && let Err(error) = marks::try_read(&row.photo)
+            && let Err(error) = self.marks.read_again(row)
         {
             let name = row.photo.base().to_string_lossy();
             self.notice.warn(format!("Can't {edit} {name}: {error}"));
             return None;
         }
-        Some(index)
+        self.can_go_on(edit).then_some(index)
     }
 
     /// Readies the window for the mode that has opened on the photo at `index`.
@@ -2092,8 +2104,11 @@ impl App {
         if has_room {
             let scale = (photo_long.zip(kept))
                 .map(|(long, (size, _))| long as f32 / size.0.max(size.1) as f32)
-                // In steps, so the picture isn't loaded again for each step of the width.
-                .map(|scale| PICTURE_STEP.powf(scale.log(PICTURE_STEP).ceil()));
+                .map(|scale| {
+                    let full = shape.map_or(0, |((width, height), _)| width.max(height));
+                    let preview = self.picture.preview(&key);
+                    stepped(scale, preview.map(|preview| preview as f32 / full as f32))
+                });
             self.want_near_with(space, ppp, scale);
         }
         // Not until its details are there, or the border would show without its text first.
@@ -2150,7 +2165,7 @@ impl App {
             .rect_filled(around_bar, 0.0, ui.visuals().panel_fill);
         let bar = egui::UiBuilder::new().max_rect(bar);
         let pressed = ui.scope_builder(bar, |ui| mode.bar(ui, has_saved, photos));
-        if let Some(pressed) = pressed.inner {
+        if let Some(pressed) = self.after_bar.take().or(pressed.inner) {
             self.act(Act::BorderBar(pressed), &ui.ctx().clone());
             ui.ctx()
                 .request_discard("a button in the border bar was clicked");
@@ -2204,12 +2219,13 @@ impl App {
             border_mode::BarButton::Save => {
                 let border = mode.border();
                 let rows: Vec<_> = self.to_border().cloned().collect();
+                let selected = self.selection.len();
+                let has_current = self.selection.contains(&row.key);
+                let left_out = (selected + usize::from(!has_current)) - rows.len();
                 if rows.len() == 1 && saved == Some(border) {
-                    self.notice.say("The border hasn't changed.");
+                    let text = "The border hasn't changed.".to_owned();
+                    self.notice.say(text + &cant_have_one(left_out));
                 } else {
-                    let selected = self.selection.len();
-                    let has_current = self.selection.contains(&row.key);
-                    let left_out = (selected + usize::from(!has_current)) - rows.len();
                     self.last_border = Some(border);
                     // `poll_marks` says when it's saved.
                     self.marks.set_borders(&rows, Some(border), left_out);
@@ -2559,6 +2575,8 @@ impl App {
         let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
         let mut acted = false;
         let mut arrows = false;
+        // An arrow has gone to the border bar's slider, which moves once the bar is drawn.
+        let mut has_slid = false;
         events.retain(|event| {
             let egui::Event::Key {
                 key,
@@ -2598,13 +2616,19 @@ impl App {
                 let act = self.edit_key(*key, *modifiers);
                 // Not ?, for the same reason as below.
                 let is_list = *key == egui::Key::Questionmark;
-                if let Some(act) = act.filter(|_| is_list || !*repeat) {
+                if let Some(Act::BorderBar(button)) = act
+                    && has_slid
+                {
+                    self.after_bar = Some(button);
+                    acted = true;
+                } else if let Some(act) = act.filter(|_| is_list || !*repeat) {
                     self.act(act, ctx);
                     acted = true;
                 }
                 let is_arrow = Move::for_key(*key, Layout::Grid).is_some();
-                // They move the slider with the focus.
-                if is_arrow && is_on_slider {
+                // These move the slider with the focus.
+                if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight) && is_on_slider {
+                    has_slid = true;
                     return true;
                 }
                 arrows |= is_arrow;
@@ -3006,15 +3030,13 @@ impl App {
                 photos,
                 left_out,
             } = bordered;
-            let mut text = match (border, photos) {
+            let text = match (border, photos) {
                 (None, _) => "Border removed.".to_owned(),
                 (Some(_), 1) => "Border saved. Export adds it.".to_owned(),
                 (Some(_), photos) => format!("Border saved to {photos} photos. Export adds it."),
             };
-            if left_out > 0 {
-                text += &format!(" {left_out} of the selected files can't have one.");
-            }
-            self.notice.say(text);
+            self.kept_border = border.or(self.kept_border);
+            self.notice.say(text + &cant_have_one(left_out));
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4224,6 +4246,25 @@ fn tilted_crop(photo: &Photo) -> String {
     format!(
         "Can't crop {name}: another app tilted its crop, and Cerno leaves a tilted crop as it is."
     )
+}
+
+/// The scale to load a picture at that shows at `scale`. It goes up in steps, so the picture isn't loaded
+/// again for each step of a border's width. `preview` is the scale of the preview in the photo's RAF. While
+/// that's enough, it isn't passed, since the raw looks different and an export of this size doesn't use it.
+fn stepped(scale: f32, preview: Option<f32>) -> f32 {
+    let step = PICTURE_STEP.powf(scale.log(PICTURE_STEP).ceil());
+    match preview {
+        Some(preview) if scale <= preview => step.min(preview),
+        _ => step,
+    }
+}
+
+/// What the message for a saved border ends with when some of the selected photos were left out.
+fn cant_have_one(left_out: usize) -> String {
+    match left_out {
+        0 => String::new(),
+        _ => format!(" {left_out} of the selected files can't have one."),
+    }
 }
 
 /// What `key` does in border `mode`, which has no zoom.
@@ -8635,6 +8676,54 @@ mod tests {
         fn flushes(&self) -> usize {
             let count = self.get_string("flushes");
             count.map_or(0, |count| count.parse().unwrap())
+        }
+    }
+
+    #[test]
+    fn a_picture_in_a_border_loads_in_steps_up_to_the_raws_preview() {
+        assert_eq!(stepped(1.0, None), 1.0);
+        for scale in [0.3, 0.52, 0.57, 0.6, 0.9] {
+            let step = stepped(scale, None);
+            assert!(step >= scale && step < scale * 1.2501, "{scale}: {step}");
+            assert_eq!(stepped(step * 0.99, None), step);
+        }
+        // An X100VI's preview is 4416 of the 7728 pixels.
+        let preview = 4416.0 / 7728.0;
+        assert_eq!(stepped(0.52, Some(preview)), preview);
+        assert_eq!(stepped(0.3, Some(preview)), stepped(0.3, None));
+        assert_eq!(stepped(0.6, Some(preview)), stepped(0.6, None));
+        let size = Size {
+            within: [u32::MAX; 2],
+            scale: preview,
+        };
+        assert_eq!(size.long((7728, 5152)), 4416);
+    }
+
+    #[test]
+    fn a_border_that_no_sidecar_got_is_gone_after_a_restart() {
+        let tmp = shoot(&["a.jpg"]);
+        let sidecar = tmp.path().join("a.xmp");
+        std::fs::write(&sidecar, crate::marks::tests::RATED_BETWEEN).unwrap();
+        let read_only = |is_on| {
+            let mut permissions = std::fs::metadata(&sidecar).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(is_on);
+            std::fs::set_permissions(&sidecar, permissions).unwrap();
+        };
+        let mut harness = started(&Memory::default(), &Settings::default(), Some(tmp.path()));
+        step_until(&mut harness, |h| h.state().current_row().is_some());
+        settle(harness.state_mut());
+        for (is_read_only, kept) in [(true, None), (false, Some(Border::default().to_line()))] {
+            read_only(is_read_only);
+            let app = harness.state_mut();
+            let rows = app.rows.clone();
+            app.last_border = Some(Border::default());
+            app.marks.set_borders(&rows, app.last_border, 0);
+            (app.marks.when_written())
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            harness.run_steps(2);
+            assert_eq!(closed(&mut harness).get_string(LAST_BORDER), kept);
         }
     }
 

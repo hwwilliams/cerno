@@ -921,16 +921,29 @@ impl Marks {
     /// What's known of the photo, by its row's key, read now if it hasn't been yet.
     fn held(&mut self, key: &Path, photo: &Photo) -> &mut Held {
         if !self.marks.contains_key(key.as_os_str()) {
-            // What the worker may have read before this, and not sent yet, is older.
-            if let Some(ask) = self.asked.get_mut(key.as_os_str()) {
-                self.asks += 1;
-                *ask = self.asks;
-            }
-            self.take_in(key.to_path_buf(), read(photo));
+            self.take_in_now(key, read(photo));
         }
         self.marks
             .get_mut(key.as_os_str())
             .expect("it was just taken in")
+    }
+
+    /// Reads the sidecar of `row`'s photo once more, for one that couldn't be read. Gives why it still can't
+    /// be, or takes in what it holds.
+    pub fn read_again(&mut self, row: &Row) -> io::Result<()> {
+        let fields = try_read(&row.photo)?;
+        self.take_in_now(&row.key, held(&row.photo, Ok(fields)));
+        Ok(())
+    }
+
+    /// Takes in what the window's own thread has read. What the worker may have read before this, and not sent
+    /// yet, is older.
+    fn take_in_now(&mut self, key: &Path, read: Held) {
+        if let Some(ask) = self.asked.get_mut(key.as_os_str()) {
+            self.asks += 1;
+            *ask = self.asks;
+        }
+        self.take_in(key.to_path_buf(), read);
     }
 
     /// The photo's mark, by its row's key. None when it has none, when it hasn't been read yet, and
@@ -1279,7 +1292,10 @@ impl Writer {
 
 /// What the photo's sidecar holds. A photo whose sidecar can't be read still shows, as its file says.
 fn read(photo: &Photo) -> Held {
-    let read = try_read(photo);
+    held(photo, try_read(photo))
+}
+
+fn held(photo: &Photo, read: io::Result<Fields>) -> Held {
     let fields = read.as_ref().ok();
     let orientation = fields.and_then(|fields| fields.orientation);
     let crop = fields.and_then(|fields| fields.crop);
@@ -1933,6 +1949,23 @@ pub(crate) mod tests {
         let why = "Can't change the border of a: the sidecar is read-only";
         assert_eq!(written_borders(&mut marks), (vec![], vec![why.to_owned()]));
         assert_eq!(marks.border(&rows[0].key), original);
+    }
+
+    #[test]
+    fn a_sidecar_that_can_be_read_again_is_taken_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rows = rows(tmp.path(), &["a"]);
+        let (row, mut marks) = (&rows[0], Marks::new(&egui::Context::default()));
+        let sidecar = tmp.path().join("a.xmp");
+        std::fs::write(&sidecar, "<not xml").unwrap();
+        marks.read_now(row);
+        assert!(marks.read_again(row).is_err());
+        assert!(!marks.is_known(&row.key));
+        std::fs::remove_file(&sidecar).unwrap();
+        write_border(&row.photo, black_border()).unwrap();
+        assert!(marks.read_again(row).is_ok());
+        assert!(marks.is_known(&row.key));
+        assert_eq!(marks.border(&row.key), black_border());
     }
 
     #[test]

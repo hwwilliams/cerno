@@ -333,7 +333,7 @@ Outside crop mode, a saved crop shows as a dashed outline when shot details are 
 B opens border mode (D-56). The picture shows the photo as it will be exported: cropped if it has a crop, inside the border. It fits the room above the bar and follows each change at once. Border mode has no zoom.
 
 The border bar takes the place of the strip, or of the grid, while border mode is on (D-113). It holds (D-57):
-- **Colour:** White, Black or Other colour. Other colour opens a colour picker in the bar, with a slider each for the hue, the saturation and the brightness. It also has a field for the colour's code, such as `#204060`. The text turns dark on a light border and light on a dark one.
+- **Colour:** White, Black or Other colour. Other colour opens a colour picker in the bar, with a slider each for the hue, the saturation and the brightness. It also has a field for the colour's code, such as `#204060`. White, greys and black have no hue, so moving the hue slider on one of them also gives it a colour. The text turns dark on a light border and light on a dark one.
 - **Width:** a slider from 0% to 12% of the photo's long side. The default is 4%.
 - **Shape:** Even keeps the same width on every side. 1:1, 4:5 and 3:4 pad the border out to that shape, for posting to Instagram.
 - **Text:** any of camera, exposure, recipe name, film simulation, recipe settings, date and file name.
