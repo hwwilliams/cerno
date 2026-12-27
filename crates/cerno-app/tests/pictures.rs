@@ -136,6 +136,7 @@ fn open(folder: &Path, set_up: impl FnOnce(App) -> App + 'static) -> Harness<'st
 }
 
 /// Draws frames until `done` holds, which shows `what`, then until the window settles.
+#[track_caller]
 fn until<'a>(
     harness: &mut Harness<'a, App>,
     what: &str,
@@ -148,6 +149,7 @@ fn until<'a>(
 
 /// Draws frames until every thumbnail in view and the current photo's picture show, and the marks
 /// and shot details are read. A photo marked for delete shows dimmed. The first photo is current.
+#[track_caller]
 fn settle(harness: &mut Harness<'_, App>, photos: &[Photo]) {
     wait_for_colours(harness, "the photos", |harness| {
         harness.query_by_label("1 to delete · 1 to move")?;
@@ -182,6 +184,7 @@ fn above_the_band(rect: egui::Rect) -> egui::Pos2 {
 /// Draws frames until each point that `points` gives shows its colour, give or take 30 in each
 /// channel. `points` gives None until the window is ready to look at. A point outside the window
 /// passes, since the strip scrolls photos out of it.
+#[track_caller]
 fn wait_for_colours(
     harness: &mut Harness<'_, App>,
     what: &str,
@@ -317,6 +320,7 @@ fn full_view_zoomed_in() {
 }
 
 /// Draws frames until both sides show their photos, near the middle of their sides, over the white band.
+#[track_caller]
 fn settle_sides(harness: &mut Harness<'_, App>, photos: [&Photo; 2]) {
     wait_for_colours(harness, "both photos", |harness| {
         let above = |photo: &Photo| {

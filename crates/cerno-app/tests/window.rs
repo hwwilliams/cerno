@@ -943,13 +943,14 @@ const fn rgb(colour: egui::Color32) -> [u8; 3] {
 }
 
 /// Draws frames until every point in `checks` is near its colour and `also` holds for the image.
+#[track_caller]
 fn wait_for_pixels(
     harness: &mut Harness<'_, App>,
     checks: &[((f32, f32), [u8; 3])],
     also: impl Fn(&dyn Fn((f32, f32), [u8; 3]) -> bool) -> bool,
 ) {
     harness.step();
-    waits::until(harness, "the pixels", |harness| {
+    waits::until(harness, &format!("the pixels {checks:?}"), |harness| {
         let image = harness.render().unwrap();
         let near =
             |(x, y): (f32, f32), rgb| is_near(&image.get_pixel(x as u32, y as u32).0, rgb, 30);
@@ -1024,6 +1025,7 @@ fn thumbnails_and_the_picture_show_their_photos_fitted() {
 }
 
 /// Draws frames until a node with `label` shows.
+#[track_caller]
 fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
     waits::until(harness, label, |harness| {
         harness.query_by_label(label).is_some()
@@ -1031,6 +1033,7 @@ fn wait_for_label(harness: &mut Harness<'_, App>, label: &str) {
 }
 
 /// Draws frames until a node with `text` in its label shows.
+#[track_caller]
 fn wait_for_text(harness: &mut Harness<'_, App>, text: &str) {
     waits::until(harness, text, |harness| {
         harness.query_by_label_contains(text).is_some()
@@ -1996,6 +1999,7 @@ fn open_to_mark(folder: &Path, settings: cerno_core::Settings) -> Harness<'stati
 }
 
 /// Waits until `read` gives `expected` for the photo whose file is `path`.
+#[track_caller]
 fn wait_for_sidecar<T: PartialEq + std::fmt::Debug>(
     path: &Path,
     read: impl Fn(&cerno_core::Photo) -> std::io::Result<T>,
@@ -2008,11 +2012,13 @@ fn wait_for_sidecar<T: PartialEq + std::fmt::Debug>(
 }
 
 /// Waits until the sidecar of the photo whose file is `path` holds `mark`.
+#[track_caller]
 fn wait_for_mark(path: &Path, mark: Option<cerno_core::Mark>) {
     wait_for_sidecar(path, cerno_core::read_mark, mark);
 }
 
 /// Waits until the sidecar of the photo whose file is `path` holds this orientation.
+#[track_caller]
 fn wait_for_orientation(path: &Path, orientation: Option<u16>) {
     wait_for_sidecar(path, cerno_core::read_orientation, orientation);
 }
@@ -3584,6 +3590,7 @@ fn a_tag_has_the_targets_key_from_the_start_and_after_a_save() {
 }
 
 /// Clicks Save in the open Settings, and waits until it has closed.
+#[track_caller]
 fn save_settings(harness: &mut Harness<'_, App>) {
     harness.get_by_label("Save").click();
     waits::until(harness, "the end of the save", |harness| {
@@ -4023,6 +4030,7 @@ fn enter_shows_the_photo_alone_and_esc_goes_back() {
     assert_eq!(pictured(&harness), "01-red");
 }
 
+#[track_caller]
 fn wait_for_split_photo_at_fit(harness: &mut Harness<'_, App>) {
     wait_for_pixels(
         harness,
@@ -4164,6 +4172,7 @@ fn scroll(source: egui::MouseWheelSource, delta: egui::Vec2) -> egui::Event {
 
 /// Waits for the split photo to stop at 4 times fit, zoomed about (400, 350). The seam 100 points
 /// from there at fit is then 400 points away.
+#[track_caller]
 fn wait_for_split_photo_at_4_times_fit(harness: &mut Harness<'_, App>) {
     // egui spreads a scroll over several frames, which could pass 4 times on the way to more.
     let_pass(harness, 1.0);
@@ -5031,6 +5040,7 @@ fn blown_then_grey() -> tempfile::TempDir {
 
 /// Waits until the picture named `name` shows, with these colours a quarter of the way in from its
 /// left and its right.
+#[track_caller]
 fn wait_for_halves(harness: &mut Harness<'_, App>, name: &str, left: [u8; 3], right: [u8; 3]) {
     let label = format!("Picture of {name}");
     wait_for_label(harness, &label);
@@ -5117,6 +5127,7 @@ fn overlay_shows(harness: &Harness<'_, App>) -> bool {
     (harness.query_by_label_contains("Shot details: ")).is_some()
 }
 
+#[track_caller]
 fn wait_for_overlay(harness: &mut Harness<'_, App>, texts: &str) {
     wait_for_label(harness, &format!("Shot details: {texts}"));
 }
@@ -5734,6 +5745,7 @@ fn let_late_news_pass(harness: &mut Harness<'_, App>) {
 
 /// Draws frames until the photo has loaded since it last turned or changed. Shift+Z does nothing
 /// before that.
+#[track_caller]
 fn wait_until_up_to_date(harness: &mut Harness<'_, App>) {
     // Takes in the news since the last frame, which can be a while ago.
     harness.step();
@@ -5946,6 +5958,7 @@ const RIGHT: Pressed = (egui::Key::CloseBracket, egui::Modifiers::NONE);
 
 /// Waits until full view shows `split_jpeg(RED, BLUE)` upright, with these colours at its top and
 /// bottom.
+#[track_caller]
 fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3]) {
     let film = rgb(look::VIEW);
     let checks = [
@@ -5958,6 +5971,7 @@ fn wait_for_upright(harness: &mut Harness<'_, App>, top: [u8; 3], bottom: [u8; 3
 
 /// Waits until the current photo, a `split_jpeg` of red and blue, shows turned right in the picture and
 /// in the thumbnail, whose cell has `label`.
+#[track_caller]
 fn wait_for_both_upright(harness: &mut Harness<'_, App>, label: &str) {
     let picture = the_picture(harness).rect();
     let checks = [picture, thumbnail(harness, label)].map(|space| {

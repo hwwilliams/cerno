@@ -136,11 +136,13 @@ impl Shoot {
     }
 }
 
+#[track_caller]
 fn wait_for(harness: &mut Harness<'_, App>, label: &str) {
     waits::until(harness, label, |h| h.query_by_label(label).is_some());
 }
 
 /// Opens the plan, and waits until its button says `apply`.
+#[track_caller]
 fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     wait_for_plan(harness, apply);
@@ -148,6 +150,7 @@ fn open_plan(harness: &mut Harness<'_, App>, apply: &str) {
 
 /// Waits until the plan's button says `apply`, is on, and has stayed in its place. It's off while marks
 /// are read. The dialog moves as its content changes, and a click goes to where the button was before.
+#[track_caller]
 fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
     let (place, still) = (Cell::new(egui::Rect::NOTHING), Cell::new(0));
     waits::until(harness, apply, |h| {
@@ -163,6 +166,7 @@ fn wait_for_plan(harness: &mut Harness<'_, App>, apply: &str) {
 
 /// Clicks what has this label in the plan until `done`. News of a file from the system can come at any
 /// time, and late on a Mac. Its mark is then read again, so for a moment Apply is off and takes no click.
+#[track_caller]
 fn click_until(
     harness: &mut Harness<'_, App>,
     label: &str,
@@ -181,6 +185,7 @@ fn click_until(
     });
 }
 
+#[track_caller]
 fn click_apply(harness: &mut Harness<'_, App>, apply: &str) {
     wait_for_plan(harness, apply);
     // Back goes once the marks are being applied.
