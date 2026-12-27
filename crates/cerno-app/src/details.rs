@@ -234,7 +234,6 @@ fn read(cache: Option<&Cache>, photo: &Photo, changed: bool) -> Option<ShotDetai
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     /// A photo in `dir` with no EXIF, so it has no details.
