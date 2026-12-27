@@ -898,7 +898,9 @@ fn edit(xml: &str, doc: &Doc, created: bool, change: Change) -> String {
     // Cerno's own fields stay while the photo has a mark, a turn, a crop or a border. They also stay
     // while it has one that can't be read, so clearing that one can delete the sidecar.
     let turn = !matches!(change, Change::Orientation(_)) && doc.has_any(&[Field::Orientation]);
-    let crop = !matches!(change, Change::Crop(_)) && doc.has_damaged_crop();
+    // Another app's damaged crop isn't cleared, so there are no values for it then.
+    let changes_crop = matches!(change, Change::Crop(_)) && !values.is_empty();
+    let crop = !changes_crop && doc.has_damaged_crop();
     let border = !matches!(change, Change::Border(_)) && doc.has_any(&Field::BORDER);
     let stays = after != Fields::default() || turn || crop || border;
     values.insert(0, (Field::Created, flag(created && stays)));
@@ -2104,6 +2106,20 @@ mod tests {
             // One that another app made is never deleted.
             let other = left.replace(r#"cerno:Created="True""#, "");
             assert!(with_change(Some(&other), clear).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn another_apps_damaged_crop_keeps_the_marker_through_every_clear() {
+        let marked = with_mark(None, Some(&Mark::Delete)).unwrap().unwrap();
+        let mut left = marked.replace(
+            r#"rdf:about="""#,
+            r#"rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasCrop="True" crs:CropLeft="far left""#,
+        );
+        for clear in [Change::Mark(None), Change::Crop(None)] {
+            left = with_change(Some(&left), clear).unwrap().unwrap();
+            assert!(left.contains("far left"), "{left}");
+            assert!(left.contains(r#"cerno:Created="True""#), "{left}");
         }
     }
 
