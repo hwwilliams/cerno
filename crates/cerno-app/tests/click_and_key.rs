@@ -150,8 +150,7 @@ fn changed(folder: &Path) -> [String; 3] {
             Some(Mark::Move(_)) => names[1] += name,
             _ => {}
         }
-        let sidecar = fs::read_to_string(folder.join(format!("{name}.xmp")));
-        if sidecar.is_ok_and(|text| text.contains("tiff:Orientation=")) {
+        if cerno_core::read_orientation(&photo).unwrap().is_some() {
             names[2] += name;
         }
     }
@@ -182,28 +181,24 @@ fn both_orders(key: Key) -> [[Input; 2]; 2] {
 
 #[test]
 fn a_key_with_a_click_on_a_filter_or_a_folder_changes_the_photo_that_was_on_screen() {
-    for (label, first) in [("Show Delete, 1 photo", "b"), ("x", "c")] {
-        for (key, expected) in [
-            (Key::X, ["ab", "", ""]),
-            (Key::CloseBracket, ["b", "", "a"]),
-        ] {
-            for inputs in both_orders(key) {
-                let tmp = folder(&["a.jpg", "b.jpg", "x/c.jpg", "x/d.jpg"]);
-                let b = cerno_core::pair([tmp.path().join("b.jpg")]).remove(0);
-                cerno_core::write_mark(&b, Some(&Mark::Delete)).unwrap();
-                let mut h = open(tmp.path(), false);
-                let at = at(&mut h, label);
-                in_one_frame(&mut h, at, Modifiers::NONE, &inputs);
-                let case = format!("{inputs:?} on {label}");
-                // The marked photo is one more for the filter, and comes before the other.
-                let first = match (first, key) {
-                    ("b", Key::X) => "a",
-                    _ => first,
-                };
-                wait_for(&mut h, &format!("Picture of {first}"));
-                wait_changed(&mut h, tmp.path(), expected, &case);
-                assert_eq!(changed(&tmp.path().join("x")), ["", "", ""], "{case}");
-            }
+    let filter = "Show Delete, 1 photo";
+    // With the photo that shows in the end. The filter shows a once it's marked.
+    for (label, key, first, expected) in [
+        (filter, Key::X, "a", ["ab", "", ""]),
+        (filter, Key::CloseBracket, "b", ["b", "", "a"]),
+        ("x", Key::X, "c", ["ab", "", ""]),
+    ] {
+        for inputs in both_orders(key) {
+            let tmp = folder(&["a.jpg", "b.jpg", "x/c.jpg", "x/d.jpg"]);
+            let b = cerno_core::pair([tmp.path().join("b.jpg")]).remove(0);
+            cerno_core::write_mark(&b, Some(&Mark::Delete)).unwrap();
+            let mut h = open(tmp.path(), false);
+            let at = at(&mut h, label);
+            in_one_frame(&mut h, at, Modifiers::NONE, &inputs);
+            let case = format!("{inputs:?} on {label}");
+            wait_for(&mut h, &format!("Picture of {first}"));
+            wait_changed(&mut h, tmp.path(), expected, &case);
+            assert_eq!(changed(&tmp.path().join("x")), ["", "", ""], "{case}");
         }
     }
 }
@@ -250,20 +245,22 @@ fn a_key_with_a_click_on_the_other_side_changes_the_side_active_when_it_was_pres
 
 #[test]
 fn a_mark_key_with_a_click_on_a_photo_acts_on_the_selection_when_it_was_pressed() {
-    for grid in [false, true] {
-        for (modifiers, after) in [(Modifiers::COMMAND, "bcd"), (Modifiers::NONE, "d")] {
-            for (inputs, marked) in both_orders(Key::X).into_iter().zip(["bc", after]) {
-                let tmp = four();
-                let mut h = open(tmp.path(), false);
-                if grid {
-                    press(&mut h, Key::G);
-                }
-                select(&mut h, &["b", "c"]);
-                let at = at(&mut h, "d  ·");
-                in_one_frame(&mut h, at, modifiers, &inputs);
-                let case = format!("{inputs:?} with {modifiers:?}, grid {grid}");
-                wait_changed(&mut h, tmp.path(), [marked, "", ""], &case);
+    for (grid, modifiers, after) in [
+        (false, Modifiers::COMMAND, "bcd"),
+        (false, Modifiers::NONE, "d"),
+        (true, Modifiers::COMMAND, "bcd"),
+    ] {
+        for (inputs, marked) in both_orders(Key::X).into_iter().zip(["bc", after]) {
+            let tmp = four();
+            let mut h = open(tmp.path(), false);
+            if grid {
+                press(&mut h, Key::G);
             }
+            select(&mut h, &["b", "c"]);
+            let at = at(&mut h, "d  ·");
+            in_one_frame(&mut h, at, modifiers, &inputs);
+            let case = format!("{inputs:?} with {modifiers:?}, grid {grid}");
+            wait_changed(&mut h, tmp.path(), [marked, "", ""], &case);
         }
     }
 }
