@@ -111,6 +111,10 @@ body.full:not(.awake) main{cursor:none}
 .bdtx .bar .l{justify-content:flex-start;overflow:hidden;text-overflow:ellipsis}
 .bdtx .bar .r{border-left:1px solid currentColor;padding-left:1.1em;border-left-color:color-mix(in srgb,currentColor 35%,transparent)}
 .bdtx .bar .r .l{justify-content:flex-start}
+/* Outside full view, the status bar's lit key shows the mark */
+body:not(.full) #ov .mc{display:none}
+/* With no detail picked, there's nothing to shade */
+body:not(.full) #ov:not(:has(span:not(.mc):not(.pos))){display:none}
 button.chip:disabled{opacity:.35;cursor:not-allowed}
 #bdC{width:40px;height:36px;padding:2px;min-height:0;background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .bdtx b{font-weight:700}
@@ -649,7 +653,7 @@ const delMark=()=>S.del==='cross'?'<svg class="xx" viewBox="0 0 150 100" preserv
 // The picture carries only the delete mark. The line under it holds the number, the kind, the edits and the move target.
 function thumb(f,i){
  const b=burst(f),x=f.mark==='x',fs=frames();
- return `<button type="button" class="t${i===S.i?' on':''}${x?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}${b?' bu'+(joined(f,fs[i-1])?'':' b0')+(joined(f,fs[i+1])?'':' b9'):''}" data-i="${i}" title="${f.id}"><span class="im"><span class="fr${f.portrait?' p':''}"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}">${x?delMark():''}</span></span><span class="reb"><span class="no">${f.id.slice(-4)}</span>${f.kind!=='pair'?`<span class="kd">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="ed" title="Cropped">${CROPSVG}</span>`:''}${f.border?'<span class="ed bdi" title="Border"></span>':''}${f.mark&&!x?`<span class="tg m">${f.mark} ${esc(tName(f.mark))}</span>`:''}</span></button>`;
+ return `<button type="button" class="t${i===S.i?' on':''}${x?' x':''}${S.sel.has(f)?' sel':''}${S.cmp&&S.cmp.other===f?' cmp':''}${b?' bu'+(joined(f,fs[i-1])?'':' b0')+(joined(f,fs[i+1])?'':' b9'):''}" data-i="${i}" title="${f.id}${f.mark&&!x?` · ${esc(markLabel(f.mark))}`:''}"><span class="im"><span class="fr${f.portrait?' p':''}"><img src="${url(f)}" alt="" draggable="false" loading="lazy" style="filter:${filt(f,.35)}">${x?delMark():''}</span></span><span class="reb"><span class="no">${f.id.slice(-4)}</span>${f.kind!=='pair'?`<span class="kd">${f.kind.toUpperCase()}</span>`:''}${f.crop?`<span class="ed" title="Cropped">${CROPSVG}</span>`:''}${f.border?'<span class="ed bdi" title="Border"></span>':''}${f.mark&&!x?`<span class="tg m">${f.mark}</span>`:''}</span></button>`;
 }
 function renderThumbs(){const fs=frames();thumbs.innerHTML=fs.length?fs.map(thumb).join(''):`<p class="none">${S.flt!=='all'&&ALL.length?'No photos match the filter.':'No photos in this folder.'}</p>`;scrollToCur()}
 function updThumb(i){const el=thumbs.children[i],f=frames()[i];if(el&&f)el.outerHTML=thumb(f,i)}
