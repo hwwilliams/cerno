@@ -23,6 +23,7 @@ use crate::picture::Wanted;
 use crate::settings_dialog::recipes::PhotoRecipe;
 use crate::thumbs::Thumb;
 use cerno_core::Size;
+use cerno_core::instance::Request;
 use eframe::Storage;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
