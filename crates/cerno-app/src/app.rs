@@ -1088,6 +1088,7 @@ impl App {
         ui.horizontal(|ui| {
             logo::show(ui);
             if ui.button(OPEN_FOLDER).clicked() {
+                self.act_on_later_keys(ui.ctx());
                 self.pick_folder(ui.ctx());
             }
             // The buttons keep their width and their place, and the path gets the rest.
@@ -2659,6 +2660,9 @@ impl App {
     /// was clicked is drawn. The keys pressed before it act here. Those pressed after it wait for the next
     /// frame, so they act on the photo that was clicked.
     fn order_keys(&mut self, ctx: &egui::Context) {
+        // Once for each event, or a key let go of and pressed again in one frame would count as let go. Even
+        // when the keys go elsewhere, or one let go of then would stay down.
+        ctx.input_mut(|input| self.held_keys.update(input));
         // The frame's second pass is no later frame, and has no events of its own.
         if ctx.current_pass_index() == 0 {
             let later = std::mem::take(&mut self.later_keys);
@@ -2667,15 +2671,23 @@ impl App {
         if !self.has_keys(ctx) {
             return;
         }
-        // Side by side has Tab. Elsewhere, egui has moved the focus with it already.
-        let takes_tab = self.beside().is_some();
+        // Side by side has Tab. Any other Tab has moved egui's focus already.
+        let has_sides = self.beside().is_some();
         let waits = |event: &mut egui::Event| match event {
-            egui::Event::Key { key, .. } => takes_tab || *key != egui::Key::Tab,
+            egui::Event::Key { key, modifiers, .. } if *key == egui::Key::Tab => {
+                has_sides && modifiers.is_none()
+            }
+            egui::Event::Key { .. } => true,
             egui::Event::Text(_) => true,
             _ => false,
         };
         let later = ctx.input_mut(|input| {
-            let click = input.events.iter().rposition(is_click)?;
+            let click = |events: &[egui::Event]| events.iter().rposition(is_click);
+            let first = input.events.iter().position(is_click)?;
+            let last = click(&input.events)?;
+            // egui gives only the last click, so nothing tells which photo a key between two was for.
+            input.events.extract_if(first..last, waits).for_each(drop);
+            let click = click(&input.events)?;
             Some(input.events.extract_if(click.., waits).collect())
         });
         let Some(later) = later else {
@@ -2713,8 +2725,6 @@ impl App {
     /// only the keys in `edit_key` act. With no folder open, Enter is for the control with the focus. Gives
     /// whether any key acted.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        // Even when the keys go elsewhere, or one let go of then would stay down.
-        ctx.input_mut(|input| self.held_keys.update(input));
         if !self.has_keys(ctx) {
             return false;
         }
@@ -3924,7 +3934,12 @@ impl eframe::App for App {
         }
         self.update_window_title(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
+        let in_full_view = self.full_view;
         self.order_keys(&ctx);
+        if self.full_view != in_full_view {
+            // This pass still draws what was clicked, so the click isn't lost.
+            ctx.request_discard("a key opened or closed full view");
+        }
         // egui also takes Enter as a click on the widget with keyboard focus, such as Open folder, so
         // that widget gives up its focus first when the key is the window's.
         let enter = ctx.input(|i| {
@@ -3941,7 +3956,7 @@ impl eframe::App for App {
         if has_tab && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Tab)) {
             ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         }
-        if self.full_view {
+        if in_full_view {
             self.export_bar(ui);
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(look::VIEW))
