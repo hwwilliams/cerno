@@ -208,27 +208,19 @@ mod tests {
                 },
                 Preview::default(),
             );
-        let start = std::time::Instant::now();
-        while harness.state().full().is_none() {
-            assert!(start.elapsed().as_secs() < 30, "no border");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            harness.step();
-        }
+        crate::waits::until(&mut harness, "the border", |harness| {
+            harness.state().full().is_some()
+        });
         harness.step();
         harness
     }
 
     /// Waits until the thread has nothing more to make for `wanted`.
     fn settle(ctx: &egui::Context, preview: &mut Preview, wanted: &Wanted) {
-        let start = std::time::Instant::now();
-        loop {
+        crate::waits::until_true("the border", || {
             preview.update(ctx, wanted);
-            if preview.making.is_none() {
-                break;
-            }
-            assert!(start.elapsed().as_secs() < 30, "no border");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+            preview.making.is_none()
+        });
     }
 
     #[test]
@@ -241,12 +233,11 @@ mod tests {
         between.border.colour = [0; 3];
         preview.update(&ctx, &between);
         assert!(preview.making.is_some());
-        let start = std::time::Instant::now();
-        while preview.making.is_some() {
+        crate::waits::until_true("the end of the one in between", || {
             preview.update(&ctx, &first);
             assert!(preview.shows(&first));
-            assert!(start.elapsed().as_secs() < 30, "no border");
-        }
+            preview.making.is_none()
+        });
         settle(&ctx, &mut preview, &between);
         assert!(preview.shows(&between));
     }

@@ -77,19 +77,17 @@ impl<T> Drop for Task<T> {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
 
     fn wait<T: Send + 'static>(task: &mut Task<T>) -> thread::Result<T> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(result) = task.poll() {
-                return result;
-            }
-            assert!(Instant::now() < deadline, "the task never ended");
-            thread::sleep(Duration::from_millis(1));
-        }
+        let mut result = None;
+        crate::waits::until_true("the end of the task", || {
+            result = task.poll();
+            result.is_some()
+        });
+        result.unwrap()
     }
 
     #[test]

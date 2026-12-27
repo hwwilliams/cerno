@@ -124,9 +124,9 @@ fn copying(file: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    const DEADLINE: Duration = Duration::from_secs(10);
+    const DEADLINE: Duration = crate::waits::PATIENCE;
 
     /// A photo with one JPEG that's `width` px wide, and its file.
     fn photo(folder: &Path, width: usize) -> (Photo, PathBuf) {
@@ -142,12 +142,12 @@ mod tests {
     }
 
     fn finish(copies: &mut CopyImage, notice: &mut Notice) {
-        let until = Instant::now() + DEADLINE;
-        while copies.running.is_some() {
-            assert!(Instant::now() < until, "the copies never ended");
-            copies.poll(&egui::Context::default(), notice);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        crate::waits::until_true("the end of the copies", || {
+            if copies.running.is_some() {
+                copies.poll(&egui::Context::default(), notice);
+            }
+            copies.running.is_none()
+        });
     }
 
     #[test]

@@ -206,7 +206,6 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
 
     use cerno_update::Release;
     use eframe::Storage;
@@ -263,13 +262,10 @@ mod tests {
 
     /// Runs frames until no check is running.
     fn settle(updates: &mut Updates, ctx: &egui::Context, wanted: bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        updates.update(ctx, wanted);
-        while updates.running.is_some() {
-            assert!(Instant::now() < deadline, "the check never ended");
-            std::thread::sleep(Duration::from_millis(1));
+        crate::waits::until_true("the end of the check", || {
             updates.update(ctx, wanted);
-        }
+            updates.running.is_none()
+        });
     }
 
     #[test]

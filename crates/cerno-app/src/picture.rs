@@ -654,7 +654,6 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -683,17 +682,17 @@ mod tests {
     /// Polls until `key`'s picture has loaded or failed, and gives its size, or None if it
     /// failed.
     fn wait(picture: &mut Picture, key: &Path) -> Option<[usize; 2]> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        let mut size = None;
+        crate::waits::until_true("the picture", || {
             picture.poll();
-            match picture.get(key) {
-                Shown::Ready(t) => return Some(t.resolution()),
-                Shown::Failed => return None,
-                Shown::Loading => {}
-            }
-            assert!(Instant::now() < deadline, "the picture never came");
-            thread::sleep(Duration::from_millis(1));
-        }
+            size = match picture.get(key) {
+                Shown::Ready(t) => Some(t.resolution()),
+                Shown::Failed => None,
+                Shown::Loading => return false,
+            };
+            true
+        });
+        size
     }
 
     /// Pictures with no workers, so a test does their work.
@@ -883,7 +882,7 @@ mod tests {
         assert_eq!(picture.full(&key), Some((900, 600)));
         // Known to have a raw now, it's developed, by the other worker.
         want(&mut picture, &key, &p, 900);
-        let done = picture.done.recv_timeout(Duration::from_secs(10)).unwrap();
+        let done = picture.done.recv_timeout(crate::waits::PATIENCE).unwrap();
         assert_eq!((done.asked.kind, done.asked.size), (Kind::Develop, px(900)));
         assert!(done.image.is_none(), "it has no raw data");
     }
