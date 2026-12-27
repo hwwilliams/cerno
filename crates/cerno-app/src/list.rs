@@ -6,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use cerno_core::{
-    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, Settings, ShotDetails, Unwatched,
+    Detail, ExportFolder, Kind, Mark, MoveTarget, Photo, Scanned, Settings, ShotDetails,
+    ShutterUnit, Unwatched,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -247,6 +248,15 @@ pub fn title(path: &str, photos: usize, subfolders: usize) -> String {
     }
 }
 
+/// The shutter, the aperture and the ISO. None for one that the photo doesn't have.
+pub fn exposure(details: &ShotDetails, unit: ShutterUnit) -> [Option<String>; 3] {
+    [
+        details.shutter_text(unit),
+        details.aperture_text(),
+        details.iso_text(),
+    ]
+}
+
 /// The texts the overlay shows for the details picked in `settings`, in their order (D-117). A detail
 /// the photo doesn't have, or that hasn't loaded, is left out.
 pub fn overlay(row: &Row, details: Option<&ShotDetails>, settings: &Settings) -> Vec<String> {
@@ -255,11 +265,7 @@ pub fn overlay(row: &Row, details: Option<&ShotDetails>, settings: &Settings) ->
     let texts = |detail| match detail {
         Detail::FileName => vec![Some(row.name.clone())],
         Detail::FileKind => vec![Some(kind_label(row.kind).to_owned())],
-        Detail::Exposure => vec![
-            details.shutter_text(settings.shutter_unit),
-            details.aperture_text(),
-            details.iso_text(),
-        ],
+        Detail::Exposure => exposure(details, settings.shutter_unit).into(),
         Detail::FocalLength => vec![details.focal_length_text()],
         Detail::Lens => vec![details.lens.clone()],
         Detail::RecipeName => {

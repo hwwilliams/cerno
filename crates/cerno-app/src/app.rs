@@ -1686,18 +1686,7 @@ impl App {
         let details = self.details.get(&row.key);
         let texts = list::overlay(row, details, settings);
         let mark = (self.marks.get(&row.key)).filter(|_| self.full_view);
-        let tag = mark.map(|mark| match list::tag_texts(mark, &settings.targets) {
-            Some(texts) => Tag {
-                texts,
-                fill: look::MOVE,
-                ink: look::ON_MOVE,
-            },
-            None => Tag {
-                texts: Box::new(std::iter::once("Delete".to_owned())),
-                fill: look::DELETE,
-                ink: look::ON_DELETE,
-            },
-        });
+        let tag = mark.map(|mark| Tag::new(mark, &settings.targets));
         let place = (self.full_view.then(|| self.place()).flatten()).map(|text| overlay::Place {
             text,
             longest: self.longest_place(),
