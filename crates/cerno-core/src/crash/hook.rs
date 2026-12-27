@@ -446,7 +446,14 @@ pub(crate) mod tests {
                 file.set_modified(old + Duration::from_secs(n)).unwrap();
             }
             reports_in(&folder).install();
+            let oldest = reports(&crashes).unwrap().remove(0);
             timed("loader", || panic!("new"));
+            // The oldest one is deleted last, which can take longer than `WAIT` on a busy machine. When
+            // this process ends first, it stays.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while oldest.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
