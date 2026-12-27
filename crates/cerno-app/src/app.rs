@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use cerno_core::border::{BorderWords, WordChoices};
 use cerno_core::{
-    Border, Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, Photo, SavedCrop, Scan,
-    Scanned, Settings, Size, Turn, orient_point,
+    Border, Cache, Change, DeleteMark, ExportFolder, Folder, Kind, Mark, MoveTarget, Photo,
+    SavedCrop, Scan, Scanned, Settings, Size, Turn, orient_point,
 };
 use eframe::egui::{self, collapsing_header::CollapsingState, emath::GuiRounding};
 
@@ -39,7 +39,7 @@ use crate::list::{self, Row, TagTexts};
 use crate::logo;
 use crate::look;
 use crate::mark_keys::{self, MarkKeys};
-use crate::marks::{self, Bordered, HeldKeys, MarkKey, Marks, ToUndo};
+use crate::marks::{self, Finished, Given, HeldKeys, MarkKey, Marks, ToUndo};
 use crate::notice::Notice;
 use crate::other_apps::{Action, OtherApps};
 use crate::overlay::{self, Tag};
@@ -2278,7 +2278,7 @@ impl App {
                 let left_out = (selected + usize::from(!has_current)) - rows.len();
                 if rows.len() == 1 && saved == Some(border) {
                     let text = "The border hasn't changed.".to_owned();
-                    self.notice.say(text + &cant_have_one(left_out));
+                    self.notice.say(text + &left_out_text(left_out, "have one"));
                 } else {
                     self.last_border = Some(border);
                     // `poll_marks` says when it's saved.
@@ -3080,27 +3080,72 @@ impl App {
     /// Takes back the last mark, and goes back to its photo. One that isn't in view has its own folder
     /// picked in the tree. One that the filter hides shows until another filter or folder is picked.
     fn undo(&mut self) {
-        let row = match self.marks.to_undo() {
-            None => return self.notice.say("Nothing to undo."),
-            Some(ToUndo::Mark(row)) => row.clone(),
+        match self.marks.to_undo() {
+            None => self.notice.say("Nothing to undo."),
+            Some(ToUndo::Mark(row)) => {
+                let row = row.clone();
+                let now = self.go_back_to(&row);
+                self.marks
+                    .undo(|_| now.clone().unwrap_or_else(|| row.clone()));
+                self.flash.clear();
+                self.notice.say("Mark undone.");
+            }
+            Some(ToUndo::Selected(rows)) => {
+                let rows: Vec<Row> = rows.into_iter().cloned().collect();
+                self.go_back_to_one_of(&rows);
+                self.undo_all();
+                self.notice.say("Marks undone.");
+            }
             // Its photos may be in several folders, so the view stays where it is (D-132).
             Some(ToUndo::Clearing) => {
-                let all = match (&self.scan, &self.root) {
-                    (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
-                    _ => Vec::new(),
-                };
-                // Each one may have got, lost or changed its JPEG since, and then its row has another key.
-                let find = browse::FindAgain::new(&all);
-                self.marks.undo(|was| find.row(was).unwrap_or(was).clone());
-                self.flash.clear();
+                self.undo_all();
                 // Not counted, as some may still come back from the clearing unchanged.
-                return self.notice.say("Cleared marks restored.");
+                self.notice.say("Cleared marks restored.");
             }
+        }
+    }
+
+    /// Takes back the last step, which was made on more than one photo.
+    fn undo_all(&mut self) {
+        let all = match (&self.scan, &self.root) {
+            (Some(scan), Some(root)) => list::rows(scan.scanned(), root),
+            _ => Vec::new(),
         };
+        // Each one may have got, lost or changed its JPEG since, and then its row has another key.
+        let find = browse::FindAgain::new(&all);
+        self.marks.undo(|was| find.row(was).unwrap_or(was).clone());
+        self.flash.clear();
+    }
+
+    /// Goes back to one of the photos whose rows these were, and shows those that the filter hides. The
+    /// current photo stays when it's one of them. Otherwise it goes to the last one still in the folder.
+    fn go_back_to_one_of(&mut self, rows: &[Row]) {
+        let Some(last) = rows.last() else {
+            return;
+        };
+        let find = browse::FindAgain::new(self.show.photos());
+        let here: Vec<&Row> = rows.iter().filter_map(|row| find.row(row)).collect();
+        let current = here
+            .iter()
+            .find(|row| Some(row.key.as_path()) == self.current.key());
+        let to = current.or(here.last()).map_or(last, |row| *row).clone();
+        self.go_back_to(&to);
+        // The folder may have changed.
+        let find = browse::FindAgain::new(self.show.photos());
+        let here = rows.iter().filter_map(|row| find.row(row));
+        let keys: Vec<PathBuf> = here.map(|row| row.key.clone()).collect();
+        for key in keys {
+            self.show.keep(&key);
+        }
+        self.update_rows();
+    }
+
+    /// Goes back to the photo whose row this was, for undo. Gives the row it has now, when it's still there.
+    fn go_back_to(&mut self, row: &Row) -> Option<Row> {
         // It may have got, lost or changed its JPEG since, and then its row has another key.
         let row_now = |show: &Show| {
             let photos = show.photos();
-            let found = browse::find_again(photos, &row);
+            let found = browse::find_again(photos, row);
             Some(photos[found.or_else(|| browse::row_of(photos, &row.key))?].clone())
         };
         let mut now = row_now(&self.show);
@@ -3125,10 +3170,7 @@ impl App {
                 self.go_to(i);
             }
         }
-        self.marks
-            .undo(|_| now.clone().unwrap_or_else(|| row.clone()));
-        self.flash.clear();
-        self.notice.say("Mark undone.");
+        now
     }
 
     /// Takes in the marks read, has turned photos load again, and says what couldn't be written.
@@ -3142,19 +3184,24 @@ impl App {
                 None => "Crop removed.",
             });
         }
-        for bordered in self.marks.take_bordered() {
-            let Bordered {
-                border,
+        for finished in self.marks.take_finished() {
+            let Finished {
+                given,
                 photos,
                 left_out,
-            } = bordered;
-            let text = match (border, photos) {
-                (None, _) => "Border removed.".to_owned(),
-                (Some(_), 1) => "Border saved. Export adds it.".to_owned(),
-                (Some(_), photos) => format!("Border saved to {photos} photos. Export adds it."),
+            } = finished;
+            let text = match given {
+                Given::Border(border) => {
+                    self.kept_border = border.or(self.kept_border);
+                    border_saved(border, photos) + &left_out_text(left_out, "have one")
+                }
+                Given::Mark(mark) => {
+                    let targets = &self.settings.in_use.targets;
+                    marks_changed(mark.as_ref(), photos, targets)
+                        + &left_out_text(left_out, "be marked")
+                }
             };
-            self.kept_border = border.or(self.kept_border);
-            self.notice.say(text + &cant_have_one(left_out));
+            self.notice.say(text);
         }
         for key in self.marks.take_turned() {
             self.picture.renew(&key);
@@ -4480,11 +4527,41 @@ fn stepped(scale: f32, preview: Option<f32>) -> f32 {
     }
 }
 
-/// What the message for a saved border ends with when some of the selected photos were left out.
-fn cant_have_one(left_out: usize) -> String {
+/// The message for a `border` that was saved to `photos` photos, or removed.
+fn border_saved(border: Option<Border>, photos: usize) -> String {
+    match (border, photos) {
+        (None, _) => "Border removed.".to_owned(),
+        (Some(_), 1) => "Border saved. Export adds it.".to_owned(),
+        (Some(_), photos) => format!("Border saved to {photos} photos. Export adds it."),
+    }
+}
+
+/// The message for a key that gave the selected photos `mark`, or cleared their marks. `photos` is how many
+/// of them it changed.
+fn marks_changed(mark: Option<&Mark>, photos: usize, targets: &[MoveTarget]) -> String {
+    let Some(mark) = mark else {
+        return match photos {
+            0 => "None of the selected photos has a mark.".to_owned(),
+            1 => "Mark cleared from 1 photo.".to_owned(),
+            _ => format!("Marks cleared from {photos} photos."),
+        };
+    };
+    if photos == 0 {
+        return "The selected photos already have this mark.".to_owned();
+    }
+    let photos = list::photos(photos);
+    match list::tag_texts(mark, targets).and_then(|mut texts| texts.next()) {
+        Some(target) => format!("{photos} marked for {target}."),
+        None => format!("{photos} {}.", list::mark_label(mark)),
+    }
+}
+
+/// What a message ends with when some of the selected photos were left out, since they can't `have` what the
+/// others got, such as "have one" or "be marked".
+fn left_out_text(left_out: usize, have: &str) -> String {
     match left_out {
         0 => String::new(),
-        _ => format!(" {left_out} of the selected files can't have one."),
+        _ => format!(" {left_out} of the selected files can't {have}."),
     }
 }
 
